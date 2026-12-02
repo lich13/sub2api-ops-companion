@@ -2361,35 +2361,40 @@ async fn runtime_persists_provider_and_gateway_clues_within_three_seconds_withou
     insert_error(&runtime.db, &gateway).await;
     let unrelated = tokio::spawn(tokio::time::sleep(StdDuration::from_secs(30)));
     let started = Instant::now();
+    let provider_id = (base + 1).to_string();
+    let gateway_id = (base + 2).to_string();
     let provider_key = format!("error:{}", base + 1);
     let gateway_key = format!("error:{}", base + 2);
-    while (runtime.detection.capacity.store.shared_snapshot().unwrap()["detection_events"]
-        .get(provider_key.as_str())
-        .is_none()
-        || runtime.detection.capacity.store.shared_snapshot().unwrap()["detection_events"]
-            .get(gateway_key.as_str())
-            .is_none())
-        && started.elapsed() < StdDuration::from_secs(3)
+    // `capacity` emits `detection_events` + `notifications[*].status = "clue"` and wakes the
+    // event-driven `detection` worker immediately; for this unschedulable fixture account,
+    // `detection` may atomically advance the clue to `status = "ignored"` (`reason = "调度已关闭"`)
+    // in `detection_clues` and `notifications` before the next poll iteration.
+    while {
+        let snap = runtime.detection.capacity.store.shared_snapshot().unwrap();
+        snap["notifications"].get(provider_id.as_str()).is_none()
+            || snap["notifications"].get(gateway_id.as_str()).is_none()
+    } && started.elapsed() < StdDuration::from_secs(3)
     {
         tokio::time::sleep(StdDuration::from_millis(25)).await;
     }
     let elapsed = started.elapsed();
     let state = runtime.detection.capacity.store.shared_snapshot().unwrap();
     assert!(elapsed <= StdDuration::from_secs(3));
-    assert!(state["detection_events"]
-        .get(provider_key.as_str())
-        .is_some());
-    assert!(state["detection_events"]
-        .get(gateway_key.as_str())
-        .is_some());
-    assert_eq!(
-        state["notifications"][(base + 1).to_string()]["status"],
-        "clue"
-    );
-    assert_eq!(
-        state["notifications"][(base + 2).to_string()]["status"],
-        "clue"
-    );
+    for (id, key) in [
+        (provider_id.as_str(), provider_key.as_str()),
+        (gateway_id.as_str(), gateway_key.as_str()),
+    ] {
+        match state["notifications"][id]["status"].as_str() {
+            Some("clue") => {
+                assert!(state["detection_events"].get(key).is_some());
+            }
+            Some("ignored") => {
+                assert_eq!(state["detection_clues"][key]["status"], "ignored");
+                assert_eq!(state["detection_clues"][key]["reason"], "调度已关闭");
+            }
+            other => panic!("unexpected clue notification status for {id}: {other:?}"),
+        }
+    }
     assert_eq!(state["notifications"].as_object().unwrap().len(), 2);
     assert!(state["pending"].as_object().unwrap().is_empty());
     assert!(capture.bark_requests().is_empty());
