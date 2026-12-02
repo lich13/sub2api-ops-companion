@@ -7,13 +7,36 @@ use serde_json::{json, Value};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
+
+fn lock_indicates_persisted(lock_path: &Path) -> bool {
+    let Ok(mut file) = File::open(lock_path) else {
+        return false;
+    };
+    let _ = file.lock_shared();
+    let mut buf = [0u8; 2];
+    !matches!(file.read(&mut buf), Ok(1) if buf[0] == b'N')
+}
+
+fn read_lock_bytes(file: &mut File) -> std::io::Result<(usize, [u8; 2])> {
+    let mut buf = [0u8; 2];
+    file.seek(SeekFrom::Start(0))?;
+    let read = file.read(&mut buf)?;
+    Ok((read, buf))
+}
+
+fn write_lock_marker(file: &mut File, marker: u8) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&[marker])?;
+    file.set_len(1)?;
+    file.sync_data()
+}
 
 type Validator = fn(&Value) -> Result<()>;
 type Loader = fn(&mut Value) -> Result<bool>;
@@ -60,6 +83,7 @@ struct Inner {
     defaults: Defaults,
     default_revision: u64,
     existed: AtomicBool,
+    lock_persisted: AtomicBool,
     mutex: Mutex<()>,
     validate: Validator,
     load: Loader,
@@ -101,13 +125,14 @@ impl Store {
     ) -> Self {
         let path = path.into();
         let lock_path = path.with_extension("lock");
-        let existed = path.exists() || lock_path.exists();
+        let existed = path.exists() || lock_indicates_persisted(&lock_path);
         Self(Arc::new(Inner {
             path,
             lock_path,
             defaults: Defaults::Lazy(defaults),
             default_revision: next_cache_revision(),
             existed: AtomicBool::new(existed),
+            lock_persisted: AtomicBool::new(false),
             mutex: Mutex::new(()),
             validate,
             load: |_| Ok(false),
@@ -132,13 +157,14 @@ impl Store {
         validate: Validator,
         load: Loader,
     ) -> Self {
-        let existed = path.exists() || lock_path.exists();
+        let existed = path.exists() || lock_indicates_persisted(&lock_path);
         Self(Arc::new(Inner {
             path,
             lock_path,
             defaults: Defaults::Eager(Arc::new(defaults)),
             default_revision: next_cache_revision(),
             existed: AtomicBool::new(existed),
+            lock_persisted: AtomicBool::new(false),
             mutex: Mutex::new(()),
             validate,
             load,
@@ -188,6 +214,10 @@ impl Store {
     }
 
     fn read_snapshot(&self) -> Result<(u64, Arc<Value>, bool)> {
+        self.read_snapshot_inner(false)
+    }
+
+    fn read_snapshot_inner(&self, under_lock: bool) -> Result<(u64, Arc<Value>, bool)> {
         match fs::metadata(&self.0.path) {
             Ok(metadata) => {
                 let stamp = FileStamp::from(&metadata);
@@ -200,7 +230,8 @@ impl Store {
             }
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
-                    && !self.0.existed.load(Ordering::Acquire) =>
+                    && !self.0.existed.load(Ordering::Acquire)
+                    && (under_lock || !self.0.lock_path.exists()) =>
             {
                 return Ok((self.0.default_revision, self.default_value(), false));
             }
@@ -208,59 +239,85 @@ impl Store {
                 *self.0.cache.lock().map_err(|_| Error::internal())? = None;
             }
         }
-        self.read_disk()
+        if under_lock {
+            self.read_disk(true)
+        } else {
+            blocking_file_io(|| self.read_disk(false))
+        }
     }
 
-    fn read_disk(&self) -> Result<(u64, Arc<Value>, bool)> {
+    fn read_disk(&self, under_lock: bool) -> Result<(u64, Arc<Value>, bool)> {
         match File::open(&self.0.path) {
-            Ok(mut file) => {
-                let before = FileStamp::from(&file.metadata()?);
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
-                let mut value: Value = serde_json::from_slice(&bytes)
-                    .map_err(|_| Error::new(503, "控制状态文件无效"))?;
-                (self.0.validate)(&value)?;
-                let migrated = (self.0.load)(&mut value)?;
-                let value = Arc::new(value);
-                self.0.existed.store(true, Ordering::Release);
-                // Never label bytes with metadata from a replacement file.
-                // Transactions always read under the file lock; read snapshots
-                // may observe either side of a concurrent atomic replacement.
-                let stable = FileStamp::from(&file.metadata()?) == before
-                    && fs::metadata(&self.0.path)
-                        .is_ok_and(|metadata| FileStamp::from(&metadata) == before);
-                let mut cache = self.0.cache.lock().map_err(|_| Error::internal())?;
-                if stable {
-                    if let Some((cached_stamp, cached_rev, cached_val, cached_migrated)) =
-                        cache.as_ref()
-                    {
-                        if *cached_stamp == before && *cached_val == value {
-                            return Ok((*cached_rev, cached_val.clone(), *cached_migrated));
+            Ok(mut file) => self.decode_open_file(&mut file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.0.existed.load(Ordering::Acquire) {
+                    return Err(Error::new(503, "控制状态文件丢失"));
+                }
+                if !under_lock {
+                    if let Ok(mut lock_file) = File::open(&self.0.lock_path) {
+                        let _ = lock_file.lock_shared();
+                        // Re-check JSON under the shared lock in case a concurrent
+                        // Store just finished persisting it alongside marker `P`.
+                        if let Ok(mut file) = File::open(&self.0.path) {
+                            return self.decode_open_file(&mut file);
+                        }
+                        if !matches!(read_lock_bytes(&mut lock_file), Ok((1, buf)) if buf[0] == b'N')
+                        {
+                            self.0.existed.store(true, Ordering::Release);
+                            return Err(Error::new(503, "控制状态文件丢失"));
                         }
                     }
-                    let rev = next_cache_revision();
-                    *cache = Some((before, rev, value.clone(), migrated));
-                    Ok((rev, value, migrated))
-                } else {
-                    *cache = None;
-                    Ok((next_cache_revision(), value, migrated))
                 }
-            }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    && !self.0.existed.load(Ordering::Acquire) =>
-            {
                 Ok((self.0.default_revision, self.default_value(), false))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err(Error::new(503, "控制状态文件丢失"))
             }
             Err(_) => Err(Error::new(503, "无法读取控制状态文件")),
         }
     }
 
+    fn decode_open_file(&self, file: &mut File) -> Result<(u64, Arc<Value>, bool)> {
+        let before = FileStamp::from(&file.metadata()?);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| Error::new(503, "控制状态文件无效"))?;
+        (self.0.validate)(&value)?;
+        let migrated = (self.0.load)(&mut value)?;
+        let value = Arc::new(value);
+        self.0.existed.store(true, Ordering::Release);
+        // Never label bytes with metadata from a replacement file.
+        // Transactions always read under the file lock; read snapshots
+        // may observe either side of a concurrent atomic replacement.
+        let stable = FileStamp::from(&file.metadata()?) == before
+            && fs::metadata(&self.0.path)
+                .is_ok_and(|metadata| FileStamp::from(&metadata) == before);
+        let mut cache = self.0.cache.lock().map_err(|_| Error::internal())?;
+        if stable {
+            if let Some((cached_stamp, cached_rev, cached_val, cached_migrated)) = cache.as_ref() {
+                if *cached_stamp == before && *cached_val == value {
+                    return Ok((*cached_rev, cached_val.clone(), *cached_migrated));
+                }
+            }
+            let rev = next_cache_revision();
+            *cache = Some((before, rev, value.clone(), migrated));
+            Ok((rev, value, migrated))
+        } else {
+            *cache = None;
+            Ok((next_cache_revision(), value, migrated))
+        }
+    }
+
     pub fn transaction<T>(&self, action: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
         self.transaction_validated(action, self.0.validate)
+    }
+
+    pub(crate) fn transaction_checked<T>(
+        &self,
+        action: impl FnOnce(&mut Value, &mut bool) -> Result<T>,
+    ) -> Result<T> {
+        blocking_file_io(|| {
+            self.transaction_blocking_inner(action, |_, after| (self.0.validate)(after))
+                .map(|(_, result)| result)
+        })
     }
 
     pub(crate) fn transaction_versioned<T>(
@@ -294,6 +351,20 @@ impl Store {
         action: impl FnOnce(&mut Value) -> Result<T>,
         validate: impl FnOnce(&Value, &Value) -> Result<()>,
     ) -> Result<(Option<u64>, T)> {
+        self.transaction_blocking_inner(
+            |value, mutated| {
+                *mutated = true;
+                action(value)
+            },
+            validate,
+        )
+    }
+
+    fn transaction_blocking_inner<T>(
+        &self,
+        action: impl FnOnce(&mut Value, &mut bool) -> Result<T>,
+        validate: impl FnOnce(&Value, &Value) -> Result<()>,
+    ) -> Result<(Option<u64>, T)> {
         let _mutex = self.0.mutex.lock().map_err(|_| Error::internal())?;
         let parent = self.0.path.parent().ok_or_else(Error::internal)?;
         fs::create_dir_all(parent)?;
@@ -301,17 +372,37 @@ impl Store {
         options.create(true).read(true).write(true);
         #[cfg(unix)]
         options.mode(0o600);
-        let lock = options.open(&self.0.lock_path)?;
+        let mut lock = options.open(&self.0.lock_path)?;
         lock.lock_exclusive()?;
         private_permissions(&lock)?;
+        let file_exists = self.0.path.exists();
+        if !self.0.lock_persisted.load(Ordering::Acquire) || !file_exists {
+            let (read, buf) = read_lock_bytes(&mut lock)?;
+            if file_exists {
+                if read != 1 || buf[0] != b'P' {
+                    write_lock_marker(&mut lock, b'P')?;
+                }
+                self.0.lock_persisted.store(true, Ordering::Release);
+            } else if read == 0 && !self.0.existed.load(Ordering::Acquire) {
+                // Mark a newly created lock as unpersisted before running the closure so a
+                // failed first transaction never causes a permanent 503 lockout on restart.
+                write_lock_marker(&mut lock, b'N')?;
+            } else if !(read == 1 && buf[0] == b'N') {
+                // Another Store persisted state (marker `P`) or a legacy 0-byte lock was
+                // present while `existed` was true; fail closed instead of recreating defaults.
+                self.0.existed.store(true, Ordering::Release);
+            }
+        }
         // Recheck the current file stamp under the cross-process lock. Reuse
         // validated bytes only while that identity is unchanged.
-        let (prev_rev, previous, migrated) = self.read_snapshot()?;
+        let (prev_rev, previous, migrated) = self.read_snapshot_inner(true)?;
         let mut value = (*previous).clone();
-        let result = action(&mut value)?;
+        let mut mutated = false;
+        let result = action(&mut value, &mut mutated)?;
         let first_write = !self.0.existed.load(Ordering::Acquire);
-        let changed = value != *previous;
-        let committed_rev = if migrated || first_write || changed {
+        let changed = mutated && value != *previous;
+        let should_persist = migrated || (first_write && mutated) || changed;
+        let committed_rev = if should_persist {
             if migrated || first_write {
                 (self.0.validate)(&value)?;
             }
@@ -319,6 +410,10 @@ impl Store {
                 validate(&previous, &value)?;
             }
             write_json(&self.0.path, &value)?;
+            if !self.0.lock_persisted.load(Ordering::Acquire) {
+                write_lock_marker(&mut lock, b'P')?;
+                self.0.lock_persisted.store(true, Ordering::Release);
+            }
             let mut next_rev = None;
             let cached = fs::metadata(&self.0.path).ok().map(|metadata| {
                 let rev = next_cache_revision();
@@ -331,7 +426,9 @@ impl Store {
         } else {
             Some(prev_rev)
         };
-        self.0.existed.store(true, Ordering::Release);
+        if should_persist || file_exists {
+            self.0.existed.store(true, Ordering::Release);
+        }
         // File drop releases the OS lock on every error path too.
         Ok((committed_rev, result))
     }
@@ -579,5 +676,115 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(before, fs::read(&path).unwrap());
+    }
+
+    #[test]
+    fn failed_first_transaction_does_not_lock_out_restart_while_legacy_empty_lock_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh_path = dir.path().join("fresh.json");
+        let fresh = Store::policy(&fresh_path, json!({"items":{}}));
+        let failed: Result<()> = fresh.transaction(|_| Err(Error::new(409, "conflict")));
+        assert_eq!(failed.unwrap_err().status.as_u16(), 409);
+        assert!(!fresh_path.exists());
+        assert_eq!(fs::read(fresh_path.with_extension("lock")).unwrap(), b"N");
+
+        let restarted = Store::policy(&fresh_path, json!({"items":{}}));
+        assert_eq!(restarted.read_shared().unwrap()["items"], json!({}));
+        restarted
+            .transaction(|v| {
+                v["items"]["a"] = json!(1);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read(fresh_path.with_extension("lock")).unwrap(), b"P");
+        fs::remove_file(&fresh_path).unwrap();
+        let missing_after_persist = Store::policy(&fresh_path, json!({"items":{}}));
+        assert_eq!(
+            missing_after_persist
+                .read_shared()
+                .unwrap_err()
+                .status
+                .as_u16(),
+            503
+        );
+
+        // Legacy 0-byte empty lock with missing JSON must remain fail-closed 503.
+        let legacy_path = dir.path().join("legacy.json");
+        fs::write(legacy_path.with_extension("lock"), b"").unwrap();
+        let legacy = Store::policy(&legacy_path, json!({"items":{}}));
+        assert_eq!(legacy.read_shared().unwrap_err().status.as_u16(), 503);
+        assert_eq!(
+            legacy.transaction(|_| Ok(())).unwrap_err().status.as_u16(),
+            503
+        );
+        assert_eq!(fs::read(legacy_path.with_extension("lock")).unwrap(), b"");
+
+        // Crash between write_json and write_lock_marker(b'P'): existing JSON with b'N' lock
+        // must be repaired to b'P' on the next transaction so later file loss still returns 503.
+        let crash_path = dir.path().join("crash.json");
+        fs::write(&crash_path, b"{\"version\":1,\"items\":{\"x\":1}}\n").unwrap();
+        fs::write(crash_path.with_extension("lock"), b"N").unwrap();
+        let recovered = Store::policy(&crash_path, json!({"items":{}}));
+        recovered
+            .transaction_checked(|_, mutated| {
+                *mutated = false;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read(crash_path.with_extension("lock")).unwrap(), b"P");
+        fs::remove_file(&crash_path).unwrap();
+        assert_eq!(
+            Store::policy(&crash_path, json!({"items":{}}))
+                .read_shared()
+                .unwrap_err()
+                .status
+                .as_u16(),
+            503
+        );
+
+        // Unchanged transaction_checked on a brand-new store must not persist or lock out restart.
+        let noop_path = dir.path().join("noop.json");
+        let noop = Store::policy(&noop_path, json!({"items":{}}));
+        noop.transaction_checked(|_, mutated| {
+            *mutated = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!noop_path.exists());
+        assert_eq!(fs::read(noop_path.with_extension("lock")).unwrap(), b"N");
+        assert_eq!(
+            Store::policy(&noop_path, json!({"items":{}}))
+                .read_shared()
+                .unwrap()["items"],
+            json!({})
+        );
+
+        // Dual Store sharing a state file: B starts while lock is `N`, A later persists `P`,
+        // then the JSON file is lost — B must observe `P` and fail closed (503) on both
+        // read_shared and transaction rather than recreating defaults.
+        let shared_path = dir.path().join("shared.json");
+        let store_a = Store::policy(&shared_path, json!({"items":{}}));
+        let fail_a: Result<()> = store_a.transaction(|_| Err(Error::new(409, "conflict")));
+        assert_eq!(fail_a.unwrap_err().status.as_u16(), 409);
+        assert_eq!(fs::read(shared_path.with_extension("lock")).unwrap(), b"N");
+        let store_b = Store::policy(&shared_path, json!({"items":{}}));
+        store_a
+            .transaction(|v| {
+                v["items"]["persisted"] = json!(true);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read(shared_path.with_extension("lock")).unwrap(), b"P");
+        fs::remove_file(&shared_path).unwrap();
+        assert_eq!(store_b.read_shared().unwrap_err().status.as_u16(), 503);
+        let write_b: Result<()> = store_b.transaction(|v| {
+            v["items"]["clobbered"] = json!(true);
+            Ok(())
+        });
+        assert_eq!(write_b.unwrap_err().status.as_u16(), 503);
+        assert!(
+            !shared_path.exists(),
+            "Store B must not recreate JSON from defaults after Store A persisted and file disappeared"
+        );
     }
 }

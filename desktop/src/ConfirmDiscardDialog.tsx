@@ -19,7 +19,7 @@ export function ConfirmDiscardDialog({
   const backdrop = useBackdropDismiss(onCancel);
   if (!open) return null;
   return (
-    <div className="modal-backdrop" {...backdrop}>
+    <div className="modal-backdrop modal-backdrop--center" {...backdrop}>
       <section
         ref={dialogRef}
         className="discard-groups-dialog"

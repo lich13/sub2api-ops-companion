@@ -1,11 +1,7 @@
 import type { ModelTestPreference } from "./modelTestTypes";
+import { platformLabel } from "./types";
 
-const platforms = [
-  ["openai", "OpenAI"],
-  ["anthropic", "Claude"],
-  ["grok", "Grok"],
-  ["deepseek", "DeepSeek"],
-] as const;
+const platforms = ["openai", "anthropic", "grok", "deepseek"] as const;
 export default function DetectionPlatformSettings({
   value,
   set,
@@ -16,7 +12,8 @@ export default function DetectionPlatformSettings({
   const saved = (value ?? {}) as Record<string, ModelTestPreference>;
   return (
     <>
-      {platforms.map(([platform, label]) => {
+      {platforms.map((platform) => {
+        const label = platformLabel(platform);
         const selected = saved[platform] ?? {
           engine: platform === "openai" ? "modeltrace" : "lm_detector",
           sample_count: 1,

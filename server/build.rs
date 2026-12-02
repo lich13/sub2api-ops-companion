@@ -1,14 +1,18 @@
-use serde_json::{json, Value};
+use flate2::{write::GzEncoder, Compression};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, io::Write, path::PathBuf};
+
+include!("src/lm_compact_bank.rs");
 
 fn main() {
     let root = PathBuf::from("resources/lm-detector");
     println!("cargo:rerun-if-changed=resources/lm-detector/manifest.json");
+    println!("cargo:rerun-if-changed=src/lm_compact_bank.rs");
     let manifest: Value =
         serde_json::from_slice(&fs::read(root.join("manifest.json")).expect("LM manifest"))
             .expect("valid LM manifest");
-    let mut bank = Value::Null;
+    let mut compact_bank_bytes = Vec::new();
     for name in [
         "unified_bank.json",
         "shared_detector.bin",
@@ -28,38 +32,19 @@ fn main() {
             "{name} checksum"
         );
         if name == "unified_bank.json" {
-            bank = serde_json::from_slice(&bytes).expect("LM reference bank");
+            // These are exactly the fields consumed by the offline SDK's Bank/BankModel.
+            // Keep the original file and its hashes as the public source identity.
+            compact_bank_bytes = compact_unified_bank_bytes(&bytes).expect("LM reference bank");
         }
     }
-    // These are exactly the fields consumed by the offline SDK's Bank/BankModel.
-    // Keep the original file and its hashes as the public source identity.
-    let models = bank["models"]
-        .as_array()
-        .expect("LM models")
-        .iter()
-        .map(|model| {
-            let mut compact = serde_json::Map::new();
-            for key in [
-                "id",
-                "display_name",
-                "family",
-                "family_name",
-                "response_count",
-            ] {
-                compact.insert(key.into(), model.get(key).expect("LM model field").clone());
-            }
-            Value::Object(compact)
-        })
-        .collect::<Vec<_>>();
-    let bytes = serde_json::to_vec(&json!({"built_at":bank["built_at"],"models":models}))
-        .expect("LM metadata");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(
         output.join("lm-detector-bank.sha256"),
-        format!("{:x}", Sha256::digest(&bytes)),
+        format!("{:x}", Sha256::digest(&compact_bank_bytes)),
     )
     .expect("LM metadata checksum");
-    fs::write(output.join("lm-detector-bank.json"), bytes).expect("LM metadata output");
+    fs::write(output.join("lm-detector-bank.json"), compact_bank_bytes)
+        .expect("LM metadata output");
 
     println!("cargo:rerun-if-changed=resources/sub2api-config.json");
     let config_raw =
@@ -67,8 +52,17 @@ fn main() {
     let catalog: Value =
         serde_json::from_slice(&config_raw).expect("valid sub2api-config.json catalogue");
     let compact_catalog = serde_json::to_vec(&catalog).expect("compact sub2api-config.json");
-    fs::write(output.join("sub2api-config.compact.json"), compact_catalog)
-        .expect("sub2api-config.compact.json output");
+    let catalog_sha256 = format!("{:x}", Sha256::digest(&compact_catalog));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(&compact_catalog)
+        .expect("compress sub2api-config.json");
+    let compressed_catalog = encoder.finish().expect("finish sub2api-config.json gzip");
+    fs::write(
+        output.join("sub2api-config.compact.json.gz"),
+        compressed_catalog,
+    )
+    .expect("sub2api-config.compact.json.gz output");
 
     let fields = catalog["fields"]
         .as_array()
@@ -81,7 +75,7 @@ fn main() {
     editable_paths.sort();
     editable_paths.dedup();
     let mut generated = format!(
-        "const CATALOG_FIELD_COUNT: usize = {};\nstatic EDITABLE_CONFIG_PATHS: &[&str] = &[\n",
+        "pub(crate) const CATALOG_SHA256: &str = {catalog_sha256:?};\nconst CATALOG_FIELD_COUNT: usize = {};\nstatic EDITABLE_CONFIG_PATHS: &[&str] = &[\n",
         fields.len()
     );
     for path in &editable_paths {

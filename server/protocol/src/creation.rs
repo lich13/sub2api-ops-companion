@@ -2,8 +2,11 @@ use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 pub static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../src/account_creation_fields.json"))
-        .expect("account field catalog")
+    serde_json::from_str(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/account_creation_fields.min.json"
+    )))
+    .expect("account field catalog")
 });
 pub const IDENTITY: &[&str] = &[
     "api_key",

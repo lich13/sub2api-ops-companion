@@ -418,12 +418,12 @@ public struct AccountRecord: Codable, Sendable, Equatable {
 	public let last_error_status: Int?
 	public let error_message: String?
 	public let success_after_error: Bool?
-	public let usage_windows: [UsageWindowRecord]
+	public let usage_windows: [UsageWindowRecord]?
 	public let usage: UsageSummaryRecord?
 	public let recovery_monitor: RecoveryMonitorStateRecord?
 	public let auto_reset_credit: AutoResetCreditStateRecord?
 
-	public init(degradation_mark: DegradationMarkRecord?, recovery_selectable: Bool?, model_detection: ModelDetectionSummaryRecord?, id: Int, parent_account_id: Int?, name: String, priority: Int, concurrency: Int?, load_factor: Int?, settings_capabilities: [String: SettingCapabilityRecord]?, platform: String, type: String, status: String?, schedulable: Bool, available: Bool, group_ids: [Int], blockers: [AccountBlockerRecord], recoverable: Bool?, version: String, operation_versions: [String: String], last_success_at: String?, last_called_at: String?, last_error_at: String?, last_error_id: Int?, last_error_code: String?, last_error_status: Int?, error_message: String?, success_after_error: Bool?, usage_windows: [UsageWindowRecord], usage: UsageSummaryRecord?, recovery_monitor: RecoveryMonitorStateRecord?, auto_reset_credit: AutoResetCreditStateRecord?) {
+	public init(degradation_mark: DegradationMarkRecord?, recovery_selectable: Bool?, model_detection: ModelDetectionSummaryRecord?, id: Int, parent_account_id: Int?, name: String, priority: Int, concurrency: Int?, load_factor: Int?, settings_capabilities: [String: SettingCapabilityRecord]?, platform: String, type: String, status: String?, schedulable: Bool, available: Bool, group_ids: [Int], blockers: [AccountBlockerRecord], recoverable: Bool?, version: String, operation_versions: [String: String], last_success_at: String?, last_called_at: String?, last_error_at: String?, last_error_id: Int?, last_error_code: String?, last_error_status: Int?, error_message: String?, success_after_error: Bool?, usage_windows: [UsageWindowRecord]?, usage: UsageSummaryRecord?, recovery_monitor: RecoveryMonitorStateRecord?, auto_reset_credit: AutoResetCreditStateRecord?) {
 		self.degradation_mark = degradation_mark
 		self.recovery_selectable = recovery_selectable
 		self.model_detection = model_detection

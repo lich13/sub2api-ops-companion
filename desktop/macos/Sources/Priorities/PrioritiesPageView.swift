@@ -15,6 +15,7 @@ public struct PrioritiesPageView: View {
     @State var settingParallelism: String = ""
     @State var error: String = ""
     @State private var surfaceWidth: CGFloat = 1133
+    @State var resultTasks: [String: Task<Void, Never>] = [:]
 
     static let taskLabels: [String: String] = [
         "queued": "等待执行",
@@ -137,10 +138,7 @@ public struct PrioritiesPageView: View {
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
             } else if view != nil && platforms.isEmpty && error.isEmpty {
-                Text("暂无账号")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-                    .padding(.vertical, 16)
+                LinearEmptyState(icon: "arrow.up.arrow.down", message: "暂无账号")
             }
 
             if !useMultiColumn && platforms.count > 1 {
@@ -183,20 +181,36 @@ public struct PrioritiesPageView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(Array(platforms.enumerated()), id: \.element.id) { idx, grp in
                         let colWidth = floor(availableColsW * weights[idx] / totalWeight)
-                        platformColumn(grp)
+                        platformColumn(grp, availableWidth: colWidth)
                             .frame(width: colWidth)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             } else if let currentGrp = platforms.first(where: { $0.platform == activeTabPlatform }) {
-                platformColumn(currentGrp)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                platformColumn(currentGrp, availableWidth: surfaceWidth)
+                    .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(LinearWidthObserver { surfaceWidth = $0 })
         .onChange(of: totalChangesCount) { _, count in
             store.priorityChangesCount = count
+        }
+        .onChange(of: store.connectionKey) { _, _ in
+            for t in resultTasks.values { t.cancel() }
+            resultTasks = [:]
+            view = nil
+            drafts = [:]
+            history = [:]
+            results = [:]
+            notices = [:]
+            error = ""
+            submittingPlatform = ""
+            settingParallelism = ""
+        }
+        .onDisappear {
+            for t in resultTasks.values { t.cancel() }
+            resultTasks = [:]
         }
         .onChange(of: store.page) { _, next in
             if next == .priorities && store.state.online && !loading && submittingPlatform.isEmpty {
@@ -214,7 +228,7 @@ public struct PrioritiesPageView: View {
         }
     }
 
-    private func platformColumn(_ group: PriorityPlatformGroup) -> some View {
+    private func platformColumn(_ group: PriorityPlatformGroup, availableWidth: CGFloat) -> some View {
         let platform = group.platform
         let draft = drafts[platform]
         let accounts = draft?.accounts ?? group.items
@@ -258,33 +272,42 @@ public struct PrioritiesPageView: View {
 
                 Spacer(minLength: 8)
 
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("并列")
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.muted)
-                    LinearIconButton(
-                        systemName: "minus",
-                        label: "减少\(PlatformMeta.priorityName(platform))并列值",
-                        size: 11,
-                        boxSize: 22,
-                        disabled: width <= 1 || draft != nil || !editing
-                    ) {
-                        Task { await updateParallelism(group: group, next: width - 1) }
+                        .padding(.trailing, 2)
+                    HStack(spacing: 0) {
+                        LinearIconButton(
+                            systemName: "minus",
+                            label: "减少\(PlatformMeta.priorityName(platform))并列值",
+                            size: 10,
+                            boxSize: 24,
+                            disabled: width <= 1 || draft != nil || !editing
+                        ) {
+                            Task { await updateParallelism(group: group, next: width - 1) }
+                        }
+                        Rectangle().fill(DS.hairline).frame(width: 1, height: 14)
+                        Text("\(width)")
+                            .font(DS.fontCompactSemibold)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.ink)
+                            .frame(minWidth: 22, alignment: .center)
+                        Rectangle().fill(DS.hairline).frame(width: 1, height: 14)
+                        LinearIconButton(
+                            systemName: "plus",
+                            label: "增加\(PlatformMeta.priorityName(platform))并列值",
+                            size: 10,
+                            boxSize: 24,
+                            disabled: width >= 8 || draft != nil || !editing
+                        ) {
+                            Task { await updateParallelism(group: group, next: width + 1) }
+                        }
                     }
-                    Text("\(width)")
-                        .font(DS.fontCompactMedium)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.ink)
-                        .frame(minWidth: 16, alignment: .center)
-                    LinearIconButton(
-                        systemName: "plus",
-                        label: "增加\(PlatformMeta.priorityName(platform))并列值",
-                        size: 11,
-                        boxSize: 22,
-                        disabled: width >= 8 || draft != nil || !editing
-                    ) {
-                        Task { await updateParallelism(group: group, next: width + 1) }
-                    }
+                    .frame(height: 26)
+                    .background(DS.surfaceSubtle)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
 
                 if !changes.isEmpty {
@@ -324,6 +347,8 @@ public struct PrioritiesPageView: View {
                 Rectangle().fill(DS.line).frame(height: 1)
             }
 
+            let maxLaneCols = max(1, Int((availableWidth - 68) / 175))
+            let laneColumns = max(1, min(width, maxLaneCols))
             let lanesContent = VStack(spacing: 0) {
                 ForEach(Array(visibleLanes.enumerated()), id: \.element.priority) { laneIdx, lane in
                     if width == 1, let singleEntry = lane.slots.first {
@@ -338,7 +363,7 @@ public struct PrioritiesPageView: View {
                             editing: editing
                         )
                     } else {
-                        let gridCols = Array(repeating: GridItem(.flexible(), spacing: 8), count: min(width, 3))
+                        let gridCols = Array(repeating: GridItem(.flexible(), spacing: 8), count: laneColumns)
                         HStack(alignment: .top, spacing: 10) {
                             Text("\(lane.priority)")
                                 .font(DS.fontCompact)
@@ -365,14 +390,12 @@ public struct PrioritiesPageView: View {
                     }
 
                     if laneIdx < visibleLanes.count - 1 {
-                        Rectangle().fill(DS.line).frame(height: 1)
+                        Rectangle().fill(DS.hairline).frame(height: 0.5)
                     }
                 }
             }
 
-            LinearBoundedScrollView(maxHeight: 540) {
-                lanesContent
-            }
+            lanesContent
 
             if filtered && visibleLanes.isEmpty {
                 Text("无匹配账号")

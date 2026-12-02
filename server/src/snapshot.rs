@@ -11,12 +11,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     io::Write,
-    sync::{atomic::Ordering, LazyLock},
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
-
-static STATS_SQL: LazyLock<String> =
-    LazyLock::new(|| crate::sql::STATS_STATS_SQL.replace("%(windows)s", "$1"));
 
 #[derive(Clone)]
 struct BuiltSnapshot {
@@ -28,6 +25,8 @@ struct BuiltSnapshot {
 }
 
 type InflightReceiver = tokio::sync::watch::Receiver<Option<Result<BuiltSnapshot>>>;
+type AccountVersions = Arc<(String, Value)>;
+type GroupCacheKey = (u64, i64, String, [u8; 32]);
 
 #[derive(Default)]
 pub(crate) struct Cache {
@@ -39,11 +38,14 @@ pub(crate) struct Cache {
     etag: String,
     snapshot_bytes: axum::body::Bytes,
     snapshot_gzip: Option<axum::body::Bytes>,
-    account_digests: HashMap<i64, ([u8; 32], String, Value)>,
+    account_digests: HashMap<i64, ([u8; 32], AccountVersions)>,
     stats_at: Option<Instant>,
     stats_signature: Option<[u8; 32]>,
-    stats: std::sync::Arc<usage::Stats>,
+    stats: Arc<usage::Stats>,
     stats_failed: bool,
+    group_cache_key: Option<GroupCacheKey>,
+    group_cache_at: Option<Instant>,
+    group_rows: Arc<Vec<Value>>,
     inflight: Option<(u64, u64, InflightReceiver)>,
     next_flight_id: u64,
 }
@@ -107,6 +109,23 @@ struct SnapshotContent<'a> {
     groups: &'a [Value],
     errors: &'a Value,
     recoveries: &'a Value,
+}
+
+fn serialize_snapshot_bytes(
+    observed_at: &str,
+    content: &SnapshotContent<'_>,
+) -> Result<(axum::body::Bytes, String)> {
+    let mut raw = Vec::with_capacity(64 * 1024);
+    raw.extend_from_slice(br#"{"observed_at":"#);
+    serde_json::to_writer(&mut raw, observed_at).map_err(|_| Error::internal())?;
+    let content_start = raw.len();
+    serde_json::to_writer(&mut raw, content).map_err(|_| Error::internal())?;
+    if raw.get(content_start) != Some(&b'{') {
+        return Err(Error::internal());
+    }
+    let etag = format!("W/\"{}\"", crate::compat::sha256(&raw[content_start..]));
+    raw[content_start] = b',';
+    Ok((axum::body::Bytes::from(raw), etag))
 }
 
 fn hash_value_into(hasher: &mut Sha256, value: &Value) {
@@ -246,7 +265,7 @@ pub(crate) fn etag_matches(if_none_match: Option<&str>, current_etag: &str) -> b
         .any(|candidate| weak_opaque_tag(candidate) == Some(expected))
 }
 
-fn compress_gzip(raw: &[u8]) -> Result<axum::body::Bytes> {
+pub(crate) fn compress_gzip(raw: &[u8]) -> Result<axum::body::Bytes> {
     let mut encoder = flate2::write::GzEncoder::new(
         Vec::with_capacity(raw.len() / 4),
         flate2::Compression::fast(),
@@ -256,7 +275,7 @@ fn compress_gzip(raw: &[u8]) -> Result<axum::body::Bytes> {
     Ok(axum::body::Bytes::from(compressed))
 }
 
-async fn compress_gzip_async(bytes: axum::body::Bytes) -> Result<axum::body::Bytes> {
+pub(crate) async fn compress_gzip_async(bytes: axum::body::Bytes) -> Result<axum::body::Bytes> {
     crate::supervision::join(tokio::task::spawn_blocking(move || compress_gzip(&bytes)))
         .await
         .map_err(|_| Error::internal())?
@@ -399,6 +418,7 @@ impl Runtime {
                         cache.snapshot_gzip = built.gzip.clone();
                     } else if cache.epoch <= epoch && cache.stats_epoch <= stats_epoch {
                         cache.stats_at = None;
+                        cache.group_cache_at = None;
                     }
                 }
             }
@@ -418,96 +438,148 @@ impl Runtime {
     ) -> Result<BuiltSnapshot> {
         let now = self.monitor.now();
         let state = self.actions.queries.oauth.shared_snapshot()?;
-        let (rows, group_rows, errors) = tokio::try_join!(
+        let (rows, watermark_row, errors) = tokio::try_join!(
             self.actions.queries.accounts(),
-            self.db.all(crate::sql::DESKTOP_GROUP_SQL, &[]),
+            self.db.one(crate::sql::DESKTOP_GROUP_WATERMARK_SQL, &[]),
             self.actions.queries.errors(None, None, 20, None)
         )?;
         self.key_quota.retain_accounts(&rows);
         self.monitor.queries.retain_accounts(&rows);
 
+        let max_usage_id = watermark_row
+            .as_ref()
+            .and_then(|r| integer(&r["max_usage_id"]))
+            .unwrap_or(0);
+        let groups_sig = watermark_row
+            .as_ref()
+            .map(|r| string(&r["groups_sig"]).to_owned())
+            .unwrap_or_default();
+
+        let prev_digests = {
+            let cache = self.snapshot.lock().await;
+            cache.account_digests.clone()
+        };
+
         let mut specs = vec![];
         let mut sig_hasher = Sha256::new();
+        let mut membership_hasher = Sha256::new();
         let mut accounts = Vec::with_capacity(rows.len());
         let mut live_names = BTreeMap::new();
-        let need_stats_query = {
+        let mut updated_digests: Vec<(i64, [u8; 32], AccountVersions)> = Vec::new();
+        for row in &rows {
+            let id = integer(&row["id"]).ok_or_else(Error::internal)?;
+            live_names.insert(id, row["name"].clone());
+            membership_hasher.update(id.to_le_bytes());
+            hash_value_into(&mut membership_hasher, &row["name"]);
+            hash_value_into(&mut membership_hasher, &row["group_ids"]);
+            let row_digest = version_input_digest(row);
+            let versions = match prev_digests.get(&id) {
+                Some((cached_digest, cached_versions)) if *cached_digest == row_digest => {
+                    (**cached_versions).clone()
+                }
+                _ => {
+                    let pair = (
+                        crate::compat::account_version(row),
+                        crate::compat::operation_versions(row),
+                    );
+                    let shared = Arc::new(pair.clone());
+                    updated_digests.push((id, row_digest, shared));
+                    pair
+                }
+            };
+            let meta = &state["scheduler"][id.to_string()];
+            let result =
+                queries::latest_completed_result(&state["oauth_results"][id.to_string()], meta);
+            let mut account = queries::account_dto_with_versions(row, now, Some(versions));
+            account["usage"] = usage::project(row, now, &result);
+            account["auto_reset_credit"] = crate::credit::rules::project(
+                &meta["auto_reset_credit"],
+                &meta["credit_result_notifications"],
+            );
+            account["recovery_monitor"] = crate::recovery_events::project(meta);
+            specs.extend(usage::stats_specs(id, &account["usage"]));
+            usage::hash_stats_signature(id, &account["usage"], now, &mut sig_hasher);
+            accounts.push(account);
+        }
+        let signature: [u8; 32] = sig_hasher.finalize().into();
+        let membership_sig: [u8; 32] = membership_hasher.finalize().into();
+        let group_key: GroupCacheKey = (stats_epoch, max_usage_id, groups_sig, membership_sig);
+
+        let (cached_stats, cached_groups) = {
             let mut cache = self.snapshot.lock().await;
-            for row in &rows {
-                let id = integer(&row["id"]).ok_or_else(Error::internal)?;
-                live_names.insert(id, row["name"].clone());
-                let row_digest = version_input_digest(row);
-                let versions = match cache.account_digests.get(&id) {
-                    Some((cached_digest, ver, op_ver)) if *cached_digest == row_digest => {
-                        (ver.clone(), op_ver.clone())
-                    }
-                    _ => {
-                        let ver = crate::compat::account_version(row);
-                        let op_ver = crate::compat::operation_versions(row);
-                        cache
-                            .account_digests
-                            .insert(id, (row_digest, ver.clone(), op_ver.clone()));
-                        (ver, op_ver)
-                    }
-                };
-                let meta = &state["scheduler"][id.to_string()];
-                let result =
-                    queries::latest_completed_result(&state["oauth_results"][id.to_string()], meta);
-                let mut account = queries::account_dto_with_versions(row, now, Some(versions));
-                account["usage"] = usage::project(row, now, &result);
-                account["auto_reset_credit"] = crate::credit::rules::project(
-                    &meta["auto_reset_credit"],
-                    &meta["credit_result_notifications"],
-                );
-                account["recovery_monitor"] = crate::recovery_events::project(meta);
-                specs.extend(usage::stats_specs(id, &account["usage"]));
-                usage::hash_stats_signature(id, &account["usage"], now, &mut sig_hasher);
-                accounts.push(account);
+            for (id, digest, versions) in updated_digests {
+                cache.account_digests.insert(id, (digest, versions));
             }
             cache
                 .account_digests
                 .retain(|id, _| live_names.contains_key(id));
-            let signature: [u8; 32] = sig_hasher.finalize().into();
-            let stale = stats_epoch != cache.stats_epoch
+            let stats_stale = stats_epoch != cache.stats_epoch
                 || cache.stats_failed
                 || cache
                     .stats_at
                     .is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
                 || cache.stats_signature != Some(signature);
-            if stale {
-                Err(signature)
-            } else {
-                Ok((cache.stats.clone(), cache.stats_failed))
+            let stats_hit = (!stats_stale).then(|| (cache.stats.clone(), cache.stats_failed));
+            let groups_hit = (cache.group_cache_key.as_ref() == Some(&group_key)
+                && cache
+                    .group_cache_at
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(15)))
+            .then(|| cache.group_rows.clone());
+            (stats_hit, groups_hit)
+        };
+
+        let stats_future = async {
+            match cached_stats {
+                Some(hit) => Ok(hit),
+                None => {
+                    let query_started = Instant::now();
+                    let stats = if specs.is_empty() {
+                        Ok(usage::Stats::new())
+                    } else {
+                        self.db
+                            .all(crate::sql::STATS_STATS_SQL, &[Param::Json(json!(specs))])
+                            .await
+                            .map(usage::stats_rows)
+                    };
+                    let failed = stats.is_err();
+                    let stats_arc = Arc::new(stats.unwrap_or_default());
+                    let mut cache = self.snapshot.lock().await;
+                    cache.try_commit_stats(
+                        self.cache_epoch.load(Ordering::Acquire),
+                        self.stats_epoch.load(Ordering::Acquire),
+                        epoch,
+                        stats_epoch,
+                        query_started,
+                        signature,
+                        stats_arc.clone(),
+                        failed,
+                    );
+                    Ok::<_, Error>((stats_arc, failed))
+                }
             }
         };
 
-        let (local_stats, stats_failed) = match need_stats_query {
-            Ok((cached_stats, cached_failed)) => (cached_stats, cached_failed),
-            Err(signature) => {
-                let query_started = Instant::now();
-                let stats = if specs.is_empty() {
-                    Ok(usage::Stats::new())
-                } else {
-                    self.db
-                        .all(&STATS_SQL, &[Param::Json(json!(specs))])
-                        .await
-                        .map(usage::stats_rows)
-                };
-                let failed = stats.is_err();
-                let stats_arc = std::sync::Arc::new(stats.unwrap_or_default());
-                let mut cache = self.snapshot.lock().await;
-                cache.try_commit_stats(
-                    self.cache_epoch.load(Ordering::Acquire),
-                    self.stats_epoch.load(Ordering::Acquire),
-                    epoch,
-                    stats_epoch,
-                    query_started,
-                    signature,
-                    stats_arc.clone(),
-                    failed,
-                );
-                (stats_arc, failed)
+        let groups_future = async {
+            match cached_groups {
+                Some(hit) => Ok(hit),
+                None => {
+                    let fetched = Arc::new(self.actions.queries.group_rows_fast(&rows, now).await?);
+                    let mut cache = self.snapshot.lock().await;
+                    if self.cache_epoch.load(Ordering::Acquire) == epoch
+                        && self.stats_epoch.load(Ordering::Acquire) == stats_epoch
+                    {
+                        cache.group_cache_key = Some(group_key);
+                        cache.group_cache_at = Some(Instant::now());
+                        cache.group_rows = fetched.clone();
+                    }
+                    Ok::<_, Error>(fetched)
+                }
             }
         };
+
+        let ((local_stats, stats_failed), group_rows) =
+            tokio::try_join!(stats_future, groups_future)?;
+
         for account in &mut accounts {
             let id = integer(&account["id"]).unwrap();
             usage::attach_stats(id, &mut account["usage"], &local_stats, 500_000);
@@ -553,23 +625,16 @@ impl Runtime {
         let if_none_match_owned = if_none_match.map(str::to_owned);
         crate::supervision::join(tokio::task::spawn_blocking(
             move || -> Result<BuiltSnapshot> {
-                let content_bytes = serde_json::to_vec(&SnapshotContent {
-                    schema_version: 1,
-                    accounts: &accounts,
-                    groups: &groups,
-                    errors: &errors["items"],
-                    recoveries: &recoveries["items"],
-                })
-                .map_err(|_| Error::internal())?;
-                let etag = format!("W/\"{}\"", crate::compat::sha256(&content_bytes));
-                let obs_prefix = format!(
-                    "{{\"observed_at\":{},",
-                    serde_json::to_string(&observed_at).map_err(|_| Error::internal())?
-                );
-                let mut raw = Vec::with_capacity(obs_prefix.len() + content_bytes.len());
-                raw.extend_from_slice(obs_prefix.as_bytes());
-                raw.extend_from_slice(&content_bytes[1..]);
-                let bytes = axum::body::Bytes::from(raw);
+                let (bytes, etag) = serialize_snapshot_bytes(
+                    &observed_at,
+                    &SnapshotContent {
+                        schema_version: 1,
+                        accounts: &accounts,
+                        groups: &groups,
+                        errors: &errors["items"],
+                        recoveries: &recoveries["items"],
+                    },
+                )?;
                 let not_modified = etag_matches(if_none_match_owned.as_deref(), &etag);
                 let gzip = if !not_modified && accepts_gzip {
                     Some(compress_gzip(&bytes)?)
@@ -657,7 +722,9 @@ impl Runtime {
                                 );
                             }
                         }
-                        Err(_) => result["notification"] = json!({"status":"unavailable"}),
+                        Err(_) => {
+                            result["disposition_notification"] = json!({"status":"unavailable"})
+                        }
                     }
                 }
             }
@@ -763,5 +830,87 @@ mod tests {
         assert_eq!(cache.stats_epoch, 5);
         assert!(!cache.stats_failed);
         assert_eq!(*cache.stats, newer_map);
+    }
+
+    #[test]
+    fn single_buffer_snapshot_serialization_matches_prefix_splice_and_etag() {
+        let accounts = vec![json!({"id": 1, "name": "a"})];
+        let groups = vec![json!({"id": 2, "name": "g"})];
+        let errors = json!([{"id": 3}]);
+        let recoveries = json!([{"id": 4}]);
+        let content = super::SnapshotContent {
+            schema_version: 1,
+            accounts: &accounts,
+            groups: &groups,
+            errors: &errors,
+            recoveries: &recoveries,
+        };
+        let observed = "2026-12-02T05:00:00Z";
+        let (bytes, etag) = super::serialize_snapshot_bytes(observed, &content).unwrap();
+        let reference_content = serde_json::to_vec(&content).unwrap();
+        let expected_etag = format!("W/\"{}\"", crate::compat::sha256(&reference_content));
+        let expected_raw = format!(
+            "{{\"observed_at\":{},{}",
+            serde_json::to_string(observed).unwrap(),
+            std::str::from_utf8(&reference_content[1..]).unwrap()
+        );
+        assert_eq!(etag, expected_etag);
+        assert_eq!(bytes.as_ref(), expected_raw.as_bytes());
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["observed_at"], observed);
+        assert_eq!(parsed["schema_version"], 1);
+    }
+
+    #[test]
+    fn account_record_decodes_both_legacy_and_omitted_usage_windows() {
+        let window = json!({
+            "key": "codex_5h",
+            "label": "5h",
+            "used_percent": 12.5,
+            "status": "known",
+            "source": "oauth_usage"
+        });
+        let base = |include_legacy: bool| {
+            let mut obj = json!({
+                "id": 42,
+                "name": "fixture",
+                "platform": "openai",
+                "type": "oauth",
+                "status": "active",
+                "schedulable": true,
+                "available": true,
+                "priority": 1,
+                "concurrency": 5,
+                "load_factor": 1,
+                "group_ids": [1],
+                "blockers": [],
+                "version": "v1",
+                "operation_versions": {},
+                "usage": {
+                    "branch": "openai_oauth",
+                    "windows": [window],
+                    "actions": []
+                }
+            });
+            if include_legacy {
+                obj["usage_windows"] = json!([window]);
+            }
+            obj
+        };
+        let decoded_with: sub2ops_protocol::snapshot::AccountRecord =
+            serde_json::from_value(base(true)).unwrap();
+        assert_eq!(decoded_with.usage_windows.as_ref().map(Vec::len), Some(1));
+        assert_eq!(
+            decoded_with.usage.as_ref().map(|u| u.windows.len()),
+            Some(1)
+        );
+
+        let decoded_without: sub2ops_protocol::snapshot::AccountRecord =
+            serde_json::from_value(base(false)).unwrap();
+        assert!(decoded_without.usage_windows.is_none());
+        assert_eq!(
+            decoded_without.usage.as_ref().map(|u| u.windows.len()),
+            Some(1)
+        );
     }
 }

@@ -3,52 +3,31 @@ import SwiftUI
 @MainActor
 @Observable
 public final class ModelTestLifecycle {
-    public private(set) var isOpen: Bool = true
-    public private(set) var boundConnectionKey: String = ""
-    public private(set) var activeJobId: String? = nil
-    public private(set) var generation: UInt64 = 0
-    public private(set) var dialogSeq: UInt64 = 0
-    public private(set) var modelLoadSeq: UInt64 = 0
-    public var models: [ModelOption] = []
-    public private(set) var loadingModels: Bool = false
-    public var modelError: String = ""
-    @ObservationIgnored nonisolated(unsafe) private var pollTask: Task<Void, Never>?
+    private let core = DialogTaskLifecycle()
 
-    deinit {
-        pollTask?.cancel()
+    public var isOpen: Bool { core.isOpen }
+    public var boundConnectionKey: String { core.boundConnectionKey }
+    public var activeJobId: String? { core.activeJobId }
+    public var generation: UInt64 { core.generation }
+    public var dialogSeq: UInt64 { core.dialogSeq }
+    public var modelLoadSeq: UInt64 { core.modelLoadSeq }
+    public var models: [ModelOption] {
+        get { core.models }
+        set { core.models = newValue }
+    }
+    public var loadingModels: Bool { core.loadingModels }
+    public var modelError: String {
+        get { core.modelError }
+        set { core.modelError = newValue }
     }
 
     public init() {}
 
-    public func open(connectionKey: String) {
-        isOpen = true
-        if boundConnectionKey != connectionKey {
-            boundConnectionKey = connectionKey
-            generation &+= 1
-            dialogSeq &+= 1
-            modelLoadSeq &+= 1
-            loadingModels = false
-            modelError = ""
-            models = []
-            activeJobId = nil
-            pollTask?.cancel()
-            pollTask = nil
-        }
-    }
-
-    public func close() {
-        isOpen = false
-        generation &+= 1
-        dialogSeq &+= 1
-        modelLoadSeq &+= 1
-        loadingModels = false
-        activeJobId = nil
-        pollTask?.cancel()
-        pollTask = nil
-    }
+    public func open(connectionKey: String) { core.open(connectionKey: connectionKey) }
+    public func close() { core.close() }
 
     public func isDialogActive(connectionKey: String, capturedDialogSeq: UInt64) -> Bool {
-        isOpen && boundConnectionKey == connectionKey && dialogSeq == capturedDialogSeq
+        core.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: connectionKey)
     }
 
     @discardableResult
@@ -58,45 +37,16 @@ public final class ModelTestLifecycle {
         online: Bool,
         connectionKey: String
     ) async -> [ModelOption]? {
-        guard online, isOpen, boundConnectionKey == connectionKey else { return nil }
-        let capturedDialogSeq = dialogSeq
-        modelLoadSeq &+= 1
-        let capturedModelSeq = modelLoadSeq
-        ModelDirectoryStore.shared.bindConnection(connectionKey)
-        loadingModels = true
-        modelError = ""
-        defer {
-            if isDialogActive(connectionKey: connectionKey, capturedDialogSeq: capturedDialogSeq),
-               modelLoadSeq == capturedModelSeq
-            {
-                loadingModels = false
-            }
-        }
-        do {
-            let list = try await ModelDirectoryStore.shared.readModels(accountId: accountId, refresh: refresh)
-            guard !Task.isCancelled,
-                  isDialogActive(connectionKey: connectionKey, capturedDialogSeq: capturedDialogSeq),
-                  modelLoadSeq == capturedModelSeq
-            else { return nil }
-            models = list
-            return list
-        } catch is CancellationError {
-            return nil
-        } catch {
-            guard !Task.isCancelled,
-                  isDialogActive(connectionKey: connectionKey, capturedDialogSeq: capturedDialogSeq),
-                  modelLoadSeq == capturedModelSeq
-            else { return nil }
-            if ModelDirectoryStore.isRevoked(error) {
-                models = []
-            }
-            modelError = error.localizedDescription
-            return nil
-        }
+        await core.loadModels(
+            accountId: accountId,
+            refresh: refresh,
+            online: online,
+            connectionKey: connectionKey
+        )
     }
 
     public func canAccept(connectionKey: String, capturedGeneration: UInt64) -> Bool {
-        isOpen && boundConnectionKey == connectionKey && generation == capturedGeneration
+        core.canContinue(generation: capturedGeneration, connectionKey: connectionKey)
     }
 
     public func startPolling(
@@ -104,27 +54,15 @@ public final class ModelTestLifecycle {
         connectionKey: String,
         operation: @escaping @MainActor (UInt64) async -> Void
     ) {
-        guard isOpen, boundConnectionKey == connectionKey else { return }
-        pollTask?.cancel()
-        generation &+= 1
-        activeJobId = jobId
-        let capturedGen = generation
-        pollTask = Task { @MainActor [weak self] in
-            guard let self, self.canPoll(jobId: jobId, generation: capturedGen, connectionKey: connectionKey) else { return }
-            await operation(capturedGen)
-        }
+        core.startTask(jobId: jobId, connectionKey: connectionKey, operation: operation)
     }
 
     public func canPoll(jobId: String, generation capturedGen: UInt64, connectionKey: String) -> Bool {
-        isOpen && activeJobId == jobId && generation == capturedGen && boundConnectionKey == connectionKey
+        core.canContinue(generation: capturedGen, connectionKey: connectionKey, jobId: jobId)
     }
 
     public func stopPolling(jobId: String, connectionKey: String) {
-        guard isOpen, boundConnectionKey == connectionKey, activeJobId == jobId else { return }
-        generation &+= 1
-        activeJobId = nil
-        pollTask?.cancel()
-        pollTask = nil
+        core.stopTask(jobId: jobId, connectionKey: connectionKey)
     }
 }
 
@@ -382,24 +320,21 @@ public struct ModelTestSheet: View {
                                 Text("降智模型")
                                     .font(DS.fontBody)
                                     .foregroundStyle(DS.muted)
-                                TextField(text: $degradedTarget, prompt: Text(verbatim: DefaultModelId.legacyDegraded.rawValue)) { EmptyView() }
-                                    .textFieldStyle(.plain)
-                                    .font(DS.fontBody)
-                                    .focused($degradedFocused)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: DS.controlHeightField)
-                                    .background(DS.surface)
-                                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                                    .disabled(isRunning || policyLoading || policySaving || !store.state.online)
-                                    .onSubmit {
+                                LinearTextField(
+                                    text: $degradedTarget,
+                                    prompt: DefaultModelId.legacyDegraded.rawValue,
+                                    height: DS.controlHeightField,
+                                    disabled: isRunning || policyLoading || policySaving || !store.state.online,
+                                    onSubmit: {
                                         Task { await savePolicy() }
                                     }
-                                    .onChange(of: degradedFocused) { _, focused in
-                                        if !focused && policyDirty {
-                                            Task { await savePolicy() }
-                                        }
+                                )
+                                .focused($degradedFocused)
+                                .onChange(of: degradedFocused) { _, focused in
+                                    if !focused && policyDirty {
+                                        Task { await savePolicy() }
                                     }
+                                }
                             }
                             .frame(maxWidth: .infinity)
                         } else {
@@ -488,7 +423,7 @@ public struct ModelTestSheet: View {
                         Text(submitting ? "测试中…" : (job != nil ? "重新测试" : "开始测试"))
                     }
                 }
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
+                .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(
                     !Self.canStartTest(
                         online: store.state.online,

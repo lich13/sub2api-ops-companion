@@ -1,3 +1,6 @@
+#[path = "common/harness.rs"]
+mod test_harness;
+
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -10,7 +13,8 @@ use std::{
     fs,
     sync::{Arc, Mutex},
 };
-use sub2ops_server::{db::Database, runtime::Runtime, settings::Settings};
+use sub2ops_server::{runtime::Runtime, settings::Settings};
+use test_harness::IsolatedSchema;
 use tokio::{net::TcpListener, task::JoinHandle};
 
 const ADMIN: &str = "fixture-catalog-admin";
@@ -74,8 +78,7 @@ async fn upstream(State(mock): State<Upstream>, request: Request) -> Response {
 struct Harness {
     _root: tempfile::TempDir,
     runtime: Arc<Runtime>,
-    owner: Database,
-    schema: String,
+    isolated: IsolatedSchema,
     mock: Upstream,
     server: JoinHandle<()>,
 }
@@ -83,29 +86,11 @@ struct Harness {
 impl Harness {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let database_url = std::env::var("DATABASE_URL").unwrap();
-        let owner = Database::open(&database_url).await.unwrap();
-        let schema = format!("catalog_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&owner.pool)
-            .await
-            .unwrap();
-        let mut url = reqwest::Url::parse(&database_url).unwrap();
-        url.query_pairs_mut()
-            .append_pair("options", &format!("-csearch_path={schema}"));
-        let seed = Database::open(url.as_str()).await.unwrap();
-        sqlx::raw_sql(
-            include_str!("../../tests/contracts/http/schema.sql")
-                .split("-- Every row below")
-                .next()
-                .unwrap(),
+        let isolated = IsolatedSchema::new(
+            "catalog",
+            Some("INSERT INTO groups (id,name,platform) VALUES (7,'fixture-seven','openai'),(8,'fixture-eight','openai');"),
         )
-        .execute(&seed.pool)
-        .await
-        .unwrap();
-        sqlx::raw_sql("INSERT INTO groups (id,name,platform) VALUES (7,'fixture-seven','openai'),(8,'fixture-eight','openai');")
-            .execute(&seed.pool).await.unwrap();
-        seed.close().await;
+        .await;
         let mock = Upstream::default();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -114,7 +99,7 @@ impl Harness {
             axum::serve(listener, app).await.unwrap();
         });
         let mut env = BTreeMap::from([
-            ("DATABASE_URL".into(), url.to_string()),
+            ("DATABASE_URL".into(), isolated.url.clone()),
             ("SUB2API_BASE_URL".into(), base.clone()),
             ("SUB2API_VERIFY_BASE_URL".into(), base),
         ]);
@@ -137,8 +122,7 @@ impl Harness {
         Self {
             _root: root,
             runtime,
-            owner,
-            schema,
+            isolated,
             mock,
             server,
         }
@@ -147,11 +131,7 @@ impl Harness {
         self.runtime.close().await;
         self.server.abort();
         let _ = self.server.await;
-        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
-            .execute(&self.owner.pool)
-            .await
-            .unwrap();
-        self.owner.close().await;
+        self.isolated.close().await;
     }
 }
 
@@ -646,7 +626,7 @@ async fn snapshot_invalidation_never_waits_or_republishes_inflight_cache() {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
-                .bind(blocker_pid).fetch_one(&harness.owner.pool).await.unwrap();
+                .bind(blocker_pid).fetch_one(&harness.isolated.owner.pool).await.unwrap();
             if waiting {
                 break;
             }
@@ -884,7 +864,7 @@ async fn single_account_usage_is_independent_of_groups_history_and_snapshot_lock
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
-                .bind(pid).fetch_one(&h.owner.pool).await.unwrap();
+                .bind(pid).fetch_one(&h.isolated.owner.pool).await.unwrap();
             if waiting { break; }
             tokio::task::yield_now().await;
         }

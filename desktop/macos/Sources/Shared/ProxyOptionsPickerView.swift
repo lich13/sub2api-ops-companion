@@ -14,6 +14,8 @@ public struct ProxyOptionsPickerView: View {
     @Binding public var selectedProxyId: Int?
     public let online: Bool
     public let connectionKey: String
+    public var hasSelection: Bool = true
+    public var onSelect: ((Int?) -> Void)? = nil
 
     @State private var proxies: [ProxyOptionItem] = []
     @State private var query: String = ""
@@ -24,11 +26,22 @@ public struct ProxyOptionsPickerView: View {
     @State private var testResults: [Int: ProxyTestReply] = [:]
     @State private var qualityResults: [Int: ProxyQualityReply] = [:]
     @State private var diagErrors: [Int: String] = [:]
+    @State private var lastConnectionKey: String = ""
+    @State private var hoveredDirect: Bool = false
+    @State private var hoveredProxyId: Int? = nil
 
-    public init(selectedProxyId: Binding<Int?>, online: Bool, connectionKey: String) {
+    public init(
+        selectedProxyId: Binding<Int?>,
+        online: Bool,
+        connectionKey: String,
+        hasSelection: Bool = true,
+        onSelect: ((Int?) -> Void)? = nil
+    ) {
         self._selectedProxyId = selectedProxyId
         self.online = online
         self.connectionKey = connectionKey
+        self.hasSelection = hasSelection
+        self.onSelect = onSelect
     }
 
     private var filteredProxies: [ProxyOptionItem] {
@@ -41,19 +54,12 @@ public struct ProxyOptionsPickerView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(DS.iconFont(12))
-                    .foregroundStyle(DS.muted)
-                TextField(text: $query, prompt: Text(verbatim: "搜索代理名称或地址")) { EmptyView() }
-                    .textFieldStyle(.plain)
-                    .font(DS.fontCompact)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: DS.controlHeightCompact)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            LinearSearchField(
+                text: $query,
+                prompt: "搜索代理名称或地址",
+                height: DS.controlHeightCompact,
+                compactFont: true
+            )
 
             if !loadError.isEmpty {
                 Text(loadError)
@@ -77,41 +83,50 @@ public struct ProxyOptionsPickerView: View {
             }
         }
         .task(id: "\(connectionKey):\(online)") {
+            if lastConnectionKey != connectionKey {
+                lastConnectionKey = connectionKey
+                proxies = []
+                loadError = ""
+                testingIds = []
+                qualityIds = []
+                testResults = [:]
+                qualityResults = [:]
+                diagErrors = [:]
+            }
             guard online else { return }
             await loadProxies()
         }
     }
 
     private var directOptionRow: some View {
-        let chosen = selectedProxyId == nil
+        let chosen = hasSelection && selectedProxyId == nil
         return Button {
             selectedProxyId = nil
+            onSelect?(nil)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
                     .font(DS.iconFont(13))
                     .foregroundStyle(chosen ? DS.accent : DS.muted)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("直连（不使用代理）")
-                        .font(DS.fontCompactSemibold)
-                        .foregroundStyle(DS.ink)
-                    Text("直接由服务器出口发起上游请求")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
-                }
+                Text("直连（不使用代理）")
+                    .font(DS.fontCompactSemibold)
+                    .foregroundStyle(DS.ink)
                 Spacer()
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(chosen ? DS.accentBg : DS.surfaceSubtle)
+            .padding(.vertical, 9)
+            .background(chosen ? DS.accentBg : (hoveredDirect ? DS.hover : DS.surfaceSubtle))
             .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(chosen ? DS.accent : DS.line, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
+        .onHover { hoveredDirect = $0 }
     }
 
     private func proxyRow(_ item: ProxyOptionItem) -> some View {
-        let chosen = selectedProxyId == item.id
+        let chosen = hasSelection && selectedProxyId == item.id
+        let isHovered = hoveredProxyId == item.id
         let tResult = testResults[item.id]
         let qResult = qualityResults[item.id]
         let dError = diagErrors[item.id]
@@ -119,6 +134,7 @@ public struct ProxyOptionsPickerView: View {
             HStack(spacing: 8) {
                 Button {
                     selectedProxyId = item.id
+                    onSelect?(item.id)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: chosen ? "largecircle.fill.circle" : "circle")
@@ -143,6 +159,7 @@ public struct ProxyOptionsPickerView: View {
                         }
                         Spacer(minLength: 4)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.linearPlain)
 
@@ -187,9 +204,16 @@ public struct ProxyOptionsPickerView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(chosen ? DS.accentBg : DS.surfaceSubtle)
+        .background(chosen ? DS.accentBg : (isHovered ? DS.hover : DS.surfaceSubtle))
         .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(chosen ? DS.accent : DS.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+        .onHover { hovered in
+            if hovered {
+                hoveredProxyId = item.id
+            } else if hoveredProxyId == item.id {
+                hoveredProxyId = nil
+            }
+        }
     }
 
     private func loadProxies() async {

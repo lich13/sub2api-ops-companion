@@ -13,7 +13,7 @@ public struct RecordsPageView: View {
     @State private var modelInput: String = ""
     @State private var appliedModel: String = ""
     @State private var mismatchOnly: Bool = false
-    @State private var hScrollOffset: CGFloat = 0
+    @State private var scrollOffset = RecordScrollOffsetState()
     @State private var rightPaneWidth: CGFloat = 980
     @State private var hoverCoordinator = RecordRowHoverCoordinator()
     @State private var scrolled = false
@@ -111,6 +111,12 @@ public struct RecordsPageView: View {
             feed.bind(connectionKey: store.connectionKey, query: queryString, active: active)
         }
         .onChange(of: holding) { feed.holding = holding }
+        .onChange(of: store.connectionKey) { _, _ in
+            accountFilter = nil
+            userFilter = nil
+            keyFilter = nil
+            scrollOffset.x = 0
+        }
         .onChange(of: "\(store.connectionKey):\(queryString)") {
             scrolled = false
             scrollReset += 1
@@ -155,7 +161,7 @@ public struct RecordsPageView: View {
             LinearSelect(
                 label: platformFilter.isEmpty ? "全部平台" : PlatformMeta.priorityName(platformFilter),
                 accessibilityTitle: "平台筛选",
-                height: DS.controlHeightDense,
+                height: DS.controlHeightCompact,
                 minWidth: 88,
                 compactFont: true,
                 entries: [
@@ -193,7 +199,7 @@ public struct RecordsPageView: View {
             LinearSearchField(
                 text: $modelInput,
                 prompt: "搜索模型",
-                height: DS.controlHeightDense,
+                height: DS.controlHeightCompact,
                 compactFont: true,
                 onSubmit: {
                     appliedModel = modelInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -229,9 +235,12 @@ public struct RecordsPageView: View {
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
                 if feed.loading && feed.items.isEmpty {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(DS.good)
-                        .frame(width: 22, height: 3)
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("读取中…")
+                            .font(DS.fontCompact)
+                            .foregroundStyle(DS.muted)
+                    }
                 } else {
                     Text(RecordFormatting.money(feed.totalCost, digits: 6))
                         .font(DS.fontSectionTitle)
@@ -308,55 +317,31 @@ public struct RecordsPageView: View {
         let timeColWidth = RecordColumnSpec.timeColumnWidth
         let colSpacing = RecordColumnSpec.columnSpacing
         let hCellPad = RecordColumnSpec.cellPadding
-        let headerHeight: CGFloat = 26
+        let headerHeight: CGFloat = DS.tableHeaderHeight
         let effectiveDataWidth = max(RecordColumnSpec.dataWidth(columns: cols), rightPaneWidth)
 
         return VStack(spacing: 0) {
-            // Pinned top header bar (zero-minWidth clipped viewport synchronized horizontally with right ScrollView)
-            HStack(spacing: 0) {
-                Text("用户")
-                    .font(DS.fontTableHeader)
-                    .foregroundStyle(DS.muted)
-                    .padding(.horizontal, userCellPad)
-                    .frame(width: userColWidth, height: headerHeight, alignment: .leading)
-
-                Rectangle().fill(DS.line).frame(width: 1, height: headerHeight)
-
-                DS.clear
-                    .frame(maxWidth: .infinity, minHeight: headerHeight, maxHeight: headerHeight)
-                    .background(LinearWidthObserver { rightPaneWidth = $0 })
-                    .overlay(alignment: .leading) {
-                        HStack(spacing: colSpacing) {
-                            if hasApiKeyCol {
-                                headerCell("API 密钥", width: RecordColumnSpec.apiKey.width)
-                            }
-                            headerCell("时间", width: timeColWidth)
-                            ForEach(trailingCols, id: \.rawValue) { col in
-                                headerCell(
-                                    col.label,
-                                    width: col.width,
-                                    trailing: col == .cost || col == .tokens || col == .latency
-                                )
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, hCellPad)
-                        .frame(width: effectiveDataWidth, height: headerHeight, alignment: .leading)
-                        .offset(x: -hScrollOffset)
-                    }
-                    .clipped()
-            }
-            .frame(height: headerHeight)
-            .background(DS.surfaceSubtle)
+            RecordsPinnedHeaderView(
+                hasApiKeyCol: hasApiKeyCol,
+                trailingCols: trailingCols,
+                userColWidth: userColWidth,
+                userCellPad: userCellPad,
+                timeColWidth: timeColWidth,
+                colSpacing: colSpacing,
+                hCellPad: hCellPad,
+                headerHeight: headerHeight,
+                effectiveDataWidth: effectiveDataWidth,
+                scrollOffset: scrollOffset,
+                onRightPaneWidth: { rightPaneWidth = $0 }
+            )
 
             Rectangle().fill(DS.line).frame(height: 1)
 
             if feed.items.isEmpty {
-                Text(feed.loading ? "正在读取记录…" : (feed.error.isEmpty ? "暂无记录" : "记录暂不可用"))
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 36)
+                LinearEmptyState(
+                    icon: feed.error.isEmpty ? "doc.text.magnifyingglass" : "exclamationmark.triangle",
+                    message: feed.loading ? "正在读取记录…" : (feed.error.isEmpty ? "暂无记录" : "记录暂不可用")
+                )
                 Spacer(minLength: 0)
             } else {
                 // Vertically scrollable table body keeping left User column sticky & right columns horizontally scrollable
@@ -380,7 +365,7 @@ public struct RecordsPageView: View {
                                         }
 
                                         if item.id != lastRowId {
-                                            Rectangle().fill(DS.line).frame(height: 1)
+                                            Rectangle().fill(DS.hairline).frame(height: 0.5)
                                         }
                                     }
                                 }
@@ -428,7 +413,7 @@ public struct RecordsPageView: View {
                                                 }
 
                                                 if item.id != lastRowId {
-                                                    Rectangle().fill(DS.line).frame(height: 1)
+                                                    Rectangle().fill(DS.hairline).frame(height: 0.5)
                                                 }
                                             }
                                         }
@@ -436,8 +421,8 @@ public struct RecordsPageView: View {
                                 }
                                 .coordinateSpace(name: "recordsHScroll")
                                 .onPreferenceChange(RecordsHScrollOffsetKey.self) { next in
-                                    if abs(next - hScrollOffset) >= 0.5 {
-                                        hScrollOffset = next
+                                    if abs(next - scrollOffset.x) >= 0.5 {
+                                        scrollOffset.x = next
                                     }
                                 }
                             }
@@ -501,13 +486,6 @@ public struct RecordsPageView: View {
                 footerNear = next
             }
         }
-    }
-
-    private func headerCell(_ title: String, width: CGFloat, trailing: Bool = false) -> some View {
-        Text(title)
-            .font(DS.fontTableHeader)
-            .foregroundStyle(DS.muted)
-            .frame(width: width, alignment: trailing ? .trailing : .leading)
     }
 
     @ViewBuilder
@@ -756,6 +734,71 @@ public struct RecordsPageView: View {
     private func openDetail(id: Int) {
         let seed = feed.items.first(where: { $0.id == id })
         store.openRecordDetail(id: id, seed: seed?.record)
+    }
+}
+
+@MainActor
+@Observable
+private final class RecordScrollOffsetState {
+    var x: CGFloat = 0
+}
+
+private struct RecordsPinnedHeaderView: View {
+    let hasApiKeyCol: Bool
+    let trailingCols: [RecordColumnSpec]
+    let userColWidth: CGFloat
+    let userCellPad: CGFloat
+    let timeColWidth: CGFloat
+    let colSpacing: CGFloat
+    let hCellPad: CGFloat
+    let headerHeight: CGFloat
+    let effectiveDataWidth: CGFloat
+    let scrollOffset: RecordScrollOffsetState
+    let onRightPaneWidth: @MainActor (CGFloat) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("用户")
+                .font(DS.fontTableHeader)
+                .foregroundStyle(DS.muted)
+                .padding(.horizontal, userCellPad)
+                .frame(width: userColWidth, height: headerHeight, alignment: .leading)
+
+            Rectangle().fill(DS.line).frame(width: 1, height: headerHeight)
+
+            DS.clear
+                .frame(maxWidth: .infinity, minHeight: headerHeight, maxHeight: headerHeight)
+                .background(LinearWidthObserver(onWidth: onRightPaneWidth))
+                .overlay(alignment: .leading) {
+                    HStack(spacing: colSpacing) {
+                        if hasApiKeyCol {
+                            headerCell("API 密钥", width: RecordColumnSpec.apiKey.width)
+                        }
+                        headerCell("时间", width: timeColWidth)
+                        ForEach(trailingCols, id: \.rawValue) { col in
+                            headerCell(
+                                col.label,
+                                width: col.width,
+                                trailing: col == .cost || col == .tokens || col == .latency
+                            )
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, hCellPad)
+                    .frame(width: effectiveDataWidth, height: headerHeight, alignment: .leading)
+                    .offset(x: -scrollOffset.x)
+                }
+                .clipped()
+        }
+        .frame(height: headerHeight)
+        .background(DS.surfaceSubtle)
+    }
+
+    private func headerCell(_ title: String, width: CGFloat, trailing: Bool = false) -> some View {
+        Text(title)
+            .font(DS.fontTableHeader)
+            .foregroundStyle(DS.muted)
+            .frame(width: width, alignment: trailing ? .trailing : .leading)
     }
 }
 

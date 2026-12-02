@@ -57,6 +57,9 @@ impl Default for QueryOptions {
         }
     }
 }
+const COMPLETED_FLIGHT_TTL: Duration = Duration::from_secs(120);
+const MAX_COMPLETED_FLIGHTS: usize = 1024;
+
 type Pending = watch::Receiver<Option<Value>>;
 #[derive(Default)]
 struct Flights {
@@ -74,6 +77,18 @@ impl Flights {
     fn retain_accounts(&mut self, ids: &BTreeSet<i64>) {
         self.completed.retain(|id, _| ids.contains(id));
         self.deferred.retain(|id, _| ids.contains(id));
+        self.prune_completed(Instant::now());
+    }
+    fn prune_completed(&mut self, now: Instant) {
+        self.completed
+            .retain(|_, (at, _, _)| now.saturating_duration_since(*at) < COMPLETED_FLIGHT_TTL);
+        while self.completed.len() > MAX_COMPLETED_FLIGHTS {
+            let Some((&oldest_id, _)) = self.completed.iter().min_by_key(|(_, (at, _, _))| *at)
+            else {
+                break;
+            };
+            self.completed.remove(&oldest_id);
+        }
     }
 }
 #[derive(Clone)]
@@ -178,10 +193,11 @@ impl Coordinator {
     ) {
         let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
         if admitted {
-            flights.completed.insert(
-                id,
-                (Instant::now(), credential_fingerprint(row), result.clone()),
-            );
+            let now = Instant::now();
+            flights
+                .completed
+                .insert(id, (now, credential_fingerprint(row), result.clone()));
+            flights.prune_completed(now);
         }
         let _ = tx.send(Some(result));
         flights.pending.remove(&id);

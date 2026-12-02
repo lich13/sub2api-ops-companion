@@ -113,11 +113,6 @@ impl ConfigService {
         } else {
             json!({})
         };
-        let bark = if section.is_none_or(|s| s == "bark") {
-            self.bark.panel()?
-        } else {
-            json!({})
-        };
         let bark_raw = if section.is_none_or(|s| s == "bark") {
             // Optional Bark config can be invalid while the service keeps
             // displaying its disabled/invalid status. Transactions still use
@@ -127,6 +122,11 @@ impl ConfigService {
                 .unwrap_or_else(|_| Arc::new(json!({})))
         } else {
             Arc::new(json!({}))
+        };
+        let bark = if section.is_none_or(|s| s == "bark") {
+            self.bark.panel_with_raw(&bark_raw)
+        } else {
+            json!({})
         };
         let mut result = json!({"oauth":oauth,"bark":bark});
         result["oauth"]["revision"] = config_revision(&json!([result["oauth"], *raw])).into();
@@ -287,7 +287,8 @@ impl ConfigService {
                     .filter_map(integer)
                     .collect::<BTreeSet<_>>();
                 if selection_changed && !selected.is_empty() {
-                    let eligible = recovery_rules::eligible_ids(&self.queries.accounts().await?);
+                    let eligible =
+                        recovery_rules::eligible_ids(&self.queries.accounts_metadata().await?);
                     if selected
                         .difference(&previous)
                         .any(|id| !eligible.contains(id))
@@ -418,7 +419,7 @@ impl ConfigService {
                     return Err(Error::new(422, "启用 Bark 前需要填写 Device Key"));
                 }
                 let payload = self.bark_store.transaction(|raw| {
-                    let panel = self.bark.panel()?;
+                    let panel = self.bark.panel_with_raw(raw);
                     if expected.is_some_and(|v| v != config_revision(&json!([panel, raw]))) {
                         return Err(conflict());
                     }

@@ -64,8 +64,10 @@
     border-color 0.12s ease,
     box-shadow 0.12s ease;
 }
-.config-search:hover {
-  border-color: var(--line-strong);
+@media (hover: hover) and (pointer: fine) {
+  .config-search:hover {
+    border-color: var(--line-strong);
+  }
 }
 .config-search > svg {
   flex-shrink: 0;
@@ -74,7 +76,7 @@
 .config-search:focus-within {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: var(--focus-ring);
 }
 .sub2api-config .config-search input {
   width: 100%;

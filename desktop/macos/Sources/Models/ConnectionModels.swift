@@ -60,7 +60,7 @@ public struct Preferences: Codable, Sendable, Equatable {
 }
 
 public func defaultConnectionName(_ baseUrl: String) -> String {
-    let trimmed = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    let trimmed = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingTrailingSlashes()
     guard !trimmed.isEmpty else { return "未命名实例" }
     guard let parsed = URL(string: trimmed), let host = parsed.host, !host.isEmpty else {
         return trimmed
@@ -75,12 +75,12 @@ public func normalizedSavedConnections(_ preferences: Preferences) -> [SavedConn
     var seen = Set<String>()
     var list: [SavedConnection] = []
     for item in preferences.connections {
-        let url = item.base_url.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let url = item.base_url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingTrailingSlashes()
         guard !url.isEmpty, seen.insert(url).inserted else { continue }
         let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
         list.append(SavedConnection(name: name.isEmpty ? defaultConnectionName(url) : name, base_url: url))
     }
-    let active = preferences.base_url.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    let active = preferences.base_url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingTrailingSlashes()
     if !active.isEmpty && seen.insert(active).inserted {
         list.append(SavedConnection(name: defaultConnectionName(active), base_url: active))
     }

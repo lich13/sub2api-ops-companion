@@ -507,6 +507,17 @@ fn prune_credit_history(state: &mut Value) {
     }
 }
 
+pub(crate) fn next_recovery_history_id(state: &Value) -> i64 {
+    state["recovery_history"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|v| integer(&v["id"]))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
 #[derive(Clone)]
 pub struct OAuthState(pub Store);
 
@@ -635,22 +646,18 @@ impl OAuthState {
                     state["pending_events"][key] = event.clone();
                 }
             }
-            let mut sequence = state["recovery_history"]
-                .as_object()
-                .unwrap()
-                .values()
-                .filter_map(|v| integer(&v["id"]))
-                .max()
-                .unwrap_or(0);
-            for (key, event) in &update.history {
-                if matches(integer(&event["account_id"]).unwrap_or(0), state)
-                    && state["recovery_history"].get(key).is_none()
-                {
-                    sequence += 1;
-                    let mut event = event.clone();
-                    event["id"] = sequence.into();
-                    event["dedupe_key"] = key.clone().into();
-                    state["recovery_history"][key] = event;
+            if !update.history.is_empty() {
+                let mut next_id = next_recovery_history_id(state);
+                for (key, event) in &update.history {
+                    if matches(integer(&event["account_id"]).unwrap_or(0), state)
+                        && state["recovery_history"].get(key).is_none()
+                    {
+                        let mut event = event.clone();
+                        event["id"] = next_id.into();
+                        next_id += 1;
+                        event["dedupe_key"] = key.clone().into();
+                        state["recovery_history"][key] = event;
+                    }
                 }
             }
             for key in &update.remove_pending {

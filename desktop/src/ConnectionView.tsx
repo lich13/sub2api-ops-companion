@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, Plug, X } from "lucide-react";
 import { command } from "./bridge";
 import {
@@ -47,6 +47,7 @@ export default function ConnectionView({
     [nameOpen, setNameOpen] = useState(showNameField || Boolean(initialName)),
     [key, setKey] = useState(""),
     [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   useEffect(() => {
     setUrl(defaultUrl);
     setName(defaultName);
@@ -65,34 +66,34 @@ export default function ConnectionView({
       className="connection-form"
       onSubmit={async (e) => {
         e.preventDefault();
-        const trimmedName = name.trim();
-        if (isEditingSaved && !key.trim()) {
-          setBusy(true);
-          void command("save_connection_profile", {
-            baseUrl: url,
-            name: trimmedName,
-          })
-            .then(() => {
-              onConnected?.();
-            })
-            .catch(onError)
-            .finally(() => setBusy(false));
-          return;
-        }
-        if (!(await beforeChange())) return;
+        if (submitting.current) return;
+        submitting.current = true;
         setBusy(true);
-        const payload = {
-          baseUrl: url,
-          apiKey: key,
-          name: trimmedName || undefined,
-        };
-        void command("connect", payload)
-          .then(() => {
-            setKey("");
+        const trimmedName = name.trim();
+        try {
+          if (isEditingSaved && !key.trim()) {
+            await command("save_connection_profile", {
+              baseUrl: url,
+              name: trimmedName,
+            });
             onConnected?.();
-          })
-          .catch(onError)
-          .finally(() => setBusy(false));
+            return;
+          }
+          if (!(await beforeChange())) return;
+          const payload = {
+            baseUrl: url,
+            apiKey: key,
+            name: trimmedName || undefined,
+          };
+          await command("connect", payload);
+          setKey("");
+          onConnected?.();
+        } catch (err) {
+          onError(err);
+        } finally {
+          submitting.current = false;
+          setBusy(false);
+        }
       }}
     >
       <div className="connection-form-top">

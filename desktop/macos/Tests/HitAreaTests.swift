@@ -118,11 +118,11 @@ struct HitAreaTests {
 
         // The 1310pt window uses the compact sidebar. Sweep up the right edge of the
         // navigation list, well clear of every icon and label; each row must navigate even
-        // though the window drag handle sits behind the sidebar. Stops before reaching the
-        // instance switcher above the list.
+        // though the window drag handle sits behind the sidebar. Stops below the brand header
+        // (sidebar instance switcher was removed per DESIGN.md:11).
         let x = DS.sidebarCompactWidth - 22
         var visited: Set<AppPage> = []
-        for y in stride(from: CGFloat(440), through: 152, by: -8) {
+        for y in stride(from: CGFloat(400), through: 88, by: -8) {
             SyntheticClick.click(window, at: CGPoint(x: x, y: y))
             visited.insert(store.page)
             if visited.count == AppPage.allCases.count { break }
@@ -194,7 +194,7 @@ struct HitAreaTests {
 
         let x = DS.sidebarCompactWidth - 22
         var visited: Set<AppPage> = []
-        for y in stride(from: CGFloat(440), through: 152, by: -8) {
+        for y in stride(from: CGFloat(400), through: 88, by: -8) {
             SyntheticClick.click(window, at: CGPoint(x: x, y: y))
             visited.insert(store.page)
             if visited.count == AppPage.allCases.count { break }
@@ -235,6 +235,14 @@ struct HitAreaTests {
         #expect(contrast(DS.nsWarn, DS.nsWarnBg, .aqua) >= 4.5)
         #expect(contrast(DS.nsWarn, DS.nsSurface, .darkAqua) >= 4.5)
         #expect(contrast(DS.nsWarn, DS.nsWarnBg, .darkAqua) >= 4.5)
+        // Usage reset time ink >= 4.5:1 on surface & surfaceSubtle in Light and Dark
+        #expect(contrast(DS.nsUsageTimeInk, DS.nsSurface, .aqua) >= 4.5)
+        #expect(contrast(DS.nsUsageTimeInk, DS.nsSurfaceSubtle, .aqua) >= 4.5)
+        #expect(contrast(DS.nsUsageTimeInk, DS.nsSurface, .darkAqua) >= 4.5)
+        #expect(contrast(DS.nsUsageTimeInk, DS.nsSurfaceSubtle, .darkAqua) >= 4.5)
+        // Accent >= 4.5:1 on surface in Light and Dark
+        #expect(contrast(DS.nsAccent, DS.nsSurface, .aqua) >= 4.5)
+        #expect(contrast(DS.nsAccent, DS.nsSurface, .darkAqua) >= 4.5)
 
         @MainActor
         final class SearchState {

@@ -492,6 +492,10 @@ impl Runtime {
                     earliest.map(clamp_due)
                 }
             }
+            "keepalive" => self.keepalive.idle_schedule_delay(default_interval),
+            "detection" => self
+                .detection
+                .idle_schedule_delay(default_interval, self.real_wall_clock),
             "disposition" => {
                 let bark = self.config.bark.runtime();
                 if !bark.valid {
@@ -735,12 +739,15 @@ impl Runtime {
                         "notifications" | "credit_notifications" => {
                             Some(runtime.monitor.store.0.notified())
                         }
-                        "keepalive_notifications" => Some(runtime.keepalive.store.notified()),
-                        "disposition" => Some(runtime.detection.store.notified()),
+                        "keepalive" | "keepalive_notifications" => {
+                            Some(runtime.keepalive.store.notified())
+                        }
+                        "detection" | "disposition" => Some(runtime.detection.store.notified()),
                         _ => None,
                     };
                     let secondary_wake = match kind {
-                        "daily" => Some(runtime.monitor.store.0.notified()),
+                        "operations" | "daily" => Some(runtime.monitor.store.0.notified()),
+                        "detection" => Some(runtime.detection.capacity.store.0.notified()),
                         "notifications"
                         | "credit_notifications"
                         | "keepalive_notifications"
@@ -904,6 +911,7 @@ impl Runtime {
         };
         tokio::join!(
             self.operations.close(),
+            self.priorities.close(55),
             self.monitor.drain(55),
             self.tests.close(),
             self.keepalive.close(),

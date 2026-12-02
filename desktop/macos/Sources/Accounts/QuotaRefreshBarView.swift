@@ -23,15 +23,14 @@ public struct QuotaRefreshBarView: View {
                     .font(DS.fontCompactMedium)
                     .foregroundStyle(DS.ink)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(DS.line)
-                        Capsule()
-                            .fill(DS.accent)
-                            .frame(width: geo.size.width * CGFloat(ratio))
-                    }
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(DS.usageTrackBg)
+                        .frame(width: 120, height: 6)
+                    Capsule()
+                        .fill(DS.accent)
+                        .frame(width: ratio > 0 ? max(3, 120 * CGFloat(ratio)) : 0, height: 6)
                 }
-                .frame(width: 120, height: 6)
 
                 Text("\(completed) / \(total)")
                     .font(DS.fontCompact)

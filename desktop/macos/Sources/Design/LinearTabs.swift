@@ -39,7 +39,7 @@ public struct LinearUnderlineTabs<ID: Hashable & Sendable>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(DS.line).frame(height: 1)
+            Rectangle().fill(DS.hairline).frame(height: 1)
         }
     }
 
@@ -108,37 +108,12 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
     public var body: some View {
         HStack(spacing: 2) {
             ForEach(items) { item in
-                let active = item.id == selection
-                Button {
-                    onSelect(item.id)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(item.label)
-                            .font(active ? DS.fontCompactSemibold : DS.fontCompactMedium)
-                            .foregroundStyle(active ? DS.ink : DS.muted)
-                        if let count = item.count {
-                            Text("\(count)")
-                                .font(DS.fontPriorityMeta)
-                                .monospacedDigit()
-                                .foregroundStyle(DS.muted)
-                        }
-                        if item.dot {
-                            Circle()
-                                .fill(DS.accent)
-                                .frame(width: 5, height: 5)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(active ? DS.surface : DS.clear)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(active ? DS.line : DS.clear, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.linearPlain)
-                .disabled(disabled)
+                SegmentedTabButton(
+                    item: item,
+                    active: item.id == selection,
+                    disabled: disabled,
+                    onSelect: { onSelect(item.id) }
+                )
             }
         }
         .padding(3)
@@ -148,6 +123,68 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
                 .strokeBorder(DS.line, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    private struct SegmentedTabButton: View {
+        @Environment(\.colorScheme) private var colorScheme
+        @State private var hovered: Bool = false
+        let item: LinearTabItem<ID>
+        let active: Bool
+        let disabled: Bool
+        let onSelect: () -> Void
+
+        var body: some View {
+            Button(action: onSelect) {
+                HStack(spacing: 5) {
+                    Text(item.label)
+                        .font(active ? DS.fontCompactSemibold : DS.fontCompactMedium)
+                        .foregroundStyle(active ? DS.ink : (hovered && !disabled ? DS.ink : DS.muted))
+                    if let count = item.count {
+                        Text("\(count)")
+                            .font(DS.fontPriorityMeta)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.muted)
+                    }
+                    if item.dot {
+                        Circle()
+                            .fill(DS.accent)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(active ? DS.surface : (hovered && !disabled ? DS.hover : DS.clear))
+                .overlay {
+                    if active && colorScheme == .dark {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.08), Color.white.opacity(0.0)],
+                                    startPoint: .top,
+                                    endPoint: .center
+                                ),
+                                lineWidth: 0.5
+                            )
+                            .padding(0.5)
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(active ? DS.line : DS.clear, lineWidth: 0.5)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .shadow(
+                    color: active ? (colorScheme == .dark ? Color.black.opacity(0.3) : Color.black.opacity(0.06)) : DS.clear,
+                    radius: active ? 2 : 0,
+                    x: 0,
+                    y: active ? 0.5 : 0
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.linearPlain)
+            .disabled(disabled)
+            .onHover { hovered = $0 }
+        }
     }
 }
 
@@ -184,7 +221,7 @@ public struct LinearSettingRow<Control: View>: View {
             .frame(minHeight: 48)
 
             if showDivider {
-                Rectangle().fill(DS.line).frame(height: 1)
+                Rectangle().fill(DS.hairline).frame(height: 1)
             }
         }
     }

@@ -105,11 +105,14 @@ public struct PageContentRouterView: View {
 
             if retainPriorities {
                 LinearRetainedTabSlot(isActive: store.page == .priorities) {
-                    PrioritiesPageView(store: store)
-                        .padding(.horizontal, hPad)
-                        .padding(.top, 18)
-                        .padding(.bottom, 16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    ScrollView {
+                        PrioritiesPageView(store: store)
+                            .padding(.horizontal, hPad)
+                            .padding(.top, 18)
+                            .padding(.bottom, 16)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .id("priorities:\(store.connectionKey)")
             }

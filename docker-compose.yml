@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--max-time", "2", "http://127.0.0.1:18081/healthz"]
+      test: ["CMD", "/usr/local/bin/sub2ops-server", "healthcheck", "--timeout", "2", "--url", "http://127.0.0.1:18081/healthz"]
       interval: 30s
       timeout: 3s
       retries: 3

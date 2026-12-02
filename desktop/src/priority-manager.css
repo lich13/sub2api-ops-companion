@@ -126,8 +126,10 @@
   background: transparent;
   border-color: transparent;
 }
-.priority-tabs button:hover:not(:disabled) {
-  border-color: transparent;
+@media (hover: hover) and (pointer: fine) {
+  .priority-tabs button:hover:not(:disabled) {
+    border-color: transparent;
+  }
 }
 .priority-tabs button[aria-selected="true"] {
   background: var(--accent-bg);
@@ -186,8 +188,10 @@
   border: 1px solid transparent;
   border-radius: 7px;
 }
-.priority-slot:hover {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .priority-slot:hover {
+    background: var(--hover);
+  }
 }
 .priority-slot.insert-before::before,
 .priority-slot.insert-after::after {
@@ -210,7 +214,7 @@
   place-items: center;
   color: var(--muted);
   border: 1px dashed var(--line-strong, var(--line));
-  background: color-mix(in srgb, var(--surface) 82%, var(--hover));
+  background: var(--surface-subtle);
 }
 .priority-slot.is-target {
   color: var(--accent);

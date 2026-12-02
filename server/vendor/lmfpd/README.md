@@ -1,8 +1,8 @@
 # lmfpd (offline Rust subset)
 
-Pinned to `Ikaleio/lm-detector@33fb43f26670be0ed7817ab13e5c4c4731ccb76a`, SDK 0.2.0, under the MIT license. Source checksums are recorded in the server resource manifest.
+Pinned to `Ikaleio/lm-detector@6060f691bd8190b71dbf5300bb80d6233fa82fca`, SDK 0.2.1, under the MIT license. Source checksums are recorded in the server resource manifest.
 
-This vendored subset retains upstream scoring, challenge generation, number parsing and paired-data validation. At `33fb43f26670be0ed7817ab13e5c4c4731ccb76a`, `ranker.rs` adds the lag-1..3 nearby-pair share sequence gate alongside the updated paired reference bank and detector; local formatting is applied after recording the upstream raw blob checksum in the resource manifest.
+This vendored subset retains upstream scoring, challenge generation, number parsing and paired-data validation. At `6060f691bd8190b71dbf5300bb80d6233fa82fca`, `features.rs` and `analysis.rs` truncate parsed sequences to `requested_numbers` inside `score_parsed` before sequence gating and ranking (matching enrollment truncation in both strict and relaxed modes), while packed `$f32` reference rows are stored contiguously as `f32` and promoted to `f64` per multiply for bit-identical scoring with lower resident memory. Local formatting is applied after recording the upstream raw blob checksum in the resource manifest.
 
 Sub2Ops owns all networking, cancellation, request limits, verified downloads and resource activation. The SDK's network loaders and live sampling modules are deliberately omitted.
 

@@ -129,7 +129,7 @@ pub fn supported(row: &Value) -> bool {
             && matches!(string(&row["platform"]), "anthropic" | "grok" | "deepseek")
 }
 pub async fn account(actions: &Actions, id: i64) -> Result<Value> {
-    match actions.queries.private_account(id).await {
+    match actions.queries.private_account_metadata(id).await {
         Ok(row) if supported(&row) => Ok(row),
         Ok(_) => Err(Error::new(422, "此账号类型不支持模型检测")),
         Err(error) if error.status.as_u16() == 404 => {
@@ -362,8 +362,7 @@ pub(crate) async fn connection(
         .filter(|v| *v > 0)
         .or_else(|| integer(&owner["proxy_id"]).filter(|v| *v > 0));
     let proxy = if let Some(id) = proxy_id {
-        let p=actions.queries.db.one("SELECT protocol,host,port,username,password FROM proxies WHERE id=$1 AND deleted_at IS NULL",&[id.into()]).await?.ok_or_else(||Error::new(409,"账号代理不可用"))?;
-        Some(format_proxy_url(&p)?)
+        Some(proxy_url_for_id(&actions.queries.db, id, 409).await?)
     } else {
         None
     };
@@ -379,6 +378,21 @@ pub(crate) async fn connection(
         },
         owner,
     ))
+}
+
+pub(crate) async fn proxy_url_for_id(
+    db: &crate::db::Database,
+    id: i64,
+    error_status: u16,
+) -> Result<String> {
+    let proxy = db
+        .one(
+            "SELECT protocol,host,port,username,password FROM proxies WHERE id=$1 AND deleted_at IS NULL",
+            &[id.into()],
+        )
+        .await?
+        .ok_or_else(|| Error::new(error_status, "账号代理不可用"))?;
+    format_proxy_url(&proxy).map_err(|_| Error::new(error_status, "账号代理不可用"))
 }
 
 pub(crate) fn format_proxy_url(p: &Value) -> Result<String> {

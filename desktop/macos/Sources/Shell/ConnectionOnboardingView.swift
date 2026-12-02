@@ -17,13 +17,6 @@ public struct ConnectionOnboardingView: View {
     @State private var nameOpen: Bool = false
     @State private var apiKey: String = ""
     @State private var busy: Bool = false
-    @FocusState private var focusedField: Field?
-
-    private enum Field: Hashable {
-        case url
-        case key
-        case name
-    }
 
     public init(
         store: AppStore,
@@ -57,10 +50,8 @@ public struct ConnectionOnboardingView: View {
     }
 
     private var isEditingSaved: Bool {
-        let normCurrent = url.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
-        let normInitial = (initialUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let normCurrent = url.trimmingCharacters(in: .whitespacesAndNewlines).trimmingTrailingSlashes()
+        let normInitial = (initialUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingTrailingSlashes()
         return showNameField && !normInitial.isEmpty && !requireKey && normCurrent == normInitial
     }
 
@@ -159,38 +150,22 @@ public struct ConnectionOnboardingView: View {
                 Text("服务地址")
                     .font(DS.fontCompactMedium)
                     .foregroundStyle(DS.ink)
-                TextField(text: $url, prompt: Text(verbatim: "https://example.invalid/sub2ops").foregroundStyle(DS.placeholder)) { EmptyView() }
-                    .textFieldStyle(.plain)
-                    .font(DS.fontBody)
-                    .foregroundStyle(DS.ink)
-                    .focused($focusedField, equals: .url)
-                    .padding(.horizontal, 10)
-                    .frame(height: DS.controlHeightField)
-                    .background(DS.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.cornerRadius)
-                            .strokeBorder(focusedField == .url ? DS.accent : DS.line, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                LinearTextField(
+                    text: $url,
+                    prompt: "https://example.invalid/sub2ops",
+                    height: DS.controlHeightField
+                )
             }
 
             VStack(alignment: .leading, spacing: 7) {
                 Text("管理员 API Key")
                     .font(DS.fontCompactMedium)
                     .foregroundStyle(DS.ink)
-                SecureField(text: $apiKey, prompt: Text(verbatim: isEditingSaved ? "留空则仅保存实例名称" : "粘贴已有的管理员 Key").foregroundStyle(DS.placeholder)) { EmptyView() }
-                    .textFieldStyle(.plain)
-                    .font(DS.fontBody)
-                    .foregroundStyle(DS.ink)
-                    .focused($focusedField, equals: .key)
-                    .padding(.horizontal, 10)
-                    .frame(height: DS.controlHeightField)
-                    .background(DS.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.cornerRadius)
-                            .strokeBorder(focusedField == .key ? DS.accent : DS.line, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                LinearSecureField(
+                    text: $apiKey,
+                    prompt: isEditingSaved ? "留空则仅保存实例名称" : "粘贴已有的管理员 Key",
+                    height: DS.controlHeightField
+                )
             }
 
             if nameOpen {
@@ -198,19 +173,11 @@ public struct ConnectionOnboardingView: View {
                     Text("实例名称（可选）")
                         .font(DS.fontCompactMedium)
                         .foregroundStyle(DS.ink)
-                    TextField(text: $name, prompt: Text(verbatim: "例如：主力生产节点").foregroundStyle(DS.placeholder)) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontBody)
-                        .foregroundStyle(DS.ink)
-                        .focused($focusedField, equals: .name)
-                        .padding(.horizontal, 10)
-                        .frame(height: DS.controlHeightField)
-                        .background(DS.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DS.cornerRadius)
-                                .strokeBorder(focusedField == .name ? DS.accent : DS.line, lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    LinearTextField(
+                        text: $name,
+                        prompt: "例如：主力生产节点",
+                        height: DS.controlHeightField
+                    )
                 }
             } else {
                 Button("设置实例备注名") {

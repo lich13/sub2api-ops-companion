@@ -32,24 +32,21 @@ public struct FeaturesPageView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: selectedTab == .sub2api ? 12 : 16) {
-            if selectedTab != .sub2api {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text("功能")
-                        .font(DS.fontPageTitle)
-                        .foregroundStyle(DS.ink)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("功能")
+                    .font(DS.fontPageTitle)
+                    .foregroundStyle(DS.ink)
 
-                    Spacer()
+                Spacer()
 
-                    ObservedHeaderLabel(clock: store.observedClock)
-                }
-                .padding(.horizontal, padContainer ? horizontalPadding : 0)
-                .padding(.top, padContainer ? 18 : 0)
+                ObservedHeaderLabel(clock: store.observedClock)
             }
+            .padding(.horizontal, padContainer ? horizontalPadding : 0)
+            .padding(.top, padContainer ? 18 : 0)
 
             tabBar
                 .padding(.horizontal, padContainer ? horizontalPadding : 0)
-                .padding(.top, (selectedTab == .sub2api && padContainer) ? 10 : 0)
 
             ZStack(alignment: .topLeading) {
                 if visitedTabs.contains(.recovery) {

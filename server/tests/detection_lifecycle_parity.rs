@@ -8010,3 +8010,43 @@ async fn smart_frequency_gate_keeps_memory_samples_skips_unchanged_writes_and_su
 
     h.close().await;
 }
+
+#[tokio::test]
+async fn idle_smart_detection_wakes_within_bounded_delay_and_recovers_on_upstream_only_calls() {
+    let h = Harness::new(sample_text("above_99", 0)).await;
+    let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
+    h.smart_detection(id, 30).await;
+
+    // With 0 calls, smart detection transitions into idle pause.
+    h.runtime().detection.tick().await.unwrap();
+    let paused = h.runtime().detection.view(id).await.unwrap();
+    assert_eq!(paused["status"], "paused");
+    assert!(paused["effective_interval_minutes"].is_null());
+
+    // Idle schedule delay must remain bounded (<= 60s) even with real_wall_clock = true
+    // so upstream-only usage_logs can wake it without local state writes.
+    let delay = h
+        .runtime()
+        .detection
+        .idle_schedule_delay(std::time::Duration::from_secs(1), true)
+        .expect("smart-mode idle account must keep a bounded DB recheck timer");
+    assert!(
+        delay <= std::time::Duration::from_secs(60),
+        "smart-mode idle delay must be <= 60s, got {delay:?}"
+    );
+
+    // Advance past the 60s frequency cache window and insert upstream-only usage_logs directly in DB.
+    h.advance(65);
+    h.business_requests(id, 12).await;
+    h.runtime().detection.tick().await.unwrap();
+
+    let recovered = h.runtime().detection.view(id).await.unwrap();
+    assert_eq!(recovered["recent_request_count"], 12);
+    assert!(
+        recovered["effective_interval_minutes"].as_i64().is_some(),
+        "upstream-only calls must resume smart detection scheduling"
+    );
+    assert_ne!(recovered["status"], "paused");
+
+    h.close().await;
+}

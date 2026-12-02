@@ -12,7 +12,7 @@ pub fn smart(value: &Value) -> bool {
     value["schedule_mode"] == "smart"
 }
 
-pub fn periodic(job: &Value) -> bool {
+pub(crate) fn periodic(job: &Value) -> bool {
     job["automatic"] == true
         && job["triggers"]
             .as_array()
@@ -42,7 +42,7 @@ pub fn effective_interval(value: &Value) -> Option<i64> {
     }
 }
 
-pub fn pause_reason(value: &Value) -> &'static str {
+pub(crate) fn pause_reason(value: &Value) -> &'static str {
     if value["recent_request_count"].as_u64() == Some(0) {
         "最近一小时无业务调用，已暂停定时检测"
     } else {

@@ -26,7 +26,6 @@ struct TemplateDraft: Sendable, Equatable {
 public struct AccountTemplatesSheet: View {
     @Bindable public var store: AppStore
     public let targetAccount: Account?
-    public let targetAccounts: [Account]?
     public let onClose: () -> Void
 
     @State var saved: TemplatesHeader?
@@ -48,15 +47,13 @@ public struct AccountTemplatesSheet: View {
     public init(
         store: AppStore,
         targetAccount: Account?,
-        targetAccounts: [Account]? = nil,
         onClose: @escaping () -> Void
     ) {
         self.store = store
         self.targetAccount = targetAccount
-        self.targetAccounts = targetAccounts
         self.onClose = onClose
         let eligible = store.accounts.filter { $0.platform == "openai" && ["oauth", "apikey"].contains($0.type) }
-        let seedId = targetAccount?.id ?? targetAccounts?.first?.id ?? eligible.first?.id ?? 0
+        let seedId = targetAccount?.id ?? eligible.first?.id ?? 0
         self._selectedAccountId = State(initialValue: seedId)
     }
 
@@ -65,11 +62,7 @@ public struct AccountTemplatesSheet: View {
     }
 
     var targetIds: [Int] {
-        if let targetAccounts {
-            var seen = Set<Int>()
-            return targetAccounts.map(\.id).filter { seen.insert($0).inserted }
-        }
-        return selectedAccountId > 0 ? [selectedAccountId] : []
+        selectedAccountId > 0 ? [selectedAccountId] : []
     }
 
     var targetKey: String {
@@ -106,7 +99,7 @@ public struct AccountTemplatesSheet: View {
         ZStack {
             LinearModalCard(
                 title: "账号模板",
-                subtitle: targetAccount.map { "应用预设模型策略 · \($0.name) #\($0.id)" } ?? "管理 OpenAI 模型白名单与映射预设模板",
+                subtitle: targetAccount.map { "\($0.name) #\($0.id)" },
                 width: 720,
                 closeDisabled: busy,
                 onClose: { requestClose(fromEscape: false) }
@@ -202,24 +195,10 @@ public struct AccountTemplatesSheet: View {
             }
 
             if confirmDiscard {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("放弃未保存的更改？")
-                        .font(DS.fontSectionTitle)
-                        .foregroundStyle(DS.ink)
-                    HStack(spacing: 8) {
-                        Spacer()
-                        Button("继续编辑") { confirmDiscard = false }
-                            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                        Button("放弃修改", action: onClose)
-                            .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-                    }
-                }
-                .padding(18)
-                .frame(width: 320)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.lineStrong, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .shadow(color: DS.modalShadowColor, radius: 16, x: 0, y: 8)
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
             }
         }
         .task(id: "\(store.connectionKey):\(store.state.online)") {
@@ -482,9 +461,6 @@ public struct AccountTemplatesSheet: View {
     private func applySection(saved: TemplatesHeader) -> some View {
         let selectedProfile = saved.templates[selectedTemplateId]
         let accountMenuLabel: String = {
-            if targetAccounts != nil {
-                return "已选择 \(targetIds.count) 个账号"
-            }
             if let acc = eligibleAccounts.first(where: { $0.id == selectedAccountId }) ?? targetAccount {
                 return "\(acc.name) #\(acc.id)"
             }
@@ -520,7 +496,7 @@ public struct AccountTemplatesSheet: View {
                     height: DS.controlHeightCompact,
                     expandWidth: true,
                     compactFont: true,
-                    disabled: busy || !store.state.online || targetAccount != nil || targetAccounts != nil || isBatchRunning,
+                    disabled: busy || !store.state.online || targetAccount != nil || isBatchRunning,
                     entries: [
                         LinearMenuEntry(id: "0", title: "选择 OpenAI OAuth 或 Key 账号", checked: selectedAccountId == 0) {
                             selectedAccountId = 0
@@ -556,7 +532,7 @@ public struct AccountTemplatesSheet: View {
                 Button("应用模板") {
                     Task { await applySelectedTemplate(saved: saved) }
                 }
-                .buttonStyle(LinearButtonStyle(variant: .primary))
+                .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
                 .disabled(
                     busy
                         || !store.state.online
@@ -581,7 +557,7 @@ public struct AccountTemplatesSheet: View {
                             .foregroundStyle(DS.ink)
                         Spacer()
                         if let job {
-                            Text(job.status)
+                            Text(OperationStore.statusLabel(job.status))
                                 .font(DS.fontPriorityMeta)
                                 .foregroundStyle(job.status == "failed" ? DS.bad : DS.muted)
                         }

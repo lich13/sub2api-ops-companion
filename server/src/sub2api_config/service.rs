@@ -1,15 +1,39 @@
-use super::host::{read_frame, write_frame};
+use super::host::{read_frame_bytes, write_frame};
 use crate::{
     compat::{sha256, string},
     error::{Error, Result},
 };
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::{json, value::RawValue, Value};
 use std::{
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
 };
 use tokio::net::UnixStream;
+
+#[derive(Deserialize)]
+struct IpcEnvelope {
+    ok: bool,
+    status: Option<u64>,
+    detail: Option<Value>,
+    value: Option<Box<RawValue>>,
+}
+
+fn splice_local_catalog(raw: &str) -> Vec<u8> {
+    let suffix = format!(",\"catalog_sha256\":\"{}\"}}", super::CATALOG_SHA256);
+    if let Some(prefix) = raw.strip_suffix(&suffix) {
+        let catalog = super::CATALOG_JSON.as_bytes();
+        let mut out = Vec::with_capacity(prefix.len() + 12 + catalog.len());
+        out.extend_from_slice(prefix.as_bytes());
+        out.extend_from_slice(br#","catalog":"#);
+        out.extend_from_slice(catalog);
+        out.push(b'}');
+        out
+    } else {
+        raw.as_bytes().to_vec()
+    }
+}
 
 pub struct Service {
     socket: Option<PathBuf>,
@@ -38,24 +62,37 @@ impl Service {
         key: &str,
         payload: &Value,
     ) -> Result<Value> {
+        let raw = self.request_raw_bytes(action, target, key, payload).await?;
+        serde_json::from_slice(&raw).map_err(|_| Error::invalid())
+    }
+    pub(crate) async fn request_raw_bytes(
+        &self,
+        action: &str,
+        target: &str,
+        key: &str,
+        payload: &Value,
+    ) -> Result<Vec<u8>> {
         if action == "operation" {
             let owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
             match owner.as_ref() {
                 Some((hash, deadline, _)) if *deadline > Instant::now() && *hash != sha256(key) => {
                     return Err(Error::new(403, "只有发起本次应用的管理员可以查询操作结果"))
                 }
-                None => return Ok(json!({"status":"idle"})),
+                None => return Ok(br#"{"status":"idle"}"#.to_vec()),
                 Some((_, deadline, _)) if *deadline <= Instant::now() => {
-                    return Ok(json!({"status":"idle"}))
+                    return Ok(br#"{"status":"idle"}"#.to_vec())
                 }
                 _ => {}
             }
         }
         let Some(socket) = &self.socket else {
             return if action == "read" {
-                Ok(
-                    json!({"available":false,"editable":false,"reason":"此服务尚未配置宿主机配置接口"}),
-                )
+                Ok(serde_json::to_vec(&json!({
+                    "available": false,
+                    "editable": false,
+                    "reason": "此服务尚未配置宿主机配置接口"
+                }))
+                .map_err(|_| Error::internal())?)
             } else {
                 Err(Error::new(503, "宿主机配置接口不可用"))
             };
@@ -91,20 +128,28 @@ impl Service {
             let mut stream = UnixStream::connect(socket)
                 .await
                 .map_err(|_| Error::new(503, "无法连接宿主机配置接口"))?;
-            write_frame(
-                &mut stream,
-                &json!({"action":action,"target":target,"payload":payload}),
-            )
-            .await?;
+            let req = if action == "read" {
+                json!({
+                    "action": action,
+                    "target": target,
+                    "payload": payload,
+                    "catalog_sha256": super::CATALOG_SHA256,
+                })
+            } else {
+                json!({"action": action, "target": target, "payload": payload})
+            };
+            write_frame(&mut stream, &req).await?;
             sent = true;
-            let result = read_frame(&mut stream).await?;
-            if result["ok"] != true {
+            let frame = read_frame_bytes(&mut stream).await?;
+            let envelope: IpcEnvelope =
+                serde_json::from_slice(&frame).map_err(|_| Error::invalid())?;
+            if !envelope.ok {
                 if action == "apply" && !preserve_active_prior {
                     *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = prior.clone();
                 }
                 return Err(Error::new(
-                    result["status"].as_u64().unwrap_or(503) as u16,
-                    result["detail"].clone(),
+                    envelope.status.unwrap_or(503) as u16,
+                    envelope.detail.unwrap_or(Value::Null),
                 ));
             }
             if action == "apply" && preserve_active_prior {
@@ -114,7 +159,12 @@ impl Service {
                     false,
                 ));
             }
-            Ok(result["value"].clone())
+            let raw_value = envelope.value.ok_or_else(Error::invalid)?;
+            Ok(if action == "read" {
+                splice_local_catalog(raw_value.get())
+            } else {
+                raw_value.get().as_bytes().to_vec()
+            })
         };
         let outcome = tokio::time::timeout(Duration::from_secs(55), call)
             .await
@@ -125,39 +175,39 @@ impl Service {
                 *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = prior;
             }
         }
-        let value = outcome??;
-        if action == "operation"
-            && self.owns_operation(key)
-            && !matches!(
+        let raw_bytes = outcome??;
+        if action == "operation" && self.owns_operation(key) {
+            let value: Value = serde_json::from_slice(&raw_bytes).map_err(|_| Error::invalid())?;
+            if !matches!(
                 string(&value["status"]),
                 "saving" | "restarting" | "restoring"
-            )
-        {
-            let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, deadline, terminal)) = owner.as_mut() {
-                if !*terminal {
-                    let elapsed = value["updated_at"]
-                        .as_str()
-                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                        .map(|t| {
-                            (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
-                                .num_seconds()
-                                .max(0) as u64
-                        })
-                        .unwrap_or(0);
-                    *deadline =
-                        Instant::now() + Duration::from_secs(600u64.saturating_sub(elapsed));
-                    *terminal = true;
+            ) {
+                let mut owner = self.owner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((_, deadline, terminal)) = owner.as_mut() {
+                    if !*terminal {
+                        let elapsed = value["updated_at"]
+                            .as_str()
+                            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                            .map(|t| {
+                                (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
+                                    .num_seconds()
+                                    .max(0) as u64
+                            })
+                            .unwrap_or(0);
+                        *deadline =
+                            Instant::now() + Duration::from_secs(600u64.saturating_sub(elapsed));
+                        *terminal = true;
+                    }
+                }
+                if owner
+                    .as_ref()
+                    .is_some_and(|(_, deadline, _)| *deadline <= Instant::now())
+                {
+                    return Ok(br#"{"status":"idle"}"#.to_vec());
                 }
             }
-            if owner
-                .as_ref()
-                .is_some_and(|(_, deadline, _)| *deadline <= Instant::now())
-            {
-                return Ok(json!({"status":"idle"}));
-            }
         }
-        Ok(value)
+        Ok(raw_bytes)
     }
 }
 impl Default for Service {
@@ -169,6 +219,7 @@ impl Default for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sub2api_config::host::read_frame;
     use tokio::net::UnixListener;
 
     #[tokio::test]
@@ -289,5 +340,18 @@ mod tests {
         );
         assert!(service.owns_operation("fixture-owner"));
         assert!(!service.owns_operation("fixture-other"));
+    }
+
+    #[test]
+    fn splice_local_catalog_reconstructs_full_catalog_without_dom_roundtrip() {
+        let compact = format!(
+            "{{\"available\":true,\"unknown\":[],\"catalog_sha256\":\"{}\"}}",
+            super::super::CATALOG_SHA256
+        );
+        let spliced = super::splice_local_catalog(&compact);
+        let parsed: Value = serde_json::from_slice(&spliced).unwrap();
+        assert_eq!(parsed["available"], true);
+        assert!(parsed.get("catalog_sha256").is_none());
+        assert_eq!(parsed["catalog"], *super::super::CATALOG);
     }
 }

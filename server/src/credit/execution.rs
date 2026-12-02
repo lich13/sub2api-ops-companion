@@ -1156,7 +1156,7 @@ impl CreditController {
         final_row.map(|_| ())
     }
 
-    pub fn finish_release(&self, row: &Value, task: &Value) -> Result<()> {
+    fn finish_release(&self, row: &Value, task: &Value) -> Result<()> {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
         let at = self.now();
         let completed = datetime(at);
@@ -1185,14 +1185,7 @@ impl CreditController {
             }
             state["scheduler"][id.to_string()]["auto_reset_credit"] = finished.clone();
             if state["recovery_history"].get(&key).is_none() {
-                let sequence = state["recovery_history"]
-                    .as_object()
-                    .unwrap()
-                    .values()
-                    .filter_map(|v| integer(&v["id"]))
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
+                let sequence = crate::oauth_state::next_recovery_history_id(state);
                 history["id"] = sequence.into();
                 history["dedupe_key"] = key.clone().into();
                 state["recovery_history"][&key] = history;

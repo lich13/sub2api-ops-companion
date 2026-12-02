@@ -73,9 +73,24 @@ fn eligible(row: &Value, id: i64) -> Result<()> {
 impl Runtime {
     pub async fn apply_oauth_credentials(&self, id: i64, key: &str, body: &Value) -> Result<Value> {
         self.writable()?;
-        validate(body)?;
         let _control = self.actions.locks.try_control(id)?;
-        let local = self.db.one("SELECT id,platform,type,extra,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id FROM accounts WHERE id=$1 AND deleted_at IS NULL", &[id.into()]).await?.ok_or_else(|| Error::new(404, "账号不存在"))?;
+        let local = self
+            .db
+            .one_with_columns(
+                |cols| {
+                    let parent_col = if cols.account_parent_id {
+                        "nullif(parent_account_id::text,'')::bigint"
+                    } else {
+                        "NULL::bigint"
+                    };
+                    std::borrow::Cow::Owned(format!(
+                        "SELECT id,platform,type,extra,{parent_col} AS parent_account_id FROM accounts WHERE id=$1 AND deleted_at IS NULL"
+                    ))
+                },
+                &[id.into()],
+            )
+            .await?
+            .ok_or_else(|| Error::new(404, "账号不存在"))?;
         eligible(&local, id)?;
         let _lease = self.actions.locks.try_account(&local)?;
         // Native merging preserves unrelated edits and returns the saved account

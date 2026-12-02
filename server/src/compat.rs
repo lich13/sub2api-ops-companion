@@ -141,7 +141,7 @@ fn write_json_str<W: std::io::Write>(out: &mut W, value: &str, ascii: bool) {
     }
 }
 
-pub fn write_py_json<W: std::io::Write>(out: &mut W, value: &Value, ascii: bool, compact: bool) {
+fn write_py_json<W: std::io::Write>(out: &mut W, value: &Value, ascii: bool, compact: bool) {
     let comma: &[u8] = if compact { b"," } else { b", " };
     let colon: &[u8] = if compact { b":" } else { b": " };
     match value {
@@ -505,14 +505,12 @@ pub fn operation_versions(row: &Value) -> Value {
     Value::Object(result)
 }
 
-pub fn priority_version(row: &Value) -> String {
+fn priority_version_with_value(row: &Value, value: &Value) -> String {
     let parent_id = if truthy(&row["parent_account_id"]) {
         &row["parent_account_id"]
     } else {
         &row["extra"]["parent_account_id"]
     };
-    let zero = Value::Number(0.into());
-    let value = row.get("priority").unwrap_or(&zero);
     digest_py(|out| {
         use std::io::Write;
         out.write_all(b"[").unwrap();
@@ -528,6 +526,44 @@ pub fn priority_version(row: &Value) -> String {
         );
         out.write_all(b", ").unwrap();
         write_py_json(out, value, false, false);
+        out.write_all(b"]").unwrap();
+    })
+}
+
+pub fn priority_version(row: &Value) -> String {
+    let zero = Value::Number(0.into());
+    let value = row.get("priority").unwrap_or(&zero);
+    priority_version_with_value(row, value)
+}
+
+pub(crate) fn priority_identity(row: &Value) -> String {
+    let zero = Value::Number(0.into());
+    priority_version_with_value(row, &zero)
+}
+
+pub fn account_template_version(row: &Value) -> String {
+    use std::io::Write;
+    let mut identity_bytes = Vec::with_capacity(192);
+    write_sorted_picked(
+        &mut identity_bytes,
+        &[
+            ("credential_version", &row["credential_version"]),
+            ("id", &row["id"]),
+            ("parent_account_id", &row["parent_account_id"]),
+            ("platform", &row["platform"]),
+            ("proxy_id", &row["proxy_id"]),
+            ("type", &row["type"]),
+        ],
+        false,
+    );
+    let mapping = if truthy(&row["model_mapping_version"]) {
+        &row["model_mapping_version"]
+    } else {
+        &row["credential_version"]
+    };
+    digest_raw_pair(&identity_bytes, |out| {
+        out.write_all(b"[").unwrap();
+        write_py_json(out, mapping, false, false);
         out.write_all(b"]").unwrap();
     })
 }

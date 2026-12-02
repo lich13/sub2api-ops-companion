@@ -33,13 +33,15 @@
     border-color 0.12s ease,
     box-shadow 0.12s ease;
 }
-.proxy-search:hover {
-  border-color: var(--line-strong);
+@media (hover: hover) and (pointer: fine) {
+  .proxy-search:hover {
+    border-color: var(--line-strong);
+  }
 }
 .proxy-search:focus-within {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: var(--focus-ring);
 }
 .proxy-search input {
   border: 0;
@@ -133,11 +135,11 @@
 .proxy-badge.good,
 .proxy-status.good {
   color: var(--good);
-  background: color-mix(in srgb, var(--good) 10%, var(--surface));
+  background: var(--good-bg);
 }
 .proxy-badge.warning {
   color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  background: var(--warn-bg);
 }
 .proxy-badge.bad {
   color: var(--bad);

@@ -1,7 +1,7 @@
 //! `analyzeSharedOutputs` with the CLI's English labels, in the canonical shape.
 
 use crate::data::ReferenceData;
-use crate::features::{minimum_numbers, parse_numbers, raw_out_of_range_count};
+use crate::features::{minimum_numbers, parse_numbers, raw_out_of_range_count, requested_numbers};
 use crate::ranker::{calibrate, sequence_shape};
 use crate::{
     Analysis, AnalysisResult, Decision, Diagnostic, Error, Evidence, ModelVersion, Output,
@@ -91,7 +91,13 @@ pub(crate) fn score_parsed(
             }
         })
         .collect();
-    let accepted: Vec<Vec<u32>> = parsed
+    // Diagnostics count what was written; the ranking sees what enrollment kept of every reference answer.
+    let scored: Vec<Vec<u32>> = parsed
+        .iter()
+        .zip(outputs)
+        .map(|(numbers, (_, expected, _))| requested_numbers(numbers, *expected).to_vec())
+        .collect();
+    let accepted: Vec<Vec<u32>> = scored
         .iter()
         .zip(&diagnostics)
         .filter(|(_, d)| d.accepted)
@@ -144,7 +150,7 @@ pub(crate) fn score_parsed(
     }
     let ranking = data
         .ranker
-        .rank(if partial { &accepted } else { &parsed })
+        .rank(if partial { &accepted } else { &scored })
         .ok_or_else(|| Error::new(SCORING_FAILED))?;
     let calibration = if partial {
         None

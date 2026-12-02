@@ -1,5 +1,14 @@
 # 升级与回退
 
+## 0.1.110 LM Detector 同步（`6060f691` / `lmfpd-0.2.1`）、全栈精简与界面重构
+
+从 0.1.109 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。沿用现有 HTTP 接口、业务数据库结构及核心 JSON 状态格式，无需数据库迁移或调整 Nginx。
+
+- **LM Detector 内置检测库与自动迁移**：内置成对参考库、检测器与离线 SDK 升级到上游 `6060f691bd8190b71dbf5300bb80d6233fa82fca`（`lmfpd-0.2.1`，72 → 79 个模型，新增 `gemini-4-neon`、`hy4`、`hy4-flash`、`glm-5.4`、`swe-2.1`、`qwen4-max`、`step-5`，刷新 5 个既有模型参考集，并在 `score_parsed` 中统一按 `requested_numbers` 截断超长回复）。启动时，`lm-detector/state.json` 指向旧内置版本 `33fb43f26670be0ed7817ab13e5c4c4731ccb76a` 的自动切换至新内置版本 `6060f691...` 并清除此前因上游 SDK 变化产生的 `result=failed` 更新报错；已在线更新到其他远程版本的不覆盖，旧缓存目录与历史结果保留。
+- **升级前排空绑定旧 revision `33fb43f2` 的排队检测任务**：使用旧内置版本（无本地 `lm-detector/33fb43f2.../` 目录）且尚未开始执行的排队或待重试 LM Detector 任务，在切到 0.1.110 后若找不到 `33fb43f2...` 目录会无法加载旧检测库。**升级前请先等待现有 LM Detector 排队/运行中任务结束**；若升级后仍有历史任务因缺少 `33fb43f26670be0ed7817ab13e5c4c4731ccb76a` 目录而失败（日志/任务详情中 `resource_revision` 为 `33fb43f2...` 且报错提示检测库不可用），直接在对应账号重新发起模型测试或等待下一轮自动检测即可使用 `6060f691...` 重建新任务。
+- **兼容与健康检查两阶段切换**：`0.1.110` 服务端继续在 `/snapshot` 中同时返回 `usage_windows` 与 `usage.windows`，确保服务端先升级期间 `0.1.109` 客户端无损解码；同时新增 `sub2ops-server healthcheck` 子命令并切换 `docker-compose.yml`，并在镜像内保留 `curl` 一个发布周期以保障先用旧 Compose 重建容器的部署流程平滑过渡。
+- **回退 `rollback-0.1.109` 说明**：由于 `0.1.109` 未内置 `6060f691...` 且其在线更新器会因 SDK `0.2.1` 差异以 409 拒绝拉取 `6060f691...`，回退前请先停止服务，将 `lm-detector/state.json` 的 `revision` 改回 `33fb43f26670be0ed7817ab13e5c4c4731ccb76a` 后再启动 `rollback-0.1.109`；ModelTrace 指纹库与其他业务状态文件可直接沿用（新建的 `*.lock` 标记兼容旧版空锁）。
+
 ## 0.1.109 状态竞态修复、Android 应用内更新修复与稳态写盘优化
 
 从 0.1.108 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。沿用现有 HTTP 接口、业务数据库结构及服务端 JSON 状态格式，无需数据库迁移或调整 Nginx。

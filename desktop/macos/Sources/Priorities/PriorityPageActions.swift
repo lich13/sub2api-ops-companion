@@ -33,13 +33,15 @@ extension PrioritiesPageView {
     }
 
     private func showTransientResult(platform: String, message: String) {
+        resultTasks[platform]?.cancel()
         results[platform] = message
-        Task { @MainActor in
+        resultTasks[platform] = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             if results[platform] == message {
                 results.removeValue(forKey: platform)
             }
+            resultTasks.removeValue(forKey: platform)
         }
     }
 
@@ -65,10 +67,15 @@ extension PrioritiesPageView {
     }
 
     func updateParallelism(group: PriorityPlatformGroup, next: Int) async {
+        let capturedKey = store.connectionKey
         let clamped = max(1, min(8, next))
         settingParallelism = group.platform
         error = ""
-        defer { settingParallelism = "" }
+        defer {
+            if store.connectionKey == capturedKey {
+                settingParallelism = ""
+            }
+        }
         do {
             let updated: PriorityViewEnvelope = try await RustBridge.shared.api(
                 "PUT",
@@ -79,16 +86,23 @@ extension PrioritiesPageView {
                     "expected_version": .string(group.version),
                 ])
             )
+            guard store.connectionKey == capturedKey else { return }
             view = updated
         } catch {
+            guard store.connectionKey == capturedKey else { return }
             self.error = error.localizedDescription
         }
     }
 
     func applyOrder(group: PriorityPlatformGroup, ids: [Int], targets: [Int], parallelism: Int, expectedVersion: String) async {
+        let capturedKey = store.connectionKey
         submittingPlatform = group.platform
         error = ""
-        defer { submittingPlatform = "" }
+        defer {
+            if store.connectionKey == capturedKey {
+                submittingPlatform = ""
+            }
+        }
         var body: [String: JSONValue] = [
             "platform": .string(group.platform),
             "ordered_account_ids": .array(ids.map { .int(Int64($0)) }),
@@ -102,17 +116,20 @@ extension PrioritiesPageView {
         }
         do {
             let task: PriorityTask = try await RustBridge.shared.api("POST", "/account-priority-orders?schema=2", body: .object(body))
+            guard store.connectionKey == capturedKey else { return }
             drafts.removeValue(forKey: group.platform)
             history[group.platform] = []
             if task.isPending {
                 view = view?.withActiveTask(task)
             } else {
                 await readPriorities()
+                guard store.connectionKey == capturedKey else { return }
                 let label = Self.taskLabels[task.status] ?? "已完成"
                 showTransientResult(platform: group.platform, message: "\(label) · \(task.verified_count)/\(task.total) 已确认")
                 store.refresh()
             }
         } catch {
+            guard store.connectionKey == capturedKey else { return }
             self.error = error.localizedDescription
         }
     }
@@ -146,9 +163,16 @@ extension PrioritiesPageView {
                 failures = 0
                 self.error = ""
                 if !next.isPending {
+                    let finalTask: PriorityTask = (try? await RustBridge.shared.api("GET", "/account-priority-orders/\(id)?schema=2")) ?? next
+                    guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
                     await readPriorities()
-                    let label = Self.taskLabels[next.status] ?? "已完成"
-                    showTransientResult(platform: next.platform, message: "\(label) · \(next.verified_count)/\(next.total) 已确认")
+                    guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+                    let label = Self.taskLabels[finalTask.status] ?? "已完成"
+                    let reasonSuffix = finalTask.waiting_reason.isEmpty ? "" : " · \(finalTask.waiting_reason)"
+                    showTransientResult(
+                        platform: finalTask.platform,
+                        message: "\(label) · \(finalTask.verified_count)/\(finalTask.total) 已确认\(reasonSuffix)"
+                    )
                     store.refresh()
                     return
                 }
@@ -164,13 +188,16 @@ extension PrioritiesPageView {
     }
 
     func cancelTask(_ task: PriorityTask) async {
+        let capturedKey = store.connectionKey
         do {
             let updated: PriorityTask = try await RustBridge.shared.api("POST", "/account-priority-orders/\(task.id)/cancel?schema=2", body: .object([:]))
+            guard store.connectionKey == capturedKey else { return }
             view = view?.withActiveTask(updated.isPending ? updated : nil)
             if !updated.isPending {
                 await readPriorities()
             }
         } catch {
+            guard store.connectionKey == capturedKey else { return }
             self.error = error.localizedDescription
         }
     }

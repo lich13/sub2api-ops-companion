@@ -11,7 +11,8 @@ import {
   useDialogFocus,
 } from "./dialogFocus";
 import { useBackAction } from "./mobile";
-import { fullTime } from "./types";
+import { formatDateTimeLocal, fullTime } from "./types";
+import "./dialogs.css";
 import {
   proxyAddress,
   parseProxyLines,
@@ -23,7 +24,6 @@ export function ProxyDialog({
   title,
   close,
   children,
-  wide = false,
   busy = false,
   dirty = false,
   confirmDiscard = false,
@@ -33,7 +33,6 @@ export function ProxyDialog({
   title: string;
   close: () => void;
   children: ReactNode;
-  wide?: boolean;
   busy?: boolean;
   dirty?: boolean;
   confirmDiscard?: boolean;
@@ -51,19 +50,24 @@ export function ProxyDialog({
   });
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={ref}
-          className={`proxy-dialog${wide ? " wide" : ""}`}
+          className="proxy-dialog"
           role="dialog"
           aria-modal="true"
           aria-label={title}
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
             if (isCleanEscape(e) && !busy) {
               e.stopPropagation();
               if (confirmDiscard) onCancelDiscard?.();
-              else if (!dirty) close();
+              else close();
             }
           }}
         >
@@ -91,14 +95,6 @@ export function ProxyDialog({
     </>
   );
 }
-function dateInput(value?: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "";
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
-}
 export function ProxyEditor({
   row,
   online,
@@ -118,7 +114,7 @@ export function ProxyEditor({
     username: "",
     password: "",
     status: row?.status === "active" ? "active" : "inactive",
-    expiry: dateInput(row?.expires_at),
+    expiry: formatDateTimeLocal(row?.expires_at, "local"),
     fallback: row?.fallback_mode ?? "none",
     backup: row?.backup_proxy_id ? String(row.backup_proxy_id) : "",
     warning: String(row?.expiry_warn_days ?? 7),
@@ -152,7 +148,9 @@ export function ProxyEditor({
   const alive = useRef(true),
     lock = useRef(false),
     connected = useRef(online);
-  connected.current = online;
+  useEffect(() => {
+    connected.current = online;
+  }, [online]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -166,6 +164,7 @@ export function ProxyEditor({
     void (async () => {
       let page = 1,
         pages = 1;
+      const MAX_PAGES = 50;
       const items: ProxyRow[] = [];
       do {
         const data = await api<{ items: ProxyRow[]; pages: number }>(
@@ -174,7 +173,7 @@ export function ProxyEditor({
         );
         if (!current) return;
         items.push(...data.items);
-        pages = data.pages;
+        pages = Math.min(data.pages, MAX_PAGES);
         page++;
       } while (page <= pages);
       setOptions(items.filter((p) => p.id !== row?.id));
@@ -663,7 +662,7 @@ export function ProxyQualityReport({
     challenge: "挑战",
   };
   return (
-    <ProxyDialog title={`${name} · 质量检测`} close={close} wide>
+    <ProxyDialog title={`${name} · 质量检测`} close={close}>
       <div className="proxy-quality-overview">
         <strong>
           {result.grade} <span>{result.score}/100</span>
@@ -703,7 +702,7 @@ export function ProxyQualityReport({
                 <td>{item.target}</td>
                 <td>
                   <span
-                    className={`proxy-badge ${item.status === "pass" ? "good" : "warning"}`}
+                    className={`proxy-badge ${item.status === "pass" ? "good" : item.status === "fail" ? "bad" : "warning"}`}
                   >
                     {labels[item.status]}
                   </span>

@@ -2,7 +2,7 @@ import { useEffectEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, X } from "lucide-react";
 import { api, command } from "./bridge";
-import { ignoredFailure } from "./bridgeError";
+import { errorMessage, ignoredFailure } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { nextAdaptiveDelay } from "./pollBackoff";
 import {
@@ -12,6 +12,8 @@ import {
 } from "./dialogFocus";
 import { useBackAction } from "./mobile";
 import { fullTime, type Account, type AccountKeepalive } from "./types";
+import { useDocumentVisible } from "./useDocumentVisible";
+import "./dialogs.css";
 
 const labels: Record<string, string> = {
   disabled: "未启用",
@@ -20,8 +22,6 @@ const labels: Record<string, string> = {
   running: "恢复中",
   needs_confirmation: "待核对",
 };
-const message = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
 
 export default function KeepaliveDialog({
   account,
@@ -42,14 +42,16 @@ export default function KeepaliveDialog({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [confirmDiscard, setConfirmDiscard] = useState(false),
-    [visible, setVisible] = useState(!document.hidden);
+    visible = useDocumentVisible();
   const epoch = useRef(0),
     revision = useRef(0),
     saving = useRef(false);
   const identity = useRef(""),
     closeAction = useRef(close),
     dialogRef = useRef<HTMLElement>(null);
-  closeAction.current = close;
+  useEffect(() => {
+    closeAction.current = close;
+  }, [close]);
   const dirty = !!draft && !!value && draft.enabled !== value.enabled;
   const forceClose = () => {
     epoch.current = epoch.current + 1;
@@ -68,11 +70,6 @@ export default function KeepaliveDialog({
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
   });
-  useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
 
   async function read() {
     if (!online || saving.current) return;
@@ -91,7 +88,7 @@ export default function KeepaliveDialog({
       }
     } catch (e) {
       if (current === epoch.current && request === revision.current) {
-        setError(message(e));
+        setError(errorMessage(e));
         setValue(null);
         setDraft(null);
       }
@@ -122,7 +119,9 @@ export default function KeepaliveDialog({
   }, [account.id, connectionKey, online]);
   const loaded = !!value;
   const activeKeepaliveRef = useRef(false);
-  activeKeepaliveRef.current = value?.status === "running";
+  useEffect(() => {
+    activeKeepaliveRef.current = value?.status === "running";
+  }, [value?.status]);
   const stationary =
     !!value && !value.enabled && !draft?.enabled && value.status === "disabled";
   useEffect(() => {
@@ -167,7 +166,7 @@ export default function KeepaliveDialog({
             !ignoredFailure(err)
           ) {
             hadPollError = true;
-            setError(message(err));
+            setError(errorMessage(err));
           }
         }
       }
@@ -203,7 +202,7 @@ export default function KeepaliveDialog({
       }
     } catch (e) {
       if (current === epoch.current && request === revision.current) {
-        setError(message(e));
+        setError(errorMessage(e));
         report(e);
       }
     } finally {
@@ -216,7 +215,11 @@ export default function KeepaliveDialog({
   const disabled = loading || busy || !online || !value;
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialogRef}
           className="model-detection-dialog"
@@ -229,7 +232,7 @@ export default function KeepaliveDialog({
             if (isCleanEscape(event)) {
               event.preventDefault();
               event.stopPropagation();
-              if (!dirty && !busy) forceClose();
+              if (!busy) dismiss();
             }
           }}
         >
@@ -250,7 +253,7 @@ export default function KeepaliveDialog({
             </button>
           </header>
           <p className="muted">
-            检测到符合条件的临时不可调度时尝试恢复。原生恢复也会清除模型级限制；不会打开已关闭的调度或解除降智标记。
+            临时不可调度时自动恢复，不改动手动禁用与降智标记。
           </p>
           {loading && (
             <LoaderCircle className="spin" aria-label="正在读取保活设置" />
@@ -296,8 +299,7 @@ export default function KeepaliveDialog({
                 )}
               </dl>
               <p className="muted">
-                两次恢复至少间隔 60 秒，一小时最多 5
-                次。达到上限后暂停，需检查账号并手动重新开启。
+                间隔 ≥60 秒，每小时最多 5 次；达上限后暂停。
               </p>
             </>
           )}

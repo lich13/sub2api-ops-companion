@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, Link2, LoaderCircle, X } from "lucide-react";
 import { api, command } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import type { TokenAuthorization, VerifiedAccountReply } from "./protocol";
 import { tokenIdentity, type RecordValue } from "./accountCreation";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
@@ -235,9 +236,7 @@ export default function ReauthorizeAccountDialog({
       void command("refresh").catch(() => {});
       close();
     } catch (failure) {
-      const message = String(
-        failure instanceof Error ? failure.message : failure,
-      );
+      const message = errorMessage(failure);
       if (alive.current)
         setError(
           applying
@@ -255,7 +254,11 @@ export default function ReauthorizeAccountDialog({
   }
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialog}
           className="reauthorize-dialog"

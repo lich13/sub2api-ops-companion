@@ -19,6 +19,7 @@ import {
   useDialogFocus,
 } from "./dialogFocus";
 import type { Account } from "./types";
+import { useDocumentVisible } from "./useDocumentVisible";
 import "./account-settings.css";
 import ProxyOptions from "./ProxyOptions";
 
@@ -62,24 +63,8 @@ export default function ProxyBatchDialog({
     if (!busy) close();
   };
   const backdrop = useBackdropDismiss(dismiss);
-  const [pageVisible, setPageVisible] = useState(
-    () => typeof document === "undefined" || !document.hidden,
-  );
-  useEffect(() => {
-    const sync = () => setPageVisible(!document.hidden);
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, []);
+  const pageVisible = useDocumentVisible();
   useBackAction(true, dismiss);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!isCleanEscape(e) || busy) return;
-      e.stopPropagation();
-      close();
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, [busy, close]);
   async function read() {
     const token = ++generation.current,
       epoch = operationEpoch();
@@ -235,14 +220,22 @@ export default function ProxyBatchDialog({
         : `${proxyById.get(id)?.name ?? "代理"} #${id}`;
   const locked = busy || !!batch;
   return (
-    <div className="modal-backdrop" {...backdrop}>
+    <div className="modal-backdrop modal-backdrop--sheet" {...backdrop}>
       <section
         ref={dialog}
         className="account-settings-dialog proxy-batch-dialog"
         role="dialog"
         aria-modal="true"
         aria-label="批量选择代理"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (isCleanEscape(e) && !busy) {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+          }
+        }}
       >
         <header>
           <div>

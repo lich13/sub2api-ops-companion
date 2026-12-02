@@ -27,6 +27,7 @@ public struct RecordOptionPickerView: View {
     @State private var query: String = ""
     @State private var directory = RecordOptionDirectory()
     @State private var contentHeight: CGFloat = 240
+    @State private var buttonHovered: Bool = false
 
     public init(
         kind: Kind,
@@ -76,6 +77,12 @@ public struct RecordOptionPickerView: View {
         return directory.items
     }
 
+    private var directIdOption: RecordOption? {
+        guard let id = parsedPositiveId else { return nil }
+        guard !displayedItems.contains(where: { $0.id == id }) else { return nil }
+        return RecordOption(id: id, name: nil, status: nil, platform: nil, deleted: false)
+    }
+
     public var body: some View {
         Button {
             query = ""
@@ -84,6 +91,7 @@ public struct RecordOptionPickerView: View {
             HStack(spacing: 6) {
                 Text(buttonTitle)
                     .font(DS.fontCompact)
+                    .monospacedDigit()
                     .foregroundStyle(selected == nil ? DS.muted : DS.ink)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -93,41 +101,61 @@ public struct RecordOptionPickerView: View {
             }
             .padding(.horizontal, 9)
             .frame(minWidth: 74, maxWidth: 156)
-            .frame(height: DS.controlHeightDense)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
+            .frame(height: DS.controlHeightCompact)
+            .background(buttonHovered && active ? DS.hover : DS.surface)
+            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(buttonHovered && active ? DS.lineStrong : DS.line, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
         .disabled(!active)
+        .onHover { buttonHovered = $0 }
         .accessibilityLabel("\(kind.label)筛选")
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(DS.iconFont(12))
-                        .foregroundStyle(DS.muted)
-                    TextField(text: $query, prompt: Text(verbatim: kind == .users ? "名称、邮箱或 ID" : "名称或 ID")) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontCompact)
-                        .onSubmit {
-                            if let id = parsedPositiveId, let match = displayedItems.first(where: { $0.id == id }) {
+                LinearSearchField(
+                    text: $query,
+                    prompt: kind == .users ? "名称、邮箱或 #ID" : "名称或 #ID",
+                    height: 28,
+                    compactFont: true,
+                    onSubmit: {
+                        if let id = parsedPositiveId {
+                            if let match = displayedItems.first(where: { $0.id == id }) {
                                 onSelect(match)
-                                isOpen = false
-                            } else if displayedItems.count == 1 {
-                                onSelect(displayedItems[0])
-                                isOpen = false
+                            } else {
+                                onSelect(RecordOption(id: id, name: nil, status: nil, platform: nil, deleted: false))
                             }
+                            isOpen = false
+                        } else if displayedItems.count == 1 {
+                            onSelect(displayedItems[0])
+                            isOpen = false
                         }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 28)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
+                    }
+                )
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         optionButton(nil)
+                        if let direct = directIdOption {
+                            RecordOptionRowButton(
+                                isSelected: selected?.id == direct.id,
+                                action: {
+                                    onSelect(direct)
+                                    isOpen = false
+                                }
+                            ) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "number")
+                                        .font(DS.iconFont(10, weight: .semibold))
+                                        .foregroundStyle(DS.accent)
+                                    Text("按 ID 筛选\(kind.label) #\(direct.id)")
+                                        .font(DS.fontCompactMedium)
+                                        .monospacedDigit()
+                                        .foregroundStyle(DS.accent)
+                                    Spacer()
+                                }
+                            }
+                        }
                         ForEach(displayedItems) { opt in
                             optionButton(opt)
                         }
@@ -136,7 +164,7 @@ public struct RecordOptionPickerView: View {
                                 .font(DS.fontCompact)
                                 .foregroundStyle(DS.muted)
                                 .padding(6)
-                        } else if displayedItems.isEmpty && directory.error.isEmpty {
+                        } else if displayedItems.isEmpty && directIdOption == nil && directory.error.isEmpty {
                             Text("无匹配项")
                                 .font(DS.fontCompact)
                                 .foregroundStyle(DS.muted)
@@ -190,10 +218,13 @@ public struct RecordOptionPickerView: View {
 
     private func optionButton(_ item: RecordOption?) -> some View {
         let isSelected = item?.id == selected?.id
-        return Button {
-            onSelect(item)
-            isOpen = false
-        } label: {
+        return RecordOptionRowButton(
+            isSelected: isSelected,
+            action: {
+                onSelect(item)
+                isOpen = false
+            }
+        ) {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
                     if let item {
@@ -209,6 +240,7 @@ public struct RecordOptionPickerView: View {
                         if let uid = item.user_id {
                             Text("\(item.user_name ?? item.user_email ?? "用户") #\(uid)")
                                 .font(DS.fontCompact)
+                                .monospacedDigit()
                                 .foregroundStyle(DS.muted)
                                 .lineLimit(1)
                         } else if let email = item.email, !email.isEmpty {
@@ -239,18 +271,33 @@ public struct RecordOptionPickerView: View {
                         .foregroundStyle(DS.accent)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(isSelected ? DS.accentBg : DS.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
         }
-        .buttonStyle(.linearPlain)
     }
 
     private func search() {
         if active, kind != .accounts {
             directory.search(kind: kind, query: query, userId: userId)
         }
+    }
+}
+
+private struct RecordOptionRowButton<Content: View>: View {
+    let isSelected: Bool
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            content()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(isSelected ? DS.accentBg : (hovered ? DS.hover : DS.clear))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.linearPlain)
+        .onHover { hovered = $0 }
     }
 }
 

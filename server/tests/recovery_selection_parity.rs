@@ -1,11 +1,14 @@
+#[path = "common/harness.rs"]
+mod test_harness;
+
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 use sub2ops_server::{
     compat::config_revision,
-    db::Database,
     runtime::Runtime,
     settings::{Settings, DEFAULT_DETECTION_MODEL},
 };
+use test_harness::IsolatedSchema;
 
 const C: &str = "oauth_recovery_connection_account_ids";
 const M: &str = "oauth_recovery_model_account_ids";
@@ -40,33 +43,17 @@ fn environment(root: &Path, url: &str) -> BTreeMap<String, String> {
 struct Harness {
     root: tempfile::TempDir,
     runtime: Arc<Runtime>,
-    owner: Database,
-    schema: String,
+    isolated: IsolatedSchema,
 }
 
 impl Harness {
     async fn new(raw: &Value) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let owner = Database::open(&std::env::var("DATABASE_URL").unwrap())
-            .await
-            .unwrap();
-        let schema = format!("selection_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&owner.pool)
-            .await
-            .unwrap();
-        let mut url = reqwest::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
-        url.query_pairs_mut()
-            .append_pair("options", &format!("-csearch_path={schema}"));
-        let scoped = Database::open(url.as_str()).await.unwrap();
-        let ddl = include_str!("../../tests/contracts/http/schema.sql")
-            .split("-- Every row below")
-            .next()
-            .unwrap();
-        sqlx::raw_sql(ddl).execute(&scoped.pool).await.unwrap();
-        sqlx::query("INSERT INTO accounts (id,name,platform,type,schedulable) VALUES (31,'fixture-31','openai','oauth',true),(32,'fixture-32','openai','oauth',true)")
-            .execute(&scoped.pool).await.unwrap();
-        scoped.close().await;
+        let isolated = IsolatedSchema::new(
+            "selection",
+            Some("INSERT INTO accounts (id,name,platform,type,schedulable) VALUES (31,'fixture-31','openai','oauth',true),(32,'fixture-32','openai','oauth',true);"),
+        )
+        .await;
         fs::write(
             root.path().join("oauth.json"),
             serde_json::to_vec(raw).unwrap(),
@@ -81,14 +68,13 @@ impl Harness {
             )
             .unwrap();
         }
-        let mut settings = Settings::from_env(&environment(root.path(), url.as_str())).unwrap();
+        let mut settings = Settings::from_env(&environment(root.path(), &isolated.url)).unwrap();
         settings.oauth = fixture()["defaults"].clone();
         let runtime = Runtime::new(settings).await.unwrap();
         Self {
             root,
             runtime,
-            owner,
-            schema,
+            isolated,
         }
     }
 
@@ -101,11 +87,7 @@ impl Harness {
 
     async fn close(self) {
         self.runtime.close().await;
-        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
-            .execute(&self.owner.pool)
-            .await
-            .unwrap();
-        self.owner.close().await;
+        self.isolated.close().await;
     }
 }
 
@@ -371,8 +353,7 @@ async fn reloaded_runtime_keeps_seen_watermark_and_manual_removal() {
     let Harness {
         root,
         runtime,
-        owner,
-        schema,
+        isolated,
     } = h;
     drop(runtime);
     let restarted = Runtime::new(settings).await.unwrap();
@@ -392,8 +373,7 @@ async fn reloaded_runtime_keeps_seen_watermark_and_manual_removal() {
     h = Harness {
         root,
         runtime: restarted,
-        owner,
-        schema,
+        isolated,
     };
     h.close().await;
 }

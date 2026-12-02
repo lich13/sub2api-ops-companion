@@ -480,10 +480,30 @@ pub trait Backend: Send + Sync {
     fn invalidate_snapshot(&self) {}
 }
 
+const MAX_EVENT_BUFFER_ITEMS: usize = 4_096;
+const MAX_EVENT_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MEDIA_EVENT_ITEMS: usize = 8;
+const MAX_MEDIA_EVENT_BYTES: usize = 96 * 1024 * 1024;
+
 struct EventBuffer {
     items: Vec<Value>,
+    bytes: usize,
+    media_items: usize,
+    media_bytes: usize,
+    truncated_text: bool,
+    truncated_media: bool,
     terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     last_push_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ActiveScanSummary {
+    pub rev: u64,
+    pub has_immediate: bool,
+    pub has_active_queued_or_checking: bool,
+    pub has_active_cycle: bool,
+    pub has_waiting_cycle: bool,
+    pub earliest_due: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub struct Operations {
@@ -499,7 +519,7 @@ pub struct Operations {
     closing: AtomicBool,
     pub(super) cycle_poll_cache: Mutex<Option<(u64, u64, chrono::DateTime<chrono::Utc>)>>,
     scheduled_results_cache: Mutex<(u64, u64)>,
-    pub(super) active_scan_cache: Mutex<(u64, bool, bool)>,
+    pub(super) active_scan_cache: Mutex<ActiveScanSummary>,
 }
 impl Operations {
     pub fn new(
@@ -536,7 +556,7 @@ impl Operations {
             closing: AtomicBool::new(false),
             cycle_poll_cache: Mutex::new(None),
             scheduled_results_cache: Mutex::new((0, 0)),
-            active_scan_cache: Mutex::new((0, false, false)),
+            active_scan_cache: Mutex::new(ActiveScanSummary::default()),
         }))
     }
     pub fn public(&self, job: &Value, detail: bool, after: usize) -> Value {
@@ -676,19 +696,44 @@ impl Operations {
             .ok_or_else(Error::internal)
     }
     pub(crate) fn update_many(&self, changes: &[(&str, Value)]) -> Result<Vec<Value>> {
+        let guarded: Vec<(&str, Option<&str>, Value)> = changes
+            .iter()
+            .map(|(jid, patch)| (*jid, None, patch.clone()))
+            .collect();
+        self.update_many_inner(&guarded).map(|(updated, _)| updated)
+    }
+
+    pub(crate) fn update_many_matching(
+        &self,
+        changes: &[(&str, &str, Value)],
+    ) -> Result<BTreeSet<String>> {
+        let guarded: Vec<(&str, Option<&str>, Value)> = changes
+            .iter()
+            .map(|(jid, expected, patch)| (*jid, Some(*expected), patch.clone()))
+            .collect();
+        self.update_many_inner(&guarded).map(|(_, applied)| applied)
+    }
+
+    fn update_many_inner(
+        &self,
+        changes: &[(&str, Option<&str>, Value)],
+    ) -> Result<(Vec<Value>, BTreeSet<String>)> {
         let pruned = std::cell::Cell::new(false);
-        let updated = self.store.0.transaction_validated(
+        let (updated, applied) = self.store.0.transaction_validated(
             |data| {
                 OperationStore::normalize(data);
                 let at = crate::compat::datetime(self.backend.now());
                 let mut updated = Vec::with_capacity(changes.len());
+                let mut applied = BTreeSet::new();
                 let mut became_terminal = false;
-                for (jid, changes) in changes {
+                for (jid, expected_status, changes) in changes {
                     let job = data["jobs"]
                         .get_mut(*jid)
                         .ok_or_else(|| Error::new(404, "操作不存在"))?;
                     let was_pending = PENDING.contains(&string(&job["status"])) || repeat_open(job);
-                    if !(connection_test(job) && job["status"] == "cancelled") {
+                    let status_ok =
+                        expected_status.is_none_or(|expected| string(&job["status"]) == expected);
+                    if status_ok && !(job["action"] == "test" && job["status"] == "cancelled") {
                         job.as_object_mut()
                             .ok_or_else(|| Error::new(503, "操作状态无法读取"))?
                             .extend(changes.as_object().cloned().ok_or_else(Error::invalid)?);
@@ -711,6 +756,7 @@ impl Operations {
                                     .shift_remove(name);
                             }
                         }
+                        applied.insert((*jid).to_owned());
                     }
                     let is_pending = PENDING.contains(&string(&job["status"])) || repeat_open(job);
                     if was_pending && !is_pending {
@@ -721,10 +767,10 @@ impl Operations {
                 if became_terminal {
                     pruned.set(OperationStore::prune_terminal_jobs(data));
                 }
-                Ok(updated)
+                Ok((updated, applied))
             },
             |data| {
-                if pruned.get() || changes.iter().any(|(_, c)| c.get("batch_id").is_some()) {
+                if pruned.get() || changes.iter().any(|(_, _, c)| c.get("batch_id").is_some()) {
                     validate_store(data)
                 } else {
                     if data["version"] != 1
@@ -733,7 +779,7 @@ impl Operations {
                     {
                         return Err(Error::new(503, "操作状态无法读取"));
                     }
-                    for (jid, _) in changes {
+                    for (jid, _, _) in changes {
                         let job = data["jobs"]
                             .get(*jid)
                             .ok_or_else(|| Error::new(503, "操作状态无法读取"))?;
@@ -749,7 +795,7 @@ impl Operations {
                 keys.remove(string(&job["id"]));
             }
         }
-        Ok(updated)
+        Ok((updated, applied))
     }
     pub fn fingerprint(&self, row: &Value, job: &Value) -> Result<String> {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
@@ -826,7 +872,7 @@ impl Operations {
         );
     }
     async fn read_account(&self, id: i64) -> Result<Option<Value>> {
-        match self.actions.account(id, None).await {
+        match self.actions.account_metadata(id, None).await {
             Ok(row) => Ok(Some(row)),
             Err(e) if e.status.as_u16() == 404 => Ok(None),
             Err(e) => Err(e),
@@ -911,7 +957,7 @@ impl Operations {
         } else {
             None
         };
-        let row = self.actions.account(aid, None).await?;
+        let row = self.actions.account_metadata(aid, None).await?;
         if repeat.is_some() {
             if row["platform"] != "openai" || row["type"] != "oauth" {
                 return Err(Error::new(422, "持续预约仅支持 OpenAI OAuth 账号"));
@@ -969,8 +1015,11 @@ impl Operations {
             self.initialize_cycle(&mut job, key).await?;
         }
         {
-            let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-            self.store.transaction(|data| {
+            self.keys
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(jid.clone(), key.into());
+            let tx_result = self.store.transaction(|data| {
                 for old in data["jobs"].as_object_mut().unwrap().values_mut() {
                     if old["account_id"] == aid
                         && old["client_id"] == client
@@ -986,8 +1035,14 @@ impl Operations {
                 data["jobs"][&jid] = job.clone();
                 data["requests"][rid] = jid.clone().into();
                 Ok(())
-            })?;
-            keys.insert(jid, key.into());
+            });
+            if let Err(err) = tx_result {
+                self.keys
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&jid);
+                return Err(err);
+            }
         }
         self.audit(&job, "accepted");
         if short(&job) && job["status"] == "queued" {
@@ -1166,8 +1221,13 @@ impl Operations {
             jobs.push(job);
         }
         {
-            let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-            self.store.transaction(|data| {
+            {
+                let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+                for job in &jobs {
+                    keys.insert(string(&job["id"]).into(), key.into());
+                }
+            }
+            let tx_result = self.store.transaction(|data| {
                 let mut batch = json!({
                     "id":bid, "request_hash":signature, "client_id":client, "request_id":rid, "created_at":created,
                     "job_ids": jobs.iter().map(|job| &job["id"]).collect::<Vec<_>>()
@@ -1190,14 +1250,25 @@ impl Operations {
                     data["requests"][string(&job["request_id"])] = job["id"].clone();
                 }
                 Ok(())
-            })?;
-            for job in &jobs {
-                keys.insert(string(&job["id"]).into(), key.into());
+            });
+            if let Err(err) = tx_result {
+                let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+                for job in &jobs {
+                    keys.remove(string(&job["id"]));
+                }
+                return Err(err);
             }
         }
-        for job in &jobs {
-            self.audit(job, "accepted");
-        }
+        let audit_records: Vec<(&str, Value)> = jobs
+            .iter()
+            .map(|job| {
+                (
+                    "desktop_operation",
+                    json!({"operation_id":job["id"],"account_id":job["account_id"],"action":job["action"],"result":"accepted"}),
+                )
+            })
+            .collect();
+        self.actions.audit_many(&audit_records);
         self.wake.notify_one();
         self.listing(Some(&bid))
     }
@@ -1242,19 +1313,21 @@ impl Operations {
         } else if action == "proxy" {
             if row.is_null() || truthy(&row["deleted_at"]) {
                 change = Some(("failed", "账号已删除或不存在"));
-            } else if settings_capabilities(row)["proxy"]["editable"] != true {
-                job["status"] = "failed".into();
-                job["reason"] = settings_capabilities(row)["proxy"]["reason"].clone();
-            } else if target_reached(row, "proxy", &job["payload"]) {
-                job["status"] = "completed".into();
-                job["reason"] = "".into();
-                job["result"] =
-                    json!({"verified":true,"unchanged":true,"proxy_id":job["payload"]["proxy_id"]});
-            } else if !proxy_available {
-                change = Some(("needs_confirmation", "所选代理已不可用，请重新选择"));
-            } else if self.fingerprint(row, job)? != string(&job["expected_version"]) {
-                change = Some(("needs_confirmation", "代理或继承关系已变化，请重新预览"));
-                job["current"] = json!({"proxy_id":row["proxy_id"]});
+            } else {
+                let proxy_cap = settings_capabilities(row)["proxy"].clone();
+                if proxy_cap["editable"] != true {
+                    job["status"] = "failed".into();
+                    job["reason"] = proxy_cap["reason"].clone();
+                } else if target_reached(row, "proxy", &job["payload"]) {
+                    job["status"] = "completed".into();
+                    job["reason"] = "".into();
+                    job["result"] = json!({"verified":true,"unchanged":true,"proxy_id":job["payload"]["proxy_id"]});
+                } else if !proxy_available {
+                    change = Some(("needs_confirmation", "所选代理已不可用，请重新选择"));
+                } else if self.fingerprint(row, job)? != string(&job["expected_version"]) {
+                    change = Some(("needs_confirmation", "代理或继承关系已变化，请重新预览"));
+                    job["current"] = json!({"proxy_id":row["proxy_id"]});
+                }
             }
         } else if action == "recover" {
             if row.is_null() || truthy(&row["deleted_at"]) {
@@ -1286,7 +1359,7 @@ impl Operations {
             return Err(Error::new(404, "批量测试不存在"));
         }
         let _submit = self.submit_lock.lock().await;
-        self.store.transaction(|data| {
+        self.store.0.transaction_checked(|data, mutated| {
             if data["batches"][bid]["action"] != "test" {
                 return Err(Error::new(404, "批量测试不存在"));
             }
@@ -1302,6 +1375,7 @@ impl Operations {
                     job["status"] = "cancelled".into();
                     job["reason"] = "已停止，未派发测试".into();
                     job["updated_at"] = crate::compat::datetime(self.backend.now()).into();
+                    *mutated = true;
                 }
             }
             Ok(())
@@ -1342,6 +1416,57 @@ impl Operations {
         }
         self.get(jid, 0)
     }
+    fn scan_active_summary(&self, ops_rev: u64, data: &Value) -> ActiveScanSummary {
+        {
+            let cache = self
+                .active_scan_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.rev == ops_rev {
+                return *cache;
+            }
+        }
+        let mut summary = ActiveScanSummary {
+            rev: ops_rev,
+            ..Default::default()
+        };
+        if let Some(jobs) = data["jobs"].as_object() {
+            for job in jobs.values() {
+                let status = string(&job["status"]);
+                let active_cycle = job["repeat_state"] == "active";
+                if active_cycle {
+                    summary.has_active_cycle = true;
+                    if status == "queued" {
+                        summary.has_waiting_cycle = true;
+                    } else if status == "completed" {
+                        summary.has_immediate = true;
+                    }
+                }
+                if status == "checking" {
+                    summary.has_active_queued_or_checking = true;
+                    summary.has_immediate = true;
+                } else if status == "queued" {
+                    summary.has_active_queued_or_checking = true;
+                    let due = crate::compat::parse_datetime(&job["next_retry_at"])
+                        .or_else(|| crate::compat::parse_datetime(&job["scheduled_at"]));
+                    match due {
+                        Some(at) => {
+                            summary.earliest_due =
+                                Some(summary.earliest_due.map_or(at, |prev| prev.min(at)));
+                        }
+                        None => {
+                            summary.has_immediate = true;
+                        }
+                    }
+                }
+            }
+        }
+        *self
+            .active_scan_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = summary;
+        summary
+    }
     pub(crate) fn idle_schedule_delay(
         &self,
         default_interval: Duration,
@@ -1369,30 +1494,36 @@ impl Operations {
         {
             return Some(default_interval);
         }
-        let cache = *self
-            .active_scan_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let has_active = if cache.0 == ops_rev {
-            cache.1 || cache.2
-        } else {
-            data["jobs"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .any(|(_, job)| {
-                    matches!(string(&job["status"]), "queued" | "checking")
-                        || job["repeat_state"] == "active"
-                })
-        };
-        if has_active {
+        let summary = self.scan_active_summary(ops_rev, &data);
+        if summary.has_immediate {
             return Some(default_interval);
         }
-        let earliest_expiry = {
-            let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-            if events.is_empty() {
-                return None;
+        let now = self.backend.now();
+        let mut next_wake: Option<chrono::DateTime<chrono::Utc>> = None;
+        if let Some(due) = summary.earliest_due {
+            if due <= now {
+                return Some(default_interval);
             }
+            next_wake = Some(due);
+        }
+        if summary.has_waiting_cycle {
+            let poll_due = self
+                .cycle_poll_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .and_then(|(prev_ops, prev_oauth, prev_at)| {
+                    (prev_ops == ops_rev && prev_oauth == oauth_rev && now >= prev_at)
+                        .then_some(prev_at + chrono::Duration::seconds(2))
+                });
+            match poll_due {
+                Some(at) if at > now => {
+                    next_wake = Some(next_wake.map_or(at, |prev| prev.min(at)));
+                }
+                _ => return Some(default_interval),
+            }
+        }
+        let event_expiry = {
+            let events = self.events.lock().unwrap_or_else(|e| e.into_inner());
             let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
             for buf in events.values() {
                 let Some(done_at) = buf.terminal_at else {
@@ -1401,14 +1532,17 @@ impl Operations {
                 let expires_at = done_at + chrono::Duration::seconds(60);
                 earliest = Some(earliest.map_or(expires_at, |prev| prev.min(expires_at)));
             }
-            earliest?
+            earliest
         };
+        if let Some(expiry) = event_expiry {
+            next_wake = Some(next_wake.map_or(expiry, |prev| prev.min(expiry)));
+        }
+        let wake_at = next_wake?;
         if !real_wall_clock {
             return Some(Duration::from_secs(2));
         }
-        let now = self.backend.now();
         Some(
-            (earliest_expiry - now)
+            (wake_at - now)
                 .to_std()
                 .unwrap_or(Duration::from_millis(50))
                 .clamp(Duration::from_millis(50), Duration::from_secs(60)),
@@ -1431,36 +1565,8 @@ impl Operations {
         }
         self.evict_events(Some(jobs));
         self.record_scheduled_results(ops_rev, jobs.values())?;
-        let has_active = {
-            let cache = self
-                .active_scan_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if cache.0 == ops_rev {
-                cache.1
-            } else {
-                drop(cache);
-                let mut found_active = false;
-                let mut found_cycle = false;
-                for job in jobs.values() {
-                    if matches!(string(&job["status"]), "queued" | "checking") {
-                        found_active = true;
-                    }
-                    if job["repeat_state"] == "active" {
-                        found_cycle = true;
-                    }
-                    if found_active && found_cycle {
-                        break;
-                    }
-                }
-                *self
-                    .active_scan_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = (ops_rev, found_active, found_cycle);
-                found_active
-            }
-        };
-        if !has_active {
+        let summary = self.scan_active_summary(ops_rev, &data);
+        if !summary.has_active_queued_or_checking {
             return Ok(());
         }
         let mut running: BTreeSet<_> = self
@@ -1599,10 +1705,13 @@ impl Operations {
         }
         waiting.retain(|id, reason| jobs[*id]["reason"] != *reason);
         if !waiting.is_empty() {
-            self.store.transaction(|data| {
+            self.store.0.transaction_checked(|data, mutated| {
                 for (id, reason) in &waiting {
-                    if data["jobs"][*id]["status"] == "queued" {
+                    if data["jobs"][*id]["status"] == "queued"
+                        && data["jobs"][*id]["reason"] != *reason
+                    {
                         data["jobs"][*id]["reason"] = (*reason).into();
+                        *mutated = true;
                     }
                 }
                 Ok(())
@@ -1802,30 +1911,34 @@ impl Operations {
             if let Some(Err(error)) = result {
                 match queue.store.read_shared() {
                     Ok(data) => {
-                        for jid in data["batches"][&task_id]["job_ids"]
+                        let reason = crate::security::safe_error(&error.detail, 600);
+                        let updates: Vec<(&str, Value)> = data["batches"][&task_id]["job_ids"]
                             .as_array()
                             .into_iter()
                             .flatten()
-                        {
-                            let jid = string(jid);
-                            let status = string(&data["jobs"][jid]["status"]);
-                            if matches!(status, "queued" | "running") {
-                                if let Err(write_error) = queue.update(
-                                    jid,
-                                    json!({
-                                        "status": if status == "running" { "checking" } else { "needs_confirmation" },
-                                        "reason": crate::security::safe_error(&error.detail, 600),
-                                    }),
-                                ) {
-                                    tracing::warn!(
-                                        category = "operations",
-                                        batch_id = %task_id,
-                                        job_id = %jid,
-                                        status = write_error.status.as_u16(),
-                                        reason = %crate::security::safe_error(&write_error.detail, 200),
-                                        "native_batch_error_persist_failed"
-                                    );
-                                }
+                            .filter_map(|jid| {
+                                let jid = string(jid);
+                                let status = string(&data["jobs"][jid]["status"]);
+                                matches!(status, "queued" | "running").then(|| {
+                                    (
+                                        jid,
+                                        json!({
+                                            "status": if status == "running" { "checking" } else { "needs_confirmation" },
+                                            "reason": reason,
+                                        }),
+                                    )
+                                })
+                            })
+                            .collect();
+                        if !updates.is_empty() {
+                            if let Err(write_error) = queue.update_many(&updates) {
+                                tracing::warn!(
+                                    category = "operations",
+                                    batch_id = %task_id,
+                                    status = write_error.status.as_u16(),
+                                    reason = %crate::security::safe_error(&write_error.detail, 200),
+                                    "native_batch_error_persist_failed"
+                                );
                             }
                         }
                     }
@@ -2090,6 +2203,7 @@ impl Operations {
             json!({"success":false})
         };
         let mut terminal = false;
+        let mut truncated_media = false;
         let event_id = string(&job["id"]).to_owned();
         if !summary {
             let at = self.backend.now();
@@ -2101,6 +2215,11 @@ impl Operations {
                     event_id.clone(),
                     EventBuffer {
                         items: vec![],
+                        bytes: 0,
+                        media_items: 0,
+                        media_bytes: 0,
+                        truncated_text: false,
+                        truncated_media: false,
                         terminal_at: None,
                         last_push_at: at,
                     },
@@ -2109,15 +2228,62 @@ impl Operations {
         while let Some(event) = stream.recv().await {
             if !summary {
                 let at = self.backend.now();
+                let kind = string(&event["type"]);
+                let is_terminal = matches!(kind, "test_complete" | "error");
+                let is_media = matches!(kind, "image" | "audio" | "video");
+                let approx_bytes = serde_json::to_vec(&event).map_or(128, |b| b.len());
                 let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
                 let entry = events
                     .entry(event_id.clone())
                     .or_insert_with(|| EventBuffer {
                         items: vec![],
+                        bytes: 0,
+                        media_items: 0,
+                        media_bytes: 0,
+                        truncated_text: false,
+                        truncated_media: false,
                         terminal_at: None,
                         last_push_at: at,
                     });
-                entry.items.push(event.clone());
+                if is_terminal {
+                    let pushed = if kind == "test_complete" && entry.truncated_media {
+                        json!({
+                            "type": "error",
+                            "error": "测试返回的媒体输出超过缓冲上限，结果已截断",
+                            "duration_ms": event["duration_ms"].clone(),
+                            "completed_at": event["completed_at"].clone(),
+                        })
+                    } else {
+                        event.clone()
+                    };
+                    entry.items.push(pushed);
+                } else if is_media {
+                    if entry.media_items < MAX_MEDIA_EVENT_ITEMS
+                        && entry.media_bytes.saturating_add(approx_bytes) <= MAX_MEDIA_EVENT_BYTES
+                    {
+                        entry.media_items += 1;
+                        entry.media_bytes = entry.media_bytes.saturating_add(approx_bytes);
+                        entry.items.push(event.clone());
+                    } else {
+                        entry.truncated_media = true;
+                        truncated_media = true;
+                    }
+                } else if entry.items.len() < MAX_EVENT_BUFFER_ITEMS
+                    && entry.bytes.saturating_add(approx_bytes) <= MAX_EVENT_BUFFER_BYTES
+                {
+                    entry.bytes = entry.bytes.saturating_add(approx_bytes);
+                    entry.items.push(event.clone());
+                } else if !entry.truncated_text {
+                    entry.truncated_text = true;
+                    entry.items.push(json!({
+                        "type": "content",
+                        "text": "\n\n[输出超过缓冲上限，后续文本已截断]"
+                    }));
+                    entry.items.push(json!({
+                        "type": "status",
+                        "text": "输出超过缓冲上限，部分文本已截断"
+                    }));
+                }
                 entry.last_push_at = at;
             }
             match string(&event["type"]) {
@@ -2126,7 +2292,13 @@ impl Operations {
                 }
                 "test_complete" => {
                     terminal = true;
-                    result["success"] = (event["success"] == true).into();
+                    if !summary && truncated_media {
+                        result["success"] = false.into();
+                        result["error"] = "测试返回的媒体输出超过缓冲上限，结果已截断".into();
+                        result["truncated"] = true.into();
+                    } else {
+                        result["success"] = (event["success"] == true).into();
+                    }
                     if summary {
                         if result["success"] != true {
                             result["error"] = "上游未确认测试通过".into();
@@ -2589,6 +2761,11 @@ mod tests {
             "done-1".into(),
             EventBuffer {
                 items: vec![],
+                bytes: 0,
+                media_items: 0,
+                media_bytes: 0,
+                truncated_text: false,
+                truncated_media: false,
                 terminal_at: Some(t0),
                 last_push_at: t0,
             },
@@ -2628,6 +2805,30 @@ mod tests {
         assert_eq!(
             ops.idle_schedule_delay(Duration::from_millis(250), true),
             None
+        );
+
+        // Non-test job cancelled concurrently must not be overwritten by update_many_matching.
+        let del_jid = "22222222222222222222222222222222";
+        ops.store
+            .transaction(|data| {
+                data["jobs"][del_jid] = json!({
+                    "id": del_jid,
+                    "account_id": 2,
+                    "action": "delete",
+                    "status": "cancelled",
+                    "reason": "已取消",
+                    "payload": {},
+                });
+                Ok(())
+            })
+            .unwrap();
+        let applied = ops
+            .update_many_matching(&[(del_jid, "queued", json!({"status":"completed","reason":""}))])
+            .unwrap();
+        assert!(!applied.contains(del_jid));
+        assert_eq!(
+            ops.store.read_shared().unwrap()["jobs"][del_jid]["status"],
+            "cancelled"
         );
         db.close().await;
     }

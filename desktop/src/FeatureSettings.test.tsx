@@ -125,6 +125,9 @@ async function openFeatures() {
     ...container.querySelectorAll<HTMLButtonElement>(".bottom-nav button"),
   ].find((button) => button.textContent === "功能")!;
   await act(async () => nav.click());
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
 }
 
 function form(title: string) {

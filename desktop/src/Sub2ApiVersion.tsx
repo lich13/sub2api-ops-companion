@@ -39,7 +39,9 @@ export default function Sub2ApiVersion({
     boundConnection = useRef(connectionKey),
     target = useRef("");
   const refreshRuntime = useRef(onRuntimeChanged);
-  refreshRuntime.current = onRuntimeChanged;
+  useEffect(() => {
+    refreshRuntime.current = onRuntimeChanged;
+  }, [onRuntimeChanged]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -117,7 +119,7 @@ export default function Sub2ApiVersion({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [waiting, active, version, connectionKey]);
+  }, [waiting, active, connectionKey]);
   async function run(action: "check-updates" | "update" | "restart") {
     if (guard.current || !online) return;
     const currentScope = scope.current;

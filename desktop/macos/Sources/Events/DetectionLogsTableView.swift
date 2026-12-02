@@ -1,5 +1,40 @@
 import SwiftUI
 
+private enum DetectionLogLabels {
+    static let statuses: [String: String] = [
+        "completed": "已完成", "failed": "失败", "cancelled": "已取消",
+        "interrupted": "已中断", "needs_confirmation": "待确认",
+    ]
+    static let outcomes: [String: String] = [
+        "normal": "未确认降智", "degraded": "首组判定降智",
+        "aggregate_degraded": "汇总符合降智特征", "unavailable": "历史详情不可用",
+        "failed": "失败", "cancelled": "已取消",
+        "interrupted": "已中断", "needs_confirmation": "待确认",
+    ]
+    static let triggers: [String: String] = [
+        "scheduled": "定时检测", "recheck": "降智复查", "error": "错误触发",
+        "slow": "慢首字", "recovery": "额度恢复验证", "credit": "用卡恢复验证",
+    ]
+    static let notices: [String: String] = [
+        "pending": "待推送", "queued": "待推送", "retry": "待重试",
+        "delivered": "已推送", "suppressed": "已取消", "failed": "投递失败",
+    ]
+
+    static func outcomeLabel(for row: DetectionLog) -> String {
+        if row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed" {
+            switch row.summary.outcome {
+            case "degraded": return "判定降智"
+            case "unavailable": return "无法判断"
+            case "normal": return "未确认降智"
+            default: break
+            }
+        }
+        let basis = row.summary.disposition?.basis ?? row.summary.recovery?.basis
+        if basis == "aggregate" { return "最终汇总判定降智" }
+        return outcomes[row.summary.outcome] ?? "待核对"
+    }
+}
+
 public struct DetectionLogsTableView: View {
     public let online: Bool
     public let connectionKey: String
@@ -8,26 +43,6 @@ public struct DetectionLogsTableView: View {
     @State private var feed = DetectionLogStore()
     @State private var fallbackSelectedRow: DetectionLog? = nil
     @State private var viewportWidth: CGFloat = 1100
-    @State private var hoveredJobId: String? = nil
-
-    private static let statuses: [String: String] = [
-        "completed": "已完成", "failed": "失败", "cancelled": "已取消",
-        "interrupted": "已中断", "needs_confirmation": "待确认",
-    ]
-    private static let outcomes: [String: String] = [
-        "normal": "未确认降智", "degraded": "首组判定降智",
-        "aggregate_degraded": "汇总符合降智特征", "unavailable": "历史详情不可用",
-        "failed": "失败", "cancelled": "已取消",
-        "interrupted": "已中断", "needs_confirmation": "待确认",
-    ]
-    private static let triggers: [String: String] = [
-        "scheduled": "定时检测", "recheck": "降智复查", "error": "错误触发",
-        "slow": "慢首字", "recovery": "额度恢复验证", "credit": "用卡恢复验证",
-    ]
-    private static let notices: [String: String] = [
-        "pending": "待推送", "queued": "待推送", "retry": "待重试",
-        "delivered": "已推送", "suppressed": "已取消", "failed": "投递失败",
-    ]
 
     public init(online: Bool, connectionKey: String, onSelectLog: ((DetectionLog) -> Void)? = nil) {
         self.online = online
@@ -68,16 +83,21 @@ public struct DetectionLogsTableView: View {
                         headerRow
                         Rectangle().fill(DS.line).frame(height: 1)
                         if feed.items.isEmpty {
-                            Text(feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用"))
-                                .font(DS.fontCompact)
-                                .foregroundStyle(DS.muted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(16)
+                            LinearEmptyState(
+                                icon: feed.error.isEmpty ? "doc.plaintext" : "exclamationmark.triangle",
+                                message: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用")
+                            )
                         } else {
                             ForEach(Array(feed.items.enumerated()), id: \.element.job_id) { idx, row in
-                                logRow(row)
+                                DetectionLogRowView(row: row, extraWidth: extraWidth) {
+                                    if let onSelectLog {
+                                        onSelectLog(row)
+                                    } else {
+                                        fallbackSelectedRow = row
+                                    }
+                                }
                                 if idx < feed.items.count - 1 {
-                                    Rectangle().fill(DS.line).frame(height: 1)
+                                    Rectangle().fill(DS.hairline).frame(height: 0.5)
                                 }
                             }
                         }
@@ -130,7 +150,7 @@ public struct DetectionLogsTableView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: DS.tableHeaderHeight)
         .background(DS.surfaceSubtle)
     }
 
@@ -140,15 +160,18 @@ public struct DetectionLogsTableView: View {
             .foregroundStyle(DS.muted)
             .frame(width: width, alignment: .leading)
     }
+}
 
-    private func logRow(_ row: DetectionLog) -> some View {
-        Button {
-            if let onSelectLog {
-                onSelectLog(row)
-            } else {
-                fallbackSelectedRow = row
-            }
-        } label: {
+private struct DetectionLogRowView: View {
+    let row: DetectionLog
+    let extraWidth: CGFloat
+    let onTap: () -> Void
+    @State private var isHovered: Bool = false
+
+    private enum BadgeTone { case good, warn, bad, neutral }
+
+    var body: some View {
+        Button(action: onTap) {
             HStack(alignment: .center, spacing: 7) {
                 Text(BeijingTime.fullTime(row.created_at))
                     .font(DS.fontResetTime)
@@ -173,7 +196,7 @@ public struct DetectionLogsTableView: View {
                     .lineLimit(1)
                     .frame(width: 100 + round(extraWidth * 0.20), alignment: .leading)
 
-                let triggerSummary = row.triggers.map { Self.triggers[$0] ?? "自动检测" }.joined(separator: "、")
+                let triggerSummary = row.triggers.map { DetectionLogLabels.triggers[$0] ?? "自动检测" }.joined(separator: "、")
                 VStack(alignment: .leading, spacing: 2) {
                     Text(triggerSummary.isEmpty ? "自动检测" : triggerSummary)
                         .font(DS.fontCompact)
@@ -187,12 +210,12 @@ public struct DetectionLogsTableView: View {
                 .frame(width: 104, alignment: .leading)
 
                 badge(
-                    Self.statuses[row.status] ?? "待核对",
+                    DetectionLogLabels.statuses[row.status] ?? "待核对",
                     tone: row.status == "failed" ? .bad : ((row.status == "completed" || row.status == "cancelled") ? .neutral : .warn)
                 )
                     .frame(width: 58, alignment: .leading)
 
-                badge(outcomeLabel(row), tone: outcomeTone(row))
+                badge(DetectionLogLabels.outcomeLabel(for: row), tone: outcomeTone(row))
                     .frame(width: 106, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -219,7 +242,7 @@ public struct DetectionLogsTableView: View {
                 if let n = row.notification {
                     VStack(alignment: .leading, spacing: 2) {
                         badge(
-                            Self.notices[n.status] ?? "待核对",
+                            DetectionLogLabels.notices[n.status] ?? "待核对",
                             tone: n.status == "failed" ? .bad : ((n.status == "delivered" || n.status == "suppressed") ? .neutral : .warn)
                         )
                         if n.merged {
@@ -239,20 +262,12 @@ public struct DetectionLogsTableView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(hoveredJobId == row.job_id ? DS.rowHover : DS.clear)
+            .background(isHovered ? DS.rowHover : DS.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
-        .onHover { hovering in
-            if hovering {
-                hoveredJobId = row.job_id
-            } else if hoveredJobId == row.job_id {
-                hoveredJobId = nil
-            }
-        }
+        .onHover { isHovered = $0 }
     }
-
-    private enum BadgeTone { case good, warn, bad, neutral }
 
     private func badge(_ text: String, tone: BadgeTone) -> some View {
         let fg: Color = switch tone {
@@ -274,20 +289,6 @@ public struct DetectionLogsTableView: View {
             .padding(.vertical, 2)
             .background(bg)
             .clipShape(RoundedRectangle(cornerRadius: 4))
-    }
-
-    private func outcomeLabel(_ row: DetectionLog) -> String {
-        if row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed" {
-            switch row.summary.outcome {
-            case "degraded": return "判定降智"
-            case "unavailable": return "无法判断"
-            case "normal": return "未确认降智"
-            default: break
-            }
-        }
-        let basis = row.summary.disposition?.basis ?? row.summary.recovery?.basis
-        if basis == "aggregate" { return "最终汇总判定降智" }
-        return Self.outcomes[row.summary.outcome] ?? "待核对"
     }
 
     private func outcomeTone(_ row: DetectionLog) -> BadgeTone {
@@ -364,25 +365,6 @@ public struct DetectionLogDetailModal: View {
     @State private var loading: Bool = false
     @State private var note: String = ""
 
-    private static let statuses: [String: String] = [
-        "completed": "已完成", "failed": "失败", "cancelled": "已取消",
-        "interrupted": "已中断", "needs_confirmation": "待确认",
-    ]
-    private static let outcomes: [String: String] = [
-        "normal": "未确认降智", "degraded": "首组判定降智",
-        "aggregate_degraded": "汇总符合降智特征", "unavailable": "历史详情不可用",
-        "failed": "失败", "cancelled": "已取消",
-        "interrupted": "已中断", "needs_confirmation": "待确认",
-    ]
-    private static let triggers: [String: String] = [
-        "scheduled": "定时检测", "recheck": "降智复查", "error": "错误触发",
-        "slow": "慢首字", "recovery": "额度恢复验证", "credit": "用卡恢复验证",
-    ]
-    private static let notices: [String: String] = [
-        "pending": "待推送", "queued": "待推送", "retry": "待重试",
-        "delivered": "已推送", "suppressed": "已取消", "failed": "投递失败",
-    ]
-
     public init(row: DetectionLog, online: Bool, onClose: @escaping () -> Void) {
         self.row = row
         self.online = online
@@ -405,16 +387,7 @@ public struct DetectionLogDetailModal: View {
     }
 
     private var outcomeText: String {
-        if row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed" {
-            switch row.summary.outcome {
-            case "degraded": return "判定降智"
-            case "unavailable": return "无法判断"
-            case "normal": return "未确认降智"
-            default: return Self.outcomes[row.summary.outcome] ?? "待核对"
-            }
-        }
-        if summaryBasis == "aggregate" { return "最终汇总判定降智" }
-        return Self.outcomes[row.summary.outcome] ?? "待核对"
+        DetectionLogLabels.outcomeLabel(for: row)
     }
 
     public var body: some View {
@@ -430,7 +403,7 @@ public struct DetectionLogDetailModal: View {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 6) {
                             fact("请求模型", row.model_id, mono: true)
-                            let triggerText = row.triggers.map { Self.triggers[$0] ?? "自动检测" }.joined(separator: "、")
+                            let triggerText = row.triggers.map { DetectionLogLabels.triggers[$0] ?? "自动检测" }.joined(separator: "、")
                             fact("触发", triggerText.isEmpty ? "自动检测" : triggerText)
                             fact("检测源", "\(ModelTestEngine.name(for: row.summary.engine)) · \(row.summary.sample_count ?? 3) 组")
                             fact(
@@ -439,7 +412,7 @@ public struct DetectionLogDetailModal: View {
                                     ? "宽松模式 · \(row.summary.degraded_model_id ?? DefaultModelId.legacyDegraded.rawValue)"
                                     : "严格模式"
                             )
-                            fact("执行状态", Self.statuses[row.status] ?? "待核对")
+                            fact("执行状态", DetectionLogLabels.statuses[row.status] ?? "待核对")
                             fact("检测结论", outcomeText)
                             if summaryBasis != nil || row.summary.classification?.basis != nil {
                                 let basisLabel = (row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed")
@@ -499,7 +472,7 @@ public struct DetectionLogDetailModal: View {
                                 fact("调度恢复", "\(restText) · \(BeijingTime.fullTime(rest.completed_at))")
                             }
                             if let n = row.notification {
-                                let noticeText = (Self.notices[n.status] ?? "状态待核对") + (n.merged ? "（合并用卡通知）" : "")
+                                let noticeText = (DetectionLogLabels.notices[n.status] ?? "状态待核对") + (n.merged ? "（合并用卡通知）" : "")
                                 fact("通知", noticeText)
                                 if let delivered = n.delivered_at, !delivered.isEmpty {
                                     fact("推送时间", BeijingTime.fullTime(delivered))
@@ -524,7 +497,7 @@ public struct DetectionLogDetailModal: View {
                         } else if !groups.isEmpty {
                             HStack(spacing: 8) {
                                 ForEach(groups) { g in
-                                    let statusLabel = Self.statuses[g.status]
+                                    let statusLabel = DetectionLogLabels.statuses[g.status]
                                         ?? (["skipped": "已跳过", "queued": "排队中", "running": "运行中"][g.status] ?? "待核对")
                                     Text("第 \(g.index) 组：\(statusLabel)\(g.duration_ms.map { String(format: " · %.1f 秒", $0 / 1000.0) } ?? "")")
                                         .font(DS.fontResetTime)
@@ -582,10 +555,14 @@ public struct DetectionLogDetailModal: View {
                 .font(DS.fontCompact)
                 .foregroundStyle(DS.muted)
                 .frame(width: 88, alignment: .leading)
-            Text(verbatim: value)
-                .font(mono ? DS.fontMono11 : DS.fontCompactMedium)
-                .monospacedDigit()
-                .foregroundStyle(DS.ink)
+            if mono && value != "—" {
+                LinearInlineCode(value)
+            } else {
+                Text(verbatim: value)
+                    .font(DS.fontCompactMedium)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.ink)
+            }
             Spacer()
         }
     }

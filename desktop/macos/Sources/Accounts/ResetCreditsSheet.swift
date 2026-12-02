@@ -42,7 +42,7 @@ public struct ResetCreditsSheet: View {
     }
 
     private func weeklyPercent(_ account: Account) -> Double? {
-        let wins = account.usage?.windows ?? account.usage_windows
+        let wins = account.usage?.windows ?? account.usage_windows ?? []
         return wins.first(where: { $0.key == "codex_7d" || $0.key == "7d" || $0.label == "7d" })?.used_percent
     }
 

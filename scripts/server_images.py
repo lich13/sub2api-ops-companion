@@ -64,7 +64,10 @@ def main():
         require(info["Config"].get("User") == "10001:10001", "runtime image must use the non-root companion user")
         curl = run(["docker", "run", "--rm", "--entrypoint", "/usr/bin/curl", args.rust_image, "--version"],
                    capture_output=True, text=True).stdout.strip()
-        require(curl.startswith("curl "), "runtime image curl healthcheck client missing")
+        require(curl.startswith("curl "), "runtime image curl healthcheck fallback client missing")
+        hc_help = run(["docker", "run", "--rm", args.rust_image, "healthcheck", "--help"],
+                      capture_output=True, text=True).stdout.strip()
+        require("healthcheck" in hc_help, "runtime image built-in healthcheck subcommand missing")
         version = run(["docker", "run", "--rm", args.rust_image, "--version"], capture_output=True, text=True).stdout.strip()
         require(version == "Sub2Ops " + release_version + " rust " + args.revision, "executable build revision differs")
         container = run(["docker", "create", args.rust_image], capture_output=True, text=True).stdout.strip()

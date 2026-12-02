@@ -2,15 +2,107 @@ use crate::{
     compat::{datetime, integer, parse_datetime, pick, string, truthy},
     degradation_rechecks,
     error::{Error, Result},
-    model_detection::{Detection, TARGET},
+    model_detection::Detection,
     model_tests::ACTIVE,
-    model_verdict::{is_downgrade, valid_report},
+    model_verdict::{is_downgrade, uses_unified_classify, valid_report},
     security::safe_error,
 };
 use chrono::Duration;
 use serde_json::{json, Value};
 
 impl Detection {
+    pub fn idle_schedule_delay(
+        &self,
+        default_interval: std::time::Duration,
+        real_wall_clock: bool,
+    ) -> Option<std::time::Duration> {
+        if !real_wall_clock {
+            return Some(default_interval);
+        }
+        let Ok(alerts) = self.capacity.store.shared_snapshot() else {
+            return Some(default_interval);
+        };
+        if alerts["detection_events"]
+            .as_object()
+            .is_some_and(|events| !events.is_empty())
+        {
+            return Some(default_interval);
+        }
+        let Ok(tests) = self.tests.shared_data() else {
+            return Some(default_interval);
+        };
+        if tests["jobs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, job)| ACTIVE.contains(&string(&job["status"])))
+        {
+            return Some(default_interval);
+        }
+        let Ok(state) = self.store.read_shared() else {
+            return Some(default_interval);
+        };
+        let accounts = state["accounts"].as_object();
+        let has_marks = alerts["marks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, mark)| mark["marked"] == true);
+        if accounts.is_none_or(|m| m.is_empty()) && !has_marks {
+            return None;
+        }
+        let now = self.now();
+        let sampled = self.frequency_sampled_map(&state);
+        let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
+        for (key, value) in accounts.into_iter().flatten() {
+            let status = string(&value["status"]);
+            if matches!(status, "queued" | "running" | "retrying")
+                || value["hold"] == true
+                || alerts["marks"][key]["marked"] == true
+            {
+                return Some(default_interval);
+            }
+            if value["enabled"] != true {
+                continue;
+            }
+            if let Some(next_at) = parse_datetime(&value["next_at"]) {
+                if next_at <= now {
+                    return Some(default_interval);
+                }
+                earliest = Some(earliest.map_or(next_at, |prev| prev.min(next_at)));
+            }
+            if crate::detection_schedule::smart(value) {
+                let mem_sample = key
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|id| sampled.get(&id).copied());
+                let disk_sample = parse_datetime(&value["frequency_sampled_at"]);
+                let due = match mem_sample.or(disk_sample) {
+                    Some(sample) if sample <= now => sample + Duration::minutes(1),
+                    _ => return Some(default_interval),
+                };
+                if due <= now {
+                    return Some(default_interval);
+                }
+                earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
+            } else if parse_datetime(&value["next_at"]).is_none() {
+                return Some(default_interval);
+            }
+        }
+        if has_marks {
+            return Some(default_interval);
+        }
+        earliest.map(|due| {
+            (due - now)
+                .to_std()
+                .unwrap_or(std::time::Duration::from_millis(50))
+                .clamp(
+                    std::time::Duration::from_millis(50),
+                    std::time::Duration::from_secs(60),
+                )
+        })
+    }
+
     pub async fn tick(&self) -> Result<()> {
         let Ok(_guard) = self.tick_lock.try_lock() else {
             return Ok(());
@@ -191,9 +283,10 @@ impl Detection {
         value: &Value,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool> {
-        if truthy(&value["candidate_blocked_due"])
-            || (value["candidate_blocked"] == true
-                && parse_datetime(&value["candidate_recheck_at"]).is_none_or(|at| now >= at))
+        if value["candidate_blocked"] == true
+            && self
+                .candidate_recheck_at(id, value)
+                .is_none_or(|at| now >= at)
         {
             return Ok(true);
         }
@@ -286,23 +379,22 @@ impl Detection {
                 job["status"] == "completed" && valid_report(report)
             };
             // Historical aggregate summaries alone must never initiate disposition.
-            let confirmed =
-                if crate::model_verdict::is_lm(&job) || crate::model_verdict::relaxed(&job) {
-                    job["automatic_disposition"].is_object()
-                        && crate::model_verdict::classify(&job)["outcome"] == "degraded"
-                } else {
-                    valid
-                        && (job["first_group_valid"] == true
+            let confirmed = if uses_unified_classify(&job) {
+                job["automatic_disposition"].is_object()
+                    && crate::model_verdict::classify(&job)["outcome"] == "degraded"
+            } else {
+                valid
+                    && (job["first_group_valid"] == true
+                        && is_downgrade(
+                            string(&job["requested_model"]),
+                            string(&job["first_group_prediction"]),
+                        )
+                        || job["automatic_disposition"]["basis"] == "aggregate"
                             && is_downgrade(
                                 string(&job["requested_model"]),
-                                string(&job["first_group_prediction"]),
-                            )
-                            || job["automatic_disposition"]["basis"] == "aggregate"
-                                && is_downgrade(
-                                    string(&job["requested_model"]),
-                                    string(&report["prediction"]),
-                                ))
-                };
+                                string(&report["prediction"]),
+                            ))
+            };
             let triggers = job["triggers"]
                 .as_array()
                 .into_iter()
@@ -343,20 +435,34 @@ impl Detection {
                 if truthy(&job["started_at"]) {
                     changes["schedule_anchor_at"] = datetime(ended).into();
                 }
-                let next = (ended.max(self.now())
-                    + Duration::minutes(integer(&value["interval_minutes"]).unwrap_or(15)))
-                .max(parse_datetime(&self.next_allowed_at(id)?).unwrap_or(ended));
-                changes["status"] = if value["enabled"] == true {
-                    "waiting"
+                if value["enabled"] != true {
+                    changes["status"] = "disabled".into();
+                    changes["next_at"] = Value::Null;
+                } else if crate::detection_schedule::smart(&value) {
+                    let mut preview = value.clone();
+                    if let Some(anchor) = changes.get("schedule_anchor_at") {
+                        preview["schedule_anchor_at"] = anchor.clone();
+                    }
+                    let interval = crate::detection_schedule::effective_interval(&preview);
+                    let due = self.smart_due(id, &preview)?;
+                    let idle =
+                        interval.is_none() && preview["recent_request_count"].as_u64() == Some(0);
+                    if idle {
+                        changes["schedule_idle_paused"] = true.into();
+                    }
+                    changes["status"] = if due.is_some() { "waiting" } else { "paused" }.into();
+                    changes["next_at"] = due.map(datetime).map_or(Value::Null, Value::from);
+                    if due.is_none() {
+                        changes["reason"] =
+                            crate::detection_schedule::pause_reason(&preview).into();
+                    }
                 } else {
-                    "disabled"
+                    let next = (ended.max(self.now())
+                        + Duration::minutes(integer(&value["interval_minutes"]).unwrap_or(15)))
+                    .max(parse_datetime(&self.next_allowed_at(id)?).unwrap_or(ended));
+                    changes["status"] = "waiting".into();
+                    changes["next_at"] = json!(datetime(next));
                 }
-                .into();
-                changes["next_at"] = if value["enabled"] == true {
-                    json!(datetime(next))
-                } else {
-                    Value::Null
-                };
                 if job["degradation_recheck"] == true {
                     changes["reason"] = if !recheck_reason.is_empty() {
                         recheck_reason
@@ -423,7 +529,10 @@ impl Detection {
             return Ok(());
         }
         if value["candidate_blocked"] == true {
-            if parse_datetime(&value["candidate_recheck_at"]).is_some_and(|at| self.now() < at) {
+            if self
+                .candidate_recheck_at(id, value)
+                .is_some_and(|at| self.now() < at)
+            {
                 return Ok(());
             }
             let allowed = self
@@ -433,28 +542,14 @@ impl Detection {
             let platform = self.monitor.config.current()?["model_detection_platforms"]
                 [string(&row["platform"])]
             .clone();
-            let ready = if platform["engine"] == crate::lm_detector::ENGINE {
-                self.tests
-                    .lm_bank
-                    .load(self.tests.lm_bank.revision()?)
-                    .await
-                    .is_ok_and(|bank| {
-                        !crate::model_verdict::relaxed(value)
-                            || crate::model_verdict::lm_contains(&bank, value)
-                    })
-            } else {
-                let compiled = self.tests.bank.compiled();
-                if crate::model_verdict::relaxed(value) {
-                    compiled.contains_policy(value)
-                } else {
-                    compiled.contains_exact(TARGET)
-                }
-            };
+            let ready = self
+                .bank_ready(platform["engine"] == crate::lm_detector::ENGINE, value)
+                .await?;
             if !allowed || !ready {
-                self.update(
-                    id,
-                    json!({"candidate_recheck_at":datetime(self.now()+Duration::minutes(1))}),
-                )?;
+                self.candidate_rechecks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(id, self.now() + Duration::minutes(1));
                 return Ok(());
             }
             self.update(

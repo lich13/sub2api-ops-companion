@@ -187,6 +187,7 @@ export async function followAccountBatch(
   initial: OperationBatch,
   update: (batch: OperationBatch) => void,
   alive: () => boolean = () => true,
+  isVisible: () => boolean = () => true,
 ): Promise<void> {
   const current = epoch;
   let batch = initial,
@@ -197,9 +198,11 @@ export async function followAccountBatch(
       void command("refresh");
       return;
     }
-    const delay = nextAdaptiveDelay(step++);
+    const baseDelay = nextAdaptiveDelay(step++);
+    const delay = isVisible() ? baseDelay : Math.max(baseDelay, 2000);
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (!alive() || current !== epoch) return;
+    if (!isVisible()) continue;
     const next = await api<OperationBatch>(
       "GET",
       `/account-operations?batch_id=${batch.batch_id}`,
@@ -246,6 +249,7 @@ export async function followOperation<T>(
   initial: Operation,
   onEvent?: (event: TestEvent) => void,
   onUpdate?: (job: Operation) => void,
+  keepGoing: () => boolean = () => true,
 ): Promise<T> {
   const current = epoch;
   let job = initial,
@@ -253,6 +257,7 @@ export async function followOperation<T>(
     step = 0;
   while (true) {
     if (current !== epoch) throw BridgeError.changed();
+    if (!keepGoing()) throw BridgeError.changed();
     if (onEvent) {
       for (const event of job.events ?? []) onEvent(event);
       after = job.next_event ?? after;
@@ -291,12 +296,12 @@ export async function followOperation<T>(
     });
     const delay = nextAdaptiveDelay(step++);
     await new Promise((resolve) => setTimeout(resolve, delay));
-    if (current !== epoch) throw BridgeError.changed();
+    if (current !== epoch || !keepGoing()) throw BridgeError.changed();
     const next = await api<Operation>(
       "GET",
       `/account-operations/${job.id}${onEvent ? `?after_event=${after}` : ""}`,
     );
-    if (current !== epoch) throw BridgeError.changed();
+    if (current !== epoch || !keepGoing()) throw BridgeError.changed();
     job = next;
     setOperations(
       rows.some((r) => r.id === job.id)
@@ -311,9 +316,10 @@ export async function accountOperation<T>(
   payload: Record<string, unknown>,
   expected?: string,
   onUpdate?: (job: Operation) => void,
+  keepGoing?: () => boolean,
 ): Promise<T> {
   const job = await submitOperation(account, action, payload, expected);
-  const result = await followOperation<T>(job, undefined, onUpdate);
+  const result = await followOperation<T>(job, undefined, onUpdate, keepGoing);
   void command("refresh");
   return result;
 }

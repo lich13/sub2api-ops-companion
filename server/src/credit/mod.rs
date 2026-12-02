@@ -18,12 +18,42 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const ACCOUNT_SELECT: &str = "SELECT id,name,platform,type,credentials,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id,extra,status,schedulable,priority AS account_priority,concurrency,load_factor,proxy_id,temp_unschedulable_until,temp_unschedulable_reason,rate_limited_at,rate_limit_reset_at,overload_until,error_message,expires_at,auto_pause_on_expired,updated_at,(SELECT created_at FROM usage_logs WHERE account_id=accounts.id ORDER BY created_at DESC,id DESC LIMIT 1) AS last_success_at FROM accounts WHERE deleted_at IS NULL";
+pub(crate) fn account_select_sql(
+    cols: crate::db::OptionalColumns,
+    include_last_success: bool,
+    filter: &str,
+) -> std::borrow::Cow<'static, str> {
+    let parent_col = if cols.account_parent_id {
+        "nullif(parent_account_id::text,'')::bigint"
+    } else {
+        "NULL::bigint"
+    };
+    let last_success = if include_last_success {
+        ",(SELECT created_at FROM usage_logs WHERE account_id=accounts.id ORDER BY created_at DESC,id DESC LIMIT 1) AS last_success_at"
+    } else {
+        ""
+    };
+    std::borrow::Cow::Owned(format!(
+        "SELECT id,name,platform,type,credentials,{parent_col} AS parent_account_id,extra,status,schedulable,priority AS account_priority,concurrency,load_factor,proxy_id,temp_unschedulable_until,temp_unschedulable_reason,rate_limited_at,rate_limit_reset_at,overload_until,error_message,expires_at,auto_pause_on_expired,updated_at{last_success} FROM accounts WHERE deleted_at IS NULL {filter}"
+    ))
+}
 
 pub async fn account(db: &Database, id: i64) -> Result<Value> {
-    db.one(&format!("{ACCOUNT_SELECT} AND id=$1"), &[id.into()])
-        .await?
-        .ok_or_else(|| Error::new(404, "账号不存在"))
+    db.one_with_columns(
+        |cols| account_select_sql(cols, false, "AND id=$1"),
+        &[id.into()],
+    )
+    .await?
+    .ok_or_else(|| Error::new(404, "账号不存在"))
+}
+
+pub(crate) async fn account_with_last_success(db: &Database, id: i64) -> Result<Value> {
+    db.one_with_columns(
+        |cols| account_select_sql(cols, true, "AND id=$1"),
+        &[id.into()],
+    )
+    .await?
+    .ok_or_else(|| Error::new(404, "账号不存在"))
 }
 
 pub fn signature(row: &Value) -> String {
@@ -315,32 +345,91 @@ impl CreditController {
     pub fn available(&self, row: &Value, task: &Value, at: DateTime<Utc>) -> Result<bool> {
         Ok(rules::available(row, &self.saved_quota(row, at)?, task, at))
     }
-    pub async fn depletion(&self, row: &Value, at: DateTime<Utc>, held: bool) -> Result<Value> {
+    fn depletion_saved_if_eligible(
+        &self,
+        row: &Value,
+        at: DateTime<Utc>,
+        held: bool,
+        state: &Value,
+    ) -> Result<Option<Value>> {
         if parse_datetime(&row["rate_limit_reset_at"]).is_none_or(|t| t <= at) {
-            return Ok(Value::Null);
+            return Ok(None);
         }
         if !self.eligible(row, at, held)? {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        let state = self.store.shared_snapshot()?;
-        let meta = &state["scheduler"][integer(&row["id"]).unwrap_or(0).to_string()];
+        let id_str = integer(&row["id"]).unwrap_or(0).to_string();
+        let meta = &state["scheduler"][&id_str];
         let query = &meta["quota_query"];
         if query["auth_fingerprint"] == credential_fingerprint(row)
             || !truthy(&query["auth_fingerprint"])
                 && AUTH_ERRORS.contains(&string(&meta["last_error_code"]))
         {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        let saved = self.saved_quota(row, at)?;
+        let saved = quota::latest_result(row, &state["oauth_results"][&id_str], at);
         let summary = quota::summary_from_result(row, &saved);
         let windows = quota::windows_by_key(&summary["ui_windows"]);
         let seven = windows.get("codex_7d").unwrap_or(&Value::Null);
         if !truthy(&saved["success"])
             || !quota::percent(&seven["used_percent"]).is_some_and(|p| p >= 100.0)
         {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        let evidence = rules::upstream_evidence(&self.actions.queries.db, row, at).await?;
+        Ok(Some(saved))
+    }
+    pub(crate) async fn depletion_batch_for<R: std::borrow::Borrow<Value>>(
+        &self,
+        rows: &[R],
+        at: DateTime<Utc>,
+        state: &Value,
+    ) -> Result<std::collections::BTreeMap<i64, Value>> {
+        let mut needed_rows = Vec::new();
+        let mut saved_by_id = std::collections::BTreeMap::new();
+        for item in rows {
+            let row = item.borrow();
+            let Some(id) = integer(&row["id"]) else {
+                continue;
+            };
+            if let Some(saved) = self.depletion_saved_if_eligible(row, at, false, state)? {
+                needed_rows.push(row.clone());
+                saved_by_id.insert(id, saved);
+            }
+        }
+        if needed_rows.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let raw_evidence =
+            rules::upstream_evidence_batch_opts(&self.actions.queries.db, &needed_rows, at, false)
+                .await?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in &needed_rows {
+            let id = integer(&row["id"]).unwrap_or(0);
+            if let (Some(saved), Some(evidence)) = (saved_by_id.get(&id), raw_evidence.get(&id)) {
+                if evidence["source"] == "upstream_error" {
+                    let dep = rules::depletion_evidence(row, saved, evidence, at);
+                    if truthy(&dep) {
+                        out.insert(id, dep);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+    pub async fn depletion(&self, row: &Value, at: DateTime<Utc>, held: bool) -> Result<Value> {
+        let state = self.store.shared_snapshot()?;
+        let Some(saved) = self.depletion_saved_if_eligible(row, at, held, &state)? else {
+            return Ok(Value::Null);
+        };
+        let id = row["id"].as_i64().unwrap_or(0);
+        let mut batch = rules::upstream_evidence_batch_opts(
+            &self.actions.queries.db,
+            std::slice::from_ref(row),
+            at,
+            false,
+        )
+        .await?;
+        let evidence = batch.remove(&id).unwrap_or(Value::Null);
         if evidence["source"] != "upstream_error" {
             return Ok(Value::Null);
         }
@@ -459,6 +548,26 @@ impl CreditController {
         Ok(())
     }
     pub async fn candidate_ready(&self, row: &Value, at: DateTime<Utc>) -> Result<bool> {
+        self.candidate_ready_with_depletion(row, at, None).await
+    }
+    async fn resolve_depletion(
+        &self,
+        id: i64,
+        row: &Value,
+        at: DateTime<Utc>,
+        prefetched: Option<&std::collections::BTreeMap<i64, Value>>,
+    ) -> Result<Value> {
+        match prefetched {
+            Some(map) => Ok(map.get(&id).cloned().unwrap_or(Value::Null)),
+            None => self.depletion(row, at, false).await,
+        }
+    }
+    pub(crate) async fn candidate_ready_with_depletion(
+        &self,
+        row: &Value,
+        at: DateTime<Utc>,
+        prefetched: Option<&std::collections::BTreeMap<i64, Value>>,
+    ) -> Result<bool> {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
         let task = self.state(id)?;
         let ended = matches!(string(&task["stage"]), "finished" | "recovered" | "closed");
@@ -510,7 +619,7 @@ impl CreditController {
             {
                 return Ok(false);
             }
-            let evidence = self.depletion(row, at, false).await?;
+            let evidence = self.resolve_depletion(id, row, at, prefetched).await?;
             if !truthy(&evidence) {
                 self.observe_recovery(row, at)?;
                 return Ok(false);
@@ -539,7 +648,7 @@ impl CreditController {
                     {
                         return Ok(false);
                     }
-                    let evidence = self.depletion(row, at, false).await?;
+                    let evidence = self.resolve_depletion(id, row, at, prefetched).await?;
                     if truthy(&evidence)
                         && ["reset_at", "evidence_fingerprint", "evidence_source"]
                             .iter()
@@ -554,7 +663,7 @@ impl CreditController {
         if self.hooks.config()?["oauth_auto_reset_credit_enabled"] != true {
             return Ok(false);
         }
-        let evidence = self.depletion(row, at, false).await?;
+        let evidence = self.resolve_depletion(id, row, at, prefetched).await?;
         if !truthy(&evidence) {
             self.observe_recovery(row, at)?;
             return Ok(false);

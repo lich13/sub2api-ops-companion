@@ -15,7 +15,7 @@ use axum::{
     routing::{any, get},
     Json, Router,
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, panic::AssertUnwindSafe, sync::Arc};
 use sub2ops_protocol::routes::{RequestBody, Route};
@@ -107,22 +107,115 @@ impl QueryParams {
     }
 }
 
-// Requests can carry two existing 16 MiB media fields. Desktop response limits
-// are independent of this inbound JSON limit.
-const MAX_REQUEST_BODY_BYTES: usize = 36 * 1024 * 1024;
+// Ordinary JSON routes cap inbound payloads at 2 MiB. Routes that legitimately
+// carry test media (two 16 MiB fields), bulk account imports (e.g. grok-sso),
+// or bulk proxy imports (up to 8 MiB / 1000 proxies) get 36 MiB, and only
+// after authenticating with the upstream before buffering beyond 2 MiB.
+const NORMAL_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
+const LARGE_REQUEST_BODY_BYTES: usize = 36 * 1024 * 1024;
+const GZIP_MIN_BYTES: usize = 4096;
+const GZIP_BLOCKING_MIN_BYTES: usize = 64 * 1024;
 
-async fn json_payload(body: Body) -> Result<Value> {
-    json_payload_optional(body, false).await
+fn is_large_body_route(route: Route<&str, i64>, method: &Method) -> bool {
+    matches!(
+        (route, method),
+        (Route::SubmitOperation(_), &Method::POST)
+            | (Route::CreationImport(_), &Method::POST)
+            | (Route::ProxyData, &Method::POST)
+    )
 }
 
-async fn json_payload_optional(body: Body, empty_object: bool) -> Result<Value> {
-    let raw = to_bytes(body, MAX_REQUEST_BODY_BYTES)
-        .await
-        .map_err(|_| Error::invalid())?;
+async fn read_json_payload_with_gate<F, Fut>(
+    body: Body,
+    empty_object: bool,
+    content_length: Option<usize>,
+    large_route: bool,
+    authenticate_large: F,
+) -> Result<(Value, bool)>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let mut authenticated = false;
+    let mut auth = Some(authenticate_large);
+    let raw: Vec<u8> = if large_route {
+        if content_length.is_some_and(|len| len > NORMAL_REQUEST_BODY_BYTES) {
+            // Authenticate before reading any bytes beyond the normal 2 MiB budget.
+            if let Some(f) = auth.take() {
+                f().await?;
+                authenticated = true;
+            }
+            to_bytes(body, LARGE_REQUEST_BODY_BYTES)
+                .await
+                .map_err(|_| Error::invalid())?
+                .to_vec()
+        } else {
+            let mut stream = body.into_data_stream();
+            let mut buf = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| Error::invalid())?;
+                let next_len = buf.len().saturating_add(chunk.len());
+                if !authenticated && next_len > NORMAL_REQUEST_BODY_BYTES {
+                    if let Some(f) = auth.take() {
+                        f().await?;
+                        authenticated = true;
+                    }
+                }
+                if next_len > LARGE_REQUEST_BODY_BYTES {
+                    return Err(Error::invalid());
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            buf
+        }
+    } else {
+        to_bytes(body, NORMAL_REQUEST_BODY_BYTES)
+            .await
+            .map_err(|_| Error::invalid())?
+            .to_vec()
+    };
     if empty_object && raw.is_empty() {
-        return Ok(json!({}));
+        return Ok((json!({}), authenticated));
     }
-    serde_json::from_slice(&raw).map_err(|_| Error::invalid())
+    let value = serde_json::from_slice(&raw).map_err(|_| Error::invalid())?;
+    Ok((value, authenticated))
+}
+
+pub(super) async fn json_bytes_response(
+    status: StatusCode,
+    raw: Vec<u8>,
+    accepts_gzip: bool,
+) -> Result<Response> {
+    let mut response = if accepts_gzip && raw.len() > GZIP_MIN_BYTES {
+        let compressed = if raw.len() >= GZIP_BLOCKING_MIN_BYTES {
+            crate::snapshot::compress_gzip_async(axum::body::Bytes::from(raw)).await?
+        } else {
+            crate::snapshot::compress_gzip(&raw)?
+        };
+        let mut res = (status, compressed).into_response();
+        res.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        res
+    } else {
+        (status, raw).into_response()
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    Ok(response)
+}
+
+#[cfg(test)]
+pub(super) async fn json_response<T: serde::Serialize>(
+    status: StatusCode,
+    value: &T,
+    accepts_gzip: bool,
+) -> Result<Response> {
+    let raw = serde_json::to_vec(value).map_err(|_| Error::internal())?;
+    json_bytes_response(status, raw, accepts_gzip).await
 }
 
 pub fn router(runtime: Arc<Runtime>) -> Router {
@@ -236,10 +329,35 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let mut payload = match endpoint.body {
-        RequestBody::None => Value::Null,
-        RequestBody::CancelOrder => json_payload_optional(request.into_body(), true).await?,
-        _ => json_payload(request.into_body()).await?,
+    let content_length = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok());
+    let large_route = is_large_body_route(route, &method);
+    let fresh_auth = method != Method::GET;
+    let (mut payload, authenticated) = match endpoint.body {
+        RequestBody::None => (Value::Null, false),
+        RequestBody::CancelOrder => {
+            read_json_payload_with_gate(
+                request.into_body(),
+                true,
+                content_length,
+                large_route,
+                || async { runtime.authenticate(&key, fresh_auth).await.map(|_| ()) },
+            )
+            .await?
+        }
+        _ => {
+            read_json_payload_with_gate(
+                request.into_body(),
+                false,
+                content_length,
+                large_route,
+                || async { runtime.authenticate(&key, fresh_auth).await.map(|_| ()) },
+            )
+            .await?
+        }
     };
     crate::request_schema::validate(endpoint.body, &path, method.as_str(), &mut payload)?;
     let call = dispatch::Call {
@@ -260,8 +378,10 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
             }
             return Err(error);
         }
-    } else if !(route == Route::HostOperation && runtime.sub2api_config.owns_operation(&key)) {
-        runtime.authenticate(&key, method != Method::GET).await?;
+    } else if !authenticated
+        && !(route == Route::HostOperation && runtime.sub2api_config.owns_operation(&key))
+    {
+        runtime.authenticate(&key, fresh_auth).await?;
     }
     if method != Method::GET {
         runtime.writable()?;
@@ -281,7 +401,12 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         let rt = runtime.clone();
         crate::supervision::on_drop(move || rt.invalidate_snapshot())
     });
-    let response = action.await?;
+    let response = match action.await? {
+        dispatch::DispatchReply::Raw(response) => response,
+        dispatch::DispatchReply::Json(status, raw) => {
+            json_bytes_response(status, raw, accepts_gzip).await?
+        }
+    };
     drop(invalidate_guard);
     Ok(response)
 }
@@ -293,45 +418,123 @@ mod response_tests {
 
     #[tokio::test]
     async fn request_limit_accepts_boundary_and_rejects_chunked_overflow() {
-        for (length, chunked) in [
-            (MAX_REQUEST_BODY_BYTES, false),
-            (MAX_REQUEST_BODY_BYTES, true),
-            (MAX_REQUEST_BODY_BYTES + 1, false),
-            (MAX_REQUEST_BODY_BYTES + 1, true),
+        for (large_route, limit) in [
+            (false, NORMAL_REQUEST_BODY_BYTES),
+            (true, LARGE_REQUEST_BODY_BYTES),
         ] {
-            let mut bytes = vec![b' '; length];
-            bytes[..2].copy_from_slice(b"{}");
-            let body = if chunked {
-                let bytes = axum::body::Bytes::from(bytes);
-                let chunks: Vec<_> = (0..bytes.len())
-                    .step_by(65_536)
-                    .map(|start| {
-                        Ok::<_, Infallible>(bytes.slice(start..(start + 65_536).min(bytes.len())))
+            for (length, chunked) in [
+                (limit, false),
+                (limit, true),
+                (limit + 1, false),
+                (limit + 1, true),
+            ] {
+                let mut bytes = vec![b' '; length];
+                bytes[..2].copy_from_slice(b"{}");
+                let content_len = (!chunked).then_some(length);
+                let body = if chunked {
+                    let bytes = axum::body::Bytes::from(bytes);
+                    let chunks: Vec<_> = (0..bytes.len())
+                        .step_by(65_536)
+                        .map(|start| {
+                            Ok::<_, Infallible>(
+                                bytes.slice(start..(start + 65_536).min(bytes.len())),
+                            )
+                        })
+                        .collect();
+                    Body::from_stream(futures_util::stream::iter(chunks))
+                } else {
+                    Body::from(bytes)
+                };
+                let result =
+                    read_json_payload_with_gate(body, false, content_len, large_route, || async {
+                        Ok(())
                     })
-                    .collect();
-                Body::from_stream(futures_util::stream::iter(chunks))
-            } else {
-                Body::from(bytes)
-            };
-            let result = json_payload(body).await;
-            if length == MAX_REQUEST_BODY_BYTES {
-                assert_eq!(result.unwrap(), json!({}));
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
-                assert_eq!(error.detail["code"], "invalid_request");
+                    .await;
+                if length == limit {
+                    let (val, authed) = result.unwrap();
+                    assert_eq!(val, json!({}));
+                    assert_eq!(authed, large_route);
+                } else {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+                    assert_eq!(error.detail["code"], "invalid_request");
+                }
             }
         }
+        // Unauthenticated oversized payloads on large routes fail fast with 401.
+        let mut oversized = vec![b' '; NORMAL_REQUEST_BODY_BYTES + 1];
+        oversized[..2].copy_from_slice(b"{}");
+        let unauth_err = read_json_payload_with_gate(
+            Body::from(oversized.clone()),
+            false,
+            Some(oversized.len()),
+            true,
+            || async { Err(Error::new(401, "管理员 API Key 无效")) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unauth_err.status, StatusCode::UNAUTHORIZED);
+        let unauth_chunked =
+            read_json_payload_with_gate(Body::from(oversized), false, None, true, || async {
+                Err(Error::new(401, "管理员 API Key 无效"))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(unauth_chunked.status, StatusCode::UNAUTHORIZED);
+        assert!(is_large_body_route(
+            Route::SubmitOperation(1),
+            &Method::POST
+        ));
+        assert!(is_large_body_route(
+            Route::CreationImport("grok-sso"),
+            &Method::POST
+        ));
+        assert!(is_large_body_route(Route::ProxyData, &Method::POST));
+        assert!(!is_large_body_route(Route::ProxyData, &Method::GET));
+        assert!(!is_large_body_route(
+            Route::EditConfig("bark"),
+            &Method::PUT
+        ));
+
         for invalid in [
             br#"{"value": NaN}"#.as_slice(),
             br#"{"value": Infinity}"#.as_slice(),
         ] {
-            let error = json_payload(Body::from(invalid.to_vec()))
-                .await
-                .unwrap_err();
+            let error = read_json_payload_with_gate(
+                Body::from(invalid.to_vec()),
+                false,
+                Some(invalid.len()),
+                false,
+                || async { Ok(()) },
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(error.detail["code"], "invalid_request");
         }
+    }
+
+    #[tokio::test]
+    async fn json_response_gzips_large_payloads_when_client_accepts_gzip() {
+        use std::io::Read;
+        let large = json!({"payload": "x".repeat(8192)});
+        let compressed = json_response(StatusCode::OK, &large, true).await.unwrap();
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(compressed.headers()[header::VARY], "Accept-Encoding");
+        let raw_bytes = to_bytes(compressed.into_body(), 65_536).await.unwrap();
+        assert!(raw_bytes.len() < 1024);
+        let mut decoder = flate2::read::GzDecoder::new(raw_bytes.as_ref());
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&decoded).unwrap(), large);
+
+        let small = json!({"ok": true});
+        let plain = json_response(StatusCode::OK, &small, true).await.unwrap();
+        assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
+        let plain_no_gzip = json_response(StatusCode::OK, &large, false).await.unwrap();
+        assert!(!plain_no_gzip
+            .headers()
+            .contains_key(header::CONTENT_ENCODING));
     }
 
     #[tokio::test]

@@ -1,44 +1,31 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { api } from "./bridge";
+import { useMemo } from "react";
 import { fullTime, type Account, type Recovery } from "./types";
+import { useCursorFeed } from "./useCursorFeed";
 
 export function RecoveryHistory({
   latest,
   accounts,
   online,
   active = true,
+  connectionKey = "",
   report,
 }: {
   latest: Recovery[];
   accounts: Account[];
   online: boolean;
   active?: boolean;
+  connectionKey?: string;
   report: (e: unknown) => void;
 }) {
-  const [rows, setRows] = useState<Recovery[]>([]);
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const running = useRef(false);
-  const generation = useRef(0);
-  const enabled = useRef(active && online);
-  enabled.current = active && online;
-  const liveAccounts = useRef(new Set<number>());
-  liveAccounts.current = new Set(accounts.map((a) => a.id));
-  useEffect(() => {
-    setRows((old) =>
-      old.every((row) => liveAccounts.current.has(row.account_id))
-        ? old
-        : old.filter((row) => liveAccounts.current.has(row.account_id)),
-    );
-  }, [accounts]);
-  const loadOnActivation = useEffectEvent(load);
-  useEffect(() => {
-    if (active && online) void loadOnActivation();
-    return () => {
-      generation.current = generation.current + 1;
-      running.current = false;
-    };
-  }, [online, active]);
+  const feed = useCursorFeed<Recovery, number>({
+    active,
+    online,
+    connectionKey,
+    path: (before) =>
+      before === null ? "/recoveries" : `/recoveries?before_id=${before}`,
+    keyOf: (item) => item.id,
+    onError: report,
+  });
   const accountNameById = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.name])),
     [accounts],
@@ -47,48 +34,21 @@ export function RecoveryHistory({
     () =>
       [
         ...new Map(
-          [...rows, ...latest]
+          [...feed.items, ...latest]
             .filter((i) => accountNameById.has(i.account_id))
             .map((i) => [i.id, i]),
         ).values(),
       ].sort((a, b) => b.id - a.id),
-    [rows, latest, accountNameById],
+    [feed.items, latest, accountNameById],
   );
-  async function load(more = false) {
-    if (running.current || !online || !active) return;
-    const epoch = ++generation.current;
-    const valid = () => epoch === generation.current && enabled.current;
-    running.current = true;
-    setBusy(true);
-    try {
-      const r = await api<{ items: Recovery[]; next_cursor: number | null }>(
-        "GET",
-        more ? `/recoveries?before_id=${cursor}` : "/recoveries",
-      );
-      if (!valid()) return;
-      setRows((old) =>
-        (more ? [...old, ...r.items] : r.items).filter((row) =>
-          liveAccounts.current.has(row.account_id),
-        ),
-      );
-      setCursor(r.next_cursor);
-    } catch (e) {
-      if (valid()) report(e);
-    } finally {
-      if (valid()) {
-        running.current = false;
-        setBusy(false);
-      }
-    }
-  }
   return (
     <>
       <div className="section-heading">
         <span>{items.length} 条记录</span>
         <button
           className="text-button"
-          disabled={!online || busy}
-          onClick={() => void load()}
+          disabled={!online || feed.loading}
+          onClick={() => void feed.refresh()}
         >
           刷新记录
         </button>
@@ -177,11 +137,11 @@ export function RecoveryHistory({
         </table>
         {!items.length && <div className="quiet">暂无恢复记录</div>}
       </div>
-      {cursor != null && (
+      {feed.cursor != null && (
         <button
           className="load-more"
-          disabled={busy || !online}
-          onClick={() => void load(true)}
+          disabled={feed.loading || !online}
+          onClick={() => void feed.loadMore()}
         >
           加载更早恢复记录
         </button>

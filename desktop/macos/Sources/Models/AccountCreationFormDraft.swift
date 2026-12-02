@@ -345,7 +345,7 @@ public struct AccountCreationFormDraft: Sendable, Equatable {
         let text = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return true }
         guard let comps = URLComponents(string: text) else { return false }
-        let path = comps.path.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let path = comps.path.trimmingTrailingSlashes()
         return comps.scheme?.lowercased() == "https"
             && comps.host?.lowercased() == "generativelanguage.googleapis.com"
             && comps.port == nil

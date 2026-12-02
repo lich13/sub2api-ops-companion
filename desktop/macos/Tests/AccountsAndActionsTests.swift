@@ -1250,14 +1250,92 @@ struct AccountsAndActionsTests {
         #expect(requestedUsageIds.withLock { $0 } == [202])
         #expect(reader.error(for: nativeHigher) == nil)
 
-        let sorter = AccountSortStore()
-        let savedSort = sorter.option
-        defer { sorter.option = savedSort }
-        sorter.option = AccountSortOption(key: .usage, ascending: false)
-        let sorted = sorter.sort([snapHigh, nativeHigher]) { acc in
-            reader.resolvedUsage(for: acc)
+        let resolvedHigh = reader.resolvedUsage(for: snapHigh)
+        let resolvedNative = reader.resolvedUsage(for: nativeHigher)
+        #expect(resolvedHigh?.windows.first?.used_percent == 60)
+        #expect(resolvedNative?.windows.first?.used_percent == 92)
+
+        // Legacy persisted AccountSortOption values ("usage" / "name") fall back cleanly to .recent
+        let legacyUsage = try JSONDecoder().decode(
+            AccountSortOption.self,
+            from: Data(#"{"key":"usage","ascending":false}"#.utf8)
+        )
+        #expect(legacyUsage.key == .recent)
+        let legacyName = try JSONDecoder().decode(
+            AccountSortOption.self,
+            from: Data(#"{"key":"name","ascending":true}"#.utf8)
+        )
+        #expect(legacyName.key == .recent)
+    }
+
+    @Test("RFC 3986 query encoding, trailing slash trimming, TPS formatting, status labels and usage_windows optional decode")
+    @MainActor
+    func coreFormattingAndDecodeRegressions() throws {
+        #expect("abc+def=1&2/3%4 5".rfc3986QueryEncoded == "abc%2Bdef%3D1%262%2F3%254%205")
+        #expect("https://example.invalid/api///".trimmingTrailingSlashes() == "https://example.invalid/api")
+        #expect("///".trimmingTrailingSlashes() == "")
+
+        #expect(OperationStore.statusLabel("queued") == "排队中")
+        #expect(OperationStore.statusLabel("running") == "执行中")
+        #expect(OperationStore.statusLabel("checking") == "核对中")
+        #expect(OperationStore.statusLabel("completed") == "已完成")
+        #expect(OperationStore.statusLabel("failed") == "失败")
+        #expect(OperationStore.statusLabel("cancelled") == "已取消")
+        #expect(OperationStore.statusLabel("needs_confirmation") == "待核对")
+        #expect(OperationStore.statusLabel("superseded") == "已覆盖")
+
+        let recordJson = Data(#"{"id":1,"output_tokens":155,"duration_ms":1000,"request_type":"stream"}"#.utf8)
+        let record = try JSONDecoder().decode(UsageRecord.self, from: recordJson)
+        #expect(RecordFormatting.outputRate(record) == "155.00 tok/s")
+
+        // Omitted usage_windows (post-cutover server) decodes cleanly and uses usage.windows
+        let modernJson = Data(#"""
+        {
+          "id": 9,
+          "name": "Modern",
+          "priority": 1,
+          "platform": "openai",
+          "type": "oauth",
+          "schedulable": true,
+          "available": true,
+          "group_ids": [],
+          "blockers": [],
+          "version": "v1",
+          "operation_versions": {},
+          "usage": {
+            "branch": "oauth",
+            "windows": [{"key": "5h", "label": "5h", "status": "ok", "source": "upstream", "used_percent": 42}],
+            "actions": []
+          }
         }
-        #expect(sorted.map(\.id) == [202, 201])
+        """#.utf8)
+        let modernAcc = try JSONDecoder().decode(Account.self, from: modernJson)
+        #expect(modernAcc.usage_windows == nil)
+        #expect(modernAcc.resolvedUsageWindows.map(\.used_percent) == [42])
+
+        // Legacy payload with only usage_windows still works
+        let legacyJson = Data(#"""
+        {
+          "id": 10,
+          "name": "Legacy",
+          "priority": 1,
+          "platform": "openai",
+          "type": "oauth",
+          "schedulable": true,
+          "available": true,
+          "group_ids": [],
+          "blockers": [],
+          "version": "v1",
+          "operation_versions": {},
+          "usage_windows": [{"key": "5h", "label": "5h", "status": "ok", "source": "upstream", "used_percent": 77}]
+        }
+        """#.utf8)
+        let legacyAcc = try JSONDecoder().decode(Account.self, from: legacyJson)
+        #expect(legacyAcc.resolvedUsageWindows.map(\.used_percent) == [77])
+
+        // Expired rate limit countdown yields "等待状态刷新"
+        let past = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-10))
+        #expect(UsageFormatting.countdownString(until: past) == "等待状态刷新")
     }
 }
 }

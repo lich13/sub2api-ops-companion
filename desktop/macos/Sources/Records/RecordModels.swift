@@ -186,14 +186,14 @@ extension RecordColumnId {
         switch self {
         case .apiKey: return 74
         case .account: return 70
-        case .model: return 116
+        case .model: return 106
         case .type: return 64
         case .reasoning: return 56
         case .tokens: return 112
         case .cost: return 86
-        case .latency: return 114
-        case .userAgent: return 104
-        case .ip: return 98
+        case .latency: return 132
+        case .userAgent: return 96
+        case .ip: return 96
         case .endpoint: return 112
         case .group: return 76
         case .billing: return 48
@@ -364,6 +364,6 @@ public enum RecordFormatting {
         guard let out = row.output_tokens, out > 0, let total = row.duration_ms, total > 0 else {
             return "—"
         }
-        return String(format: "%.1f tok/s", Double(out) * 1000.0 / Double(total))
+        return String(format: "%.2f tok/s", Double(out) * 1000.0 / Double(total))
     }
 }

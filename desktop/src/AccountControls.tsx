@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api, command } from "./bridge";
-import { fullTime, type Account, type QuotaBatch } from "./types";
+import {
+  fullTime,
+  resolvedUsageWindows,
+  type Account,
+  type QuotaBatch,
+} from "./types";
 import { usageColor, usageRefreshEvent } from "./UsageCell";
 
 export function MiniUsage({ account }: { account: Account }) {
   if (account.type !== "oauth") return null;
-  const windows = (account.usage?.windows ?? account.usage_windows).filter(
-    (w) => ["5h", "7d", "30d", "24h"].includes(w.label),
+  const windows = resolvedUsageWindows(account).filter((w) =>
+    ["5h", "7d", "30d", "24h"].includes(w.label),
   );
   if (!windows.length) return null;
   return (

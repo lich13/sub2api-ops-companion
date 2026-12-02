@@ -118,7 +118,7 @@ public struct CostDetailsPopover: View {
                     .foregroundStyle(DS.ink)
                 ForEach(Array(CostDetailsBuilder.items(for: row).enumerated()), id: \.offset) { _, pair in
                     if pair.label == "服务档位" || pair.label == "账号倍率" {
-                        Rectangle().fill(DS.line).frame(height: 1)
+                        Rectangle().fill(DS.hairline).frame(height: 0.5)
                     }
                     HStack {
                         Text(pair.label)
@@ -127,7 +127,9 @@ public struct CostDetailsPopover: View {
                         Spacer(minLength: 12)
                         Text(verbatim: pair.value)
                             .font(DS.fontPriorityMeta).monospacedDigit()
-                            .foregroundStyle(pair.label == "用户扣费" || pair.label == "账号计费" ? DS.good : DS.ink)
+                            .foregroundStyle(
+                                pair.label == "用户扣费" ? DS.good : (pair.label == "账号计费" ? DS.costOrange : DS.ink)
+                            )
                     }
                 }
             }

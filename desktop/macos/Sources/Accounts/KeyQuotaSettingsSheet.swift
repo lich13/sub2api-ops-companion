@@ -44,14 +44,12 @@ public struct KeyQuotaSettingsSheet: View {
                             .foregroundStyle(hasToken ? DS.good : DS.muted)
                     }
 
-                    SecureField(text: $tokenInput, prompt: Text(verbatim: hasToken ? "输入新令牌覆盖，留空保持不变" : "粘贴上游账户 Access Token")) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontBody)
-                        .padding(.horizontal, 10)
-                        .frame(height: DS.controlHeightField)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    LinearSecureField(
+                        text: $tokenInput,
+                        prompt: hasToken ? "输入新令牌覆盖，留空保持不变" : "粘贴上游账户 Access Token",
+                        height: DS.controlHeightField,
+                        disabled: !store.state.online || loading || saving
+                    )
 
                     if hasToken {
                         HStack(spacing: 8) {
@@ -63,13 +61,13 @@ public struct KeyQuotaSettingsSheet: View {
                                 }
                             }
                             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                            .disabled(!store.state.online || saving)
+                            .disabled(!store.state.online || loading || saving || accountRevision.isEmpty)
 
                             Button("清除令牌") {
                                 Task { await saveAccountToken(accountId: account.id, token: "") }
                             }
                             .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-                            .disabled(!store.state.online || saving)
+                            .disabled(!store.state.online || loading || saving || accountRevision.isEmpty)
                         }
                     }
 
@@ -88,19 +86,13 @@ public struct KeyQuotaSettingsSheet: View {
                         Text("间隔 / 秒")
                             .font(DS.fontCompactSemibold)
                             .foregroundStyle(DS.ink)
-                        TextField(text: $secondsText, prompt: Text(verbatim: "10–86400")) { EmptyView() }
-                            .textFieldStyle(.plain)
-                            .font(DS.fontBody)
-                            .monospacedDigit()
-                            .padding(.horizontal, 10)
-                            .frame(height: DS.controlHeightField)
-                            .background(DS.surface)
-                            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                        LinearTextField(
+                            text: $secondsText,
+                            prompt: "10–86400",
+                            height: DS.controlHeightField,
+                            disabled: !store.state.online || loading || saving
+                        )
                     }
-                    Text("适用于所有启用原生余额读取的按量 API Key 账号")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
                 }
             }
 

@@ -10,12 +10,16 @@ fn text<'a>(values: &'a Value, path: &str) -> &'a str {
 fn enabled(values: &Value, path: &str) -> bool {
     get(values, path).and_then(Value::as_bool) == Some(true)
 }
-fn http_url(value: &str) -> bool {
+fn parse_http_url(value: &str) -> Option<reqwest::Url> {
     reqwest::Url::parse(value)
-        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+fn http_url(value: &str) -> bool {
+    parse_http_url(value).is_some()
 }
 fn absolute_url(value: &str) -> bool {
-    http_url(value) && reqwest::Url::parse(value).is_ok_and(|u| u.fragment().is_none())
+    parse_http_url(value).is_some_and(|u| u.fragment().is_none())
 }
 fn frontend_url(value: &str) -> bool {
     !value.is_empty()
@@ -36,9 +40,8 @@ pub(super) fn check(values: &Value) -> Vec<Value> {
     }
     let frontend = text(values, "server.frontend_url");
     if !frontend.is_empty()
-        && !reqwest::Url::parse(frontend).is_ok_and(|u| {
-            http_url(frontend)
-                && u.fragment().is_none()
+        && !parse_http_url(frontend).is_some_and(|u| {
+            u.fragment().is_none()
                 && u.query().is_none()
                 && u.username().is_empty()
                 && u.password().is_none()

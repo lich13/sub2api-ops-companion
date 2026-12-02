@@ -34,15 +34,46 @@ fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
 }
 
 impl Decoded {
+    fn packed_f32(&self, value: &Value) -> Option<&[f32]> {
+        let offset = usize::try_from(value.get("$f32")?.as_u64()?).ok()?;
+        let n = usize::try_from(value.get("n")?.as_u64()?).ok()?;
+        self.floats.get(offset..offset.checked_add(n)?)
+    }
+
     /// A number array: `{"$f32": offset, "n": length}`, or an inline array (the encoder keeps empty arrays inline).
     pub fn vec(&self, value: &Value) -> Option<Vec<f64>> {
-        if let Some(offset) = value.get("$f32") {
-            let offset = usize::try_from(offset.as_u64()?).ok()?;
-            let n = usize::try_from(value.get("n")?.as_u64()?).ok()?;
-            let values = self.floats.get(offset..offset.checked_add(n)?)?;
-            return Some(values.iter().map(|&x| f64::from(x)).collect());
+        if value.get("$f32").is_some() {
+            return Some(
+                self.packed_f32(value)?
+                    .iter()
+                    .map(|&x| f64::from(x))
+                    .collect(),
+            );
         }
         value.as_array()?.iter().map(Value::as_f64).collect()
+    }
+
+    fn references_block(&self, value: &Value, width: usize) -> Option<References> {
+        let entries = value.as_array()?;
+        if entries.is_empty() {
+            return None;
+        }
+        if entries.iter().all(|row| row.get("$f32").is_some()) {
+            let mut packed = Vec::with_capacity(entries.len().checked_mul(width)?);
+            for row in entries {
+                let slice = self.packed_f32(row)?;
+                if slice.len() != width {
+                    return None;
+                }
+                packed.extend_from_slice(slice);
+            }
+            return Some(References::from_f32(width, packed));
+        }
+        let rows = self.mat(value)?;
+        if rows.iter().any(|row| row.len() != width) {
+            return None;
+        }
+        Some(References::new(width, &rows))
     }
 
     fn mat(&self, value: &Value) -> Option<Vec<Vec<f64>>> {
@@ -99,13 +130,7 @@ impl Decoded {
         let references = field(ranker, "references")
             .as_array()?
             .iter()
-            .map(|own| {
-                let rows = self.mat(own)?;
-                if rows.is_empty() || rows.iter().any(|row| row.len() != width) {
-                    return None;
-                }
-                Some(References::new(width, &rows))
-            })
+            .map(|own| self.references_block(own, width))
             .collect::<Option<Vec<_>>>()?;
         let ordered = field(bank, "ordered_blocks");
         let environment_centroids = field(ordered, "environment_centroids")

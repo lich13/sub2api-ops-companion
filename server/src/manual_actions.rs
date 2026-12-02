@@ -98,12 +98,12 @@ impl Runtime {
         let _control = self.actions.locks.control(id).await;
         let row = self
             .actions
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         let enabled = crate::validation::boolean(&payload["schedulable"])?;
         self.revoke_manual(&row, enabled, "manual")?;
         let response = crate::actions::set_schedulable(&self.actions, id, enabled, key, 3).await;
-        let live = self.actions.account(id, None).await;
+        let live = self.actions.account_metadata(id, None).await;
         let verified = response["success"] == true
             && live.as_ref().is_ok_and(|v| {
                 v["schedulable"] == enabled
@@ -129,21 +129,21 @@ impl Runtime {
         }
         let row = self
             .actions
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         let _lease = self.monitor.lease(&row)?;
         let _config = self.config.lock.lock().await;
         let _control = self.actions.locks.control(id).await;
         let row = self
             .actions
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         self.revoke_manual(&row, false, "delete")?;
         let code = self.manual_account_write(id, false, key).await;
         let verified = self
             .actions
             .queries
-            .account(id)
+            .account_metadata(id)
             .await
             .is_err_and(|error| error.status.as_u16() == 404);
         self.invalidate_snapshot();
@@ -172,20 +172,20 @@ impl Runtime {
         }
         let row = self
             .actions
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         let _lease = self.monitor.lease(&row)?;
         let _control = self.actions.locks.control(id).await;
         let row = self
             .actions
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         if !crate::queries::recoverable(&row, self.monitor.now()) {
             return Err(Error::new(409, "账号已无可恢复状态，请刷新"));
         }
         credit::cancel(&self.monitor.store, id, self.monitor.now())?;
         let code = self.manual_account_write(id, true, key).await;
-        let live = self.actions.account(id, None).await;
+        let live = self.actions.account_metadata(id, None).await;
         let verified = live.is_ok_and(|v| {
             v["platform"] == row["platform"]
                 && v["type"] == row["type"]
@@ -210,7 +210,7 @@ impl Runtime {
     }
     pub async fn set_degradation(&self, id: i64, payload: &Value) -> Result<Value> {
         self.writable()?;
-        let row = self.actions.account(id, None).await?;
+        let row = self.actions.account_metadata(id, None).await?;
         if !crate::model_target::supported(&row) {
             return Err(Error::new(422, "此账号类型不支持降智标记"));
         }
@@ -345,7 +345,7 @@ impl Runtime {
         let row = if action == "query_usage" {
             self.usage_row(id, true).await?
         } else {
-            self.actions.queries.private_account(id).await?
+            self.actions.queries.private_account_metadata(id).await?
         };
         if !crate::actions::version_matches(&row, expected) {
             return Err(Error::new(409, "账号已变化，请刷新后重试"));

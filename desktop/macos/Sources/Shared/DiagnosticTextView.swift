@@ -4,9 +4,10 @@ import SwiftUI
 /// Matches `desktop/src/DiagnosticText.tsx`: displays complete verbatim diagnostic text
 /// without truncation or masking, with an explicit copy button and status feedback.
 public struct DiagnosticTextView: View {
-    public let text: String
+    public var text: String
     public var monospaced: Bool
     @State private var copyStatus: String = ""
+    @State private var hovered: Bool = false
 
     public init(text: String, monospaced: Bool = false) {
         self.text = text
@@ -30,11 +31,17 @@ public struct DiagnosticTextView: View {
                         copyStatus = "复制失败，可选择文本复制"
                     }
                 } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(DS.iconFont(12))
-                        .foregroundStyle(DS.muted)
+                    Image(systemName: copyStatus == "已复制" ? "checkmark" : "doc.on.doc")
+                        .font(DS.iconFont(12, weight: .medium))
+                        .foregroundStyle(copyStatus == "已复制" ? DS.good : (hovered ? DS.ink : DS.muted))
+                        .frame(width: 24, height: 24)
+                        .background(hovered ? DS.hover : DS.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.linearPlain)
+                .onHover { hovered = $0 }
+                .onChange(of: text) { _, _ in copyStatus = "" }
                 .help("复制完整检测详情")
                 .accessibilityLabel("复制完整检测详情")
 

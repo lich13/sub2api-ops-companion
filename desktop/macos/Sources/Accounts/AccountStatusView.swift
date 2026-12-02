@@ -33,7 +33,10 @@ public struct AccountStatusView: View {
                         .help("上游返回限流，到达重置时间后自动恢复参与调度")
                 }
 
-                if let status = account.last_error_status, status == 429 || account.last_error_id != nil {
+                if !account.isSuccessAfterError,
+                   let status = account.last_error_status,
+                   status == 429 || account.last_error_id != nil
+                {
                     Button {
                         if let errId = account.last_error_id {
                             onOpenError(errId)
@@ -57,11 +60,8 @@ public struct AccountStatusView: View {
                     .help(account.last_error_id != nil ? "查看最近报错原文" : "暂无关联报错记录")
                 }
 
-                if let countdown = UsageFormatting.countdownString(until: rateBlocker.until) {
-                    Text(countdown)
-                        .font(DS.fontResetTime)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.muted)
+                if let until = rateBlocker.until, !until.isEmpty {
+                    LiveCountdownText(until: until)
                 }
             } else if let primaryBlocker = account.blockers.first {
                 HStack(spacing: 6) {
@@ -70,11 +70,8 @@ public struct AccountStatusView: View {
                         .font(DS.fontCompactMedium)
                         .foregroundStyle(primaryBlocker.code == "disabled" ? DS.muted : DS.ink)
                 }
-                if let until = primaryBlocker.until, let countdown = UsageFormatting.countdownString(until: until) {
-                    Text(countdown)
-                        .font(DS.fontResetTime)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.muted)
+                if let until = primaryBlocker.until, !until.isEmpty {
+                    LiveCountdownText(until: until)
                 }
             } else {
                 HStack(spacing: 6) {
@@ -83,6 +80,22 @@ public struct AccountStatusView: View {
                         .font(DS.fontCompactMedium)
                         .foregroundStyle(account.status == "error" ? DS.bad : DS.muted)
                 }
+            }
+        }
+    }
+}
+
+private struct LiveCountdownText: View {
+    let until: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+            if let countdown = UsageFormatting.countdownString(until: until, now: context.date) {
+                Text(countdown)
+                    .font(DS.fontResetTime)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.muted)
+                    .help("预计解除时间：\(BeijingTime.fullTime(until))（北京时间）")
             }
         }
     }

@@ -174,7 +174,7 @@ pub fn summary(job: &Value) -> Value {
             "normal".into()
         };
     }
-    if crate::model_verdict::is_lm(job) || crate::model_verdict::relaxed(job) {
+    if crate::model_verdict::uses_unified_classify(job) {
         let classification = if job["classification"].is_object() {
             job["classification"].clone()
         } else {

@@ -192,85 +192,24 @@ pub fn quota_result(
     out
 }
 pub async fn upstream_evidence(db: &Database, row: &Value, at: DateTime<Utc>) -> Result<Value> {
-    let (Some(start), Some(reset)) = (
-        parse_datetime(&row["rate_limited_at"]),
-        parse_datetime(&row["rate_limit_reset_at"]),
-    ) else {
-        return Ok(Value::Null);
-    };
-    if start > at || reset <= at || reset <= start {
-        return Ok(Value::Null);
-    }
-    let params = [
-        row["id"].as_i64().unwrap_or(0).into(),
-        (start - TimeDelta::seconds(5)).into(),
-        at.into(),
-    ];
-    let candidates = db
-        .all_with_columns(
-            |cols| {
-                std::borrow::Cow::Owned(format!(
-                    "SELECT {} FROM ops_error_logs e \
-                     WHERE e.account_id=$1 AND e.upstream_status_code=429 AND coalesce(e.error_owner,'') <> 'client' \
-                     AND NOT {} AND e.created_at >= $2 AND e.created_at <= $3 \
-                     AND NOT EXISTS (SELECT 1 FROM ops_error_logs x WHERE x.account_id=e.account_id AND x.created_at>e.created_at AND x.upstream_status_code IN (401,402)) \
-                     ORDER BY e.created_at DESC,e.id DESC LIMIT 20",
-                    sql::evidence_error_fields(cols),
-                    sql::local_throttle_where(cols)
-                ))
-            },
-            &params,
-        )
-        .await
-        .map_err(|_| Error::new(503, "限流证据无法可靠读取"))?;
-    let had_candidates = !candidates.is_empty();
-    for mut candidate in candidates.into_iter().rev() {
-        if !error_evidence::local_throttle(&candidate)
-            && !error_evidence::non_weekly_429(&candidate, Some(reset))
-        {
-            if let Some(error_reset) = error_evidence::error_reset_at(&candidate) {
-                candidate["error_reset_at"] = datetime(error_reset).into();
-            }
-            candidate["source"] = "upstream_error".into();
-            return Ok(candidate);
-        }
-    }
-    if had_candidates {
-        return Ok(Value::Null);
-    }
-    if db
-        .one_with_columns(
-            |cols| {
-                std::borrow::Cow::Owned(format!(
-                    "SELECT e.id FROM ops_error_logs e WHERE e.account_id=$1 AND e.created_at >= $2 AND e.created_at <= $3 \
-                     AND (e.upstream_status_code IN (401,402) OR {} OR (e.error_owner='client' AND (e.status_code=429 OR e.upstream_status_code=429))) \
-                     ORDER BY e.created_at DESC,e.id DESC LIMIT 1",
-                    sql::local_throttle_where(cols)
-                ))
-            },
-            &params,
-        )
-        .await
-        .map_err(|_| Error::new(503, "限流证据无法可靠读取"))?
-        .is_some()
-    {
-        return Ok(Value::Null);
-    }
-    let fingerprint = sha256(format!(
-        "{}:{}:{}",
-        text(&row["id"]),
-        datetime(start),
-        datetime(reset)
-    ));
-    Ok(
-        json!({"id":format!("account-rate-limit:{fingerprint}"),"created_at":datetime(start),"source":"account_rate_limit"}),
-    )
+    let id = row["id"].as_i64().unwrap_or(0);
+    let mut batch = upstream_evidence_batch_opts(db, std::slice::from_ref(row), at, true).await?;
+    Ok(batch.remove(&id).unwrap_or(Value::Null))
 }
 
 pub async fn upstream_evidence_batch(
     db: &Database,
     rows: &[Value],
     at: DateTime<Utc>,
+) -> Result<std::collections::BTreeMap<i64, Value>> {
+    upstream_evidence_batch_opts(db, rows, at, true).await
+}
+
+pub(crate) async fn upstream_evidence_batch_opts(
+    db: &Database,
+    rows: &[Value],
+    at: DateTime<Utc>,
+    allow_rate_limit: bool,
 ) -> Result<std::collections::BTreeMap<i64, Value>> {
     let windows: Vec<Value> = rows.iter().filter_map(|row| {
         let start = parse_datetime(&row["rate_limited_at"])?;
@@ -288,10 +227,16 @@ pub async fn upstream_evidence_batch(
             |cols| {
                 let local = sql::local_throttle_where(cols);
                 let fields = sql::evidence_error_fields(cols);
+                let excluded_expr = if allow_rate_limit {
+                    format!(
+                        "EXISTS (SELECT 1 FROM ops_error_logs e WHERE e.account_id=w.account_id AND e.created_at>=w.since AND e.created_at<=$2 \
+                         AND (e.upstream_status_code IN (401,402) OR {local} OR (e.error_owner='client' AND (e.status_code=429 OR e.upstream_status_code=429))))"
+                    )
+                } else {
+                    "TRUE".to_owned()
+                };
                 std::borrow::Cow::Owned(format!(
-                    "SELECT w.account_id AS requested_account_id,c.*, \
-                     EXISTS (SELECT 1 FROM ops_error_logs e WHERE e.account_id=w.account_id AND e.created_at>=w.since AND e.created_at<=$2 \
-                         AND (e.upstream_status_code IN (401,402) OR {local} OR (e.error_owner='client' AND (e.status_code=429 OR e.upstream_status_code=429)))) AS excluded \
+                    "SELECT w.account_id AS requested_account_id,c.*, {excluded_expr} AS excluded \
                      FROM jsonb_to_recordset($1::jsonb) AS w(account_id bigint,since timestamptz) \
                      LEFT JOIN LATERAL (SELECT {fields} \
                          FROM ops_error_logs e WHERE e.account_id=w.account_id AND e.upstream_status_code=429 AND coalesce(e.error_owner,'')<>'client' \
@@ -332,10 +277,14 @@ pub async fn upstream_evidence_batch(
         let had_candidates = !candidates.is_empty();
         let mut chosen = None;
         for mut candidate in candidates.into_iter().rev() {
-            if !error_evidence::local_throttle(&candidate)
-                && !error_evidence::non_weekly_429(&candidate, account_reset)
-            {
-                if let Some(error_reset) = error_evidence::error_reset_at(&candidate) {
+            if error_evidence::local_throttle(&candidate) {
+                continue;
+            }
+            let objects = error_evidence::error_objects(&candidate);
+            if !error_evidence::non_weekly_429_with_objects(&candidate, account_reset, &objects) {
+                if let Some(error_reset) =
+                    error_evidence::error_reset_at_with_objects(&candidate, &objects)
+                {
                     candidate["error_reset_at"] = datetime(error_reset).into();
                 }
                 candidate["source"] = "upstream_error".into();
@@ -345,7 +294,7 @@ pub async fn upstream_evidence_batch(
         }
         if let Some(candidate) = chosen {
             evidence.insert(id, candidate);
-        } else if !had_candidates && !excluded {
+        } else if allow_rate_limit && !had_candidates && !excluded {
             let fingerprint = sha256(format!(
                 "{}:{}:{}",
                 id,

@@ -7,13 +7,20 @@ public final class AppWindowController: NSObject, NSWindowDelegate {
     public private(set) var window: NSWindow?
     private let store: AppStore
     private var initialFrameApplied = false
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
     public var onVisibilityChanged: (@MainActor () -> Void)?
 
     public init(store: AppStore) {
         self.store = store
         super.init()
         installNotifications()
+    }
+
+    deinit {
+        let center = NotificationCenter.default
+        for observer in observers {
+            center.removeObserver(observer)
+        }
     }
 
     public var isMainVisible: Bool {

@@ -11,12 +11,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-fn text(value: &Value) -> String {
-    let Some(value) = value.as_str() else {
-        return String::new();
-    };
-    value.to_owned()
-}
 fn number(value: &Value, maximum: f64) -> Value {
     if value
         .as_f64()
@@ -51,9 +45,9 @@ pub fn safe_result(action: &str, data: &Value) -> Result<Value> {
         if !data["success"].is_boolean() {
             return Err(fail());
         }
-        let mut result = json!({"success":data["success"],"message":text(&data["message"]),"latency_ms":number(&data["latency_ms"],1e12),"ip_address":ip(&data["ip_address"])});
+        let mut result = json!({"success":data["success"],"message":string(&data["message"]),"latency_ms":number(&data["latency_ms"],1e12),"ip_address":ip(&data["ip_address"])});
         for key in ["city", "region", "country", "country_code"] {
-            result[key] = text(&data[key]).into();
+            result[key] = string(&data[key]).into();
         }
         return Ok(result);
     }
@@ -63,9 +57,9 @@ pub fn safe_result(action: &str, data: &Value) -> Result<Value> {
     }
     let items=items.iter().map(|item| {
         if !item.is_object() || !matches!(string(&item["status"]),"pass"|"warn"|"fail"|"challenge") {return Err(fail());}
-        Ok(json!({"target":text(&item["target"]),"status":item["status"],"http_status":number(&item["http_status"],599.0),"latency_ms":number(&item["latency_ms"],1e12),"message":text(&item["message"])}))
+        Ok(json!({"target":string(&item["target"]),"status":item["status"],"http_status":number(&item["http_status"],599.0),"latency_ms":number(&item["latency_ms"],1e12),"message":string(&item["message"])}))
     }).collect::<Result<Vec<_>>>()?;
-    let mut result = json!({"score":data["score"],"grade":text(&data["grade"]),"summary":text(&data["summary"]),"exit_ip":ip(&data["exit_ip"]),"country":text(&data["country"]),"country_code":text(&data["country_code"]),"base_latency_ms":number(&data["base_latency_ms"],1e12),"items":items});
+    let mut result = json!({"score":data["score"],"grade":string(&data["grade"]),"summary":string(&data["summary"]),"exit_ip":ip(&data["exit_ip"]),"country":string(&data["country"]),"country_code":string(&data["country_code"]),"base_latency_ms":number(&data["base_latency_ms"],1e12),"items":items});
     for key in [
         "passed_count",
         "warn_count",

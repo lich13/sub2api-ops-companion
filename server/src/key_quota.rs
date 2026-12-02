@@ -234,7 +234,7 @@ impl Service {
             revision: config_revision(&json!(seconds))
         }))
     }
-    pub fn account_settings(&self, id: i64) -> Result<Value> {
+    pub(crate) fn account_settings(&self, id: i64) -> Result<Value> {
         let token = token(self.config.read_shared()?.as_ref(), id)?;
         Ok(json!(sub2ops_protocol::messages::AccountQuotaReply {
             account_id: id,
@@ -479,7 +479,7 @@ async fn get_with_token(
         if let Some(token) = token {
             req = req.bearer_auth(token);
         }
-        let mut response = req
+        let response = req
             .send()
             .await
             .map_err(|_| Failure::new("额度接口连接失败，请检查网络或证书"))?;
@@ -523,17 +523,17 @@ async fn get_with_token(
         if (300..400).contains(&status) {
             return Err(Failure::new("额度接口要求跳转，已停止发送凭据"));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let bytes = crate::upstream::read_limited(response, LIMIT)
             .await
-            .map_err(|_| Failure::new("额度响应中断"))?
-        {
-            if bytes.len() + chunk.len() > LIMIT {
-                return Err(Failure::new("额度响应超过 2 MB"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+            .map_err(|error| {
+                Failure::new(
+                    if error.detail.as_str().is_some_and(|s| s.contains("超过")) {
+                        "额度响应超过 2 MB"
+                    } else {
+                        "额度响应中断"
+                    },
+                )
+            })?;
         Ok(Reply {
             status,
             body: serde_json::from_slice(&bytes).ok().map(|mut value| {

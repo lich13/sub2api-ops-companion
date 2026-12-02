@@ -13,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 
 const RELEASES_API: &str =
     "https://api.github.com/repos/lich13/sub2api-ops-companion/releases?per_page=20";
@@ -284,13 +284,21 @@ pub(crate) fn verify_apk_file(path: &Path, expected_size: u64, expected_sha256: 
     format!("{:x}", hasher.finalize()) == expected_sha256
 }
 
-fn cleanup_updates_dir(updates_dir: &Path, keep_file: Option<&str>) {
+fn part_file_seq(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".part")?;
+    let (_, seq_str) = stem.rsplit_once('.')?;
+    seq_str.parse::<u64>().ok()
+}
+
+fn cleanup_updates_dir(updates_dir: &Path, keep_file: Option<&str>, active_seq: u64) {
     let Ok(entries) = std::fs::read_dir(updates_dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let keep = keep_file.is_some_and(|k| path.file_name().and_then(|n| n.to_str()) == Some(k));
+        let keep = keep_file.is_some_and(|k| path.file_name().and_then(|n| n.to_str()) == Some(k))
+            || part_file_seq(&path).is_some_and(|seq| seq >= active_seq);
         if !keep && path.is_file() {
             let _ = std::fs::remove_file(path);
         }
@@ -371,14 +379,20 @@ where
         .await
         .unwrap_or(false);
         if valid {
-            cleanup_updates_dir(updates_dir, Some(&candidate.apk_name));
+            if *cancel_rx.borrow() != expected_seq {
+                return Err(DownloadError::Cancelled);
+            }
+            cleanup_updates_dir(updates_dir, Some(&candidate.apk_name), expected_seq);
             return Ok(final_path);
         }
         let _ = std::fs::remove_file(&final_path);
     }
-    cleanup_updates_dir(updates_dir, None);
+    if *cancel_rx.borrow() != expected_seq {
+        return Err(DownloadError::Cancelled);
+    }
+    cleanup_updates_dir(updates_dir, None, expected_seq);
 
-    let part_path = updates_dir.join(format!("{}.part", candidate.apk_name));
+    let part_path = updates_dir.join(format!("{}.{}.part", candidate.apk_name, expected_seq));
     on_progress("downloading", 0, candidate.apk_size);
 
     let send_fut = client
@@ -410,13 +424,77 @@ where
         }
     }
 
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&part_path)
-        .map_err(|_| DownloadError::Failed("无法写入临时安装包".into()))?;
-    let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+    enum WriteCmd {
+        Chunk(Vec<u8>),
+        Commit,
+    }
+
+    let (write_tx, mut write_rx) = mpsc::channel::<WriteCmd>(4);
+    let part_path_writer = part_path.clone();
+    let final_path_writer = final_path.clone();
+    let updates_dir_owned = updates_dir.to_path_buf();
+    let apk_name = candidate.apk_name.clone();
+    let cancel_rx_writer = cancel_rx.clone();
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<(), DownloadError> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&part_path_writer)
+            .map_err(|_| DownloadError::Failed("无法写入临时安装包".into()))?;
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+        while let Some(cmd) = write_rx.blocking_recv() {
+            match cmd {
+                WriteCmd::Chunk(data) => {
+                    if writer.write_all(&data).is_err() {
+                        drop(writer);
+                        let _ = std::fs::remove_file(&part_path_writer);
+                        return Err(DownloadError::Failed(
+                            "写入安装包失败，请检查存储空间".into(),
+                        ));
+                    }
+                }
+                WriteCmd::Commit => {
+                    if writer.flush().is_err() {
+                        drop(writer);
+                        let _ = std::fs::remove_file(&part_path_writer);
+                        return Err(DownloadError::Failed(
+                            "写入安装包失败，请检查存储空间".into(),
+                        ));
+                    }
+                    let file = match writer.into_inner() {
+                        Ok(f) => f,
+                        Err(_) => {
+                            let _ = std::fs::remove_file(&part_path_writer);
+                            return Err(DownloadError::Failed(
+                                "写入安装包失败，请检查存储空间".into(),
+                            ));
+                        }
+                    };
+                    if file.sync_all().is_err() {
+                        drop(file);
+                        let _ = std::fs::remove_file(&part_path_writer);
+                        return Err(DownloadError::Failed("同步安装包文件失败".into()));
+                    }
+                    drop(file);
+                    if *cancel_rx_writer.borrow() != expected_seq {
+                        let _ = std::fs::remove_file(&part_path_writer);
+                        return Err(DownloadError::Cancelled);
+                    }
+                    if std::fs::rename(&part_path_writer, &final_path_writer).is_err() {
+                        let _ = std::fs::remove_file(&part_path_writer);
+                        return Err(DownloadError::Failed("保存安装包失败".into()));
+                    }
+                    cleanup_updates_dir(&updates_dir_owned, Some(&apk_name), expected_seq);
+                    return Ok(());
+                }
+            }
+        }
+        drop(writer);
+        let _ = std::fs::remove_file(&part_path_writer);
+        Ok(())
+    });
+
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
@@ -443,10 +521,16 @@ where
                     "安装包体积超出预期，已中止下载".into(),
                 ));
             }
-            writer
-                .write_all(&chunk)
-                .map_err(|_| DownloadError::Failed("写入安装包失败，请检查存储空间".into()))?;
             hasher.update(&chunk);
+            if write_tx
+                .send(WriteCmd::Chunk(chunk.to_vec()))
+                .await
+                .is_err()
+            {
+                return Err(DownloadError::Failed(
+                    "写入安装包失败，请检查存储空间".into(),
+                ));
+            }
             if last_emit.elapsed() >= Duration::from_millis(80) || downloaded == candidate.apk_size
             {
                 on_progress("downloading", downloaded, candidate.apk_size);
@@ -458,61 +542,40 @@ where
     .await;
 
     if let Err(err) = stream_res {
-        drop(writer);
-        let _ = std::fs::remove_file(&part_path);
+        drop(write_tx);
+        if let Ok(Err(io_err)) = writer_task.await {
+            if matches!(err, DownloadError::Failed(_)) {
+                return Err(io_err);
+            }
+        }
         return Err(err);
     }
 
     if downloaded != candidate.apk_size {
-        drop(writer);
-        let _ = std::fs::remove_file(&part_path);
+        drop(write_tx);
+        let _ = writer_task.await;
         return Err(DownloadError::Failed("安装包下载不完整，请重试".into()));
     }
     on_progress("verifying", downloaded, candidate.apk_size);
     let actual_sha256 = format!("{:x}", hasher.finalize());
     if actual_sha256 != expected_sha256 {
-        drop(writer);
-        let _ = std::fs::remove_file(&part_path);
+        drop(write_tx);
+        let _ = writer_task.await;
         return Err(DownloadError::Failed(
             "安装包 SHA-256 校验未通过，已拒绝安装".into(),
         ));
     }
 
-    let updates_dir_owned = updates_dir.to_path_buf();
-    let apk_name = candidate.apk_name.clone();
-    let final_path_clone = final_path.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), DownloadError> {
-        if writer.flush().is_err() {
-            drop(writer);
-            let _ = std::fs::remove_file(&part_path);
-            return Err(DownloadError::Failed(
-                "写入安装包失败，请检查存储空间".into(),
-            ));
-        }
-        let file = match writer.into_inner() {
-            Ok(f) => f,
-            Err(_) => {
-                let _ = std::fs::remove_file(&part_path);
-                return Err(DownloadError::Failed(
-                    "写入安装包失败，请检查存储空间".into(),
-                ));
-            }
+    if write_tx.send(WriteCmd::Commit).await.is_err() {
+        return match writer_task.await {
+            Ok(Err(io_err)) => Err(io_err),
+            _ => Err(DownloadError::Failed("保存安装包失败".into())),
         };
-        if file.sync_all().is_err() {
-            drop(file);
-            let _ = std::fs::remove_file(&part_path);
-            return Err(DownloadError::Failed("同步安装包文件失败".into()));
-        }
-        drop(file);
-        if std::fs::rename(&part_path, &final_path_clone).is_err() {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(DownloadError::Failed("保存安装包失败".into()));
-        }
-        cleanup_updates_dir(&updates_dir_owned, Some(&apk_name));
-        Ok(())
-    })
-    .await
-    .map_err(|_| DownloadError::Failed("保存安装包失败".into()))??;
+    }
+    drop(write_tx);
+    writer_task
+        .await
+        .map_err(|_| DownloadError::Failed("保存安装包失败".into()))??;
 
     Ok(final_path)
 }
@@ -594,7 +657,9 @@ impl UpdaterState {
         if let Ok(entries) = std::fs::read_dir(&updates_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("part") {
+                if p.extension().and_then(|e| e.to_str()) == Some("part")
+                    && part_file_seq(&p).is_none_or(|seq| seq < next_seq)
+                {
                     let _ = std::fs::remove_file(p);
                 }
             }
@@ -623,25 +688,31 @@ impl UpdaterState {
         releases_api: String,
         download_prefix: String,
     ) -> AppUpdateSnapshot {
-        {
-            let guard = self.snapshot.lock().await;
+        let (seq, checking) = {
+            let mut guard = self.snapshot.lock().await;
             if matches!(guard.phase, "checking" | "downloading" | "verifying") {
                 return guard.clone();
             }
-        }
-        let seq = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = self.cancel_tx.send_replace(seq);
-        let checking = AppUpdateSnapshot {
-            phase: "checking",
-            current_version: self.current_version.clone(),
-            latest_version: None,
-            downloaded_bytes: 0,
-            total_bytes: None,
-            message: "正在检查新版本…".into(),
+            let seq = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = self.cancel_tx.send_replace(seq);
+            let checking = AppUpdateSnapshot {
+                phase: "checking",
+                current_version: self.current_version.clone(),
+                latest_version: None,
+                downloaded_bytes: 0,
+                total_bytes: None,
+                message: "正在检查新版本…".into(),
+            };
+            *guard = checking.clone();
+            (seq, checking)
         };
-        let _ = self
-            .set_and_emit(app.as_ref(), Some(seq), checking.clone())
-            .await;
+        if let Some(_handle) = app.as_ref() {
+            #[cfg(mobile)]
+            {
+                use tauri::Emitter;
+                let _ = _handle.emit("app-update", &checking);
+            }
+        }
 
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -715,12 +786,16 @@ impl UpdaterState {
                 }
             };
 
-        let expected_sha256 = match resolve_candidate_sha256(&self.client, &candidate).await {
-            Ok(hash) => hash,
-            Err(err) => {
-                self.fail(app.as_ref(), seq, Some(candidate.version), err)
-                    .await;
-                return;
+        let expected_sha256 = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return,
+            res = resolve_candidate_sha256(&self.client, &candidate) => match res {
+                Ok(hash) => hash,
+                Err(err) => {
+                    self.fail(app.as_ref(), seq, Some(candidate.version), err)
+                        .await;
+                    return;
+                }
             }
         };
         if self.run_seq.load(Ordering::SeqCst) != seq {
@@ -1417,5 +1492,105 @@ mod tests {
         let verified = state.verified.lock().await.clone().unwrap();
         assert_eq!(verified.sha256, valid_hash);
         let _ = server.join();
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_pending_sha256sums_fetch_and_concurrent_start_is_deduped() {
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let release_hits = Arc::new(AtomicUsize::new(0));
+        let sums_reached = Arc::new(tokio::sync::Notify::new());
+        let release_hits_srv = release_hits.clone();
+        let sums_reached_srv = sums_reached.clone();
+
+        let releases_json = serde_json::to_string(&serde_json::json!([
+            {
+                "tag_name": "desktop-v0.1.110",
+                "assets": [
+                    {
+                        "name": "Sub2Ops_0.1.110_arm64-v8a.apk",
+                        "size": 128,
+                        "browser_download_url": format!("http://{addr}/releases/download/desktop-v0.1.110/Sub2Ops_0.1.110_arm64-v8a.apk")
+                    },
+                    {
+                        "name": "SHA256SUMS",
+                        "size": 64,
+                        "browser_download_url": format!("http://{addr}/releases/download/desktop-v0.1.110/SHA256SUMS")
+                    }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let n = sock.read(&mut req_buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                if req_str.starts_with("GET /api/releases ") {
+                    release_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let _ = write!(
+                        sock,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        releases_json.len(),
+                        releases_json
+                    );
+                } else {
+                    sums_reached_srv.notify_one();
+                    // Hold SHA256SUMS socket open to verify cancel aborts promptly
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = UpdaterState::new_for_test(dir.path().to_path_buf(), "0.1.109");
+        let api = format!("http://{addr}/api/releases");
+        let prefix = format!("http://{addr}/releases");
+
+        let (a, b) = tokio::join!(
+            state.start_with_sources(None, api.clone(), prefix.clone()),
+            state.start_with_sources(None, api, prefix),
+        );
+        assert_eq!(a.phase, "checking");
+        assert_eq!(b.phase, "checking");
+
+        tokio::time::timeout(Duration::from_secs(2), sums_reached.notified())
+            .await
+            .expect("workflow should reach SHA256SUMS fetch");
+        assert_eq!(release_hits.load(Ordering::SeqCst), 1);
+
+        let started = Instant::now();
+        let cancelled = state.cancel(None).await;
+        assert_eq!(cancelled.phase, "idle");
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let _ = server.join();
+    }
+
+    #[test]
+    fn cleanup_and_cancel_preserve_active_or_newer_run_part_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = dir.path().join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        let legacy = updates.join("Sub2Ops_0.1.110_arm64-v8a.apk.part");
+        let old_run = updates.join("Sub2Ops_0.1.110_arm64-v8a.apk.1.part");
+        let active_run = updates.join("Sub2Ops_0.1.110_arm64-v8a.apk.2.part");
+        let newer_run = updates.join("Sub2Ops_0.1.110_arm64-v8a.apk.3.part");
+        for p in [&legacy, &old_run, &active_run, &newer_run] {
+            std::fs::write(p, b"partial").unwrap();
+        }
+        assert_eq!(part_file_seq(&legacy), None);
+        assert_eq!(part_file_seq(&old_run), Some(1));
+        assert_eq!(part_file_seq(&active_run), Some(2));
+        cleanup_updates_dir(&updates, None, 2);
+        assert!(!legacy.exists(), "legacy unsequenced .part must be cleaned");
+        assert!(!old_run.exists(), "older run .part must be cleaned");
+        assert!(active_run.exists(), "active run .part must be preserved");
+        assert!(newer_run.exists(), "newer run .part must be preserved");
     }
 }

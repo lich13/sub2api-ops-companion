@@ -325,7 +325,7 @@ public enum UsageFormatting {
     public static func countdownString(until raw: String?, now: Date = Date()) -> String? {
         guard let target = BeijingTime.parseISO(raw) else { return nil }
         let seconds = Int(target.timeIntervalSince(now).rounded())
-        if seconds <= 0 { return "即将解除" }
+        if seconds <= 0 { return "等待状态刷新" }
         let days = seconds / 86400
         let hours = (seconds % 86400) / 3600
         let minutes = (seconds % 3600) / 60

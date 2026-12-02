@@ -236,3 +236,51 @@ fn model_warnings_are_projected_without_echoing_provider_data() {
     assert!(result[0].contains("部分"));
     assert!(!result.join(" ").contains("fixture-secret"));
 }
+
+#[test]
+fn clean_group_text_counts_unicode_chars_not_utf8_bytes() {
+    let chinese_50 = "测".repeat(50); // 150 UTF-8 bytes, 50 chars <= 100
+    assert_eq!(clean_group_text(&json!(chinese_50), 100, false), chinese_50);
+    let chinese_101 = "测".repeat(101);
+    assert_eq!(clean_group_text(&json!(chinese_101), 100, false), "");
+}
+
+#[test]
+fn account_creation_models_validates_optional_base_url_and_model_mapping() {
+    assert!(validate(
+        &["account-creation", "models"],
+        &json!({
+            "platform": "openai",
+            "type": "apikey",
+            "api_key": "sk-fixture",
+            "base_url": "https://api.example.invalid/v1",
+            "model_mapping": {"gpt-5": "gpt-5-2026"}
+        })
+    )
+    .is_ok());
+    assert!(validate(
+        &["account-creation", "models"],
+        &json!({
+            "platform": "openai",
+            "type": "apikey",
+            "api_key": "sk-fixture",
+            "base_url": "",
+            "model_mapping": null
+        })
+    )
+    .is_ok());
+    for bad in [
+        json!({"platform":"openai","type":"apikey","api_key":"sk-fixture","base_url":"ftp://example.invalid"}),
+        json!({"platform":"openai","type":"apikey","api_key":"sk-fixture","base_url":123}),
+        json!({"platform":"openai","type":"apikey","api_key":"sk-fixture","model_mapping":["bad"]}),
+        json!({"platform":"openai","type":"apikey","api_key":"sk-fixture","model_mapping":{"a":123}}),
+    ] {
+        assert_eq!(
+            validate(&["account-creation", "models"], &bad)
+                .unwrap_err()
+                .status
+                .as_u16(),
+            422
+        );
+    }
+}

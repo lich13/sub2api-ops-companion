@@ -178,7 +178,6 @@ impl Monitor {
             self.waiting(id, "reset_boundary", None, generation)?;
             return Ok(json!({"success":false,"deferred":true,"error_code":"quota_not_released"}));
         }
-        let summary = quota::summary_from_result(&row, &saved);
         let windows = quota::required_windows(&summary["plan_type"])
             .iter()
             .map(|v| (*v).to_owned())
@@ -511,17 +510,6 @@ impl Monitor {
         code: &str,
     ) -> Value {
         let at = self.now();
-        let summary = quota::summary_from_result(
-            row,
-            &quota::latest_result(
-                row,
-                &self
-                    .shared_state()
-                    .unwrap_or_else(|_| std::sync::Arc::new(json!({})))["oauth_results"]
-                    [id.to_string()],
-                at,
-            ),
-        );
         let fingerprint = string(&intent["fingerprint"]);
         let suffix = if status == "recovered" {
             "success".to_owned()
@@ -529,7 +517,7 @@ impl Monitor {
             format!("failure:{}", if code.is_empty() { "unknown" } else { code })
         };
         let key = format!("recovery:{id}:{fingerprint}:{suffix}");
-        let mut event = json!({"account_id":id,"account_name":row["name"].as_str().filter(|v|!v.is_empty()).unwrap_or("-"),"plan_type":quota::account_plan(row),"window_labels":intent["window_keys"].as_array().into_iter().flatten().map(|v|string(v).trim_start_matches("codex_")).collect::<Vec<_>>(),"status":status,"stage":if status=="auth_failed" {"account_test"} else {"recovery"},"checked_at":datetime(at),"model_id":test["model_id"],"duration_ms":test["duration_ms"],"test_success":truthy(&test["success"]),"error_code":code,"error":safe_error(&test["error"],800),"dedupe_key":key,"reset_at":intent["due_at"],"reset_source":intent["source"],"fingerprint":fingerprint,"remaining_summary":summary["remaining_summary"]});
+        let mut event = json!({"account_id":id,"account_name":row["name"].as_str().filter(|v|!v.is_empty()).unwrap_or("-"),"plan_type":quota::account_plan(row),"window_labels":intent["window_keys"].as_array().into_iter().flatten().map(|v|string(v).trim_start_matches("codex_")).collect::<Vec<_>>(),"status":status,"stage":if status=="auth_failed" {"account_test"} else {"recovery"},"checked_at":datetime(at),"model_id":test["model_id"],"duration_ms":test["duration_ms"],"test_success":truthy(&test["success"]),"error_code":code,"error":safe_error(&test["error"],800),"dedupe_key":key,"reset_at":intent["due_at"],"reset_source":intent["source"],"fingerprint":fingerprint,"remaining_summary":Value::Null});
         if let Some(attempts) = intent
             .get("connection_attempt_count")
             .or_else(|| intent.get("model_attempt_count"))

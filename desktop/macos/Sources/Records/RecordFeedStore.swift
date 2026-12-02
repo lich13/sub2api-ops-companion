@@ -131,7 +131,7 @@ public final class RecordFeedStore {
             if epoch == capturedEpoch && loadSeq == capturedLoadSeq { loading = false }
         }
         do {
-            let encodedCursor = nextCursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? nextCursor
+            let encodedCursor = nextCursor.rfc3986QueryEncoded
             let page: RecordPageEnvelope = try await RustBridge.shared.api(
                 "GET",
                 "/usage-records?\(capturedQuery)&cursor=\(encodedCursor)"

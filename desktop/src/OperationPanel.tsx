@@ -9,6 +9,7 @@ import {
 } from "./dialogFocus";
 import { fullTime, type Account } from "./types";
 import { useBackAction } from "./mobile";
+import { useDocumentVisible } from "./useDocumentVisible";
 import {
   getOperations,
   getPendingAccountOperations,
@@ -126,26 +127,22 @@ export default function AccountOperations({
   const jobs = useSyncExternalStore(subscribeOperations, getOperations);
   const [open, setOpen] = useState(false),
     [error, setError] = useState("");
-  const [visible, setVisible] = useState(
-    () =>
-      typeof document === "undefined" || document.visibilityState !== "hidden",
-  );
+  const visible = useDocumentVisible();
   const [batchId, setBatchId] = useState<string | null>(null),
-    [batchItems, setBatchItems] = useState<Operation[]>([]);
+    [batchItems, setBatchItems] = useState<Operation[]>([]),
+    [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const inFlight = useRef(new Set<string>());
   const dialogRef = useRef<HTMLElement>(null);
   useDialogFocus(dialogRef, open);
   const backdrop = useBackdropDismiss(() => setOpen(false));
   useBackAction(open, () => (batchId ? setBatchId(null) : setOpen(false)));
   useEffect(() => {
-    const sync = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, []);
-  useEffect(() => {
     setOpen(false);
     setError("");
     setBatchId(null);
     setBatchItems([]);
+    inFlight.current.clear();
+    setBusyIds(new Set());
   }, [connectionKey]);
   useEffect(() => {
     if (!online || !visible || (!open && !active)) return;
@@ -194,7 +191,18 @@ export default function AccountOperations({
     };
   }, [online, connectionKey, open, batchId, active, visible]);
   const pending = jobs.filter((j) => operationPending(j));
+  function beginJobAction(id: string): boolean {
+    if (inFlight.current.has(id)) return false;
+    inFlight.current.add(id);
+    setBusyIds(new Set(inFlight.current));
+    return true;
+  }
+  function endJobAction(id: string) {
+    if (!inFlight.current.delete(id)) return;
+    setBusyIds(new Set(inFlight.current));
+  }
   async function cancel(job: Operation) {
+    if (!beginJobAction(job.id)) return;
     const epoch = operationEpoch();
     try {
       const next = await api<Operation>(
@@ -207,6 +215,8 @@ export default function AccountOperations({
       setBatchItems((items) => items.map((j) => (j.id === next.id ? next : j)));
     } catch (e) {
       if (epoch === operationEpoch()) report(e);
+    } finally {
+      endJobAction(job.id);
     }
   }
   async function retry(job: Operation) {
@@ -228,6 +238,7 @@ export default function AccountOperations({
       modelTest(account);
       return;
     }
+    if (!beginJobAction(job.id)) return;
     try {
       if (job.repeat) {
         const stopped = await api<Operation>(
@@ -249,6 +260,8 @@ export default function AccountOperations({
       await command("refresh");
     } catch (e) {
       report(e);
+    } finally {
+      endJobAction(job.id);
     }
   }
   return (
@@ -372,7 +385,7 @@ export default function AccountOperations({
                         )}
                       </dl>
                       <button
-                        disabled={!online}
+                        disabled={!online || busyIds.has(job.id)}
                         onClick={() => void retry(job)}
                       >
                         {job.repeat
@@ -386,7 +399,10 @@ export default function AccountOperations({
                     </>
                   )}
                   {repeating(job) ? (
-                    <button disabled={!online} onClick={() => void cancel(job)}>
+                    <button
+                      disabled={!online || busyIds.has(job.id)}
+                      onClick={() => void cancel(job)}
+                    >
                       停止连续预约
                     </button>
                   ) : !(
@@ -398,7 +414,10 @@ export default function AccountOperations({
                     (["queued", "needs_confirmation"].includes(job.status) ||
                       (job.status === "running" &&
                         ["test", "model_test"].includes(job.action))) ? (
-                    <button disabled={!online} onClick={() => void cancel(job)}>
+                    <button
+                      disabled={!online || busyIds.has(job.id)}
+                      onClick={() => void cancel(job)}
+                    >
                       取消
                     </button>
                   ) : null}

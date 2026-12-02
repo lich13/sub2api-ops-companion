@@ -1,11 +1,11 @@
 {
   "repository": "Ikaleio/lm-detector",
-  "revision": "33fb43f26670be0ed7817ab13e5c4c4731ccb76a",
-  "analyzer_version": "lmfpd-0.2.0",
+  "revision": "6060f691bd8190b71dbf5300bb80d6233fa82fca",
+  "analyzer_version": "lmfpd-0.2.1",
   "files": {
     "sdk/rust/Cargo.toml": {
-      "sha256": "406a2a6a90e9d432eaf7325d3d0fcc0ff998c063bc64c2a490b16e19f8a98d38",
-      "git_blob": "c79b38df0d620bb8758e27563021f1e76d1a9421",
+      "sha256": "c9725b49d4b60c45a2099f706ecd3f2c4a4c9d120f38e35e8c590607dc4ce7b9",
+      "git_blob": "52500ad2a7ad9c1083d3b77ccb1c69cf3d092af5",
       "bytes": 664
     },
     "sdk/rust/README.md": {
@@ -14,9 +14,9 @@
       "bytes": 5100
     },
     "sdk/rust/src/analysis.rs": {
-      "sha256": "802f12b68b031409e70f7c2a8caa4dc360bc279c9c7b463df29ad14bba5fa1f1",
-      "git_blob": "02d6c14f9529a747c2e8d40a724873168a75a2f5",
-      "bytes": 7366
+      "sha256": "b47affcd69343c8e886e27696f0b6e50513c2cbab7269a9a3c3bf4f4c54bf97c",
+      "git_blob": "9c46802905bcc228cdce2d66f5e31571054f4be3",
+      "bytes": 7687
     },
     "sdk/rust/src/challenge.rs": {
       "sha256": "9e89eee859da5f61421a5ba09623ec0962b46105a35f09e1d9382123202bc521",
@@ -39,14 +39,14 @@
       "bytes": 482
     },
     "sdk/rust/src/features.rs": {
-      "sha256": "fc18df162c30029a5b3bbeb03b0974988efc7b9a8a745a7372878e2846ea72d4",
-      "git_blob": "9976432a26c72fdab179f24bc229403b6f2dca83",
-      "bytes": 8114
+      "sha256": "c5f0b9f3c5694f8d72b809188b8cef4d7f8cfae531d5b729d71d5383bd28443f",
+      "git_blob": "9e2945cd1d66b5cc2f61272975380c62",
+      "bytes": 8442
     },
     "sdk/rust/src/lib.rs": {
-      "sha256": "c69c6d148c54317dc686bad996138344966536bee48b36506134d63c9890a293",
-      "git_blob": "2e070817da68b41f0824d4ad801626a3fbcc7840",
-      "bytes": 12940
+      "sha256": "df37a37bb985936a41292c691c02225005ad69d162e37828b78d9cb341eae9a7",
+      "git_blob": "25596e4cb47cb95cc078ead0931ae1b3aed71165",
+      "bytes": 12952
     },
     "sdk/rust/src/ranker.rs": {
       "sha256": "485b2fe223b8083d070fff4487ac2f4a0a9f87306ab4e2b4190dd0e2441f91e4",
@@ -54,14 +54,14 @@
       "bytes": 10363
     },
     "sdk/rust/src/request.rs": {
-      "sha256": "91c6899d037c14a47818aa37bd514274b11b8ded16e005a0660b5493a78104d1",
-      "git_blob": "3289caff9945aa41b8ef2d7c2b28119882581320",
-      "bytes": 8002
+      "sha256": "399e157d36f03b9174f278f88b62878f587b730101dc059f21bc0ed119e25f19",
+      "git_blob": "d12ee6561295f7f464f5bfac5843e8775b3bc45f",
+      "bytes": 11703
     },
     "sdk/rust/src/sample.rs": {
-      "sha256": "34a7f0092fafc7af9afb4a1ed54cde80021790c7f21161a9f8adf62c4b3f089a",
-      "git_blob": "f8d3f4de72a0009379ebc6b39f517a773439c7ca",
-      "bytes": 19801
+      "sha256": "baffc8cdb3b85d5adcda2e37e8357005fe77e6bd7a48f863eb8a48098c415efb",
+      "git_blob": "b1e3b6168ff13616ec1ab610690e147bc9b636db",
+      "bytes": 21590
     },
     "sdk/rust/src/templates.json": {
       "sha256": "b3af91a3f889a534638308221cc3db3cada36f68395fdc75ed71a9571ac2c5df",
@@ -74,14 +74,14 @@
       "bytes": 1064
     },
     "data/unified_bank.json": {
-      "sha256": "8e7a0083dc66d941229c49e195c503a4362d1b33edd2aa6318877849eef7b691",
-      "git_blob": "d818cead5b6faa3c5e7f62c363b7edd9ebf48c29",
-      "bytes": 14493246
+      "sha256": "2d839bd50fc5cb4afb00b5b85d1681dfa0842d81d1a3ac6d0269f3048d096a92",
+      "git_blob": "0f042ea1d0cffda4b2dba8ea492d0b88dc948d39",
+      "bytes": 18187314
     },
     "data/shared_detector.bin": {
-      "sha256": "f6cf5bb49f621690da7eba3173b34ea978af19b51987a65e0b37c424d5904343",
-      "git_blob": "1b311c7177678673c2d4e804349ba82282767b4e",
-      "bytes": 5232052
+      "sha256": "f4eb48ec2944d1e913dcf90e0958ee6eb14091a0c94153f61188187e72981f10",
+      "git_blob": "d675688f3ce15b13f6d1e03d3c308447f66c3c7c",
+      "bytes": 6598052
     },
     "data/tokenizer_bank.json": {
       "sha256": "6dbf15a693deabfc36c4dfab9da64e9cdeee518f54eecf9cc69567ff5af26723",
@@ -104,9 +104,9 @@
       "bytes": 6879
     },
     "shared/tokenizer-usage.ts": {
-      "sha256": "faa5a7ec789767710ba48b257036a3374f4c5eb225722a531e9294caa2ccecda",
-      "git_blob": "aff115f20aaac3c49e3e0d2b4aa3986a02dfbc01",
-      "bytes": 5667
+      "sha256": "17899d29301633b6606dea87d9e35a91dfc981b55c49e918fa3ae49f552c6b4d",
+      "git_blob": "0f0fc1615f26c3fc91a7335f003fc4f1699d3bdf",
+      "bytes": 5976
     }
   }
 }

@@ -51,7 +51,10 @@ extension TestDialogSheet {
             guard !Task.isCancelled,
                   lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
             else { return }
-            guard let targetDate = Self.nextCycleAppointmentDate(usage: usage, windows: account.usage_windows) else {
+            guard let targetDate = Self.nextCycleAppointmentDate(
+                usage: usage,
+                windows: usage?.windows ?? account.usage_windows ?? []
+            ) else {
                 errorText = "暂无可用的周期重置时间，请手动设置预约时间。"
                 return
             }
@@ -257,7 +260,10 @@ extension TestDialogSheet {
                     switch event.type {
                     case "content":
                         if let chunk = event.text {
-                            outputText = String((outputText + chunk).suffix(500_000))
+                            outputText.append(chunk)
+                            if outputText.utf8.count > 550_000 {
+                                outputText = String(outputText.suffix(500_000))
+                            }
                         }
                     case "status":
                         statusLine = event.text ?? ""

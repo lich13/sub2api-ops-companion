@@ -124,7 +124,7 @@ pub fn account_row(row: &Value) -> Value {
     value
 }
 pub fn account_version(row: &Value) -> Value {
-    crate::compat::operation_versions(&account_row(row))["account_template"].clone()
+    crate::compat::account_template_version(&account_row(row)).into()
 }
 fn sync_custom(data: &mut Value) {
     data["custom_templates"] = data["template_order"]
@@ -212,9 +212,12 @@ pub fn normalize(mut data: Value) -> Result<Value> {
     sync_custom(&mut data);
     Ok(data)
 }
+type NormalizedCache = std::sync::Arc<std::sync::Mutex<Option<(u64, std::sync::Arc<Value>)>>>;
+
 #[derive(Clone)]
 pub struct Templates {
     pub store: Store,
+    normalized_cache: NormalizedCache,
 }
 impl Templates {
     pub fn new(path: PathBuf) -> Self {
@@ -223,25 +226,58 @@ impl Templates {
                 path,
                 json!({"schema_version":2,"revision":0,"configured":false,"templates":{"full":{"whitelist":[],"mappings":[]},"degraded":{"whitelist":[],"mappings":[]},"takeover":{"whitelist":[],"mappings":[]}},"template_meta":{},"template_order":["full","degraded","takeover"],"custom_templates":[]}),
             ),
+            normalized_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
     pub fn data(&self) -> Result<Value> {
-        let original = self.store.read_shared()?;
+        Ok((*self.data_shared()?).clone())
+    }
+    pub(crate) fn data_shared(&self) -> Result<std::sync::Arc<Value>> {
+        let (rev, original) = self.store.read_shared_versioned()?;
+        if rev != 0 {
+            if let Some((cached_rev, cached)) = self
+                .normalized_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                if *cached_rev == rev {
+                    return Ok(cached.clone());
+                }
+            }
+        }
         let normalized = normalize((*original).clone())?;
         if normalized == *original {
-            return Ok(normalized);
+            let shared = std::sync::Arc::new(normalized);
+            if rev != 0 {
+                *self
+                    .normalized_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((rev, shared.clone()));
+            }
+            return Ok(shared);
         }
-        self.store.transaction(|current| {
+        let updated = self.store.transaction(|current| {
             let mut migrated = normalize(current.clone())?;
             if migrated != *current {
                 migrated["revision"] = (integer(&current["revision"]).unwrap_or(0) + 1).into();
                 *current = migrated;
             }
             Ok(current.clone())
-        })
+        })?;
+        let shared = std::sync::Arc::new(updated);
+        if let Ok(new_rev) = self.store.cache_revision() {
+            if new_rev != 0 {
+                *self
+                    .normalized_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some((new_rev, shared.clone()));
+            }
+        }
+        Ok(shared)
     }
     pub fn view(&self, row: Option<&Value>) -> Result<Value> {
-        let data = self.data()?;
+        let data = self.data_shared()?;
         let mut versions = json!({});
         for (id, value) in data["templates"].as_object().unwrap() {
             versions[id] = digest(value).into();
@@ -253,7 +289,7 @@ impl Templates {
         Ok(result)
     }
     pub fn desired(&self, payload: &Value) -> Result<Value> {
-        let data = self.data()?;
+        let data = self.data_shared()?;
         if data["configured"] != true {
             return Err(Error::new(409, "请先保存账号模板"));
         }

@@ -22,7 +22,7 @@ public struct QuickPanelRootView: View {
         ZStack {
             VStack(spacing: 0) {
                 headerBar
-                Rectangle().fill(DS.line).frame(height: 1)
+                Rectangle().fill(DS.hairline).frame(height: 1)
 
                 if store.state.connected && !store.state.online {
                     HStack(spacing: 6) {
@@ -37,7 +37,7 @@ public struct QuickPanelRootView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(DS.offlineBg)
-                    Rectangle().fill(DS.line).frame(height: 1)
+                    Rectangle().fill(DS.hairline).frame(height: 1)
                 }
 
                 let bodyMaxHeight = DS.quickPanelMaxHeight - ((store.state.connected && !store.state.online) ? 90 : 66)
@@ -63,16 +63,11 @@ public struct QuickPanelRootView: View {
                     )
                 }
 
-                Rectangle().fill(DS.line).frame(height: 1)
+                Rectangle().fill(DS.hairline).frame(height: 1)
                 footerBar
             }
             .frame(width: DS.quickPanelWidth)
-            .background(DS.surface)
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.cardRadius)
-                    .strokeBorder(DS.line, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+            .linearSurface(.popover, radius: DS.cardRadius, background: DS.surface)
 
             if let detail = store.detailError {
                 quickErrorOverlay(detail)
@@ -98,14 +93,10 @@ public struct QuickPanelRootView: View {
     private var headerBar: some View {
         HStack(spacing: 6) {
             HStack(spacing: 3) {
-                tabButton(title: "分组", count: nil, selected: store.quickTab == .groups) {
+                QuickTabButton(title: "分组", showAlertDot: false, selected: store.quickTab == .groups) {
                     store.quickTab = .groups
                 }
-                tabButton(
-                    title: "异常",
-                    count: store.errors.isEmpty ? nil : store.errors.count,
-                    selected: store.quickTab == .errors
-                ) {
+                QuickTabButton(title: "异常", showAlertDot: !store.errors.isEmpty, selected: store.quickTab == .errors) {
                     store.quickTab = .errors
                 }
             }
@@ -122,50 +113,23 @@ public struct QuickPanelRootView: View {
             .padding(.trailing, 2)
 
             if !store.savedConnections.isEmpty || store.state.connected {
-                Button {
-                    store.switcherAnchor = (store.switcherAnchor == .quick) ? nil : .quick
-                } label: {
-                    HStack(spacing: 4) {
-                        if store.switchingUrl != nil {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "powerplug")
-                                .font(DS.iconFont(10, weight: .medium))
-                        }
-                        Text(store.activeConnection?.name ?? "选择实例")
-                            .font(DS.fontPriorityMeta)
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(DS.ink)
-                    .padding(.horizontal, 7)
-                    .frame(maxWidth: 124, minHeight: 24)
-                    .background(DS.surfaceSubtle)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.linearPlain)
-                .accessibilityLabel("切换 Sub2API 实例")
-                .sub2opsSwitcherPopover(anchor: .quick, store: store, arrowEdge: .bottom) {
-                    InstanceSwitcherPopoverContent(store: store, isQuick: true) {
-                        store.switcherAnchor = nil
-                    }
-                }
+                QuickInstanceTrigger(store: store)
             }
 
             HStack(spacing: 2) {
-                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 27) {
+                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 26) {
                     store.refresh()
                 }
                 LinearIconButton(
                     systemName: store.state.preferences.pinned ? "pin.fill" : "pin",
                     label: store.state.preferences.pinned ? "取消固定" : "固定面板",
                     size: 12,
-                    boxSize: 27,
+                    boxSize: 26,
                     selected: store.state.preferences.pinned
                 ) {
                     Task { await store.updatePreferences(pinned: !store.state.preferences.pinned) }
                 }
-                LinearIconButton(systemName: "xmark", label: "关闭快捷面板", size: 12, boxSize: 27) {
+                LinearIconButton(systemName: "xmark", label: "关闭快捷面板", size: 12, boxSize: 26) {
                     store.onHideQuickPanel?()
                 }
             }
@@ -201,17 +165,17 @@ public struct QuickPanelRootView: View {
                         .frame(height: 24)
 
                         if group.recent_accounts.isEmpty {
-                            Rectangle().fill(DS.line).frame(height: 1)
+                            Rectangle().fill(DS.hairline).frame(height: 1)
                             Text("暂无成功调用")
                                 .font(DS.fontPriorityMeta)
                                 .foregroundStyle(DS.muted)
                                 .padding(.vertical, 10)
                         } else {
-                            ForEach(Array(group.recent_accounts.enumerated()), id: \.offset) { _, call in
+                            ForEach(group.recent_accounts, id: \.account_id) { call in
                                 let aid = call.account_id
                                 let acc = accountById[aid]
                                 let cname = call.account_name
-                                Rectangle().fill(DS.line).frame(height: 1)
+                                Rectangle().fill(DS.hairline).frame(height: 1)
                                 QuickAccountRowView(
                                     account: acc,
                                     displayName: cname.isEmpty ? (acc?.name ?? "账号 #\(aid)") : cname,
@@ -313,17 +277,13 @@ public struct QuickPanelRootView: View {
                         .buttonStyle(.linearPlain)
 
                         if let acc, acc.recoverable == true {
-                            Button {
+                            QuickRecoverIconButton(
+                                label: "恢复状态：\(acc.name)",
+                                disabled: !store.state.online || store.busyRecoverAccountIds.contains(acc.id),
+                                size: 12
+                            ) {
                                 Task { await store.recoverAccount(acc) }
-                            } label: {
-                                Image(systemName: "arrow.counterclockwise")
-                                    .font(DS.iconFont(12, weight: .semibold))
-                                    .foregroundStyle(DS.warn)
-                                    .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(.linearPlain)
-                            .disabled(!store.state.online || store.busyRecoverAccountIds.contains(acc.id))
-                            .help("恢复状态：\(acc.name)")
                         } else {
                             Image(systemName: "chevron.right")
                                 .font(DS.iconFont(11, weight: .medium))
@@ -335,7 +295,7 @@ public struct QuickPanelRootView: View {
                     .padding(.vertical, 9)
 
                     if idx < visibleErrors.count - 1 {
-                        Rectangle().fill(DS.line).frame(height: 1)
+                        Rectangle().fill(DS.hairline).frame(height: 1)
                     }
                 }
             }
@@ -399,26 +359,101 @@ public struct QuickPanelRootView: View {
         .background(DS.surface)
         .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
     }
+}
 
-    private func tabButton(title: String, count: Int?, selected: Bool, action: @escaping () -> Void) -> some View {
+private struct QuickTabButton: View {
+    let title: String
+    let showAlertDot: Bool
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered: Bool = false
+
+    var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Text(title)
                     .font(selected ? DS.fontCompactSemibold : DS.fontCompact)
-                    .foregroundStyle(selected ? DS.accent : DS.muted)
-                if let count {
-                    Text("\(count)")
-                        .font(DS.fontPriorityMeta)
-                        .monospacedDigit()
-                        .foregroundStyle(selected ? DS.accent : DS.muted)
+                    .foregroundStyle(selected ? DS.accent : (hovered ? DS.ink : DS.muted))
+                if showAlertDot {
+                    Circle()
+                        .fill(DS.bad)
+                        .frame(width: 6, height: 6)
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 26)
-            .background(selected ? DS.accentBg : DS.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .background(selected ? DS.accentBg : (hovered ? DS.hover : DS.clear))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct QuickInstanceTrigger: View {
+    @Bindable var store: AppStore
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button {
+            store.switcherAnchor = (store.switcherAnchor == .quick) ? nil : .quick
+        } label: {
+            HStack(spacing: 4) {
+                if store.switchingUrl != nil {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "powerplug")
+                        .font(DS.iconFont(10, weight: .medium))
+                }
+                Text(store.activeConnection?.name ?? "选择实例")
+                    .font(DS.fontPriorityMeta)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(DS.ink)
+            .padding(.horizontal, 7)
+            .frame(maxWidth: 124)
+            .frame(height: 26)
+            .background(hovered ? DS.hover : DS.surfaceSubtle)
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(hovered ? DS.lineStrong : DS.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.linearPlain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel("切换 Sub2API 实例")
+        .sub2opsSwitcherPopover(anchor: .quick, store: store, arrowEdge: .bottom) {
+            InstanceSwitcherPopoverContent(store: store, isQuick: true) {
+                store.switcherAnchor = nil
+            }
+        }
+    }
+}
+
+struct QuickRecoverIconButton: View {
+    let label: String
+    let disabled: Bool
+    var size: CGFloat = 11
+    var height: CGFloat = 24
+    let action: () -> Void
+    @State private var hovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(DS.iconFont(size, weight: .semibold))
+                .foregroundStyle(DS.warn)
+                .frame(width: 24, height: height)
+                .background(hovered && !disabled ? DS.warnBg : DS.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.linearPlain)
+        .disabled(disabled)
+        .linearDisabledOpacity(disabled ? 0.45 : 1.0)
+        .onHover { hovered = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

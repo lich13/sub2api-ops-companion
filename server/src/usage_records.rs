@@ -1,6 +1,6 @@
 use crate::{
     compat::{config_revision, datetime, integer, pick, string, text, truthy},
-    db::{bind, row_value, Database, Param},
+    db::{bind, is_undefined_column, row_value, Database, Param},
     error::{Error, Result},
     sql,
 };
@@ -11,8 +11,78 @@ use serde_json::{json, Value};
 use sqlx::types::BigDecimal;
 use std::str::FromStr;
 
-const FIELDS:&str="id user_id api_key_id account_id group_id request_id upstream_request_id model requested_model upstream_model upstream_response_model model_mapping_chain upstream_model_mismatch reasoning_effort requested_reasoning_effort request_type stream openai_ws_mode native_compaction_v2 input_tokens output_tokens cache_creation_tokens cache_read_tokens cache_creation_5m_tokens cache_creation_1h_tokens input_cost output_cost cache_creation_cost cache_read_cost total_cost actual_cost account_stats_cost account_rate_multiplier rate_multiplier first_token_ms duration_ms created_at user_agent ip_address inbound_endpoint upstream_endpoint billing_type billing_mode service_tier image_count image_output_tokens image_output_cost image_input_tokens image_input_cost video_count video_duration_seconds video_resolution user_name user_email api_key_name account_name group_name";
-const MONEY:&str="input_cost output_cost cache_creation_cost cache_read_cost total_cost actual_cost account_stats_cost account_rate_multiplier rate_multiplier image_output_cost image_input_cost";
+const FIELDS: &[&str] = &[
+    "id",
+    "user_id",
+    "api_key_id",
+    "account_id",
+    "group_id",
+    "request_id",
+    "upstream_request_id",
+    "model",
+    "requested_model",
+    "upstream_model",
+    "upstream_response_model",
+    "model_mapping_chain",
+    "upstream_model_mismatch",
+    "reasoning_effort",
+    "requested_reasoning_effort",
+    "request_type",
+    "stream",
+    "openai_ws_mode",
+    "native_compaction_v2",
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_tokens",
+    "cache_read_tokens",
+    "cache_creation_5m_tokens",
+    "cache_creation_1h_tokens",
+    "input_cost",
+    "output_cost",
+    "cache_creation_cost",
+    "cache_read_cost",
+    "total_cost",
+    "actual_cost",
+    "account_stats_cost",
+    "account_rate_multiplier",
+    "rate_multiplier",
+    "first_token_ms",
+    "duration_ms",
+    "created_at",
+    "user_agent",
+    "ip_address",
+    "inbound_endpoint",
+    "upstream_endpoint",
+    "billing_type",
+    "billing_mode",
+    "service_tier",
+    "image_count",
+    "image_output_tokens",
+    "image_output_cost",
+    "image_input_tokens",
+    "image_input_cost",
+    "video_count",
+    "video_duration_seconds",
+    "video_resolution",
+    "user_name",
+    "user_email",
+    "api_key_name",
+    "account_name",
+    "group_name",
+];
+const MONEY: &[&str] = &[
+    "input_cost",
+    "output_cost",
+    "cache_creation_cost",
+    "cache_read_cost",
+    "total_cost",
+    "actual_cost",
+    "account_stats_cost",
+    "account_rate_multiplier",
+    "rate_multiplier",
+    "image_output_cost",
+    "image_input_cost",
+];
 pub fn timestamp(value: &str) -> Result<DateTime<Utc>> {
     let invalid = || Error::new(422, "时间必须包含时区");
     let parsed =
@@ -114,11 +184,11 @@ pub fn decimal_text(value: &BigDecimal, force_fixed: bool) -> String {
     }
 }
 pub fn project(row: &Value) -> Result<Value> {
-    let mut result = pick(row, &FIELDS.split_whitespace().collect::<Vec<_>>());
+    let mut result = pick(row, FIELDS);
     result["native_compaction_v2"] = truthy(&row["native_compaction_v2"]).into();
-    for field in MONEY.split_whitespace() {
-        if !result[field].is_null() {
-            result[field] = text(&result[field]).into();
+    for field in MONEY {
+        if !result[*field].is_null() {
+            result[*field] = text(&result[*field]).into();
         }
     }
     if !result["created_at"].is_null() {
@@ -189,33 +259,6 @@ fn escaped(value: &str) -> String {
             .replace('%', "\\%")
             .replace('_', "\\_")
     )
-}
-fn selection_sql(has_compaction: bool) -> &'static str {
-    static WITH_COMPACTION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "{}, COALESCE(u.native_compaction_v2, false) AS native_compaction_v2",
-            sql::USAGE_SELECT
-        )
-    });
-    static WITHOUT_COMPACTION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!("{}, false AS native_compaction_v2", sql::USAGE_SELECT)
-    });
-    if has_compaction {
-        WITH_COMPACTION.as_str()
-    } else {
-        WITHOUT_COMPACTION.as_str()
-    }
-}
-
-async fn usage_selection(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<&'static str> {
-    // Resolve the same relation as the page/detail query, including its search_path.
-    // Check on each read so an upstream migration takes effect without a restart.
-    let has_compaction: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped)",
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(selection_sql(has_compaction))
 }
 fn decode_cursor(value: &str) -> Result<Value> {
     if value.len() > 2048 {
@@ -430,10 +473,9 @@ impl UsageRecords {
         if f.mismatch_only {
             clauses.push(sql::USAGE_MISMATCH.to_owned());
         }
-        let mut tx = self.begin(true).await?;
-        let mut prechecked_summary = None;
-        let (watermark, prechecked_selection) = if f.after_id.is_some() {
-            let wm = match saved.as_ref().and_then(|s| integer(&s["watermark"])) {
+        if let Some(after) = f.after_id {
+            let mut tx = self.begin(true).await?;
+            let watermark = match saved.as_ref().and_then(|s| integer(&s["watermark"])) {
                 Some(pinned) => pinned,
                 None => {
                     sqlx::query_scalar::<_, i64>("SELECT coalesce(max(id),0) FROM usage_logs")
@@ -441,37 +483,12 @@ impl UsageRecords {
                         .await?
                 }
             };
-            (wm, None)
-        } else if let Some(pinned) = saved.as_ref().and_then(|s| integer(&s["watermark"])) {
-            (pinned, None)
-        } else if f.include_summary {
-            let precheck_sql = format!(
-                "SELECT wm.id AS watermark, EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped) AS has_compaction, coalesce((SELECT sum(u.actual_cost) FROM usage_logs u WHERE {} AND u.id <= wm.id), 0) AS actual_cost FROM (SELECT coalesce(max(id), 0) AS id FROM usage_logs) wm",
-                clauses.join(" AND ")
-            );
-            let row = bind(&precheck_sql, &params).fetch_one(&mut *tx).await?;
-            let value = row_value(row)?;
-            let wm = integer(&value["watermark"]).unwrap_or(0);
-            let has_compaction = truthy(&value["has_compaction"]);
-            let amount = BigDecimal::from_str(&text(&value["actual_cost"]))
-                .map_err(|_| Error::internal())?;
-            prechecked_summary = Some(json!({"actual_cost": decimal_text(&amount, true)}));
-            (wm, Some(selection_sql(has_compaction)))
-        } else {
-            let (wm, has_compaction): (i64, bool) = sqlx::query_as(
-                "SELECT (SELECT coalesce(max(id),0) FROM usage_logs), EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped)",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            (wm, Some(selection_sql(has_compaction)))
-        };
-        params.push(watermark.into());
-        clauses.push(format!("u.id <= ${}", params.len()));
-        if let Some(after) = f.after_id {
             if after >= watermark {
                 tx.commit().await?;
                 return Ok(json!({"new_count":0,"latest_id":watermark}));
             }
+            params.push(watermark.into());
+            clauses.push(format!("u.id <= ${}", params.len()));
             params.push(after.into());
             clauses.push(format!("u.id > ${}", params.len()));
             let row = bind(
@@ -487,36 +504,79 @@ impl UsageRecords {
             tx.commit().await?;
             return Ok(json!({"new_count":count,"latest_id":watermark}));
         }
-        let summary = if f.include_summary && saved.is_none() {
-            match prechecked_summary {
-                Some(s) => Some(s),
-                None => {
-                    let row=bind(&format!("SELECT coalesce(sum(u.actual_cost),0) AS actual_cost FROM usage_logs u WHERE {}",clauses.join(" AND ")),&params).fetch_one(&mut *tx).await?;
+        let base_clauses = clauses.len();
+        let base_params = params.len();
+        let (watermark, summary, rows) = {
+            let mut attempt = 0u8;
+            loop {
+                clauses.truncate(base_clauses);
+                params.truncate(base_params);
+                let cols = self.0.probe_optional_columns(attempt > 0).await?;
+                let mut tx = self.begin(true).await?;
+                let mut prechecked_summary = None;
+                let watermark = if let Some(pinned) =
+                    saved.as_ref().and_then(|s| integer(&s["watermark"]))
+                {
+                    pinned
+                } else if f.include_summary {
+                    let precheck_sql = format!(
+                        "SELECT wm.id AS watermark, coalesce((SELECT sum(u.actual_cost) FROM usage_logs u WHERE {} AND u.id <= wm.id), 0) AS actual_cost FROM (SELECT coalesce(max(id), 0) AS id FROM usage_logs) wm",
+                        clauses.join(" AND ")
+                    );
+                    let row = bind(&precheck_sql, &params).fetch_one(&mut *tx).await?;
                     let value = row_value(row)?;
+                    let wm = integer(&value["watermark"]).unwrap_or(0);
                     let amount = BigDecimal::from_str(&text(&value["actual_cost"]))
                         .map_err(|_| Error::internal())?;
-                    Some(json!({"actual_cost":decimal_text(&amount,true)}))
+                    prechecked_summary = Some(json!({"actual_cost": decimal_text(&amount, true)}));
+                    wm
+                } else {
+                    sqlx::query_scalar::<_, i64>("SELECT coalesce(max(id),0) FROM usage_logs")
+                        .fetch_one(&mut *tx)
+                        .await?
+                };
+                params.push(watermark.into());
+                clauses.push(format!("u.id <= ${}", params.len()));
+                if let Some(saved) = &saved {
+                    params.push(timestamp(string(&saved["at"]))?.into());
+                    params.push(integer(&saved["id"]).unwrap().into());
+                    clauses.push(format!(
+                        "(u.created_at,u.id) < (${},${})",
+                        params.len() - 1,
+                        params.len()
+                    ));
+                }
+                params.push(((limit + 1) as i64).into());
+                let selection = sql::usage_select(cols);
+                let fetched = bind(
+                    &format!(
+                        "SELECT {} FROM usage_logs u {} WHERE {} ORDER BY u.created_at DESC,u.id DESC LIMIT ${}",
+                        selection,
+                        sql::USAGE_JOINS,
+                        clauses.join(" AND "),
+                        params.len()
+                    ),
+                    &params,
+                )
+                .fetch_all(&mut *tx)
+                .await;
+                match fetched {
+                    Ok(raw_rows) => {
+                        tx.commit().await?;
+                        let rows = raw_rows
+                            .into_iter()
+                            .map(row_value)
+                            .collect::<Result<Vec<_>>>()?;
+                        break (watermark, prechecked_summary, rows);
+                    }
+                    Err(err) if attempt == 0 && is_undefined_column(&err) => {
+                        drop(tx);
+                        attempt += 1;
+                    }
+                    Err(err) => return Err(err.into()),
                 }
             }
-        } else {
-            None
         };
-        if let Some(saved) = &saved {
-            params.push(timestamp(string(&saved["at"]))?.into());
-            params.push(integer(&saved["id"]).unwrap().into());
-            clauses.push(format!(
-                "(u.created_at,u.id) < (${},${})",
-                params.len() - 1,
-                params.len()
-            ));
-        }
-        params.push(((limit + 1) as i64).into());
-        let selection = match prechecked_selection {
-            Some(sel) => sel,
-            None => usage_selection(&mut tx).await?,
-        };
-        let rows=bind(&format!("SELECT {} FROM usage_logs u {} WHERE {} ORDER BY u.created_at DESC,u.id DESC LIMIT ${}",selection,sql::USAGE_JOINS,clauses.join(" AND "),params.len()),&params).fetch_all(&mut *tx).await?.into_iter().map(row_value).collect::<Result<Vec<_>>>()?;
-        tx.commit().await?;
         let items = rows
             .iter()
             .take(limit)
@@ -642,19 +702,33 @@ impl UsageRecords {
         if id < 1 {
             return Err(Error::new(422, "记录编号无效"));
         }
-        let mut tx = self.begin(false).await?;
-        let selection = usage_selection(&mut tx).await?;
-        let row = bind(
-            &format!(
-                "SELECT {} FROM usage_logs u {} WHERE u.id=$1",
-                selection,
-                sql::USAGE_JOINS
-            ),
-            &[id.into()],
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        tx.commit().await?;
+        let mut attempt = 0u8;
+        let row = loop {
+            let cols = self.0.probe_optional_columns(attempt > 0).await?;
+            let mut tx = self.begin(false).await?;
+            let selection = sql::usage_select(cols);
+            let fetched = bind(
+                &format!(
+                    "SELECT {} FROM usage_logs u {} WHERE u.id=$1",
+                    selection,
+                    sql::USAGE_JOINS
+                ),
+                &[id.into()],
+            )
+            .fetch_optional(&mut *tx)
+            .await;
+            match fetched {
+                Ok(row) => {
+                    tx.commit().await?;
+                    break row;
+                }
+                Err(err) if attempt == 0 && is_undefined_column(&err) => {
+                    drop(tx);
+                    attempt += 1;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        };
         let row = row.ok_or_else(|| Error::new(404, "记录不存在"))?;
         project(&row_value(row)?)
     }

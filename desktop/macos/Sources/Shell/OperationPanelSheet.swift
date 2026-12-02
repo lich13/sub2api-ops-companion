@@ -3,6 +3,7 @@ import SwiftUI
 /// Matches `desktop/src/OperationPanel.tsx` (`AccountOperations` dialog).
 public struct OperationToolbarButton: View {
     @Bindable public var store: AppStore
+    @State private var hovered: Bool = false
 
     public init(store: AppStore) {
         self.store = store
@@ -18,7 +19,7 @@ public struct OperationToolbarButton: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "checklist")
-                        .font(DS.iconFont(13, weight: .medium))
+                        .font(DS.iconFont(12, weight: .medium))
                     if pendingCount > 0 {
                         Text("\(pendingCount)")
                             .font(DS.fontBadge)
@@ -30,11 +31,15 @@ public struct OperationToolbarButton: View {
                             .clipShape(Capsule())
                     }
                 }
-                .foregroundStyle(DS.muted)
+                .foregroundStyle(hovered ? DS.ink : DS.muted)
                 .padding(.horizontal, 7)
                 .frame(height: 28)
+                .background(hovered ? DS.hover : DS.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)
+            .onHover { hovered = $0 }
             .help("操作待办 \(pendingCount)")
             .accessibilityLabel("操作待办 \(pendingCount)")
             .popover(isPresented: Bindable(ops).isOpen, arrowEdge: .bottom) {
@@ -96,11 +101,28 @@ public struct OperationPanelSheet: View {
                 }
             }
 
-            if ops.batchId != nil {
-                Button("返回全部待办") {
-                    ops.batchId = nil
+            if let bid = ops.batchId {
+                HStack(spacing: 8) {
+                    Button("返回全部待办") {
+                        ops.batchId = nil
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+
+                    if canCancelBatch(displayed) {
+                        Button("取消未派发批次") {
+                            Task {
+                                do {
+                                    _ = try await ops.cancelBatch(bid)
+                                    store.refresh()
+                                } catch {
+                                    store.report(error)
+                                }
+                            }
+                        }
+                        .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
+                        .disabled(!store.state.online)
+                    }
                 }
-                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
             }
 
             if !ops.error.isEmpty {
@@ -109,7 +131,7 @@ public struct OperationPanelSheet: View {
                     .foregroundStyle(DS.bad)
             }
 
-            Divider().overlay(DS.line)
+            Rectangle().fill(DS.hairline).frame(height: 1)
 
             LinearBoundedScrollView(maxHeight: 420) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -260,6 +282,14 @@ public struct OperationPanelSheet: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    private func canCancelBatch(_ items: [Operation]) -> Bool {
+        items.contains { job in
+            job.action == "test"
+                && (job.status == "queued" || job.status == "needs_confirmation")
+                && (job.started_at == nil || job.started_at?.isEmpty == true)
+        }
+    }
+
     private func canCancelSingle(_ job: Operation) -> Bool {
         if job.status != "queued" && job.action == "test" && (job.batch_id != nil || job.scheduled_at != nil) && job.started_at != nil {
             return false
@@ -283,12 +313,12 @@ public struct OperationPanelSheet: View {
         }
         if job.action == "account_template" {
             ops.isOpen = false
-            store.onOpenTemplates?(account)
+            store.accountModal = .templates(account)
             return
         }
         if job.action == "model_test" {
             ops.isOpen = false
-            store.onOpenModelTest?(account)
+            store.accountModal = .modelTest(account)
             return
         }
         do {

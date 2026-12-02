@@ -147,7 +147,7 @@ pub struct AccountRecord {
     pub last_error_status: Option<Integer>,
     pub error_message: Option<String>,
     pub success_after_error: Option<bool>,
-    pub usage_windows: Vec<UsageWindowRecord>,
+    pub usage_windows: Option<Vec<UsageWindowRecord>>,
     pub usage: Option<UsageSummaryRecord>,
     pub recovery_monitor: Option<RecoveryMonitorStateRecord>,
     pub auto_reset_credit: Option<AutoResetCreditStateRecord>,

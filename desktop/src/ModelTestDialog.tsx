@@ -9,8 +9,9 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./bridge";
-import { ignoredFailure } from "./bridgeError";
+import { errorMessage, ignoredFailure } from "./bridgeError";
 import { nextAdaptiveDelay } from "./pollBackoff";
+import { useDocumentVisible } from "./useDocumentVisible";
 import {
   DefaultModelId,
   type ModelDetectionReply,
@@ -19,6 +20,7 @@ import {
 import { readAccountModels, modelDirectoryRevoked } from "./accountModels";
 import type { Account } from "./types";
 import FingerprintBankStatus from "./FingerprintBankStatus";
+import "./dialogs.css";
 import {
   ModelFingerprintResult,
   TokenizerResult,
@@ -108,12 +110,14 @@ export default function ModelTestDialog({
     [modelReload, setModelReload] = useState(0);
   const [busy, setBusy] = useState(false),
     [confirmDiscard, setConfirmDiscard] = useState(false),
-    [visible, setVisible] = useState(!document.hidden),
+    visible = useDocumentVisible(),
     generation = useRef(0),
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reportRef = useRef(report),
     dialogRef = useRef<HTMLElement>(null);
-  reportRef.current = report;
+  useEffect(() => {
+    reportRef.current = report;
+  }, [report]);
   const forceClose = () => {
     scope.current = scope.current + 1;
     generation.current = generation.current + 1;
@@ -132,11 +136,6 @@ export default function ModelTestDialog({
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
   });
-  useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
   const initializeSelection = useEffectEvent(() => {
     setEngine(
       account.platform !== "openai" || preference?.engine === "lm_detector"
@@ -189,7 +188,7 @@ export default function ModelTestDialog({
       .catch((e) => {
         if (alive && current === scope.current) {
           if (modelDirectoryRevoked(e)) setModels([]);
-          setModelError(e instanceof Error ? e.message : "模型候选读取失败");
+          setModelError(errorMessage(e) || "模型候选读取失败");
           reportRef.current(e);
         }
       })
@@ -317,9 +316,7 @@ export default function ModelTestDialog({
       }
     } catch (error) {
       if (current === scope.current)
-        setPolicyError(
-          error instanceof Error ? error.message : "判定规则保存失败，请重试",
-        );
+        setPolicyError(errorMessage(error) || "判定规则保存失败，请重试");
     } finally {
       if (current === scope.current) {
         policyPending.current = false;
@@ -415,7 +412,11 @@ export default function ModelTestDialog({
   const available = modelIds.has(model);
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialogRef}
           className="model-test-dialog"
@@ -428,7 +429,7 @@ export default function ModelTestDialog({
             if (isCleanEscape(e)) {
               e.preventDefault();
               e.stopPropagation();
-              if (!policyDirty && !policySaving && !busy) forceClose();
+              if (!policySaving && !busy) dismiss();
             }
           }}
         >

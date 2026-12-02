@@ -161,38 +161,24 @@ private struct NumericParameterPopover: View {
                 .foregroundStyle(DS.ink)
 
             if supportsAuto {
-                Button {
+                LinearCheckbox(isChecked: isAuto, label: "自动计算", disabled: busy) {
                     isAuto.toggle()
                     error = ""
                     if !isAuto && text.isEmpty {
                         text = "1"
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isAuto ? "checkmark.square.fill" : "square")
-                            .font(DS.iconFont(13))
-                            .foregroundStyle(isAuto ? DS.accent : DS.muted)
-                        Text("自动计算")
-                            .font(DS.fontCompact)
-                            .foregroundStyle(DS.ink)
-                    }
                 }
-                .buttonStyle(.linearPlain)
             }
 
-            TextField(text: $text, prompt: Text(verbatim: "正整数")) { EmptyView() }
-                .textFieldStyle(.plain)
-                .font(DS.fontBody)
-                .monospacedDigit()
-                .disabled(isAuto || busy)
-                .padding(.horizontal, 8)
-                .frame(height: DS.controlHeightCompact)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .onSubmit {
-                    Task { await submit() }
-                }
+            LinearTextField(
+                text: $text,
+                prompt: "正整数",
+                height: DS.controlHeightCompact,
+                invalid: !error.isEmpty,
+                disabled: isAuto || busy
+            ) {
+                Task { await submit() }
+            }
 
             if !error.isEmpty {
                 Text(error)

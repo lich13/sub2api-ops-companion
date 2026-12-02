@@ -3,11 +3,18 @@ import React, {
   useEffect,
   useEffectEvent,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { Check, LoaderCircle, Plug, Plus, Trash2, Unplug } from "lucide-react";
 import { api, command } from "./bridge";
 import { bridgeFailure } from "./bridgeError";
+import {
+  isCleanEscape,
+  useBackdropDismiss,
+  useDialogFocus,
+} from "./dialogFocus";
+import { useBackAction } from "./mobile";
 import {
   connectionIdentity,
   savedConnections,
@@ -25,6 +32,7 @@ import AccountModelField from "./AccountModelField";
 import ConnectionView from "./ConnectionView";
 import ClientUpdateCard from "./ClientUpdateCard";
 import { SwitchControl } from "./SwitchControl";
+import "./settings.css";
 
 const LazySub2ApiConfig = React.lazy(() => import("./Sub2ApiConfig"));
 const LazyProxyManagement = React.lazy(() => import("./ProxyManagement"));
@@ -56,6 +64,7 @@ export default function SettingsView({
   beforeConnectionChange,
   onSwitchConnection,
   onOpenConnectionModal,
+  onFeatureTabChange,
   switchingUrl = null,
 }: {
   page: "features" | "settings";
@@ -73,6 +82,7 @@ export default function SettingsView({
     name: string;
     requireKey?: boolean;
   }) => void;
+  onFeatureTabChange?: (tab: string) => void;
   switchingUrl?: string | null;
 }) {
   const [featureTab, setFeatureTab] = useState("recovery");
@@ -80,8 +90,20 @@ export default function SettingsView({
     recovery: true,
   });
   const [removingUrl, setRemovingUrl] = useState<string | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<SavedConnection | null>(
+    null,
+  );
+  const removeDialogRef = useRef<HTMLElement>(null);
+  useDialogFocus(removeDialogRef, !!pendingRemove);
+  const removeBackdrop = useBackdropDismiss(() => {
+    if (!removingUrl) setPendingRemove(null);
+  });
+  useBackAction(!!pendingRemove, () => {
+    if (!removingUrl) setPendingRemove(null);
+  });
   const selectFeatureTab = (next: string) => {
     setFeatureTab(next);
+    onFeatureTabChange?.(next);
     setVisitedTabs((old) => (old[next] ? old : { ...old, [next]: true }));
   };
   const connectionKey = connectionIdentity(state);
@@ -108,6 +130,7 @@ export default function SettingsView({
       await command("remove_connection", {
         baseUrl: item.base_url,
       });
+      setPendingRemove(null);
       onMessage(`已删除实例 ${item.name}`);
     } catch (e) {
       onError(e);
@@ -118,6 +141,7 @@ export default function SettingsView({
   return (
     <div
       className={`settings-stack ${page === "features" ? "features-stack" : ""}`}
+      data-subtab={page === "features" ? featureTab : undefined}
     >
       {page === "features" ? (
         <>
@@ -365,7 +389,7 @@ export default function SettingsView({
                               ? "当前实例正在连接或使用中，请先切换到其他实例或断开连接后再删除"
                               : "删除此实例并清除对应的本机 Key"
                           }
-                          onClick={() => void removeInstance(item)}
+                          onClick={() => setPendingRemove(item)}
                         >
                           <Trash2 size={13} />
                           删除实例
@@ -379,6 +403,54 @@ export default function SettingsView({
               <p className="muted">尚未保存任何 Sub2API 实例。</p>
             )}
           </section>
+          {pendingRemove && (
+            <div
+              className="modal-backdrop modal-backdrop--center"
+              {...removeBackdrop}
+            >
+              <section
+                ref={removeDialogRef}
+                className="discard-groups-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-label="确认删除实例"
+                tabIndex={-1}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (isCleanEscape(e) && !removingUrl) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setPendingRemove(null);
+                  }
+                }}
+              >
+                <h2>删除实例「{pendingRemove.name}」？</h2>
+                <p className="muted">
+                  将从本机移除 {pendingRemove.base_url} 及其保存的管理员 Key。
+                </p>
+                <div>
+                  <button
+                    type="button"
+                    disabled={!!removingUrl}
+                    onClick={() => setPendingRemove(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={!!removingUrl}
+                    onClick={() => void removeInstance(pendingRemove)}
+                  >
+                    {removingUrl ? (
+                      <LoaderCircle size={13} className="spin" />
+                    ) : null}
+                    确认删除
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
           <ClientUpdateCard runtimeVersion={runtimeVersion} onError={onError} />
           <ConfigForm
             section="bark"
@@ -528,7 +600,24 @@ function ConfigForm({
   }, [value]);
   const set = (key: string, v: unknown) => {
     setDraft((d) => ({ ...d, [key]: v }));
-    setChanges((c) => ({ ...c, [key]: v }));
+    setChanges((c) => {
+      const original = value[key];
+      const same =
+        Object.is(v, original) ||
+        (v === "" && original == null) ||
+        (v !== undefined &&
+          original !== undefined &&
+          typeof v === "object" &&
+          typeof original === "object" &&
+          JSON.stringify(v) === JSON.stringify(original));
+      if (same) {
+        if (!(key in c)) return c;
+        const next = { ...c };
+        delete next[key];
+        return next;
+      }
+      return { ...c, [key]: v };
+    });
   };
   return (
     <form

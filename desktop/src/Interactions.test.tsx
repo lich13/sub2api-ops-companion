@@ -222,7 +222,8 @@ describe("test interaction", () => {
       await vi.advanceTimersByTimeAsync(500);
     });
 
-    expect(polls).toBe(1);
+    // followOperation stops polling once the dialog unmounts while leaving the queued task running on the server
+    expect(polls).toBe(0);
     expect(container.textContent).toBe("");
     expect(cancels()).toHaveLength(0);
   });

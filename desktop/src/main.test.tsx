@@ -1108,6 +1108,29 @@ it("switches saved Sub2API instances, opens prefilled modal when credentials are
   ].find((btn) => btn.textContent?.includes("删除实例"))!;
   expect(inactiveDeleteBtn.disabled).toBe(false);
   await act(async () => inactiveDeleteBtn.click());
+  expect(command).not.toHaveBeenCalledWith(
+    "remove_connection",
+    expect.anything(),
+  );
+  const confirmDialog = container.querySelector('[aria-label="确认删除实例"]')!;
+  expect(confirmDialog).not.toBeNull();
+  const cancelBtn = [
+    ...confirmDialog.querySelectorAll<HTMLButtonElement>("button"),
+  ].find((btn) => btn.textContent?.includes("取消"))!;
+  await act(async () => cancelBtn.click());
+  expect(container.querySelector('[aria-label="确认删除实例"]')).toBeNull();
+  expect(command).not.toHaveBeenCalledWith(
+    "remove_connection",
+    expect.anything(),
+  );
+
+  await act(async () => inactiveDeleteBtn.click());
+  const confirmBtn = [
+    ...container
+      .querySelector('[aria-label="确认删除实例"]')!
+      .querySelectorAll<HTMLButtonElement>("button"),
+  ].find((btn) => btn.textContent?.includes("确认删除"))!;
+  await act(async () => confirmBtn.click());
   expect(command).toHaveBeenCalledWith("remove_connection", {
     baseUrl: "https://fixture.invalid",
   });

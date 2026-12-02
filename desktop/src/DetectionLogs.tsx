@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { DefaultModelId } from "./protocol";
 import { engineName } from "./modelTestTypes";
 import { fullTime } from "./types";
@@ -11,6 +12,7 @@ import {
   useDialogFocus,
 } from "./dialogFocus";
 import { useDetectionLogFeed, type DetectionLog } from "./useDetectionLogFeed";
+import "./dialogs.css";
 import "./detection-logs.css";
 
 const statuses: Record<string, string> = {
@@ -390,9 +392,15 @@ function Detail({
         if (job.id !== row.job_id) throw new Error("任务详情不匹配");
         setGroups(job.groups ?? []);
       })
-      .catch(() => {
-        if (epoch === generation.current)
-          setError("任务详情暂不可用，已保留结果摘要。");
+      .catch((e) => {
+        if (epoch === generation.current) {
+          const detail = errorMessage(e);
+          setError(
+            detail
+              ? `任务详情暂不可用，已保留结果摘要（${detail}）`
+              : "任务详情暂不可用，已保留结果摘要。",
+          );
+        }
       })
       .finally(() => {
         if (epoch === generation.current) setLoading(false);
@@ -402,7 +410,7 @@ function Detail({
     };
   }, [row.job_id, online]);
   return (
-    <div className="modal-backdrop" {...backdrop}>
+    <div className="modal-backdrop modal-backdrop--sheet" {...backdrop}>
       <section
         ref={dialog}
         className="model-detection-dialog detection-log-detail"

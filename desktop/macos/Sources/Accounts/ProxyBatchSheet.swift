@@ -81,12 +81,13 @@ public struct ProxyBatchSheet: View {
                 ProxyOptionsPickerView(
                     selectedProxyId: $selectedProxyId,
                     online: store.state.online,
-                    connectionKey: "\(store.connectionKey):\(refreshNonce)"
+                    connectionKey: "\(store.connectionKey):\(refreshNonce)",
+                    hasSelection: hasChosenTarget,
+                    onSelect: { _ in
+                        hasChosenTarget = true
+                    }
                 )
                 .disabled(busy || batch != nil)
-                .onChange(of: selectedProxyId) { _, _ in
-                    hasChosenTarget = true
-                }
 
                 LinearBoundedScrollView(maxHeight: 200) {
                     VStack(spacing: 8) {
@@ -103,7 +104,7 @@ public struct ProxyBatchSheet: View {
                                         .lineLimit(1)
                                     Spacer()
                                     if let job {
-                                        Text(job.status)
+                                        Text(OperationStore.statusLabel(job.status))
                                             .font(DS.fontPriorityMeta)
                                             .foregroundStyle(job.status == "failed" ? DS.bad : DS.muted)
                                     }
@@ -164,7 +165,7 @@ public struct ProxyBatchSheet: View {
                     Task { await submit() }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary))
-                .disabled(!store.state.online || busy || loading || editableAccounts.isEmpty || !accountErrors.isEmpty)
+                .disabled(!store.state.online || busy || loading || !hasChosenTarget || editableAccounts.isEmpty || !accountErrors.isEmpty)
             }
         }
         .sub2opsDialogFocus(canBackdropDismiss: !busy && !isBatchPending && (!hasChosenTarget || batch != nil)) {
@@ -185,7 +186,8 @@ public struct ProxyBatchSheet: View {
         batch = nil
         previews = [:]
         accountErrors = [:]
-        hasChosenTarget = true
+        hasChosenTarget = false
+        selectedProxyId = nil
         refreshNonce &+= 1
         defer { loading = false }
 
@@ -193,23 +195,48 @@ public struct ProxyBatchSheet: View {
             proxies = try await RustBridge.shared.api("GET", "/proxies")
         } catch {
             proxies = []
+            self.error = "代理列表读取失败：\(error.localizedDescription)"
         }
 
         var nextPreviews: [Int: AccountProxyPreview] = [:]
         var nextErrors: [Int: String] = [:]
-        for acc in accounts {
-            do {
-                let loaded: AccountSettingsReply = try await RustBridge.shared.api("GET", "/accounts/\(acc.id)/settings")
-                let cap = loaded.capabilities["proxy"]
-                let ver = loaded.versions["proxy"] ?? acc.operation_versions["proxy"] ?? acc.version
-                nextPreviews[acc.id] = AccountProxyPreview(
-                    proxyId: loaded.proxy_id,
-                    editable: cap?.editable == true,
-                    reason: cap?.reason ?? "",
-                    expectedVersion: ver
-                )
-            } catch {
-                nextErrors[acc.id] = error.localizedDescription
+        let maxConcurrent = 5
+        await withTaskGroup(of: (Int, AccountProxyPreview?, String?).self) { group in
+            var pending = accounts[...]
+            func enqueueNext() {
+                guard let acc = pending.popFirst() else { return }
+                let accId = acc.id
+                let fallbackVer = acc.operation_versions["proxy"] ?? acc.version
+                group.addTask {
+                    do {
+                        let loaded: AccountSettingsReply = try await RustBridge.shared.api("GET", "/accounts/\(accId)/settings")
+                        let cap = loaded.capabilities["proxy"]
+                        let ver = loaded.versions["proxy"] ?? fallbackVer
+                        return (
+                            accId,
+                            AccountProxyPreview(
+                                proxyId: loaded.proxy_id,
+                                editable: cap?.editable == true,
+                                reason: cap?.reason ?? "",
+                                expectedVersion: ver
+                            ),
+                            nil
+                        )
+                    } catch {
+                        return (accId, nil, error.localizedDescription)
+                    }
+                }
+            }
+            for _ in 0..<min(maxConcurrent, accounts.count) {
+                enqueueNext()
+            }
+            while let (accId, preview, errMsg) = await group.next() {
+                if let preview {
+                    nextPreviews[accId] = preview
+                } else if let errMsg {
+                    nextErrors[accId] = errMsg
+                }
+                enqueueNext()
             }
         }
         previews = nextPreviews
@@ -217,12 +244,12 @@ public struct ProxyBatchSheet: View {
     }
 
     private func submit() async {
-        guard store.state.online, !busy, !loading, !editableAccounts.isEmpty else { return }
+        guard store.state.online, !busy, !loading, hasChosenTarget, !editableAccounts.isEmpty else { return }
         busy = true
         error = ""
         defer { busy = false }
         let proxyValue: JSONValue = selectedProxyId.map { .int(Int64($0)) } ?? .null
-        let targets: [[String: JSONValue]] = accounts.compactMap { acc in
+        let targets: [[String: JSONValue]] = editableAccounts.compactMap { acc in
             guard let prev = previews[acc.id] else { return nil }
             return [
                 "account_id": .int(Int64(acc.id)),

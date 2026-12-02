@@ -1,3 +1,4 @@
+import { platformLabel } from "./types";
 import type {
   PriorityAccountReply as PriorityAccount,
   PriorityItemReply,
@@ -129,21 +130,7 @@ export const preferredPlatforms = [
   "cline",
 ];
 export const priorityPlatformName = (platform: string) =>
-  ({
-    openai: "Codex",
-    grok: "Grok",
-    anthropic: "Claude",
-    gemini: "Gemini",
-    antigravity: "Antigravity",
-    deepseek: "DeepSeek",
-    kimi: "Kimi",
-    zhipu: "智谱",
-    minimax: "MiniMax",
-    opencode_go: "OpenCode Go",
-    typesafe: "TypeSafe / Jev",
-    command_code: "Command Code",
-    cline: "Cline",
-  })[platform] ?? platform;
+  platformLabel(platform, "priority");
 export function sortPriorityPlatforms<T extends { platform: string }>(
   platforms: T[],
 ): T[] {

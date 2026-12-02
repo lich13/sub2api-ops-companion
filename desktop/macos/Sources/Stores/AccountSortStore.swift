@@ -4,15 +4,11 @@ import Observation
 public enum AccountSortKey: String, CaseIterable, Codable, Sendable {
     case recent
     case priority
-    case name
-    case usage
 
     public var label: String {
         switch self {
         case .recent: return "最近调用"
         case .priority: return "优先级"
-        case .name: return "账号名称"
-        case .usage: return "最高用量"
         }
     }
 }
@@ -24,6 +20,13 @@ public struct AccountSortOption: Codable, Sendable, Equatable {
     public init(key: AccountSortKey = .recent, ascending: Bool = false) {
         self.key = key
         self.ascending = ascending
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawKey = try c.decodeIfPresent(String.self, forKey: .key) ?? AccountSortKey.recent.rawValue
+        self.key = AccountSortKey(rawValue: rawKey) ?? .recent
+        self.ascending = try c.decodeIfPresent(Bool.self, forKey: .ascending) ?? (self.key == .priority)
     }
 }
 
@@ -49,55 +52,16 @@ public final class AccountSortStore {
         if option.key == key {
             option.ascending.toggle()
         } else {
-            let defaultAsc = (key == .priority || key == .name)
-            option = AccountSortOption(key: key, ascending: defaultAsc)
+            option = AccountSortOption(key: key, ascending: key == .priority)
         }
     }
 
-    public static func effectiveUsagePeak(
-        for account: Account,
-        resolvedUsage: UsageSummary? = nil
-    ) -> Double {
-        let windows = (resolvedUsage ?? account.usage)?.windows ?? account.usage_windows
-        return windows.compactMap(\.used_percent).max() ?? -1
-    }
-
-    public func sort(
-        _ accounts: [Account],
-        effectiveUsage: ((Account) -> UsageSummary?)? = nil
-    ) -> [Account] {
+    public func sort(_ accounts: [Account]) -> [Account] {
         switch option.key {
         case .recent:
             return AccountFilterSort.sortRecentCall(accounts, ascending: option.ascending)
         case .priority:
             return AccountFilterSort.sortPriority(accounts, ascending: option.ascending)
-        case .name:
-            return accounts.sorted { a, b in
-                let cmp = a.name.localizedStandardCompare(b.name)
-                if cmp != .orderedSame {
-                    return option.ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
-                }
-                return a.id < b.id
-            }
-        case .usage:
-            guard accounts.count > 1 else { return accounts }
-            let keyed: [(account: Account, peak: Double)] = accounts.map { account in
-                let peak = Self.effectiveUsagePeak(
-                    for: account,
-                    resolvedUsage: effectiveUsage?(account)
-                )
-                return (account, peak)
-            }
-            return keyed.sorted { lhs, rhs in
-                let pa = lhs.peak
-                let pb = rhs.peak
-                if pa != pb {
-                    if pa < 0 { return false }
-                    if pb < 0 { return true }
-                    return option.ascending ? pa < pb : pa > pb
-                }
-                return lhs.account.id < rhs.account.id
-            }.map(\.account)
         }
     }
 

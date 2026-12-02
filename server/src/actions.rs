@@ -232,6 +232,9 @@ impl Actions {
     pub(crate) fn audit(&self, event: &str, payload: Value) {
         audit::write_at(&self.settings.audit_path, event, payload, (self.clock)());
     }
+    pub(crate) fn audit_many(&self, records: &[(&str, Value)]) {
+        audit::write_many_at(&self.settings.audit_path, records, (self.clock)());
+    }
     pub fn new(
         queries: Queries,
         upstream: Upstream,
@@ -368,11 +371,18 @@ impl Actions {
         }
         Ok(row)
     }
+    pub(crate) async fn account_metadata(&self, id: i64, version: Option<&str>) -> Result<Value> {
+        let row = self.queries.account_metadata(id).await?;
+        if version.is_some_and(|v| !version_matches(&row, v)) {
+            return Err(Error::new(409, "账号已变化，请刷新后重试"));
+        }
+        Ok(row)
+    }
     pub async fn accounts(&self, ids: &[i64]) -> Result<Vec<Value>> {
         self.queries
             .db
             .all_with_columns(
-                |cols| crate::sql::build_account_sql(cols, "", false, "AND a.id=ANY($1)"),
+                |cols| crate::sql::build_account_metadata_sql(cols, "", "AND a.id=ANY($1)"),
                 &[Param::Ints(ids.to_vec())],
             )
             .await
@@ -381,7 +391,7 @@ impl Actions {
         if id < 1 {
             return Err(Error::new(422, "账号编号无效"));
         }
-        let row = self.account(id, None).await?;
+        let row = self.account_metadata(id, None).await?;
         Ok(
             json!({"account_id":id,"priority":integer(&row["priority"]).unwrap_or(0),"concurrency":row["concurrency"],"load_factor":row["load_factor"],"effective_load_factor":if truthy(&row["load_factor"]) {row["load_factor"].clone()} else if truthy(&row["concurrency"]) {row["concurrency"].clone()} else {json!(1)},"proxy_id":row["proxy_id"],"model_config":account_templates::split(&row["model_mapping"])? ,"capabilities":settings_capabilities(&row),"versions":crate::compat::pick(&operation_versions(&row),EDIT_ACTIONS)}),
         )
@@ -413,7 +423,7 @@ impl Actions {
         } else {
             None
         };
-        let row = self.account(id, None).await?;
+        let row = self.account_metadata(id, None).await?;
         let mut lock_row = row.clone();
         let original_parent = row["parent_account_id"].clone();
         if !truthy(&lock_row["parent_account_id"]) {
@@ -440,7 +450,7 @@ impl Actions {
             {
                 return Err(Error::new(409, "所选代理已不可用，请重新选择"));
             }
-            live = self.queries.account(id).await?;
+            live = self.queries.account_metadata(id).await?;
             if live["parent_account_id"] != original_parent
                 || operation_versions(&live)[action] != expected
             {
@@ -513,7 +523,7 @@ impl Actions {
                     return response;
                 }
             }
-            let actual = self.queries.account(id).await?;
+            let actual = self.queries.account_metadata(id).await?;
             if !target_reached(&actual, action, payload) {
                 response?;
                 return Err(Error::new(502, "字段写入尚未确认，正在核对实际值"));
@@ -592,16 +602,18 @@ impl Actions {
     }
     pub async fn models(&self, id: i64, key: &str, model_test: bool) -> Result<Vec<Value>> {
         if model_test {
-            let row = self.queries.private_account(id).await?;
+            let row = self.queries.private_account_metadata(id).await?;
             return self.model_test_candidates(&row, key, false).await;
         }
-        let row = self.account(id, None).await?;
+        let row = self.account_metadata(id, None).await?;
         let allowlists = self.allowlists(&row, false).await?;
         let data = self.admin_models(id, key).await?;
         let list = data
             .as_array()
             .ok_or_else(|| Error::new(502, "模型列表格式无效"))?;
-        Ok(filter_models(&list[..list.len().min(1000)], &allowlists))
+        let mut filtered = filter_models(list, &allowlists);
+        filtered.truncate(10_000);
+        Ok(filtered)
     }
     pub(crate) async fn candidate_source(&self, row: &Value, key: &str) -> Result<String> {
         let parent = integer(&row["parent_account_id"])
@@ -610,7 +622,22 @@ impl Actions {
         // Parent metadata invalidates inherited credentials; its directory and
         // group allowlist are never used to add candidate models.
         let mut parent_version = if let Some(parent) = parent {
-            self.queries.db.one("SELECT id,platform,type,proxy_id,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id,md5(credentials::text) AS credential_version,extra FROM accounts WHERE id=$1 AND deleted_at IS NULL", &[parent.into()]).await?
+            self.queries
+                .db
+                .one_with_columns(
+                    |cols| {
+                        let parent_col = if cols.account_parent_id {
+                            "nullif(parent_account_id::text,'')::bigint"
+                        } else {
+                            "NULL::bigint"
+                        };
+                        std::borrow::Cow::Owned(format!(
+                            "SELECT id,platform,type,proxy_id,{parent_col} AS parent_account_id,md5(credentials::text) AS credential_version,extra FROM accounts WHERE id=$1 AND deleted_at IS NULL"
+                        ))
+                    },
+                    &[parent.into()],
+                )
+                .await?
         } else {
             None
         };
@@ -749,7 +776,7 @@ impl Actions {
             .await
     }
     pub async fn apply_template(&self, id: i64, payload: &Value, key: &str) -> Result<Value> {
-        let row = self.account(id, None).await?;
+        let row = self.account_metadata(id, None).await?;
         let _lease = self.locks.try_account(&row)?;
         if !account_templates::eligible(&row) {
             return Err(Error::new(409, "仅可应用到独立 OpenAI OAuth 或 Key 账号"));
@@ -773,7 +800,7 @@ impl Actions {
                 5,
             )
             .await;
-        let live = self.account(id, None).await?;
+        let live = self.account_metadata(id, None).await?;
         let verified = account_templates::eligible(&live)
             && !account_templates::passthrough(&live)
             && live["model_mapping"] == mapping;
@@ -805,7 +832,7 @@ impl Actions {
         if id < 1 || scope.iter().chain(&target).any(|v| *v < 1) || !target.is_subset(&scope) {
             return Err(Error::new(422, "分组范围无效"));
         }
-        let row = self.account(id, None).await?;
+        let row = self.account_metadata(id, None).await?;
         let _lease = self.locks.try_account(&row)?;
         if !version_matches(&row, string(&payload["expected_version"])) {
             return Err(Error::new(409, "账号已变化，请刷新后重试"));
@@ -850,7 +877,7 @@ impl Actions {
             )
             .await
             .err();
-        let live = self.account(id, None).await?;
+        let live = self.account_metadata(id, None).await?;
         let mut actual = live["group_ids"]
             .as_array()
             .into_iter()
@@ -873,7 +900,7 @@ impl Actions {
     }
     pub async fn prepare_test(&self, id: i64, payload: &Value) -> Result<Lease> {
         let row = self
-            .account(id, Some(string(&payload["expected_version"])))
+            .account_metadata(id, Some(string(&payload["expected_version"])))
             .await?;
         let lease = self.locks.try_account(&row)?;
         let platform = string(&row["platform"]);
@@ -1041,7 +1068,7 @@ impl Actions {
                 }
                 let mut value = json!({"type":kind});
                 if summary && kind == "error" {
-                    let parsed = crate::oauth_native::parse_test_sse(&format!("data: {event}"));
+                    let parsed = crate::oauth_native::parse_test_sse_value(&event);
                     value["error_code"] = safe_error(&parsed["error_code"], 80).into();
                     value["error"] = parsed["error"].clone();
                     if parsed["uncertain"] == true {

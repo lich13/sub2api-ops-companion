@@ -81,14 +81,27 @@ fn normalized(value: &str) -> String {
         ])
         .to_owned()
 }
+static NORMALIZED_CAPACITY_MESSAGES: LazyLock<Vec<(&'static str, String)>> = LazyLock::new(|| {
+    CAPACITY_MESSAGES
+        .iter()
+        .map(|&m| (m, normalized(m)))
+        .collect()
+});
+
 fn recorded_message(value: &Value, plain: bool) -> Option<&'static str> {
     match value {
         Value::String(text) => match serde_json::from_str::<Value>(text) {
             Ok(value) => recorded_message(&value, false),
-            Err(_) => CAPACITY_MESSAGES
-                .iter()
-                .find(|m| plain && normalized(text) == normalized(m))
-                .copied(),
+            Err(_) => {
+                if !plain {
+                    return None;
+                }
+                let norm = normalized(text);
+                NORMALIZED_CAPACITY_MESSAGES
+                    .iter()
+                    .find(|(_, expected)| norm == *expected)
+                    .map(|(original, _)| *original)
+            }
         },
         Value::Array(values) => values.iter().find_map(|v| recorded_message(v, true)),
         Value::Object(_) => {
@@ -135,11 +148,15 @@ pub fn match_message(row: &Value) -> Option<&'static str> {
         if wrapped && field == "error_message" && row["stream"] != true {
             continue;
         }
-        let candidate = serde_json::json!({field:row[field]});
+        let field_value = &row[field];
+        if field_value.is_null() || field_value.as_str().is_some_and(str::is_empty) {
+            continue;
+        }
+        let candidate = serde_json::json!({field: field_value});
         if local_throttle(&candidate) {
             continue;
         }
-        if let Some(message) = recorded_message(&row[field], field.ends_with("_message")) {
+        if let Some(message) = recorded_message(field_value, field.ends_with("_message")) {
             return Some(message);
         }
     }
@@ -204,7 +221,7 @@ fn collect_error_objects(value: &Value, depth: usize, out: &mut Vec<Value>) {
     }
 }
 
-fn error_objects(row: &Value) -> Vec<Value> {
+pub(crate) fn error_objects(row: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for field in [
         "error_body",
@@ -255,7 +272,11 @@ fn parse_relative_seconds(value: &Value) -> Option<f64> {
 
 pub fn error_reset_at(row: &Value) -> Option<DateTime<Utc>> {
     let objects = error_objects(row);
-    for obj in &objects {
+    error_reset_at_with_objects(row, &objects)
+}
+
+pub(crate) fn error_reset_at_with_objects(row: &Value, objects: &[Value]) -> Option<DateTime<Utc>> {
+    for obj in objects {
         for key in ["resets_at", "reset_at"] {
             if let Some(dt) = parse_epoch_or_iso(&obj[key]) {
                 return Some(dt);
@@ -263,7 +284,7 @@ pub fn error_reset_at(row: &Value) -> Option<DateTime<Utc>> {
         }
     }
     let base = parse_datetime(&row["created_at"])?;
-    for obj in &objects {
+    for obj in objects {
         for key in [
             "resets_in_seconds",
             "reset_after_seconds",
@@ -291,6 +312,14 @@ pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> 
         return true;
     }
     let objects = error_objects(row);
+    non_weekly_429_with_objects(row, expected_7d_reset, &objects)
+}
+
+pub(crate) fn non_weekly_429_with_objects(
+    row: &Value,
+    expected_7d_reset: Option<DateTime<Utc>>,
+    objects: &[Value],
+) -> bool {
     let mut texts: Vec<String> = [
         "upstream_error_message",
         "error_message",
@@ -302,7 +331,7 @@ pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> 
     .into_iter()
     .flat_map(|key| recorded_texts(&row[key]))
     .collect();
-    for obj in &objects {
+    for obj in objects {
         if let Some(detail) = obj["detail"].as_str() {
             texts.push(detail.to_owned());
         }
@@ -315,7 +344,7 @@ pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> 
             codes.push(val);
         }
     }
-    for obj in &objects {
+    for obj in objects {
         for key in ["code", "type", "error_code", "error_type"] {
             let val = string(&obj[key]).trim().to_lowercase();
             if !val.is_empty()
@@ -336,7 +365,7 @@ pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> 
             models.push(val);
         }
     }
-    for obj in &objects {
+    for obj in objects {
         for key in ["model", "limit_name", "quota_scope", "feature"] {
             let val = string(&obj[key]).trim().to_lowercase();
             if !val.is_empty() {
@@ -397,7 +426,7 @@ pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> 
     }
 
     // 3. Explicit 5h window or reset anchor deviating > 300s from 7d reset
-    for obj in &objects {
+    for obj in objects {
         if obj["limit_window_seconds"].as_f64() == Some(18000.0)
             || obj["window_minutes"].as_f64() == Some(300.0)
             || matches!(

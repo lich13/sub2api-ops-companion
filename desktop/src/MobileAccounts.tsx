@@ -9,7 +9,12 @@ import {
 } from "react";
 import { MoreHorizontal, X } from "lucide-react";
 import { command } from "./bridge";
-import { fullTime, type Account } from "./types";
+import {
+  accountTypeLabel,
+  fullTime,
+  platformLabel,
+  type Account,
+} from "./types";
 import SchedulingParameters from "./SchedulingParameters";
 import {
   AccountActionButton,
@@ -95,17 +100,7 @@ const MobileAccountCard = memo(function MobileAccountCard({
         <div className="mobile-identity">
           <strong title={a.name}>{a.name}</strong>
           <span>
-            {a.platform === "openai"
-              ? "OpenAI"
-              : a.platform === "grok"
-                ? "Grok"
-                : a.platform}{" "}
-            ·{" "}
-            {a.type === "oauth"
-              ? "OAuth"
-              : a.type === "apikey"
-                ? "Key"
-                : a.type}
+            {platformLabel(a.platform)} · {accountTypeLabel(a.type)}
           </span>
         </div>
         {schedule(a, false, isSchedulingBusy)}
@@ -208,7 +203,10 @@ export default function MobileAccounts(props: Props) {
         ))}
       </div>
       {active && (
-        <div className="modal-backdrop" {...sheetBackdrop}>
+        <div
+          className="modal-backdrop modal-backdrop--sheet"
+          {...sheetBackdrop}
+        >
           <section
             ref={sheetRef}
             className="mobile-action-sheet"

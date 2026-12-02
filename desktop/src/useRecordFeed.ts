@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import type { UsageDeltaReply } from "./protocol";
 import type { RecordPage, UsageRecord } from "./records";
 
@@ -160,16 +161,8 @@ export function useRecordFeed(
           if (valid())
             update(
               mode === "more"
-                ? {
-                    pageError: String(
-                      error instanceof Error ? error.message : error,
-                    ),
-                  }
-                : {
-                    error: String(
-                      error instanceof Error ? error.message : error,
-                    ),
-                  },
+                ? { pageError: errorMessage(error) }
+                : { error: errorMessage(error) },
             );
           return false;
         } finally {

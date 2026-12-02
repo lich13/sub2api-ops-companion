@@ -1,0 +1,347 @@
+/* Lazy settings & features surface styles (SettingsView, RecoveryAccounts, FingerprintBankStatus, AccountModelField, DetectionPlatformSettings). */
+.settings-stack {
+  max-width: 820px;
+  display: grid;
+  gap: 18px;
+}
+.features-stack {
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+  gap: 18px;
+}
+.features-stack > [role="tabpanel"] {
+  min-width: 0;
+}
+.features-stack > [hidden] {
+  display: none !important;
+}
+#feature-panel-recovery {
+  max-width: 960px;
+}
+.feature-tabs {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  gap: 0;
+  justify-content: stretch;
+  border-bottom: 1px solid var(--line);
+}
+.feature-tabs button {
+  flex: 1 0 auto;
+  min-height: var(--control-h-touch);
+  border: 0;
+  border-radius: 0;
+  padding: 8px 8px 10px;
+  background: transparent;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+  .feature-tabs button:hover:not(:disabled) {
+    color: var(--ink);
+    background: transparent;
+  }
+}
+.feature-tabs button[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.settings-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  padding-bottom: 14px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-heading h2 {
+  margin: 0;
+}
+.settings-heading > button {
+  min-height: var(--control-h-touch);
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.settings-heading p {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 7px;
+}
+.check-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: var(--control-h-touch);
+  font-size: 12px;
+  padding: 8px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.check-account > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (hover: hover) and (pointer: fine) {
+  .check-account:hover {
+    background: var(--hover);
+  }
+}
+.check-account span small {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+}
+
+.detection-platform-settings,
+.detection-platform-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  width: 100%;
+  gap: 12px;
+}
+.detection-platform-settings {
+  min-height: 54px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+.detection-platform-settings strong {
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--ink);
+}
+.detection-platform-settings p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.detection-platform-settings label {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.detection-platform-settings select {
+  width: 100%;
+  max-width: 100%;
+  min-height: var(--control-h-touch);
+}
+
+.fingerprint-status {
+  margin-top: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 1rem;
+}
+.fingerprint-status-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.fingerprint-status details {
+  flex: 1;
+  min-width: 0;
+}
+.fingerprint-status summary {
+  cursor: pointer;
+}
+.fingerprint-status dl {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 6px 10px;
+}
+.fingerprint-status dt {
+  color: var(--muted);
+}
+.fingerprint-status dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.fingerprint-status button {
+  flex: 0 0 auto;
+}
+.fingerprint-status-row > .text-button,
+.settings-card .fingerprint-status-row > button.text-button {
+  font-size: inherit;
+}
+
+/* Recovery selections share the existing compact control scale. */
+.recovery-selection {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-top: 14px;
+}
+.recovery-selection .search {
+  max-width: 100%;
+  min-height: var(--control-h-field);
+  margin-bottom: 14px;
+}
+.recovery-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.recovery-columns fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+.recovery-columns legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.recovery-account-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+.recovery-account-list .check-account span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .recovery-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .recovery-selection .check-account {
+    min-height: var(--control-h-touch);
+  }
+}
+
+.model-directory-control {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.model-directory-control > select,
+.model-directory-control > input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  min-height: var(--control-h-touch);
+}
+.model-directory-control > .icon-button {
+  flex: 0 0 var(--control-h-touch);
+  width: var(--control-h-touch);
+  height: var(--control-h-touch);
+  min-width: var(--control-h-touch);
+  min-height: var(--control-h-touch);
+  align-self: stretch;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 7px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .model-directory-control > .icon-button:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--hover);
+  }
+}
+.model-source-field {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+  gap: 12px 16px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+}
+.model-source-field .field {
+  display: grid;
+  align-items: start;
+  justify-content: stretch;
+  min-width: 0;
+  min-height: 0;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  font-size: 12px;
+}
+.model-source-field .field > span:first-child {
+  color: var(--muted);
+  font-size: 12px;
+}
+.model-source-field input,
+.model-source-field select {
+  width: 100%;
+  max-width: 100%;
+  min-height: var(--control-h-touch);
+  font: inherit;
+  font-size: 16px;
+}
+.model-source-error {
+  grid-column: 1 / -1;
+}
+@media (max-width: 640px) {
+  .model-source-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.saved-instances-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.saved-instance-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-subtle);
+}
+.saved-instance-row.current {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+.saved-instance-info {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.saved-instance-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.saved-instance-title strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.saved-instance-info > small,
+.saved-instance-info > span {
+  padding-left: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.saved-instance-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.saved-instance-actions > button {
+  padding: 4px 10px;
+  font-size: 12px;
+}

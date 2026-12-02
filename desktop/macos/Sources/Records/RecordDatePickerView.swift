@@ -9,6 +9,7 @@ public struct RecordDatePickerView: View {
     @State private var isOpen: Bool = false
     @State private var draft: RecordDateRange
     @State private var error: String = ""
+    @State private var buttonHovered: Bool = false
 
     public init(value: RecordDateRange, disabled: Bool, onOpenChange: @escaping (Bool) -> Void = { _ in }, onChange: @escaping (RecordDateRange) -> Void) {
         self.value = value
@@ -38,13 +39,15 @@ public struct RecordDatePickerView: View {
             }
             .padding(.horizontal, 9)
             .frame(minWidth: 104)
-            .frame(height: DS.controlHeightDense)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
+            .frame(height: DS.controlHeightCompact)
+            .background(buttonHovered && !disabled ? DS.hover : DS.surface)
+            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(buttonHovered && !disabled ? DS.lineStrong : DS.line, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
+        .onHover { buttonHovered = $0 }
         .accessibilityLabel("时间范围")
         .onChange(of: isOpen) { onOpenChange(isOpen) }
         .popover(isPresented: $isOpen, arrowEdge: .bottom) {
@@ -54,7 +57,7 @@ public struct RecordDatePickerView: View {
                         .font(DS.fontCompactSemibold)
                         .foregroundStyle(DS.ink)
                     Spacer()
-                    LinearIconButton(systemName: "xmark", label: "关闭时间范围", size: 11) {
+                    LinearIconButton(systemName: "xmark", label: "关闭时间范围", size: 11, boxSize: 24) {
                         isOpen = false
                     }
                 }
@@ -75,13 +78,12 @@ public struct RecordDatePickerView: View {
                         Text("开始日期")
                             .font(DS.fontResetTime)
                             .foregroundStyle(DS.muted)
-                        TextField(text: $draft.start, prompt: Text(verbatim: "YYYY-MM-DD")) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontCompact).monospacedDigit()
-                        .padding(.horizontal, 8)
-                        .frame(height: DS.controlHeightCompact)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
+                        LinearTextField(
+                            text: $draft.start,
+                            prompt: "YYYY-MM-DD",
+                            font: DS.fontCompact,
+                            height: DS.controlHeightCompact
+                        )
                         .onChange(of: draft.start) { old, next in
                             if old != next, let p = draft.preset, BeijingDateLogic.presetRange(p).start != next {
                                 draft.preset = nil
@@ -93,13 +95,12 @@ public struct RecordDatePickerView: View {
                         Text("结束日期")
                             .font(DS.fontResetTime)
                             .foregroundStyle(DS.muted)
-                        TextField(text: $draft.end, prompt: Text(verbatim: "YYYY-MM-DD")) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontCompact).monospacedDigit()
-                        .padding(.horizontal, 8)
-                        .frame(height: DS.controlHeightCompact)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
+                        LinearTextField(
+                            text: $draft.end,
+                            prompt: "YYYY-MM-DD",
+                            font: DS.fontCompact,
+                            height: DS.controlHeightCompact
+                        )
                         .onChange(of: draft.end) { old, next in
                             if old != next, let p = draft.preset, BeijingDateLogic.presetRange(p).end != next {
                                 draft.preset = nil
@@ -131,7 +132,10 @@ public struct RecordDatePickerView: View {
             .padding(14)
             .frame(width: 310)
             .background(DS.surface)
-            .onExitCommand { isOpen = false }
+            .onExitCommand {
+                guard !ResponderRestorer.shouldSuppressActiveEscape() else { return }
+                isOpen = false
+            }
         }
     }
 }

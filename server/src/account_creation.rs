@@ -9,9 +9,32 @@ use crate::{
 };
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+    time::Duration,
+};
 use sub2ops_protocol::creation::{applies, pick, AUTH_EXTRA, IDENTITY};
 pub use sub2ops_protocol::creation::{supported, SCHEMA};
+
+static FIELDS_BY_PATH: LazyLock<HashMap<&'static str, Vec<&'static Value>>> = LazyLock::new(|| {
+    let mut map: HashMap<&'static str, Vec<&'static Value>> = HashMap::new();
+    for field in SCHEMA["fields"].as_array().into_iter().flatten() {
+        if let Some(path) = field["path"].as_str() {
+            map.entry(path).or_default().push(field);
+        }
+    }
+    map
+});
+
+static BLOCKED_HEADERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    SCHEMA["blocked_headers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+});
 
 const COMMON: &[&str] = &[
     "name",
@@ -68,18 +91,27 @@ fn common(value: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn configuration(value: &Value, platform: &str, kind: &str, auth: bool) -> Result<()> {
+fn configuration(
+    value: &Value,
+    credentials_override: Option<&Value>,
+    platform: &str,
+    kind: &str,
+    auth: bool,
+) -> Result<()> {
     for section in ["credentials", "extra"] {
-        let Some(values) = value.get(section).filter(|v| !v.is_null()) else {
+        let raw_section = if section == "credentials" {
+            credentials_override.or_else(|| value.get(section))
+        } else {
+            value.get(section)
+        };
+        let Some(values) = raw_section.filter(|v| !v.is_null()) else {
             continue;
         };
         for (key, v) in values.as_object().ok_or_else(Error::invalid)? {
             let path = format!("{section}.{key}");
-            if let Some(f) = SCHEMA["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|f| f["path"] == path && applies(f, platform, kind))
+            if let Some(f) = FIELDS_BY_PATH
+                .get(path.as_str())
+                .and_then(|list| list.iter().copied().find(|f| applies(f, platform, kind)))
             {
                 config_value(f, v)?;
                 if f["kind"] == "headers" && !header_overrides_valid(v, kind == "apikey") {
@@ -161,8 +193,7 @@ fn header_overrides_valid(value: &Value, allow_variables: bool) -> bool {
     if map.len() > 64 {
         return false;
     }
-    let blocked = SCHEMA["blocked_headers"].as_array();
-    let mut seen = std::collections::HashSet::with_capacity(map.len());
+    let mut seen = HashSet::with_capacity(map.len());
     for (key, raw) in map {
         let k = key.trim();
         let lower = k.to_ascii_lowercase();
@@ -188,7 +219,7 @@ fn header_overrides_valid(value: &Value, allow_variables: bool) -> bool {
                             | b'~'
                     )
             })
-            || blocked.is_some_and(|list| list.iter().any(|item| item.as_str() == Some(&lower)))
+            || BLOCKED_HEADERS.contains(lower.as_str())
             || !seen.insert(lower)
         {
             return false;
@@ -246,6 +277,25 @@ pub fn validate(path: &[&str], value: &Value) -> Result<()> {
                 return Err(Error::invalid());
             }
             validation::text(&value["api_key"], 1, 65536)?;
+            if let Some(base_url) = value.get("base_url").filter(|v| !v.is_null()) {
+                let Some(s) = base_url.as_str() else {
+                    return Err(Error::invalid());
+                };
+                if !s.trim().is_empty() && !http_base_url_valid(base_url) {
+                    return Err(Error::invalid());
+                }
+            }
+            if let Some(mapping) = value.get("model_mapping").filter(|v| !v.is_null()) {
+                let valid = mapping.as_object().is_some_and(|o| {
+                    o.len() <= 300
+                        && o.iter().all(|(k, v)| {
+                            k.len() <= 200 && v.as_str().is_some_and(|v| v.len() <= 8192)
+                        })
+                });
+                if !valid {
+                    return Err(Error::invalid());
+                }
+            }
         }
         ["account-creation", "upstream-group"] => {
             validation::fields(
@@ -279,6 +329,7 @@ pub fn validate(path: &[&str], value: &Value) -> Result<()> {
             }
             configuration(
                 value,
+                None,
                 string(&value["platform"]),
                 string(&value["type"]),
                 true,
@@ -368,12 +419,9 @@ pub fn validate(path: &[&str], value: &Value) -> Result<()> {
             };
             validation::fields(value, &fields, &[key])?;
             common(value)?;
-            let mut config = value.clone();
-            if let Some(v) = value.get("credential_extras") {
-                config["credentials"] = v.clone();
-            }
             configuration(
-                &config,
+                value,
+                value.get("credential_extras"),
                 if *kind == "grok-sso" {
                     "grok"
                 } else {
@@ -444,7 +492,8 @@ async fn upstream(
         }
     })?;
     if !(200..300).contains(&status) || value["code"] != 0 {
-        if value.to_string().contains("mixed_channel_warning") {
+        const MIXED: &[u8] = b"mixed_channel_warning";
+        if bytes.windows(MIXED.len()).any(|w| w == MIXED) {
             return Err(Error::new(
                 409,
                 "mixed_channel_warning：这些分组包含不同渠道账号，确认后才能创建",
@@ -476,14 +525,25 @@ fn clean_group_text(value: &Value, limit: usize, multiline: bool) -> String {
     };
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || (!multiline && trimmed.len() > limit)
+        || (!multiline && trimmed.chars().count() > limit)
         || trimmed
             .chars()
             .any(|c| c.is_control() && (!multiline || !matches!(c, '\n' | '\r' | '\t')))
     {
         return String::new();
     }
-    clean(&Value::String(trimmed.to_owned()), limit)
+    let sanitized = clean(&Value::String(trimmed.to_owned()), limit.saturating_mul(4));
+    if sanitized.chars().count() > limit {
+        if limit <= 3 {
+            ".".repeat(limit)
+        } else {
+            let mut out: String = sanitized.chars().take(limit - 3).collect();
+            out.push_str("...");
+            out
+        }
+    } else {
+        sanitized
+    }
 }
 fn account_result(value: &Value) -> Value {
     json!({"id":value["id"],"name":clean(&value["name"],512),"platform":value["platform"],"type":value["type"]})

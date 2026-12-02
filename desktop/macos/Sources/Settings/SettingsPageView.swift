@@ -55,6 +55,15 @@ public struct SettingsPageView: View {
             .frame(maxWidth: 820)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: store.connectionKey) { _, _ in
+            removingUrl = nil
+            barkDraft = [:]
+            barkDeviceKey = ""
+            barkChanges = [:]
+            barkBusy = false
+            barkConflict = false
+            seededBarkRev = ""
+        }
         .task(id: "\(store.connectionKey):\(store.state.online)") {
             if store.state.online && store.config == nil {
                 await store.reloadConfig()
@@ -240,18 +249,13 @@ public struct SettingsPageView: View {
 
                     let keySet = serverBark["device_key_set"]?.boolValue == true
                     LinearSettingRow("Device Key\(keySet ? "（已保存，留空保留）" : "")") {
-                        SecureField(
+                        LinearSecureField(
                             text: $barkDeviceKey,
-                            prompt: Text(verbatim: keySet ? "留空保留现有 Device Key" : "输入 Bark Device Key").foregroundStyle(DS.placeholder)
-                        ) { EmptyView() }
-                        .textFieldStyle(.plain)
-                        .font(DS.fontBody)
-                        .foregroundStyle(DS.ink)
-                        .padding(.horizontal, 12)
-                        .frame(width: 260, height: DS.controlHeight)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                            prompt: keySet ? "留空保留现有 Device Key" : "输入 Bark Device Key",
+                            height: DS.controlHeight,
+                            disabled: !store.state.online || barkBusy
+                        )
+                        .frame(width: 260)
                         .onChange(of: barkDeviceKey) { _, next in
                             if (barkDraft["device_key"]?.stringValue ?? "") != next {
                                 setBarkField("device_key", .string(next))
@@ -286,9 +290,10 @@ public struct SettingsPageView: View {
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                     }
                     .padding(10)
-                    .padding(.top, 10)
                     .background(DS.warnBg)
+                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.warn, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .padding(.top, 10)
                 }
             }
         }

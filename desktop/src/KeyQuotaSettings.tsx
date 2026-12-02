@@ -21,6 +21,7 @@ import {
   useDialogFocus,
 } from "./dialogFocus";
 import type { Account } from "./types";
+import { useDocumentVisible } from "./useDocumentVisible";
 
 import type {
   GlobalQuotaReply as Settings,
@@ -55,13 +56,8 @@ export function KeyQuotaProvider({
 }) {
   const [value, setValue] = useState<Settings | null>(null),
     [error, setError] = useState("");
-  const [visible, setVisible] = useState(document.visibilityState !== "hidden"),
+  const visible = useDocumentVisible(),
     [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const changed = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", changed);
-    return () => document.removeEventListener("visibilitychange", changed);
-  }, []);
   useEffect(() => {
     if (!online || !active || !visible || !enabled) return;
     let alive = true;
@@ -181,7 +177,9 @@ export function KeyQuotaSettingsDialog({
     ? `/accounts/${account.id}/key-quota-settings`
     : "/config/key-quota";
   const currentPath = useRef(path);
-  currentPath.current = path;
+  useEffect(() => {
+    currentPath.current = path;
+  }, [path]);
   async function read() {
     setError("");
     try {
@@ -277,7 +275,11 @@ export function KeyQuotaSettingsDialog({
   }
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--center"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialog}
           className="modal key-quota-settings"
@@ -289,7 +291,7 @@ export function KeyQuotaSettingsDialog({
             if (isCleanEscape(e)) {
               e.stopPropagation();
               if (confirmDiscard) setConfirmDiscard(false);
-              else if (!guard.current && !dirty) close();
+              else dismiss();
             }
           }}
         >

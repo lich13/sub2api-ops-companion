@@ -4,20 +4,20 @@ import UniformTypeIdentifiers
 
 @MainActor
 @Observable
-public final class TestDialogLifecycle {
+public final class DialogTaskLifecycle {
     public private(set) var isOpen: Bool = true
     public private(set) var boundConnectionKey: String = ""
     public private(set) var activeJobId: String? = nil
     public private(set) var generation: UInt64 = 0
     public private(set) var dialogSeq: UInt64 = 0
     public private(set) var modelLoadSeq: UInt64 = 0
-    public var candidateModels: [ModelOption] = []
+    public var models: [ModelOption] = []
     public private(set) var loadingModels: Bool = false
     public var modelError: String = ""
-    @ObservationIgnored nonisolated(unsafe) private var runTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var activeTask: Task<Void, Never>?
 
     deinit {
-        runTask?.cancel()
+        activeTask?.cancel()
     }
 
     public init() {}
@@ -31,10 +31,10 @@ public final class TestDialogLifecycle {
             modelLoadSeq &+= 1
             loadingModels = false
             modelError = ""
-            candidateModels = []
+            models = []
             activeJobId = nil
-            runTask?.cancel()
-            runTask = nil
+            activeTask?.cancel()
+            activeTask = nil
         }
     }
 
@@ -45,21 +45,23 @@ public final class TestDialogLifecycle {
         modelLoadSeq &+= 1
         loadingModels = false
         activeJobId = nil
-        runTask?.cancel()
-        runTask = nil
+        activeTask?.cancel()
+        activeTask = nil
     }
 
     public func isDialogActive(dialogSeq capturedSeq: UInt64, connectionKey: String) -> Bool {
         isOpen && dialogSeq == capturedSeq && boundConnectionKey == connectionKey
     }
 
-    public func loadCandidateModels(
+    @discardableResult
+    public func loadModels(
         accountId: Int,
         refresh: Bool,
         online: Bool,
-        connectionKey: String
-    ) async {
-        guard online, isOpen, boundConnectionKey == connectionKey else { return }
+        connectionKey: String,
+        errorPrefix: String = ""
+    ) async -> [ModelOption]? {
+        guard online, isOpen, boundConnectionKey == connectionKey else { return nil }
         let capturedDialogSeq = dialogSeq
         modelLoadSeq &+= 1
         let capturedModelSeq = modelLoadSeq
@@ -78,33 +80,36 @@ public final class TestDialogLifecycle {
             guard !Task.isCancelled,
                   isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: connectionKey),
                   modelLoadSeq == capturedModelSeq
-            else { return }
-            candidateModels = list
+            else { return nil }
+            models = list
+            return list
         } catch is CancellationError {
-            return
+            return nil
         } catch {
             guard !Task.isCancelled,
                   isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: connectionKey),
                   modelLoadSeq == capturedModelSeq
-            else { return }
+            else { return nil }
             if ModelDirectoryStore.isRevoked(error) {
-                candidateModels = []
+                models = []
             }
-            modelError = "模型列表读取失败：\(error.localizedDescription)"
+            modelError = "\(errorPrefix)\(error.localizedDescription)"
+            return nil
         }
     }
 
-    public func beginRun(
+    public func startTask(
+        jobId: String? = nil,
         connectionKey: String,
         operation: @escaping @MainActor (UInt64) async -> Void
     ) {
         guard isOpen, boundConnectionKey == connectionKey else { return }
-        runTask?.cancel()
+        activeTask?.cancel()
         generation &+= 1
-        activeJobId = nil
+        activeJobId = jobId
         let capturedGen = generation
-        runTask = Task { @MainActor [weak self] in
-            guard let self, self.canContinue(generation: capturedGen, connectionKey: connectionKey) else { return }
+        activeTask = Task { @MainActor [weak self] in
+            guard let self, self.canContinue(generation: capturedGen, connectionKey: connectionKey, jobId: jobId) else { return }
             await operation(capturedGen)
         }
     }
@@ -124,6 +129,79 @@ public final class TestDialogLifecycle {
             return activeJobId == jobId
         }
         return true
+    }
+
+    public func stopTask(jobId: String, connectionKey: String) {
+        guard isOpen, boundConnectionKey == connectionKey, activeJobId == jobId else { return }
+        generation &+= 1
+        activeJobId = nil
+        activeTask?.cancel()
+        activeTask = nil
+    }
+}
+
+@MainActor
+@Observable
+public final class TestDialogLifecycle {
+    private let core = DialogTaskLifecycle()
+
+    public var isOpen: Bool { core.isOpen }
+    public var boundConnectionKey: String { core.boundConnectionKey }
+    public var activeJobId: String? { core.activeJobId }
+    public var generation: UInt64 { core.generation }
+    public var dialogSeq: UInt64 { core.dialogSeq }
+    public var modelLoadSeq: UInt64 { core.modelLoadSeq }
+    public var candidateModels: [ModelOption] {
+        get { core.models }
+        set { core.models = newValue }
+    }
+    public var loadingModels: Bool { core.loadingModels }
+    public var modelError: String {
+        get { core.modelError }
+        set { core.modelError = newValue }
+    }
+
+    public init() {}
+
+    public func open(connectionKey: String) { core.open(connectionKey: connectionKey) }
+    public func close() { core.close() }
+
+    public func isDialogActive(dialogSeq capturedSeq: UInt64, connectionKey: String) -> Bool {
+        core.isDialogActive(dialogSeq: capturedSeq, connectionKey: connectionKey)
+    }
+
+    public func loadCandidateModels(
+        accountId: Int,
+        refresh: Bool,
+        online: Bool,
+        connectionKey: String
+    ) async {
+        await core.loadModels(
+            accountId: accountId,
+            refresh: refresh,
+            online: online,
+            connectionKey: connectionKey,
+            errorPrefix: "模型列表读取失败："
+        )
+    }
+
+    public func beginRun(
+        connectionKey: String,
+        operation: @escaping @MainActor (UInt64) async -> Void
+    ) {
+        core.startTask(jobId: nil, connectionKey: connectionKey, operation: operation)
+    }
+
+    public func bindJob(_ id: String?, generation capturedGen: UInt64) {
+        core.bindJob(id, generation: capturedGen)
+    }
+
+    public func canContinue(
+        generation capturedGen: UInt64,
+        connectionKey: String,
+        jobId: String? = nil
+    ) -> Bool {
+        core.canContinue(generation: capturedGen, connectionKey: connectionKey, jobId: jobId)
     }
 }
 
@@ -416,16 +494,12 @@ public struct TestDialogSheet: View {
                             Text("预约时间（北京时间）")
                                 .font(DS.fontCompactMedium)
                                 .foregroundStyle(DS.muted)
-                            TextField(text: $scheduledText, prompt: Text(verbatim: "YYYY-MM-DD HH:mm:ss").foregroundStyle(DS.placeholder)) { EmptyView() }
-                                .textFieldStyle(.plain)
-                                .font(DS.fontBody)
-                                .monospacedDigit()
-                                .padding(.horizontal, 10)
-                                .frame(height: DS.controlHeight)
-                                .background(DS.surface)
-                                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                                .disabled(running || cycleBusy)
+                            LinearTextField(
+                                text: $scheduledText,
+                                prompt: "YYYY-MM-DD HH:mm:ss",
+                                height: DS.controlHeight,
+                                disabled: running || cycleBusy
+                            )
                         }
                         .frame(maxWidth: .infinity)
 
@@ -447,25 +521,14 @@ public struct TestDialogSheet: View {
                             .font(DS.fontCompactMedium)
                             .foregroundStyle(DS.muted)
                         let placeholderText = isOpenAIImageModel ? (Self.defaultPrompts["image"] ?? "") : (Self.defaultPrompts[mode] ?? "")
-                        ZStack(alignment: .topLeading) {
-                            if prompt.isEmpty && !placeholderText.isEmpty {
-                                Text(verbatim: placeholderText)
-                                    .font(DS.fontBody)
-                                    .foregroundStyle(DS.placeholder)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 9)
-                                    .allowsHitTesting(false)
-                            }
-                            TextEditor(text: $prompt)
-                                .font(DS.fontBody)
-                                .scrollContentBackground(.hidden)
-                                .padding(6)
-                        }
-                        .frame(height: 68)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                        .disabled(running)
+                        LinearTextEditor(
+                            text: $prompt,
+                            prompt: placeholderText,
+                            font: DS.fontBody,
+                            minHeight: 68,
+                            maxHeight: 68,
+                            disabled: running
+                        )
                     }
                 }
 
@@ -627,7 +690,7 @@ public struct TestDialogSheet: View {
                         Text(execution == .now ? "开始测试" : "预约测试")
                     }
                 }
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
+                .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(!store.state.online || cycleBusy || (execution == .cycle && hasExistingCycle))
             }
             Spacer()

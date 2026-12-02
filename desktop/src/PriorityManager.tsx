@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -24,6 +23,7 @@ import { api, command } from "./bridge";
 import { errorMessage as cleanError } from "./bridgeError";
 import { clientId } from "./accountOperations";
 import { nextAdaptiveDelay } from "./pollBackoff";
+import { useDocumentVisible } from "./useDocumentVisible";
 import {
   movePriority,
   movePrioritySlot,
@@ -84,7 +84,7 @@ function PriorityManagerImpl(props: Props) {
   const [error, setError] = useState(""),
     [notices, setNotices] = useState<Record<string, string>>({});
   const [readRevision, setReadRevision] = useState(0),
-    [visible, setVisible] = useState(!document.hidden);
+    visible = useDocumentVisible();
   const [drag, setDrag] = useState<Drag | null>(null);
   const generation = useRef(0),
     section = useRef<HTMLElement>(null),
@@ -286,16 +286,11 @@ function PriorityManagerImpl(props: Props) {
     stopDrag();
   }, [connectionKey]);
   useEffect(() => {
-    const hidden = () => {
-      setVisible(!document.hidden);
-      if (document.hidden) {
-        generation.current = generation.current + 1;
-        stopDrag();
-      }
-    };
-    document.addEventListener("visibilitychange", hidden);
-    return () => document.removeEventListener("visibilitychange", hidden);
-  }, []);
+    if (!visible) {
+      generation.current = generation.current + 1;
+      stopDrag();
+    }
+  }, [visible]);
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
       if (active && isCleanEscape(event)) stopDrag();
@@ -776,13 +771,21 @@ function PriorityManagerImpl(props: Props) {
       if (current(epoch)) setError(cleanError(error));
     }
   }
+  const knownAccountNames = useMemo(
+    () =>
+      new Map(
+        platforms
+          .flatMap((group) => group.items)
+          .map((account) => [account.id, account.name]),
+      ),
+    [platforms],
+  );
+  const normalizedQuery = useMemo(
+    () => query.trim().toLocaleLowerCase(),
+    [query],
+  );
   function taskState(task: PriorityTask) {
     if (task.status === "completed") return null;
-    const known = new Map(
-      platforms
-        .flatMap((group) => group.items)
-        .map((account) => [account.id, account.name]),
-    );
     return (
       <div className="priority-task-state">
         {priorityPending(task) ? (
@@ -791,7 +794,7 @@ function PriorityManagerImpl(props: Props) {
               {taskLabels[task.status]} · {task.verified_count}/{task.total}{" "}
               已确认
               {task.waiting_reason &&
-                ` · ${task.waiting_reason}${task.waiting_account_ids.length ? `：${task.waiting_account_ids.map((id) => `${known.get(id) ?? "账号"} #${id}`).join("、")}` : ""}`}
+                ` · ${task.waiting_reason}${task.waiting_account_ids.length ? `：${task.waiting_account_ids.map((id) => `${knownAccountNames.get(id) ?? "账号"} #${id}`).join("、")}` : ""}`}
             </span>
             <button
               disabled={!online || task.cancel_requested}
@@ -983,204 +986,206 @@ function PriorityManagerImpl(props: Props) {
                   }
                 }}
               >
-                {lanes
-                  .filter(
-                    (lane) =>
-                      !filtered ||
-                      lane.slots.some(
-                        (slot) =>
-                          slot.id !== null &&
-                          `${s.byId.get(slot.id)?.name} #${slot.id}`
-                            .toLocaleLowerCase()
-                            .includes(query.trim().toLocaleLowerCase()),
-                      ),
-                  )
-                  .map((lane) => (
-                    <li
-                      key={`${platform}-lane-${lane.priority}`}
-                      className="priority-lane"
-                    >
-                      <span className="priority-lane-label">
-                        {lane.priority}
-                      </span>
-                      <div
-                        className="priority-slot-grid"
-                        style={
-                          {
-                            "--priority-parallelism": s.parallelism,
-                          } as CSSProperties
-                        }
-                      >
-                        {lane.slots.map((slot) => {
-                          const index = slot.index,
-                            a =
-                              slot.id === null
-                                ? undefined
-                                : s.byId.get(slot.id);
-                          if (!a)
-                            return (
-                              <div
-                                key={`${platform}-slot-${index}`}
-                                className={`priority-slot priority-slot-empty${drag?.platform === platform && drag.target === index ? " is-target" : ""}`}
-                                data-priority-slot
-                                data-priority-index={index}
-                                data-platform={platform}
-                              >
-                                <Plus size={15} />
-                              </div>
-                            );
-                          if (
-                            filtered &&
-                            !`${a.name} #${a.id}`
+                {(() => {
+                  const slotIndexById = new Map<number, number>();
+                  s.slots.forEach((sl, idx) => {
+                    if (sl.id !== null) slotIndexById.set(sl.id, idx);
+                  });
+                  return lanes
+                    .filter(
+                      (lane) =>
+                        !filtered ||
+                        lane.slots.some(
+                          (slot) =>
+                            slot.id !== null &&
+                            `${s.byId.get(slot.id)?.name} #${slot.id}`
                               .toLocaleLowerCase()
-                              .includes(query.trim().toLocaleLowerCase())
-                          )
+                              .includes(normalizedQuery),
+                        ),
+                    )
+                    .map((lane) => (
+                      <li
+                        key={`${platform}-lane-${lane.priority}`}
+                        className="priority-lane"
+                      >
+                        <span className="priority-lane-label">
+                          {lane.priority}
+                        </span>
+                        <div className="priority-slot-grid">
+                          {lane.slots.map((slot) => {
+                            const index = slot.index,
+                              a =
+                                slot.id === null
+                                  ? undefined
+                                  : s.byId.get(slot.id);
+                            if (!a)
+                              return (
+                                <div
+                                  key={`${platform}-slot-${index}`}
+                                  className={`priority-slot priority-slot-empty${drag?.platform === platform && drag.target === index ? " is-target" : ""}`}
+                                  data-priority-slot
+                                  data-priority-index={index}
+                                  data-platform={platform}
+                                >
+                                  <Plus size={15} />
+                                </div>
+                              );
+                            if (
+                              filtered &&
+                              !`${a.name} #${a.id}`
+                                .toLocaleLowerCase()
+                                .includes(normalizedQuery)
+                            )
+                              return (
+                                <div
+                                  key={a.id}
+                                  className="priority-slot priority-slot-filtered"
+                                  data-priority-slot
+                                  data-priority-index={index}
+                                  data-platform={platform}
+                                />
+                              );
+                            const dragging =
+                                drag?.platform === platform && drag.id === a.id,
+                              insertion =
+                                drag?.platform === platform &&
+                                drag.target === index &&
+                                drag.id !== a.id;
+                            const dragIndex =
+                              drag !== null
+                                ? (slotIndexById.get(drag.id) ?? -1)
+                                : -1;
+                            const before = insertion && dragIndex > index;
+                            const live = liveAccounts.get(a.id),
+                              status = live?.status ?? a.status,
+                              schedulable = live?.schedulable ?? a.schedulable,
+                              targetPriority = lane.priority;
                             return (
                               <div
                                 key={a.id}
-                                className="priority-slot priority-slot-filtered"
-                                data-priority-slot
-                                data-priority-index={index}
-                                data-platform={platform}
-                              />
-                            );
-                          const dragging =
-                              drag?.platform === platform && drag.id === a.id,
-                            insertion =
-                              drag?.platform === platform &&
-                              drag.target === index &&
-                              drag.id !== a.id;
-                          const before =
-                            insertion &&
-                            s.slots.findIndex((slot) => slot.id === drag!.id) >
-                              index;
-                          const live = liveAccounts.get(a.id),
-                            status = live?.status ?? a.status,
-                            schedulable = live?.schedulable ?? a.schedulable,
-                            targetPriority = lane.priority;
-                          return (
-                            <div
-                              key={a.id}
-                              className={`priority-slot${insertion ? (s.parallelism > 1 ? " is-target" : before ? " insert-before" : " insert-after") : ""}`}
-                            >
-                              <div
-                                data-priority-id={a.id}
-                                data-platform={platform}
-                                className={`priority-account-row${dragging ? " dragging" : ""}`}
+                                className={`priority-slot${insertion ? (s.parallelism > 1 ? " is-target" : before ? " insert-before" : " insert-after") : ""}`}
                               >
-                                <button
-                                  className="priority-grip"
-                                  aria-label={`拖动 ${a.name}`}
-                                  disabled={!s.editing || !a.editable}
-                                  onPointerDown={(e) =>
-                                    pointerDown(e, platform, a.id)
-                                  }
-                                  onPointerMove={pointerMove}
-                                  onPointerUp={pointerUp}
-                                  onPointerCancel={stopDrag}
-                                  onKeyDown={(e) => {
-                                    if (
-                                      [
-                                        "ArrowUp",
-                                        "ArrowDown",
-                                        "ArrowLeft",
-                                        "ArrowRight",
-                                      ].includes(e.key)
-                                    ) {
-                                      e.preventDefault();
-                                      move(
-                                        platform,
-                                        a.id,
-                                        index +
-                                          (["ArrowUp", "ArrowLeft"].includes(
-                                            e.key,
-                                          )
-                                            ? -1
-                                            : 1),
-                                      );
-                                    }
-                                  }}
-                                >
-                                  <GripVertical size={17} />
-                                </button>
-                                <div className="priority-identity">
-                                  <strong title={a.name}>{a.name}</strong>
-                                  <small>
-                                    <span>#{a.id}</span>
-                                    <span>{a.type}</span>
-                                  </small>
-                                  {(!schedulable ||
-                                    !a.editable ||
-                                    status !== "active") && (
-                                    <small className="priority-account-reason">
-                                      {!a.editable
-                                        ? a.reason
-                                        : !schedulable
-                                          ? "不可调度"
-                                          : status}
-                                    </small>
-                                  )}
-                                </div>
                                 <div
-                                  className={`priority-number${a.priority !== targetPriority ? " is-changed" : ""}`}
+                                  data-priority-id={a.id}
+                                  data-platform={platform}
+                                  className={`priority-account-row${dragging ? " dragging" : ""}`}
                                 >
-                                  <span>
-                                    当前 <b>{a.priority}</b>
-                                  </span>
-                                  <span>
-                                    目标 <b>{targetPriority}</b>
-                                  </span>
-                                </div>
-                                <div className="priority-account-controls">
-                                  {live ? (
-                                    props.schedule(live, !!drag)
-                                  ) : (
-                                    <span className="muted">
-                                      调度状态待刷新
+                                  <button
+                                    className="priority-grip"
+                                    aria-label={`拖动 ${a.name}`}
+                                    disabled={!s.editing || !a.editable}
+                                    onPointerDown={(e) =>
+                                      pointerDown(e, platform, a.id)
+                                    }
+                                    onPointerMove={pointerMove}
+                                    onPointerUp={pointerUp}
+                                    onPointerCancel={stopDrag}
+                                    onKeyDown={(e) => {
+                                      if (
+                                        [
+                                          "ArrowUp",
+                                          "ArrowDown",
+                                          "ArrowLeft",
+                                          "ArrowRight",
+                                        ].includes(e.key)
+                                      ) {
+                                        e.preventDefault();
+                                        move(
+                                          platform,
+                                          a.id,
+                                          index +
+                                            (["ArrowUp", "ArrowLeft"].includes(
+                                              e.key,
+                                            )
+                                              ? -1
+                                              : 1),
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <GripVertical size={17} />
+                                  </button>
+                                  <div className="priority-identity">
+                                    <strong title={a.name}>{a.name}</strong>
+                                    <small>
+                                      <span>#{a.id}</span>
+                                      <span>{a.type}</span>
+                                    </small>
+                                    {(!schedulable ||
+                                      !a.editable ||
+                                      status !== "active") && (
+                                      <small className="priority-account-reason">
+                                        {!a.editable
+                                          ? a.reason
+                                          : !schedulable
+                                            ? "不可调度"
+                                            : status}
+                                      </small>
+                                    )}
+                                  </div>
+                                  <div
+                                    className={`priority-number${a.priority !== targetPriority ? " is-changed" : ""}`}
+                                  >
+                                    <span>
+                                      当前 <b>{a.priority}</b>
                                     </span>
-                                  )}
-                                  <div className="priority-moves">
-                                    <button
-                                      className="icon-button"
-                                      aria-label={`上移 ${a.name}`}
-                                      disabled={
-                                        !s.editing || !a.editable || index === 0
-                                      }
-                                      onClick={() =>
-                                        move(platform, a.id, index - 1)
-                                      }
-                                    >
-                                      <ArrowUp size={15} />
-                                    </button>
-                                    <button
-                                      className="icon-button"
-                                      aria-label={`下移 ${a.name}`}
-                                      disabled={
-                                        !s.editing ||
-                                        !a.editable ||
-                                        index === s.slots.length - 1
-                                      }
-                                      onClick={() =>
-                                        move(platform, a.id, index + 1)
-                                      }
-                                    >
-                                      <ArrowDown size={15} />
-                                    </button>
+                                    <span>
+                                      目标 <b>{targetPriority}</b>
+                                    </span>
+                                  </div>
+                                  <div className="priority-account-controls">
+                                    {live ? (
+                                      props.schedule(live, !!drag)
+                                    ) : (
+                                      <span className="muted">
+                                        调度状态待刷新
+                                      </span>
+                                    )}
+                                    <div className="priority-moves">
+                                      <button
+                                        className="icon-button"
+                                        aria-label={`上移 ${a.name}`}
+                                        disabled={
+                                          !s.editing ||
+                                          !a.editable ||
+                                          index === 0
+                                        }
+                                        onClick={() =>
+                                          move(platform, a.id, index - 1)
+                                        }
+                                      >
+                                        <ArrowUp size={15} />
+                                      </button>
+                                      <button
+                                        className="icon-button"
+                                        aria-label={`下移 ${a.name}`}
+                                        disabled={
+                                          !s.editing ||
+                                          !a.editable ||
+                                          index === s.slots.length - 1
+                                        }
+                                        onClick={() =>
+                                          move(platform, a.id, index + 1)
+                                        }
+                                      >
+                                        <ArrowDown size={15} />
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </li>
-                  ))}
+                            );
+                          })}
+                        </div>
+                      </li>
+                    ));
+                })()}
               </ol>
               {filtered &&
                 !s.rows.some((a) =>
                   `${a.name} #${a.id}`
                     .toLocaleLowerCase()
-                    .includes(query.trim().toLocaleLowerCase()),
+                    .includes(normalizedQuery),
                 ) && <p className="priority-empty">无匹配账号</p>}
               {(s.changes.length > 0 || s.draft) && (
                 <div className="priority-draft">

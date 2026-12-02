@@ -32,7 +32,6 @@ public struct QuickAccountRowView: View {
     public init(
         account: Account?,
         displayName: String? = nil,
-        callModel: String = "",
         calledAt: String?,
         online: Bool,
         scheduleBusy: Bool,
@@ -43,7 +42,6 @@ public struct QuickAccountRowView: View {
     ) {
         self.account = account
         self.displayName = displayName ?? account?.name ?? ""
-        _ = callModel
         self.calledAt = calledAt
         self.online = online
         self.scheduleBusy = scheduleBusy
@@ -152,18 +150,13 @@ public struct QuickAccountRowView: View {
             if let account {
                 VStack(spacing: 2) {
                     if canRecover {
-                        Button(action: onRecover) {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(DS.iconFont(10, weight: .semibold))
-                                .foregroundStyle(DS.warn)
-                                .frame(width: 24, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.linearPlain)
-                        .disabled(!online || recoverBusy)
-                        .opacity(!online || recoverBusy ? 0.45 : 1.0)
-                        .help("恢复状态：\(account.name)")
-                        .accessibilityLabel("恢复状态：\(account.name)")
+                        QuickRecoverIconButton(
+                            label: "恢复状态：\(account.name)",
+                            disabled: !online || recoverBusy,
+                            size: 10,
+                            height: 20,
+                            action: onRecover
+                        )
                     }
                     LinearSwitch(
                         isOn: account.schedulable,

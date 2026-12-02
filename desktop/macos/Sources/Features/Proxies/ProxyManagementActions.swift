@@ -23,11 +23,15 @@ extension ProxyManagementTabView {
 
     func loadPage() async {
         guard online else { return }
+        let capturedKey = store.connectionKey
         loading = true
         errorText = ""
-        defer { loading = false }
+        defer {
+            if store.connectionKey == capturedKey { loading = false }
+        }
         do {
             let r: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?\(buildQueryString())")
+            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
             if r.pages > 0 && page > r.pages {
                 page = r.pages
                 return
@@ -35,14 +39,19 @@ extension ProxyManagementTabView {
             pageData = r
             selectedIds = selectedIds.intersection(Set(r.items.map(\.id)))
         } catch {
-            errorText = error.localizedDescription
+            if !Task.isCancelled && store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func toggleRowStatus(_ row: ProxyManagedRow) async {
         guard online, busyLabel.isEmpty else { return }
+        let capturedKey = store.connectionKey
         busyLabel = "status"
-        defer { busyLabel = "" }
+        defer {
+            if store.connectionKey == capturedKey { busyLabel = "" }
+        }
         do {
             let nextStatus = row.status == "active" ? "inactive" : "active"
             try await RustBridge.shared.apiVoid(
@@ -50,38 +59,85 @@ extension ProxyManagementTabView {
                 "/proxy-management/\(row.id)",
                 body: .object(["status": .string(nextStatus)])
             )
+            guard store.connectionKey == capturedKey else { return }
             messageText = "状态已更新"
             await loadPage()
-            store?.refresh()
+            store.refresh()
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func runDiagnose(rows: [ProxyManagedRow], quality: Bool) async {
         guard online, busyLabel.isEmpty else { return }
+        let capturedKey = store.connectionKey
         busyLabel = quality ? "quality" : "test"
-        defer { busyLabel = "" }
-        var out: [(name: String, ok: Bool, message: String)] = []
-        for row in rows {
+        defer {
+            if store.connectionKey == capturedKey { busyLabel = "" }
+        }
+        if quality, rows.count == 1, let row = rows.first {
             do {
-                if quality {
-                    let q: ProxyQualityResult = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/quality-check")
-                    qualityById[row.id] = q
-                    out.append((row.name, true, "\(q.grade) · \(Int(q.score.rounded()))/100 \(q.summary)"))
-                    if rows.count == 1 {
-                        presentModal(.quality(row, q))
-                        await loadPage()
-                        return
-                    }
-                } else {
-                    let c: ProxyTestReply = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/test")
-                    out.append((row.name, c.success, c.success ? "连接成功\(c.latency_ms.map { " · \(Int($0.rounded())) ms" } ?? "")" : (c.message.isEmpty ? "连接失败" : c.message)))
-                }
+                let q: ProxyQualityResult = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/quality-check")
+                guard store.connectionKey == capturedKey else { return }
+                qualityById[row.id] = q
+                presentModal(.quality(row, q))
+                await loadPage()
+                return
             } catch {
-                out.append((row.name, false, error.localizedDescription))
+                guard store.connectionKey == capturedKey else { return }
+                presentModal(.results("质量检测结果", [(row.name, false, error.localizedDescription)]))
+                await loadPage()
+                return
             }
         }
+
+        typealias DiagOutcome = (index: Int, rowId: Int, name: String, ok: Bool, message: String, quality: ProxyQualityResult?)
+        var ordered = Array<(name: String, ok: Bool, message: String)?>(repeating: nil, count: rows.count)
+        let maxConcurrency = 4
+        await withTaskGroup(of: DiagOutcome.self) { group in
+            var nextIndex = 0
+            @MainActor
+            func enqueueNext() {
+                guard store.connectionKey == capturedKey, nextIndex < rows.count else { return }
+                let idx = nextIndex
+                let row = rows[idx]
+                nextIndex += 1
+                group.addTask {
+                    do {
+                        if quality {
+                            let q: ProxyQualityResult = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/quality-check")
+                            return (idx, row.id, row.name, true, "\(q.grade) · \(Int(q.score.rounded()))/100 \(q.summary)", q)
+                        } else {
+                            let c: ProxyTestReply = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/test")
+                            let msg = c.success
+                                ? "连接成功\(c.latency_ms.map { " · \(Int($0.rounded())) ms" } ?? "")"
+                                : (c.message.isEmpty ? "连接失败" : c.message)
+                            return (idx, row.id, row.name, c.success, msg, nil)
+                        }
+                    } catch {
+                        return (idx, row.id, row.name, false, error.localizedDescription, nil)
+                    }
+                }
+            }
+            for _ in 0..<min(maxConcurrency, rows.count) {
+                enqueueNext()
+            }
+            while let res = await group.next() {
+                guard store.connectionKey == capturedKey else {
+                    group.cancelAll()
+                    break
+                }
+                ordered[res.index] = (res.name, res.ok, res.message)
+                if let q = res.quality {
+                    qualityById[res.rowId] = q
+                }
+                enqueueNext()
+            }
+        }
+        guard store.connectionKey == capturedKey else { return }
+        let out = ordered.compactMap { $0 }
         if rows.count > 1 || out.contains(where: { !$0.ok }) {
             presentModal(.results(quality ? "质量检测结果" : "连接测试结果", out))
         } else if let first = out.first {
@@ -92,11 +148,15 @@ extension ProxyManagementTabView {
 
     func deleteRows(_ rows: [ProxyManagedRow]) async {
         guard online else { return }
+        let capturedKey = store.connectionKey
         busyLabel = "delete"
-        defer { busyLabel = "" }
+        defer {
+            if store.connectionKey == capturedKey { busyLabel = "" }
+        }
         do {
             if rows.count == 1 {
                 try await RustBridge.shared.apiVoid("DELETE", "/proxy-management/\(rows[0].id)")
+                guard store.connectionKey == capturedKey else { return }
                 selectedIds.remove(rows[0].id)
                 dismissCurrentModal()
                 messageText = "已删除"
@@ -106,6 +166,7 @@ extension ProxyManagementTabView {
                     "/proxy-management/batch-delete",
                     body: .object(["ids": .array(rows.map { .int(Int64($0.id)) })])
                 )
+                guard store.connectionKey == capturedKey else { return }
                 let skipped = res.skipped
                 selectedIds = Set(skipped.map(\.id))
                 let outcomeRows: [(name: String, ok: Bool, message: String)] = rows.map { p in
@@ -116,35 +177,47 @@ extension ProxyManagementTabView {
                 presentModal(.results("批量删除结果", outcomeRows))
             }
             await loadPage()
-            store?.refresh()
+            store.refresh()
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func showCredentials(_ row: ProxyManagedRow) async {
+        let capturedKey = store.connectionKey
         do {
             let cred: ProxyCredentialsDTO = try await RustBridge.shared.api("GET", "/proxy-management/\(row.id)/credentials")
+            guard store.connectionKey == capturedKey else { return }
             presentModal(.credentials(row, cred))
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func showAccounts(_ row: ProxyManagedRow) async {
+        let capturedKey = store.connectionKey
         do {
             let list: [AccountIdentity] = try await RustBridge.shared.api("GET", "/proxy-management/\(row.id)/accounts")
+            guard store.connectionKey == capturedKey else { return }
             presentModal(.accounts(row, list))
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func importJSON() async {
+        let capturedKey = store.connectionKey
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard store.connectionKey == capturedKey else { return }
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
             let val = try ProxyDataParser.parseImport(text)
@@ -153,6 +226,7 @@ extension ProxyManagementTabView {
                 "/proxy-management/data",
                 body: .object(["data": val])
             )
+            guard store.connectionKey == capturedKey else { return }
             messageText = "新增 \(r.proxy_created) 个，复用 \(r.proxy_reused) 个，失败 \(r.proxy_failed) 个"
             if !r.errors.isEmpty {
                 presentModal(.results(
@@ -162,24 +236,31 @@ extension ProxyManagementTabView {
             }
             await loadPage()
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 
     func exportJSON() async {
+        let capturedKey = store.connectionKey
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "sub2api-proxies.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard store.connectionKey == capturedKey else { return }
         do {
             let raw: JSONValue = try await RustBridge.shared.api("GET", "/proxy-management/data?\(buildQueryString(exporting: true))")
+            guard store.connectionKey == capturedKey else { return }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(raw)
             try data.write(to: url, options: .atomic)
             messageText = "已导出代理 JSON"
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 }

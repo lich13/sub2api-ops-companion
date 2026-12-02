@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Matches `desktop/src/KeepaliveDialog.tsx` (`status` labels, `restore_count/5`, 2s live polling, `重新读取`).
 public struct KeepaliveSheet: View {
-    private static let logger = Logger(subsystem: "Sub2Ops", category: "keepalive")
+    private static let logger = Logger(subsystem: DS.logSubsystem, category: "keepalive")
     public let account: Account
     @Bindable public var store: AppStore
     public let onClose: () -> Void
@@ -36,7 +36,7 @@ public struct KeepaliveSheet: View {
             closeDisabled: saving,
             onClose: onClose
         ) {
-            Text("检测到符合条件的临时不可调度时尝试恢复。原生恢复也会清除模型级限制；不会打开已关闭的调度或解除降智标记。")
+            Text("自动恢复临时不可调度与模型级限制；不改调度开关与降智标记。")
                 .font(DS.fontCompact)
                 .foregroundStyle(DS.muted)
 
@@ -82,7 +82,7 @@ public struct KeepaliveSheet: View {
                 .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
 
-                Text("两次恢复至少间隔 60 秒，一小时最多 5 次。达到上限后暂停，需检查账号并手动重新开启。")
+                Text("最小间隔 60 秒，每小时最多 5 次；达上限后自动暂停。")
                     .font(DS.fontResetTime)
                     .foregroundStyle(DS.muted)
             } else if loading {
@@ -126,7 +126,8 @@ public struct KeepaliveSheet: View {
             await load(replaceDraft: true)
             var hadPollError = false
             while !Task.isCancelled && store.state.online {
-                try? await Task.sleep(for: .seconds(2))
+                let isActive = state?.status == "running"
+                try? await Task.sleep(for: .seconds(isActive ? 2 : 10))
                 guard !Task.isCancelled, store.state.online, !saving else { continue }
                 do {
                     let polled: AccountKeepalive = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/keepalive")

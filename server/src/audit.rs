@@ -36,31 +36,48 @@ fn lock(path: &Path) -> std::io::Result<fs::File> {
 }
 
 pub fn write_at(path: &Path, event: &str, payload: Value, at: DateTime<Utc>) {
+    write_many_at(path, &[(event, payload)], at);
+}
+
+pub(crate) fn write_many_at(path: &Path, records: &[(&str, Value)], at: DateTime<Utc>) {
+    if records.is_empty() {
+        return;
+    }
     let result = crate::store::blocking_file_io(|| -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let ts = datetime(at);
+        let mut lines = Vec::with_capacity(records.len());
+        for (event, payload) in records {
+            let payload = crate::security::redact_json(payload);
+            let mut bytes =
+                serde_json::to_vec(&json!({"ts": ts, "event": event, "payload": payload}))?;
+            bytes.push(b'\n');
+            if bytes.len() as u64 > MAX_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "audit record too large",
+                ));
+            }
+            lines.push(bytes);
+        }
         let _lock = lock(path)?;
         let mut file = options().open(path)?;
         crate::store::private_permissions(&file)?;
-        let payload = crate::security::redact_json(&payload);
-        let mut bytes =
-            serde_json::to_vec(&json!({"ts":datetime(at),"event":event,"payload":payload}))?;
-        bytes.push(b'\n');
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "audit record too large",
-            ));
+        let mut length = file.metadata()?.len();
+        for bytes in lines {
+            if length + bytes.len() as u64 > MAX_BYTES {
+                drop(file);
+                fs::rename(path, sibling(path, ".1"))?;
+                file = options().open(path)?;
+                crate::store::private_permissions(&file)?;
+                length = 0;
+            }
+            file.write_all(&bytes)?;
+            length += bytes.len() as u64;
         }
-        let length = file.metadata()?.len();
-        if length + bytes.len() as u64 > MAX_BYTES {
-            drop(file);
-            fs::rename(path, sibling(path, ".1"))?;
-            file = options().open(path)?;
-            crate::store::private_permissions(&file)?;
-        }
-        file.write_all(&bytes)
+        Ok(())
     });
     if let Err(error) = result {
         tracing::error!(category = "audit_write", kind = ?error.kind(), "audit_write_failed");

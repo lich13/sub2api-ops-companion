@@ -26,6 +26,7 @@ import {
   LayoutTemplate,
   Network,
   Plus,
+  ReceiptText,
   Trash2,
   LoaderCircle,
   Plug,
@@ -59,6 +60,7 @@ import {
   type SavedConnection,
   type ViewState,
 } from "./types";
+import "./tokens.css";
 import "./style.css";
 import { KeyQuotaProvider, KeyQuotaRefreshSettings } from "./KeyQuotaSettings";
 import { useErrorFeed, type ErrorCategory } from "./useErrorFeed";
@@ -80,7 +82,6 @@ import MobileAccounts from "./MobileAccounts";
 import ConnectionStatusCard from "./ConnectionStatusCard";
 import ConnectionView from "./ConnectionView";
 import ClientUpdateCard from "./ClientUpdateCard";
-import SettingsView from "./SettingsView";
 import { SwitchControl as Switch } from "./SwitchControl";
 import DegradationAction, { DegradationBadge } from "./DegradationMark";
 import {
@@ -154,6 +155,7 @@ const LazyPriorityManager = lazyWithPreload(() => import("./PriorityManager"));
 const LazyUsageRecords = lazyWithPreload(() => import("./UsageRecords"));
 const LazyDetectionLogs = lazyWithPreload(() => import("./DetectionLogs"));
 const LazyRecoveryHistory = lazyWithPreload(() => import("./RecoveryHistory"));
+const LazySettingsView = lazyWithPreload(() => import("./SettingsView"));
 
 const secondarySurfaces = [
   LazyGroupManager,
@@ -161,6 +163,7 @@ const secondarySurfaces = [
   LazyUsageRecords,
   LazyDetectionLogs,
   LazyRecoveryHistory,
+  LazySettingsView,
   LazyTestDialog,
   LazyModelTestDialog,
   LazyAccountTemplates,
@@ -357,7 +360,7 @@ const pages: { id: Page; label: string; icon: typeof Activity }[] = [
   { id: "accounts", label: "账号", icon: Users },
   { id: "groups", label: "分组", icon: Layers3 },
   { id: "priorities", label: "优先级", icon: ListOrdered },
-  { id: "records", label: "记录", icon: ListOrdered },
+  { id: "records", label: "记录", icon: ReceiptText },
   { id: "events", label: "事件", icon: Bell },
   { id: "features", label: "功能", icon: SlidersHorizontal },
   { id: "settings", label: "设置", icon: Settings2 },
@@ -407,14 +410,14 @@ export default function App() {
       requireKey?: boolean;
     } | null>(null),
     [switcherOpen, setSwitcherOpen] = useState(false),
+    [featureSubtab, setFeatureSubtab] = useState("recovery"),
     discardRef = useRef<HTMLElement>(null),
     connectionModalRef = useRef<HTMLDivElement>(null),
     groupsSurfaceRef = useRef<HTMLDivElement>(null),
     filtersSheetRef = useRef<HTMLDivElement>(null),
     drawerRef = useRef<HTMLElement>(null),
     schedulePending = useRef(false),
-    detailGeneration = useRef(0),
-    detailAbort = useRef<AbortController | null>(null);
+    detailGeneration = useRef(0);
   const [dialog, showDialog] = useState<AccountDialog>(closedDialog);
   const testAccount = dialog.kind === "test" ? dialog.account : null;
   const modelTestAccount = dialog.kind === "modelTest" ? dialog.account : null;
@@ -446,8 +449,6 @@ export default function App() {
     saveAccountSort(value);
   }
   function closeDetail() {
-    detailAbort.current?.abort();
-    detailAbort.current = null;
     detailGeneration.current = detailGeneration.current + 1;
     setDetail(null);
     setDetailBusy(false);
@@ -782,13 +783,7 @@ export default function App() {
       ),
     [accounts, query, group, platform, filter, type, ascending, sortBy],
   );
-  const eventRows = useMemo(
-    () =>
-      (page === "events" ? eventFeed.items : [])
-        .slice()
-        .sort((a, b) => b.id - a.id),
-    [page, eventFeed.items],
-  );
+  const eventRows = page === "events" ? eventFeed.items : [];
   const hasApiKey = useMemo(
     () => accounts.some((a) => a.type === "apikey"),
     [accounts],
@@ -866,31 +861,17 @@ export default function App() {
   const openError = useCallback(
     async (id: number, category?: ErrorCategory) => {
       const generation = ++detailGeneration.current;
-      detailAbort.current?.abort();
-      const controller = new AbortController();
-      detailAbort.current = controller;
       setDetailBusy(true);
       try {
         const value = await api<OpsError>(
           "GET",
           `/errors/${id}${category ? `?category=${category}` : ""}`,
         );
-        if (
-          generation === detailGeneration.current &&
-          !controller.signal.aborted
-        )
-          setDetail(value);
+        if (generation === detailGeneration.current) setDetail(value);
       } catch (e) {
-        if (
-          generation === detailGeneration.current &&
-          !controller.signal.aborted
-        )
-          report(e);
+        if (generation === detailGeneration.current) report(e);
       } finally {
-        if (generation === detailGeneration.current) {
-          detailAbort.current = null;
-          setDetailBusy(false);
-        }
+        if (generation === detailGeneration.current) setDetailBusy(false);
       }
     },
     [report],
@@ -957,9 +938,6 @@ export default function App() {
     return (
       <article className="group-row compact" key={g.id}>
         <div className="group-heading">
-          <div className="group-symbol">
-            <Layers3 size={16} />
-          </div>
           <strong title={g.name}>{g.name}</strong>
           <span className="platform">{g.platform}</span>
         </div>
@@ -1220,6 +1198,7 @@ export default function App() {
           ref={contentRef}
           key={connectionKey}
           className={`content ${page === "events" ? "events-content" : ""} ${page === "records" ? "records-content" : ""}`}
+          data-subtab={page === "features" ? featureSubtab : undefined}
           onScroll={(e) => {
             if (page === "groups" || page === "priorities") {
               retainedScrollRef.current[page] = e.currentTarget.scrollTop;
@@ -1731,6 +1710,7 @@ export default function App() {
                                 accounts={accounts}
                                 online={state.online}
                                 active={eventTab === "recoveries"}
+                                connectionKey={connectionKey}
                                 report={report}
                               />
                             </Suspense>
@@ -1744,7 +1724,7 @@ export default function App() {
                   )}
                   {(page === "features" || page === "settings") &&
                     (config ? (
-                      <SettingsView
+                      <LazySettingsView
                         page={page}
                         config={config}
                         accounts={accounts}
@@ -1760,6 +1740,7 @@ export default function App() {
                           void switchConnection(item)
                         }
                         onOpenConnectionModal={setConnectionModal}
+                        onFeatureTabChange={setFeatureSubtab}
                         switchingUrl={switchingUrl}
                       />
                     ) : page === "settings" ? (
@@ -1815,7 +1796,10 @@ export default function App() {
           })}
       </nav>
       {leaveGroups && (
-        <div className="modal-backdrop" {...leaveGroupsBackdrop}>
+        <div
+          className="modal-backdrop modal-backdrop--center"
+          {...leaveGroupsBackdrop}
+        >
           <section
             ref={discardRef}
             className="discard-groups-dialog"
@@ -1863,7 +1847,10 @@ export default function App() {
         </div>
       )}
       {connectionModal && (
-        <div className="modal-backdrop" {...connectionModalBackdrop}>
+        <div
+          className="modal-backdrop modal-backdrop--center"
+          {...connectionModalBackdrop}
+        >
           <div
             ref={connectionModalRef}
             className="connection-modal"

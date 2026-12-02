@@ -1926,9 +1926,13 @@ fn slow_ttft_and_local_capacity_evidence_match_pinned_python() {
     let now = at(&input["at"]);
     assert_eq!(input["error_where_present"], true);
     assert!(
-        !sub2ops_server::sql::ERRORS_DEGRADATION_WHERE
-            .trim()
-            .is_empty(),
+        !sub2ops_server::sql::category_error_where(
+            Some("degradation"),
+            sub2ops_server::db::OptionalColumns::all()
+        )
+        .expect("degradation category")
+        .trim()
+        .is_empty(),
         "the database query retains a non-empty degradation evidence selection boundary"
     );
 
@@ -2355,7 +2359,7 @@ async fn native_account_usage_http_contract_is_private_isolated_and_keeps_child_
         .queries
         .db
         .all(
-            &sub2ops_server::sql::STATS_STATS_SQL.replace("%(windows)s", "$1"),
+            sub2ops_server::sql::STATS_STATS_SQL,
             &[sub2ops_server::db::Param::Json(json!(specs))],
         )
         .await

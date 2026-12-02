@@ -21,9 +21,9 @@ public final class QuickPanelController: NSObject, NSWindowDelegate {
     private var lastAnchor: CGPoint?
     private weak var lastScreen: NSScreen?
     private var lastContentHeight: CGFloat = 320
-    private var globalClickMonitor: Any?
-    private var appDeactivateObserver: NSObjectProtocol?
-    private var blurTask: Task<Void, Never>?
+    nonisolated(unsafe) private var globalClickMonitor: Any?
+    nonisolated(unsafe) private var appDeactivateObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var blurTask: Task<Void, Never>?
     public var onVisibilityChanged: (@MainActor () -> Void)?
 
     public init(store: AppStore) {
@@ -37,6 +37,16 @@ public final class QuickPanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 self?.scheduleBlurCheck()
             }
+        }
+    }
+
+    deinit {
+        blurTask?.cancel()
+        if let observer = appDeactivateObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let monitor = globalClickMonitor {
+            NSEvent.removeMonitor(monitor)
         }
     }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { api } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { fullTime, type UpstreamConnection as Status } from "./types";
 
 const labels: Record<string, string> = {
@@ -32,7 +33,7 @@ export default function ConnectionStatusCard({
       })
       .catch((e) => {
         if (current === generation.current)
-          setError(e instanceof Error ? e.message : "连接状态读取失败");
+          setError(errorMessage(e) || "连接状态读取失败");
       })
       .finally(() => {
         if (current === generation.current) setLoading(false);

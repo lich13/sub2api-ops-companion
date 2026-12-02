@@ -1,4 +1,5 @@
 import { useEffectEvent } from "react";
+import { createPortal } from "react-dom";
 import { api } from "./bridge";
 import { accountOperation } from "./accountOperations";
 import { useEffect, useRef, useState } from "react";
@@ -91,8 +92,7 @@ export default function UsageCell({
   const request = useRef(0);
   const parent =
     account.type === "apikey" && account.parent_account_id
-      ? (quotaSettings.accountById.get(account.parent_account_id) ??
-        quotaSettings.accounts.find((a) => a.id === account.parent_account_id))
+      ? quotaSettings.accountById.get(account.parent_account_id)
       : undefined;
   const identity = `${connectionKey}:${account.id}:${account.operation_versions.usage}:${parent?.operation_versions.usage ?? ""}`;
   const usage =
@@ -604,54 +604,56 @@ export default function UsageCell({
             )}
           </details>
         )}
-      {confirm && (
-        <div
-          className="modal-backdrop"
-          {...confirmBackdrop}
-          onKeyDown={(event) => {
-            if (isCleanEscape(event)) {
-              event.stopPropagation();
-              setConfirm(null);
-            }
-          }}
-        >
-          <section
-            ref={confirmDialogRef}
-            className="modal"
-            role="alertdialog"
-            aria-modal="true"
-            aria-label={
-              confirm.action === "reset_quota"
-                ? "确认额度重置"
-                : "确认 Grok 探测"
-            }
-            onClick={(event) => event.stopPropagation()}
+      {confirm &&
+        createPortal(
+          <div
+            className="modal-backdrop modal-backdrop--center"
+            {...confirmBackdrop}
+            onKeyDown={(event) => {
+              if (isCleanEscape(event)) {
+                event.stopPropagation();
+                setConfirm(null);
+              }
+            }}
           >
-            <h2>
-              {confirm.action === "reset_quota"
-                ? "确认额度重置？"
-                : "确认 Grok 探测？"}
-            </h2>
-            <p>
-              {confirm.action === "reset_quota"
-                ? `「${account.name}」将消耗一次重置次数，并执行 Sub2API 的额度重置。`
-                : `「${account.name}」的探测可能发送模型请求并产生用量。`}
-            </p>
-            <footer>
-              <button autoFocus onClick={() => setConfirm(null)}>
-                取消
-              </button>
-              <button
-                className="primary"
-                disabled={!online}
-                onClick={() => void run(confirm.action, true)}
-              >
-                确认{labels[confirm.action]}
-              </button>
-            </footer>
-          </section>
-        </div>
-      )}
+            <section
+              ref={confirmDialogRef}
+              className="modal"
+              role="alertdialog"
+              aria-modal="true"
+              aria-label={
+                confirm.action === "reset_quota"
+                  ? "确认额度重置"
+                  : "确认 Grok 探测"
+              }
+              onClick={(event) => event.stopPropagation()}
+            >
+              <h2>
+                {confirm.action === "reset_quota"
+                  ? "确认额度重置？"
+                  : "确认 Grok 探测？"}
+              </h2>
+              <p>
+                {confirm.action === "reset_quota"
+                  ? `「${account.name}」将消耗一次重置次数，并执行 Sub2API 的额度重置。`
+                  : `「${account.name}」的探测可能发送模型请求并产生用量。`}
+              </p>
+              <footer>
+                <button autoFocus onClick={() => setConfirm(null)}>
+                  取消
+                </button>
+                <button
+                  className="primary"
+                  disabled={!online}
+                  onClick={() => void run(confirm.action, true)}
+                >
+                  确认{labels[confirm.action]}
+                </button>
+              </footer>
+            </section>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

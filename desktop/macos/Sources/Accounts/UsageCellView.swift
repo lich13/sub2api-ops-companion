@@ -29,7 +29,7 @@ public struct UsageCellView: View {
     }
 
     private var windows: [UsageWindow] {
-        summary?.windows ?? account.usage_windows
+        summary?.windows ?? account.usage_windows ?? []
     }
 
     private var actions: [String] {
@@ -156,9 +156,10 @@ public struct UsageCellView: View {
                         .frame(width: 32, height: 6)
                     if let pct = w.used_percent {
                         let clamped = max(0, min(100, pct))
+                        let fillW: CGFloat = clamped > 0 ? max(3, 32 * CGFloat(clamped / 100.0)) : 0
                         Capsule()
                             .fill(trackFillColor(pct: clamped))
-                            .frame(width: 32 * CGFloat(clamped / 100.0), height: 6)
+                            .frame(width: fillW, height: 6)
                     }
                 }
                 .opacity(isDimmed ? 0.45 : 1.0)
@@ -167,7 +168,7 @@ public struct UsageCellView: View {
                     Text(pct > 999 ? ">999%" : "\(Int(pct.rounded()))%")
                         .font(DS.fontResetTimeMedium)
                         .monospacedDigit()
-                        .foregroundStyle(pct >= 90 ? DS.usageFillRed : DS.usagePercentInk)
+                        .foregroundStyle(pct >= 90 ? DS.usageFillRed : (pct >= 75 ? DS.warn : DS.usagePercentInk))
                         .frame(width: 32, alignment: .trailing)
                 } else {
                     Text("—")
@@ -320,15 +321,14 @@ public struct UsageCellView: View {
                 }
             }
             if account.type == "apikey" && summary?.key_quota != nil {
-                Button {
+                LinearIconButton(
+                    systemName: "key",
+                    label: "配置余额查询访问令牌",
+                    size: 11,
+                    boxSize: 24
+                ) {
                     onOpenKeyQuotaSettings(account)
-                } label: {
-                    Image(systemName: "key")
-                        .font(DS.iconFont(10))
-                        .foregroundStyle(DS.muted)
                 }
-                .buttonStyle(.linearPlain)
-                .help("配置余额查询访问令牌")
             }
         }
         .padding(.vertical, 3)

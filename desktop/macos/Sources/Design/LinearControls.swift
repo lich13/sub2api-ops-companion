@@ -48,12 +48,17 @@ public enum LinearMenuTracking {
 @MainActor
 private final class MenuPopupCoordinator: NSObject {
     var entries: [LinearMenuEntry] = []
+    var lastToken: Int = 0
 
     func present(from anchorView: NSView) {
         guard !entries.isEmpty else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.appearance = anchorView.effectiveAppearance
+        var resolvedBadColor = DS.nsBad
+        anchorView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolvedBadColor = DS.nsBad.usingColorSpace(.sRGB) ?? DS.nsBad
+        }
         for (idx, entry) in entries.enumerated() {
             if entry.isSeparator {
                 menu.addItem(.separator())
@@ -65,8 +70,8 @@ private final class MenuPopupCoordinator: NSObject {
             item.isEnabled = !entry.disabled
             item.state = entry.checked ? .on : .off
             let destructiveColor = entry.disabled
-                ? NSColor.systemRed.withAlphaComponent(0.45)
-                : NSColor.systemRed
+                ? resolvedBadColor.withAlphaComponent(0.45)
+                : resolvedBadColor
             if let iconName = entry.icon, let baseImage = NSImage(systemSymbolName: iconName, accessibilityDescription: nil) {
                 var config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
                 if entry.destructive {
@@ -130,14 +135,6 @@ private struct MenuAnchorRepresentable: NSViewRepresentable {
                 }
             }
         }
-    }
-}
-
-private extension MenuPopupCoordinator {
-    private static var tokenKey: UInt8 = 0
-    var lastToken: Int {
-        get { (objc_getAssociatedObject(self, &Self.tokenKey) as? Int) ?? 0 }
-        set { objc_setAssociatedObject(self, &Self.tokenKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
     }
 }
 
@@ -217,8 +214,6 @@ public struct LinearSelect: View {
             disabled: disabled,
             entries: options.map { item in
                 let val = item.value
-                let setter = selection.wrappedValue
-                _ = setter
                 return LinearMenuEntry(
                     id: val,
                     title: item.label,
@@ -272,8 +267,7 @@ public struct LinearSelect: View {
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled || entries.isEmpty)
-        .compositingGroup()
-        .opacity(disabled ? 0.5 : 1.0)
+        .linearDisabledOpacity(disabled ? 0.5 : 1.0)
         .onHover { hovered = $0 }
         .accessibilityLabel(accessibilityTitle)
     }
@@ -344,8 +338,7 @@ public struct LinearMenuIconTrigger: View {
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled || entries.isEmpty)
-        .compositingGroup()
-        .opacity(disabled ? 0.45 : 1.0)
+        .linearDisabledOpacity(disabled ? 0.45 : 1.0)
         .onHover { hovered = $0 }
         .help(label)
         .accessibilityLabel(label)
@@ -426,8 +419,7 @@ public struct LinearCheckbox: View {
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
-        .compositingGroup()
-        .opacity(disabled ? 0.45 : 1.0)
+        .linearDisabledOpacity(disabled ? 0.45 : 1.0)
         .onHover { hovered = $0 }
         .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(isChecked ? "已选中" : "未选中")
@@ -499,16 +491,16 @@ public struct LinearSearchField: View {
         .frame(maxWidth: width == nil ? .infinity : nil)
         .frame(height: height)
         .background(DS.surface)
+        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
         .overlay(
             RoundedRectangle(cornerRadius: DS.cornerRadius)
                 .strokeBorder(focused ? DS.accent : (hovered ? DS.lineStrong : DS.line), lineWidth: 1)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: DS.cornerRadius + 1)
-                .strokeBorder(focused ? DS.focusRing : DS.clear, lineWidth: 2)
-                .padding(-1)
+            RoundedRectangle(cornerRadius: DS.cornerRadius + 1.5)
+                .strokeBorder(focused ? DS.focusRing : DS.clear, lineWidth: 2.5)
+                .padding(-1.5)
         )
-        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
         .onHover { hovered = $0 }
     }
 }

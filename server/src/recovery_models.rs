@@ -12,7 +12,7 @@ use chrono::Duration;
 use serde_json::{json, Value};
 
 impl Detection {
-    pub fn recovery_wait(
+    pub(crate) fn recovery_wait(
         &self,
         reason: &str,
         until: Option<Value>,

@@ -72,7 +72,7 @@ public struct ReauthorizeAccountSheet: View {
             onClose: onClose
         ) {
             HStack {
-                Text("生成新的 OpenAI OAuth 授权链接而不改变账号 ID")
+                Text("OpenAI OAuth 授权")
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
                 Spacer()
@@ -140,28 +140,26 @@ public struct ReauthorizeAccountSheet: View {
                     Text("授权码或回调地址")
                         .font(DS.fontCompactMedium)
                         .foregroundStyle(DS.ink)
-                    TextEditor(text: $rawInput)
-                        .font(DS.fontMono12)
-                        .scrollContentBackground(.hidden)
-                        .padding(6)
-                        .frame(height: 68)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                        .disabled(busy || submitted)
-                        .onChange(of: rawInput) { _, next in
-                            error = ""
-                            do {
-                                let parsed = try Self.parseAuthorizationInput(next)
-                                parsedCode = parsed.code
-                                parsedState = parsed.state
-                                inputError = ""
-                            } catch {
-                                parsedCode = ""
-                                parsedState = nil
-                                inputError = error.localizedDescription
-                            }
+                    LinearTextEditor(
+                        text: $rawInput,
+                        font: DS.fontMono12,
+                        minHeight: 68,
+                        maxHeight: 68,
+                        disabled: busy || submitted
+                    )
+                    .onChange(of: rawInput) { _, next in
+                        error = ""
+                        do {
+                            let parsed = try Self.parseAuthorizationInput(next)
+                            parsedCode = parsed.code
+                            parsedState = parsed.state
+                            inputError = ""
+                        } catch {
+                            parsedCode = ""
+                            parsedState = nil
+                            inputError = error.localizedDescription
                         }
+                    }
                 }
             }
 
@@ -215,7 +213,7 @@ public struct ReauthorizeAccountSheet: View {
             let st = raw.state ?? URLComponents(string: urlStr)?.queryItems?.first(where: { $0.name == "state" })?.value
             session = AuthSessionInfo(auth_url: urlStr, session_id: sid, state: st, proxy_id: pid)
         } catch {
-            self.error = "无法生成授权链接，请重新尝试"
+            self.error = error.localizedDescription
         }
     }
 
@@ -228,7 +226,6 @@ public struct ReauthorizeAccountSheet: View {
         busy = true
         submitted = true
         error = ""
-        var applying = false
         defer {
             session = nil
             busy = false
@@ -253,7 +250,6 @@ public struct ReauthorizeAccountSheet: View {
             guard identity.credentials["access_token"]?.stringValue?.isEmpty == false else {
                 throw RustBridgeError("missing_token")
             }
-            applying = true
             let applied: VerifiedAccountReply = try await RustBridge.shared.api(
                 "POST",
                 "/accounts/\(account.id)/apply-oauth-credentials",
@@ -270,9 +266,7 @@ public struct ReauthorizeAccountSheet: View {
             store.showToast(status == "active" ? "\(account.name)：重新授权完成" : "\(account.name)：授权已保存，账号状态 \(status)")
             onClose()
         } catch {
-            self.error = applying
-                ? error.localizedDescription
-                : "授权码交换失败，请重新生成链接后授权"
+            self.error = error.localizedDescription
         }
     }
 }

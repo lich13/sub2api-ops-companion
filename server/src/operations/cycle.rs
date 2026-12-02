@@ -33,7 +33,7 @@ pub(crate) async fn runtime_cycle_observation(
     id: i64,
     key: &str,
 ) -> Result<CycleObservation> {
-    let mut row = runtime.actions.queries.private_account(id).await?;
+    let mut row = runtime.actions.queries.private_account_metadata(id).await?;
     if row["platform"] != "openai" || row["type"] != "oauth" {
         return Err(Error::new(422, "持续预约仅支持 OpenAI OAuth 账号"));
     }
@@ -75,8 +75,8 @@ pub(crate) async fn runtime_cycle_observations(
 ) -> Result<BTreeMap<i64, Result<CycleObservation>>> {
     let rows = runtime
         .db
-        .all(
-            &format!("{} AND id=ANY($1)", credit::ACCOUNT_SELECT),
+        .all_with_columns(
+            |cols| credit::account_select_sql(cols, false, "AND id=ANY($1)"),
             &[crate::db::Param::Ints(accounts.to_vec())],
         )
         .await?;
@@ -277,7 +277,7 @@ impl Operations {
                 .active_scan_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if cache.0 == ops_rev && !cache.2 {
+            if cache.rev == ops_rev && !cache.has_active_cycle {
                 return Ok(false);
             }
         }
@@ -380,10 +380,14 @@ impl Operations {
             "scheduled_at":crate::compat::datetime(due),"repeat":"quota_cycle",
             "repeat_series_id":previous["repeat_series_id"],"repeat_state":"active"});
         next["payload"]["prompt"] = "".into();
-        // Publishing the successor and handing over its authorization must be
-        // observed together by a concurrent dispatcher.
-        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
-        let inserted = self.store.transaction(|data| {
+        // Pre-register authorization before persisting the successor so a
+        // concurrent dispatcher sees the key immediately without holding the
+        // mutex across file I/O.
+        self.keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(next_id.clone(), key);
+        let inserted = match self.store.transaction(|data| {
             let old = &mut data["jobs"][jid];
             if old["repeat_state"] != "active" || old["status"] != "completed" {
                 return Ok(false);
@@ -392,10 +396,21 @@ impl Operations {
             old["next_operation_id"] = next_id.clone().into();
             data["jobs"][&next_id] = next;
             Ok(true)
-        })?;
+        }) {
+            Ok(inserted) => inserted,
+            Err(err) => {
+                self.keys
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&next_id);
+                return Err(err);
+            }
+        };
+        let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
         if inserted {
-            keys.insert(next_id, key);
             keys.remove(jid);
+        } else {
+            keys.remove(&next_id);
         }
         Ok(inserted)
     }

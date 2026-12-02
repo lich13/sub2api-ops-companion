@@ -13,12 +13,23 @@ use std::{
     sync::LazyLock,
 };
 
-pub(crate) const CATALOG_JSON: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/sub2api-config.compact.json"));
+const CATALOG_JSON_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/sub2api-config.compact.json.gz"));
 include!(concat!(env!("OUT_DIR"), "/sub2api-config-paths.rs"));
 
-pub static CATALOG: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_str(CATALOG_JSON).expect("reviewed configuration catalogue"));
+pub(crate) static CATALOG_JSON: LazyLock<String> = LazyLock::new(|| {
+    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(CATALOG_JSON_GZ);
+    let mut out = String::new();
+    decoder
+        .read_to_string(&mut out)
+        .expect("decompress reviewed configuration catalogue");
+    out
+});
+
+pub static CATALOG: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(CATALOG_JSON.as_str()).expect("reviewed configuration catalogue")
+});
 static FIELDS_BY_PATH: LazyLock<HashMap<&'static str, &'static Value>> = LazyLock::new(|| {
     CATALOG["fields"]
         .as_array()
@@ -221,22 +232,33 @@ pub fn environment_override(
         _ => None,
     }
 }
-pub fn effective(config: &Value, env: &BTreeMap<String, String>) -> Value {
+pub(crate) fn effective_with_overrides(
+    config: &Value,
+    env: &BTreeMap<String, String>,
+) -> (Value, HashMap<&'static str, String>) {
     let mut values = json!({});
+    let mut overrides = HashMap::new();
     for f in CATALOG["fields"].as_array().expect("fields") {
         if f["internal"] == true {
             continue;
         }
         let path = string(&f["path"]);
-        let value = environment_override(f, config, env)
-            .map(|(_, v)| v)
-            .or_else(|| get(config, path).cloned())
-            .or_else(|| (f["has_default"] == true).then(|| f["default_value"].clone()));
+        let value = if let Some((env_name, env_val)) = environment_override(f, config, env) {
+            overrides.insert(path, env_name);
+            Some(env_val)
+        } else {
+            get(config, path)
+                .cloned()
+                .or_else(|| (f["has_default"] == true).then(|| f["default_value"].clone()))
+        };
         if let Some(v) = value {
             let _ = set(&mut values, path, Some(v));
         }
     }
-    values
+    (values, overrides)
+}
+pub fn effective(config: &Value, env: &BTreeMap<String, String>) -> Value {
+    effective_with_overrides(config, env).0
 }
 fn numeric(v: &Value, duration: bool) -> Option<f64> {
     if duration {
@@ -309,7 +331,7 @@ fn type_valid(f: &Value, v: &Value) -> bool {
         _ => false,
     }
 }
-pub fn violations(config: &Value, env: &BTreeMap<String, String>) -> Vec<Value> {
+fn violations(config: &Value, env: &BTreeMap<String, String>) -> Vec<Value> {
     let values = effective(config, env);
     let mut errors = vec![];
     for f in CATALOG["fields"].as_array().expect("fields") {

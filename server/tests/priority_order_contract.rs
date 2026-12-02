@@ -12,7 +12,7 @@ use axum::{
     Router,
 };
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, Connection, PgConnection, PgPool};
+use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{
     collections::BTreeMap,
     fs,
@@ -30,7 +30,7 @@ use sub2ops_server::{
 };
 use test_harness::{
     account_path_id, operation_settings, spawn_loopback, status_json as response,
-    write_loopback_config, Gate as WriteGate, PriorityOrdersTestExt,
+    write_loopback_config, Gate as WriteGate, IsolatedDatabase, PriorityOrdersTestExt,
 };
 use tokio::task::JoinHandle;
 
@@ -199,8 +199,7 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
 
 struct Harness {
     _temp: tempfile::TempDir,
-    admin_connection: Option<PgConnection>,
-    database_name: String,
+    isolated: IsolatedDatabase,
     runtime: Arc<Runtime>,
     upstream: MockUpstream,
     client: reqwest::Client,
@@ -211,53 +210,24 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        let runner_url =
-            std::env::var("DATABASE_URL").expect("runner must provide temporary DATABASE_URL");
-        let mut database_url =
-            reqwest::Url::parse(&runner_url).expect("runner DATABASE_URL must be a PostgreSQL URL");
-        assert_eq!(
-            database_url.host_str(),
-            Some("127.0.0.1"),
-            "runner DATABASE_URL must point to loopback PostgreSQL"
-        );
-        let mut admin_connection = PgConnection::connect(&runner_url)
-            .await
-            .expect("connect to runner-owned PostgreSQL");
-        let database_name = format!("priority_order_{}", uuid::Uuid::new_v4().simple());
-        sqlx::raw_sql(&format!("CREATE DATABASE {database_name}"))
-            .execute(&mut admin_connection)
-            .await
-            .expect("create isolated priority-order fixture database");
-        database_url.set_path(&format!("/{database_name}"));
-        let seed_url = database_url.to_string();
-        let mut seed = PgConnection::connect(&seed_url)
-            .await
-            .expect("connect to isolated priority-order fixture database");
-        sqlx::raw_sql(include_str!("../../tests/contracts/http/schema.sql"))
-            .execute(&mut seed)
-            .await
-            .expect("initialize priority-order fixture schema");
-        sqlx::raw_sql(
-            "DELETE FROM account_groups WHERE account_id=4001;
-             DELETE FROM usage_logs WHERE account_id=4001;
-             DELETE FROM ops_error_logs WHERE account_id=4001;
-             DELETE FROM accounts WHERE id=4001;",
+        let isolated = IsolatedDatabase::new(
+            "priority_order",
+            None,
+            Some(
+                "DELETE FROM account_groups WHERE account_id=4001;
+                 DELETE FROM usage_logs WHERE account_id=4001;
+                 DELETE FROM ops_error_logs WHERE account_id=4001;
+                 DELETE FROM accounts WHERE id=4001;",
+            ),
         )
-        .execute(&mut seed)
-        .await
-        .expect("remove unrelated baseline account from priority-order fixture");
-        seed.close()
-            .await
-            .expect("close priority-order schema writer");
-        database_url
-            .query_pairs_mut()
-            .append_pair("application_name", "priority_order_runtime");
+        .await;
+        let database_url = isolated.runtime_url("priority_order_runtime");
 
         let temp = tempfile::tempdir().expect("create priority-order state directory");
         fingerprint_cache::seed(temp.path(), chrono::Utc::now());
         let database_pool = PgPoolOptions::new()
             .max_connections(2)
-            .connect(database_url.as_str())
+            .connect(&database_url)
             .await
             .expect("open fixture pool for upstream mock");
         let upstream = MockUpstream::new(database_pool);
@@ -281,7 +251,7 @@ impl Harness {
                 "oauth_recovery_connection_account_ids":[],
                 "oauth_recovery_model_account_ids":[]
             }),
-            ..operation_settings(database_url.to_string(), temp.path(), upstream_url)
+            ..operation_settings(database_url, temp.path(), upstream_url)
         };
         let runtime = Runtime::new(settings)
             .await
@@ -293,8 +263,7 @@ impl Harness {
             .expect("construct fixture HTTP client");
         Self {
             _temp: temp,
-            admin_connection: Some(admin_connection),
-            database_name,
+            isolated,
             runtime,
             upstream,
             client,
@@ -558,20 +527,7 @@ impl Harness {
             let _ = task.await;
         }
         self.upstream.pool.close().await;
-        let admin = self
-            .admin_connection
-            .as_mut()
-            .expect("priority-order admin connection is open");
-        sqlx::raw_sql(&format!("DROP DATABASE {}", self.database_name))
-            .execute(&mut *admin)
-            .await
-            .expect("drop isolated priority-order fixture database");
-        self.admin_connection
-            .take()
-            .unwrap()
-            .close()
-            .await
-            .expect("close priority-order admin connection");
+        self.isolated.close(false).await;
     }
 }
 

@@ -202,20 +202,70 @@ async fn legacy_retryable_failures_back_off_but_manual_check_can_bypass() {
 }
 
 #[tokio::test]
-async fn legacy_invalid_key_clears_cached_success_and_does_not_report_ok() {
+async fn bad_key_probes_do_not_evict_valid_admin_cache_or_poison_connection_status() {
     let verify = Server::start(200, json!({"code":0,"data":[]})).await;
     let dir = tempfile::tempdir().unwrap();
-    let router = router(dir.path(), &verify.url, "");
-    router.authenticate("fixture-key", false).await.unwrap();
-    assert!(router.authenticate("", false).await.is_err());
-    assert_eq!(router.connection().state, "auth_rejected");
+    let upstream = router(dir.path(), &verify.url, "");
+    upstream.authenticate("fixture-key", false).await.unwrap();
+    assert_eq!(upstream.connection().state, "ok");
     assert_eq!(verify.count(), 1);
-    router.authenticate("fixture-key", false).await.unwrap();
+
+    // Empty/malformed key returns 401 without evicting cached admin auth or flipping status.
+    let Err(err) = upstream.authenticate("", false).await else {
+        panic!("expected 401 for empty key");
+    };
+    assert_eq!(err.status.as_u16(), 401);
+    assert_eq!(upstream.connection().state, "ok");
+    assert_eq!(verify.count(), 1);
+    upstream.authenticate("fixture-key", false).await.unwrap();
     assert_eq!(
         verify.count(),
-        2,
-        "invalid key must clear the success cache"
+        1,
+        "empty key probe must not evict valid cached admin auth"
     );
+
+    // Wrong key rejected by upstream returns 401 while keeping valid admin cache intact.
+    let auth_server = {
+        use axum::{extract::Request, http::StatusCode, routing::get, Json, Router};
+        let app = Router::new().route(
+            "/api/v1/admin/groups/all",
+            get(|req: Request| async move {
+                let key = req
+                    .headers()
+                    .get("x-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if key == "valid-admin-key" {
+                    (StatusCode::OK, Json(json!({"code":0,"data":[]})))
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({"message":"bad key"})))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), handle)
+    };
+    let dir2 = tempfile::tempdir().unwrap();
+    let upstream2 = router(dir2.path(), &auth_server.0, "");
+    upstream2
+        .authenticate("valid-admin-key", false)
+        .await
+        .unwrap();
+    assert_eq!(upstream2.connection().state, "ok");
+    let Err(wrong) = upstream2.authenticate("wrong-probe-key", false).await else {
+        panic!("expected 401 for wrong key");
+    };
+    assert_eq!(wrong.status.as_u16(), 401);
+    assert_eq!(upstream2.connection().state, "ok");
+    upstream2
+        .authenticate("valid-admin-key", false)
+        .await
+        .unwrap();
+    auth_server.1.abort();
 }
 
 #[tokio::test]

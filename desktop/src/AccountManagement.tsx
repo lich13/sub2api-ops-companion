@@ -14,7 +14,7 @@ import {
   useBackdropDismiss,
   useDialogFocus,
 } from "./dialogFocus";
-import type { Account } from "./types";
+import { resolvedUsageWindows, type Account } from "./types";
 import { useBackAction } from "./mobile";
 import { resetCreditEligible } from "./AccountRecoveryButton";
 
@@ -361,7 +361,7 @@ export function ResetCreditsDialog({
     if (alive.current) setPhase("done");
   }
   const weekly = (account: Account) =>
-    account.usage?.windows.find((window) => window.key === "codex_7d")
+    resolvedUsageWindows(account).find((window) => window.key === "codex_7d")
       ?.used_percent;
   const count = (status: ResetCreditResult["status"]) =>
     results.filter((result) => result.status === status).length;

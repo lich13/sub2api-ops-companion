@@ -40,7 +40,7 @@ public final class DetectionLogStore {
         defer {
             if generation == capturedGen { loading = false }
         }
-        let encodedBefore = before.flatMap { $0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) }
+        let encodedBefore = before.map { $0.rfc3986QueryEncoded }
         let suffix = encodedBefore.map { "&before=\($0)" } ?? ""
         do {
             let res: DetectionLogPageReply = try await RustBridge.shared.api("GET", "/detection-logs?limit=50\(suffix)")

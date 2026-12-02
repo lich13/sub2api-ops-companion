@@ -25,13 +25,11 @@ function NumericEditor({
   field,
   online,
   close,
-  anchor,
 }: {
   account: Account;
   field: SchedulingField;
   online: boolean;
   close: () => void;
-  anchor: DOMRect;
 }) {
   const initial = useRef({
     value: account[field],
@@ -103,9 +101,14 @@ function NumericEditor({
       const result = await followOperation<{
         verified: boolean;
         field_version?: string;
-      }>(job, undefined, (next) => {
-        if (alive.current) setNotice(operationLabel(next));
-      });
+      }>(
+        job,
+        undefined,
+        (next) => {
+          if (alive.current) setNotice(operationLabel(next));
+        },
+        () => alive.current,
+      );
       if (epoch === operationEpoch()) void command("refresh").catch(() => {});
       if (alive.current) {
         if (!result.verified)
@@ -124,21 +127,17 @@ function NumericEditor({
       if (alive.current) setBusy(false);
     }
   }
-  const width = Math.min(300, window.innerWidth - 24),
-    left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12));
-  const top = Math.max(
-    12,
-    Math.min(anchor.bottom + 6, window.innerHeight - 270),
-  );
   return createPortal(
-    <div className="numeric-editor-backdrop" {...backdrop}>
+    <div
+      className="numeric-editor-backdrop modal-backdrop modal-backdrop--center"
+      {...backdrop}
+    >
       <form
         ref={dialog}
         className="numeric-editor"
         role="dialog"
         aria-modal="true"
         aria-label={`编辑${labels[field]}`}
-        style={{ left, top, width, maxHeight: `calc(100dvh - ${top + 12}px)` }}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
@@ -245,11 +244,9 @@ export default function SchedulingParameters({
 }: {
   account: Account;
   online: boolean;
-  report?: (error: unknown) => void;
 }) {
   const [editing, setEditing] = useState<{
     field: SchedulingField;
-    anchor: DOMRect;
     trigger: HTMLButtonElement;
   } | null>(null);
   return (
@@ -273,7 +270,6 @@ export default function SchedulingParameters({
             onClick={(e) =>
               setEditing({
                 field,
-                anchor: e.currentTarget.getBoundingClientRect(),
                 trigger: e.currentTarget,
               })
             }

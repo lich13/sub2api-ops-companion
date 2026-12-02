@@ -21,13 +21,14 @@ public struct MiniUsageView: View {
 
                         ZStack(alignment: .leading) {
                             Capsule()
-                                .fill(DS.line)
+                                .fill(DS.usageTrackBg)
                                 .frame(width: 24, height: 4)
                             if let pct = w.used_percent {
                                 let clamped = max(0, min(100, pct))
+                                let fillW: CGFloat = clamped > 0 ? max(3, 24 * CGFloat(clamped / 100.0)) : 0
                                 Capsule()
                                     .fill(barFill(pct: clamped))
-                                    .frame(width: 24 * CGFloat(clamped / 100.0), height: 4)
+                                    .frame(width: fillW, height: 4)
                             }
                         }
 

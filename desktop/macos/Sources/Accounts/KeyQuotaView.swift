@@ -90,15 +90,15 @@ public struct KeyQuotaView: View {
                     .foregroundStyle(DS.good)
             } else if let total = plan.total, total > 0, let used = plan.used {
                 let pct = min(100, max(0, (used / total) * 100.0))
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(DS.line)
-                        Capsule()
-                            .fill(pct >= 90 ? DS.bad : (pct >= 75 ? DS.warn : DS.windowIndigo))
-                            .frame(width: geo.size.width * CGFloat(pct / 100.0))
-                    }
+                let fillW: CGFloat = pct > 0 ? max(3, 34 * CGFloat(pct / 100.0)) : 0
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(DS.usageTrackBg)
+                        .frame(width: 34, height: 5)
+                    Capsule()
+                        .fill(pct >= 90 ? DS.usageFillRed : (pct >= 75 ? DS.usageFillAmber : DS.usageFillGreen))
+                        .frame(width: fillW, height: 5)
                 }
-                .frame(width: 34, height: 5)
 
                 Text("\(UsageFormatting.quotaAmount(plan.remaining, unit: plan.unit)) 剩余")
                     .font(DS.fontResetTime)

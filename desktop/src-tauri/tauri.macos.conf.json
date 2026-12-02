@@ -1,5 +1,8 @@
 {
-  "build": { "beforeBuildCommand": "", "frontendDist": [] },
+  "build": {
+    "beforeBuildCommand": "",
+    "frontendDist": []
+  },
   "app": {
     "windows": []
   }

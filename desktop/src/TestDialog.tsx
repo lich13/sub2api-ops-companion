@@ -9,6 +9,7 @@ import {
 import { LoaderCircle, RefreshCw, Play, Square, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
+import "./dialogs.css";
 import {
   isCleanEscape,
   useBackdropDismiss,
@@ -187,7 +188,7 @@ export default function TestDialog({
         if (alive.current) setOperations(data.items);
       })
       .catch((e) => {
-        if (alive.current) setError(String(e));
+        if (alive.current) setError(errorMessage(e));
       });
     void loadModels();
     return () => {
@@ -318,13 +319,18 @@ export default function TestDialog({
     cancelled.current = true;
     const id = operationId.current;
     if (id) {
-      operationId.current = null;
-      const stopped = await api<Operation>(
-        "POST",
-        `/account-operations/${id}/cancel`,
-        {},
-      );
-      publishOperation(stopped);
+      try {
+        const stopped = await api<Operation>(
+          "POST",
+          `/account-operations/${id}/cancel`,
+          {},
+        );
+        operationId.current = null;
+        if (alive.current) publishOperation(stopped);
+      } catch (e) {
+        cancelled.current = false;
+        if (alive.current) setError(errorMessage(e));
+      }
     }
   }
   async function fillCycleTime() {
@@ -337,7 +343,7 @@ export default function TestDialog({
         ? await api<UsageSummary>("GET", `/accounts/${account.id}/usage`)
         : account.usage;
       if (!alive.current) return;
-      const at = nextCycleAppointment(usage, account.usage_windows);
+      const at = nextCycleAppointment(usage, account.usage_windows ?? []);
       if (at == null) {
         setError("暂无可用的周期重置时间，请手动设置预约时间。");
         return;
@@ -475,7 +481,7 @@ export default function TestDialog({
         return;
       }
       operationId.current = job.id;
-      await followOperation(job, receive);
+      await followOperation(job, receive, undefined, () => alive.current);
       if (!terminal && !cancelled.current && alive.current)
         setError("连接结束，未收到完成结果");
     } catch (e) {
@@ -492,7 +498,7 @@ export default function TestDialog({
   }
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop modal-backdrop--sheet"
       {...backdrop}
       onKeyDown={(e) => {
         if (isCleanEscape(e)) {
@@ -570,8 +576,7 @@ export default function TestDialog({
           )}
           {continuous && (
             <p className="muted">
-              按最近额度周期重置后 3 秒持续测试，7d 额度满 100% 且上游 429
-              时停止。可在操作待办停止后续预约。
+              按最近周期重置后 3 秒持续测试，7d 满额且 429 时停止。
             </p>
           )}
           <label>
@@ -703,7 +708,7 @@ export default function TestDialog({
                           if (alive.current) publishOperation(result);
                         })
                         .catch((e) => {
-                          if (alive.current) setError(String(e));
+                          if (alive.current) setError(errorMessage(e));
                         });
                     }}
                   >

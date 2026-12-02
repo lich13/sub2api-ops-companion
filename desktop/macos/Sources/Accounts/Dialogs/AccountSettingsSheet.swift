@@ -215,9 +215,9 @@ public struct AccountSettingsSheet: View {
 
                     if isProxyMode {
                         HStack {
-                            Text("配置此账号发起上游请求时使用的出口代理")
-                                .font(DS.fontCompact)
-                                .foregroundStyle(DS.muted)
+                            Text("出口代理")
+                                .font(DS.fontCompactSemibold)
+                                .foregroundStyle(DS.ink)
                             Spacer()
                             Button {
                                 error = ""
@@ -302,7 +302,10 @@ public struct AccountSettingsSheet: View {
             }
 
             if confirmDiscard {
-                discardConfirmCard
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
             }
         }
         .task(id: "\(store.connectionKey):\(account.id)") {
@@ -510,29 +513,6 @@ public struct AccountSettingsSheet: View {
                 }
             }
         }
-    }
-
-    private var discardConfirmCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("放弃未保存的更改？")
-                .font(DS.fontSectionTitle)
-                .foregroundStyle(DS.ink)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("继续编辑") {
-                    confirmDiscard = false
-                }
-                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                Button("放弃修改", action: onClose)
-                    .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-            }
-        }
-        .padding(18)
-        .frame(width: 320)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.lineStrong, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: DS.modalShadowColor, radius: 16, x: 0, y: 8)
     }
 
     private func requestClose(fromEscape: Bool) {

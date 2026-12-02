@@ -389,17 +389,18 @@ impl Bark {
         }
         self.wake.notify_waiters();
     }
-    pub fn panel(&self) -> Result<Value> {
+    pub(crate) fn panel_with_raw(&self, raw: &Value) -> Value {
         let current = self.runtime();
+        let url_valid = normalize_url(&current.url).is_ok();
+        let key_set = !current.key.trim().is_empty();
+        json!({"configured":current.valid && current.enabled && key_set && url_valid,"config_valid":current.valid,"enabled":current.enabled,"device_key_set":key_set,"device_key_status":if key_set {"已设置"} else {"未设置"},"server_url_valid":url_valid,"config_updated_at":raw["updated_at"]})
+    }
+    pub fn panel(&self) -> Result<Value> {
         // An invalid optional notification config must remain visible in the
         // panel. Its validity was captured when loading the runtime config;
         // reading its metadata must not hide the rest of the settings page.
         let raw = read_config(&self.settings.bark_path).unwrap_or(json!({}));
-        let url_valid = normalize_url(&current.url).is_ok();
-        let key_set = !current.key.trim().is_empty();
-        Ok(
-            json!({"configured":current.valid && current.enabled && key_set && url_valid,"config_valid":current.valid,"enabled":current.enabled,"device_key_set":key_set,"device_key_status":if key_set {"已设置"} else {"未设置"},"server_url_valid":url_valid,"config_updated_at":raw["updated_at"]}),
-        )
+        Ok(self.panel_with_raw(&raw))
     }
     pub async fn push(&self, title: &str, body: &str, seconds: u64, options: &Value) -> PushResult {
         self.push_with_config(title, body, seconds, options, &self.runtime())

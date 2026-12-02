@@ -12,7 +12,12 @@ pub(super) struct Call<'a> {
     pub if_none_match: Option<&'a str>,
 }
 
-type Action<'a> = BoxFuture<'a, Result<Response>>;
+pub(super) enum DispatchReply {
+    Raw(Response),
+    Json(StatusCode, Vec<u8>),
+}
+
+type Action<'a> = BoxFuture<'a, Result<DispatchReply>>;
 
 // Construct the future now. Domain reads and mutations run only after authentication.
 macro_rules! reply {
@@ -22,7 +27,8 @@ macro_rules! reply {
     ($status:expr, $value:expr) => {
         Box::pin(async move {
             let data = $value;
-            Ok(($status, Json(data)).into_response())
+            let raw = serde_json::to_vec(&data).map_err(|_| Error::internal())?;
+            Ok(DispatchReply::Json($status, raw))
         })
     };
 }
@@ -64,7 +70,7 @@ impl<'a> Call<'a> {
                             headers.insert("x-observed-at", val);
                         }
                         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-                        Ok(response)
+                        Ok(DispatchReply::Raw(response))
                     }
                     crate::snapshot::SnapshotReply::Full {
                         etag,
@@ -89,7 +95,7 @@ impl<'a> Call<'a> {
                             headers.insert("x-observed-at", val);
                         }
                         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-                        Ok(response)
+                        Ok(DispatchReply::Raw(response))
                     }
                 }
             }),
@@ -212,7 +218,7 @@ impl<'a> Call<'a> {
                 let id = q.number("account_id", 1, i64::MAX)?;
                 reply!({
                     let row = match id {
-                        Some(id) => Some(r.actions.account(id, None).await?),
+                        Some(id) => Some(r.actions.account_metadata(id, None).await?),
                         None => None,
                     };
                     r.actions.templates.view(row.as_ref())?
@@ -258,11 +264,13 @@ impl<'a> Call<'a> {
             HostConfig | HostOperation | ValidateHost | ApplyHost => {
                 q.empty()?;
                 let action = path.get(1).copied().unwrap_or("read");
-                reply!(
-                    r.sub2api_config
-                        .request(action, &r.upstream.active_url(), key, p)
-                        .await?
-                )
+                Box::pin(async move {
+                    let raw = r
+                        .sub2api_config
+                        .request_raw_bytes(action, &r.upstream.active_url(), key, p)
+                        .await?;
+                    Ok(DispatchReply::Json(StatusCode::OK, raw))
+                })
             }
             CreateAccount
             | CreationOptions
@@ -294,7 +302,11 @@ async fn account_models(
     refresh: bool,
 ) -> Result<Value> {
     Ok(if test_models {
-        let row = runtime.actions.queries.private_account(account_id).await?;
+        let row = runtime
+            .actions
+            .queries
+            .private_account_metadata(account_id)
+            .await?;
         if crate::model_target::supported(&row) {
             json!(
                 runtime

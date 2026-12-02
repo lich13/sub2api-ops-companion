@@ -40,7 +40,6 @@ public enum AppPage: String, CaseIterable, Sendable, Identifiable {
 }
 
 public enum SwitcherAnchor: String, Sendable {
-    case sidebar
     case topbar
     case quick
 }
@@ -185,6 +184,10 @@ public final class AppStore {
     public private(set) var windowModalToken: UInt64 = 0
 
     public var config: [String: JSONValue]?
+    private var configGeneration: UInt64 = 0
+    private var configLoadingKey: String?
+    public private(set) var deletedAccountToken: UInt64 = 0
+    public private(set) var lastDeletedAccountIds: Set<Int> = []
     public let operations = OperationStore()
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
@@ -193,8 +196,6 @@ public final class AppStore {
     public var onReopenMainWindow: (@MainActor () -> Void)?
     public var onShowQuickPanel: (@MainActor () -> Void)?
     public var onHideQuickPanel: (@MainActor () -> Void)?
-    public var onOpenModelTest: (@MainActor (Account) -> Void)?
-    public var onOpenTemplates: (@MainActor (Account?) -> Void)?
 
     deinit {
         initialStateTask?.cancel()
@@ -204,13 +205,12 @@ public final class AppStore {
         }
     }
 
-    public init() {
-        self.onOpenModelTest = { [weak self] acc in
-            self?.accountModal = .modelTest(acc)
-        }
-        self.onOpenTemplates = { [weak self] acc in
-            self?.accountModal = .templates(acc)
-        }
+    public init() {}
+
+    public func notifyDeletedAccounts(_ ids: Set<Int>) {
+        guard !ids.isEmpty else { return }
+        lastDeletedAccountIds = ids
+        deletedAccountToken &+= 1
     }
 
     public var connectionKey: String {
@@ -224,7 +224,7 @@ public final class AppStore {
     public var activeUrl: String {
         state.preferences.base_url
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+            .trimmingTrailingSlashes()
     }
 
     public var activeConnection: SavedConnection? {
@@ -239,7 +239,7 @@ public final class AppStore {
     public private(set) var errors: [OpsError] = []
 
     private var lastOpsStateSeq: UInt64 = 0
-    private static let bridgeLogger = Logger(subsystem: "Sub2Ops", category: "bridge")
+    private static let bridgeLogger = Logger(subsystem: DS.logSubsystem, category: "bridge")
 
     private func syncDerivedCollections(from snapshot: Snapshot?) {
         let nextObserved = snapshot?.observed_at ?? ""
@@ -341,9 +341,17 @@ public final class AppStore {
             if observedClock.raw != latestObserved {
                 observedClock.raw = latestObserved
             }
-            var merged = next
-            merged.snapshot = preserved
-            if state != merged {
+            let headerChanged = state.connected != next.connected
+                || state.online != next.online
+                || state.initializing != next.initializing
+                || state.foreground != next.foreground
+                || state.error != next.error
+                || state.preferences != next.preferences
+                || state.connection_revision != next.connection_revision
+                || state.snapshot_revision != next.snapshot_revision
+            if headerChanged {
+                var merged = next
+                merged.snapshot = preserved
                 state = merged
             }
         } else {
@@ -353,6 +361,7 @@ public final class AppStore {
 
         let newKey = connectionKey
         operations.bindConnection(newKey)
+        ModelDirectoryStore.shared.bindConnection(newKey)
         if oldKey != newKey {
             resetConnectionScopedState()
         }
@@ -375,6 +384,8 @@ public final class AppStore {
         busyScheduleAccountId = nil
         busyRecoverAccountIds.removeAll()
         config = nil
+        configGeneration &+= 1
+        configLoadingKey = nil
         groupChangesCount = 0
         groupSavingBusy = false
         priorityChangesCount = 0
@@ -513,16 +524,27 @@ public final class AppStore {
         }
     }
 
-    public func reloadConfig() async {
+    public func reloadConfig(force: Bool = false) async {
         guard state.online else { return }
         let key = connectionKey
+        if !force, configLoadingKey == key {
+            return
+        }
+        configGeneration &+= 1
+        let gen = configGeneration
+        configLoadingKey = key
+        defer {
+            if configGeneration == gen {
+                configLoadingKey = nil
+            }
+        }
         do {
             let loaded: [String: JSONValue] = try await RustBridge.shared.api("GET", "/config")
-            if connectionKey == key {
+            if connectionKey == key && configGeneration == gen {
                 config = loaded
             }
         } catch {
-            if connectionKey == key {
+            if connectionKey == key && configGeneration == gen {
                 report(error)
             }
         }
@@ -553,7 +575,7 @@ public final class AppStore {
     public func switchConnection(_ item: SavedConnection) async {
         let targetUrl = item.base_url
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+            .trimmingTrailingSlashes()
         guard !targetUrl.isEmpty, switchingUrl == nil else { return }
         switcherAnchor = nil
         if state.connected && targetUrl == activeUrl { return }

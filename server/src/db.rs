@@ -28,21 +28,31 @@ pub struct OptionalColumns {
     pub error_upstream_detail: bool,
     pub usage_video_count: bool,
     pub usage_video_duration: bool,
+    pub usage_video_resolution: bool,
+    pub usage_native_compaction_v2: bool,
 }
 
 impl OptionalColumns {
-    pub(crate) fn to_bits(self) -> u8 {
-        (u8::from(self.account_parent_id))
-            | (u8::from(self.account_session_window_end) << 1)
-            | (u8::from(self.account_session_window_status) << 2)
-            | (u8::from(self.error_upstream_errors) << 3)
-            | (u8::from(self.error_body) << 4)
-            | (u8::from(self.error_upstream_detail) << 5)
-            | (u8::from(self.usage_video_count) << 6)
-            | (u8::from(self.usage_video_duration) << 7)
+    pub(crate) const ALL_BITS_MASK: u16 = (1 << 10) - 1;
+
+    pub fn all() -> Self {
+        Self::from_bits(Self::ALL_BITS_MASK)
     }
 
-    pub(crate) fn from_bits(bits: u8) -> Self {
+    pub(crate) fn to_bits(self) -> u16 {
+        (u16::from(self.account_parent_id))
+            | (u16::from(self.account_session_window_end) << 1)
+            | (u16::from(self.account_session_window_status) << 2)
+            | (u16::from(self.error_upstream_errors) << 3)
+            | (u16::from(self.error_body) << 4)
+            | (u16::from(self.error_upstream_detail) << 5)
+            | (u16::from(self.usage_video_count) << 6)
+            | (u16::from(self.usage_video_duration) << 7)
+            | (u16::from(self.usage_video_resolution) << 8)
+            | (u16::from(self.usage_native_compaction_v2) << 9)
+    }
+
+    pub(crate) fn from_bits(bits: u16) -> Self {
         Self {
             account_parent_id: (bits & 1) != 0,
             account_session_window_end: (bits & (1 << 1)) != 0,
@@ -52,11 +62,13 @@ impl OptionalColumns {
             error_upstream_detail: (bits & (1 << 5)) != 0,
             usage_video_count: (bits & (1 << 6)) != 0,
             usage_video_duration: (bits & (1 << 7)) != 0,
+            usage_video_resolution: (bits & (1 << 8)) != 0,
+            usage_native_compaction_v2: (bits & (1 << 9)) != 0,
         }
     }
 
     fn all_present(self) -> bool {
-        self.to_bits() == u8::MAX
+        self.to_bits() == Self::ALL_BITS_MASK
     }
 }
 
@@ -72,9 +84,11 @@ SELECT \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('ops_error_logs') AND attname = 'error_body' AND attnum > 0 AND NOT attisdropped) AS error_body, \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('ops_error_logs') AND attname = 'upstream_error_detail' AND attnum > 0 AND NOT attisdropped) AS error_upstream_detail, \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_count' AND attnum > 0 AND NOT attisdropped) AS usage_video_count, \
-  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_duration_seconds' AND attnum > 0 AND NOT attisdropped) AS usage_video_duration";
+  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_duration_seconds' AND attnum > 0 AND NOT attisdropped) AS usage_video_duration, \
+  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_resolution' AND attnum > 0 AND NOT attisdropped) AS usage_video_resolution, \
+  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped) AS usage_native_compaction_v2";
 
-fn is_undefined_column(err: &sqlx::Error) -> bool {
+pub(crate) fn is_undefined_column(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("42703"))
 }
 
@@ -235,12 +249,15 @@ impl Database {
         Ok(db)
     }
 
-    pub async fn probe_optional_columns(&self, force: bool) -> Result<OptionalColumns> {
+    pub(crate) async fn probe_optional_columns(&self, force: bool) -> Result<OptionalColumns> {
+        const VALID_BIT: u64 = 1 << 10;
         if !force {
             let packed = self.columns_fast.load(Ordering::Acquire);
-            if (packed & 0x100) != 0 {
-                let cols = OptionalColumns::from_bits((packed & 0xFF) as u8);
-                let probed_ms = packed >> 9;
+            if (packed & VALID_BIT) != 0 {
+                let cols = OptionalColumns::from_bits(
+                    (packed & u64::from(OptionalColumns::ALL_BITS_MASK)) as u16,
+                );
+                let probed_ms = packed >> 11;
                 let now_ms = self.columns_epoch.elapsed().as_millis() as u64;
                 let ttl_ms = if cols.all_present() { 300_000 } else { 30_000 };
                 if now_ms.saturating_sub(probed_ms) < ttl_ms {
@@ -276,12 +293,14 @@ impl Database {
             error_upstream_detail: row.try_get("error_upstream_detail")?,
             usage_video_count: row.try_get("usage_video_count")?,
             usage_video_duration: row.try_get("usage_video_duration")?,
+            usage_video_resolution: row.try_get("usage_video_resolution")?,
+            usage_native_compaction_v2: row.try_get("usage_native_compaction_v2")?,
         };
         if tables_present {
             let now = Instant::now();
             *guard = Some((now, cols));
             let now_ms = now.duration_since(self.columns_epoch).as_millis() as u64;
-            let packed = (now_ms << 9) | 0x100 | u64::from(cols.to_bits());
+            let packed = (now_ms << 11) | VALID_BIT | u64::from(cols.to_bits());
             self.columns_fast.store(packed, Ordering::Release);
         } else {
             *guard = None;

@@ -2,6 +2,7 @@ import { useEffectEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { nextAdaptiveDelay } from "./pollBackoff";
 import type {
   BankStatusReply,
@@ -9,6 +10,7 @@ import type {
   ModelTestJob,
 } from "./protocol";
 import { fullTime } from "./types";
+import "./settings.css";
 export type BankVersion = BankVersionReply<number | string> & {
   built_at: string;
 };
@@ -69,7 +71,7 @@ export default function FingerprintBankStatus({
       else setBusy(false);
     } catch (e) {
       if (generation.current === current) {
-        setError(e instanceof Error ? e.message : "指纹库读取失败");
+        setError(errorMessage(e) || "指纹库读取失败");
         setBusy(false);
       }
     }
@@ -94,7 +96,7 @@ export default function FingerprintBankStatus({
     } catch (e) {
       if (current === generation.current) {
         setBusy(false);
-        setError(e instanceof Error ? e.message : "检查失败");
+        setError(errorMessage(e) || "检查失败");
       }
     }
   }

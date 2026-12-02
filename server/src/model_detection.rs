@@ -72,6 +72,7 @@ fn validate(value: &Value) -> Result<()> {
 }
 type WaitingSweepCache = std::sync::Mutex<Option<((u64, u64, u64, u64), DateTime<Utc>)>>;
 type FrequencySamples = std::sync::Mutex<Option<std::collections::BTreeMap<i64, DateTime<Utc>>>>;
+type CandidateRechecks = std::sync::Mutex<std::collections::BTreeMap<i64, DateTime<Utc>>>;
 
 #[derive(Clone)]
 pub struct Detection {
@@ -86,6 +87,7 @@ pub struct Detection {
     pub(crate) notice_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) frequency_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) frequency_samples: Arc<FrequencySamples>,
+    pub(crate) candidate_rechecks: Arc<CandidateRechecks>,
     pub(crate) waiting_sweep_cache: Arc<WaitingSweepCache>,
 }
 impl Detection {
@@ -116,6 +118,7 @@ impl Detection {
             notice_lock: Arc::new(tokio::sync::Mutex::new(())),
             frequency_lock: Arc::new(tokio::sync::Mutex::new(())),
             frequency_samples: Arc::new(std::sync::Mutex::new(None)),
+            candidate_rechecks: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
             waiting_sweep_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }
@@ -213,7 +216,46 @@ impl Detection {
                 }
             }
         }
+        if let Some(raw_recheck) = changes.get("candidate_recheck_at") {
+            let mut rechecks = self
+                .candidate_rechecks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ts) = parse_datetime(raw_recheck) {
+                rechecks.insert(id, ts);
+            } else {
+                rechecks.remove(&id);
+            }
+        }
         Ok(updated)
+    }
+    pub(crate) fn candidate_recheck_at(&self, id: i64, value: &Value) -> Option<DateTime<Utc>> {
+        self.candidate_rechecks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .copied()
+            .or_else(|| parse_datetime(&value["candidate_recheck_at"]))
+    }
+    pub(crate) async fn bank_ready(&self, use_lm: bool, control: &Value) -> Result<bool> {
+        if use_lm {
+            Ok(self
+                .tests
+                .lm_bank
+                .load(self.tests.lm_bank.revision()?)
+                .await
+                .is_ok_and(|bank| {
+                    !crate::model_verdict::relaxed(control)
+                        || crate::model_verdict::lm_contains(&bank, control)
+                }))
+        } else {
+            let compiled = self.tests.bank.compiled();
+            Ok(if crate::model_verdict::relaxed(control) {
+                compiled.contains_policy(control)
+            } else {
+                compiled.contains_exact(TARGET)
+            })
+        }
     }
     pub fn audit(&self, event: &str, value: Value) {
         self.actions.audit(event, value);
@@ -426,6 +468,10 @@ impl Detection {
             crate::model_verdict::copy(&candidate, value);
             Ok(())
         })?;
+        self.candidate_rechecks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         if crate::detection_schedule::smart(&candidate) && request["enabled"] == true {
             self.refresh_call_frequency().await?;
             self.update_smart_schedule(id, &self.control(id)?)?;
@@ -671,23 +717,7 @@ impl Detection {
         } else {
             json!(3)
         };
-        let ready = if lm {
-            self.tests
-                .lm_bank
-                .load(self.tests.lm_bank.revision()?)
-                .await
-                .is_ok_and(|bank| {
-                    !crate::model_verdict::relaxed(&value)
-                        || crate::model_verdict::lm_contains(&bank, &value)
-                })
-        } else {
-            let compiled = self.tests.bank.compiled();
-            if crate::model_verdict::relaxed(&value) {
-                compiled.contains_policy(&value)
-            } else {
-                compiled.contains_exact(TARGET)
-            }
-        };
+        let ready = self.bank_ready(lm, &value).await?;
         if !allowed || !ready {
             let reason = if !allowed {
                 "所选模型不在当前账号上游模型目录中"
@@ -738,13 +768,28 @@ impl Detection {
             )
             .await?;
 
-        self.update(id,json!({"job_id":job["id"],"pending_request_id":null,"status":job["status"],"reason":job["error"]}))?;
+        self.store.transaction(|data| {
+            let current = data["accounts"]
+                .as_object_mut()
+                .unwrap()
+                .entry(id.to_string())
+                .or_insert_with(defaults);
+            current["job_id"] = job["id"].clone();
+            if current["pending_request_id"] == request {
+                current["pending_request_id"] = Value::Null;
+                if current["status"] == "queued" {
+                    current["status"] = job["status"].clone();
+                    current["reason"] = job["error"].clone();
+                }
+            }
+            Ok(())
+        })?;
         self.clue_status(causes, "testing", "", job["id"].as_str())?;
         Ok(job)
     }
     pub async fn verdict(&self, job: &Value, report: &Value) -> Result<Value> {
         // The runner supplies either the independent first group or the final aggregate.
-        let degraded = if crate::model_verdict::is_lm(job) || crate::model_verdict::relaxed(job) {
+        let degraded = if crate::model_verdict::uses_unified_classify(job) {
             crate::model_verdict::classify(job)["outcome"] == "degraded"
         } else {
             valid_report(report)

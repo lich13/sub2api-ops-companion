@@ -110,6 +110,191 @@ pub fn isolated_answer(text: &str) -> String {
     }
     parts
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberScanState {
+    Idle { prev_boundary: bool },
+    Sign { valid_left: bool },
+    Digits { valid_left: bool },
+}
+
+#[derive(Clone)]
+struct StreamAnswerTracker {
+    tag_stack: Vec<&'static str>,
+    pending_tag: String,
+    has_visible: bool,
+    num_state: NumberScanState,
+    complete_numbers: usize,
+}
+
+impl Default for StreamAnswerTracker {
+    fn default() -> Self {
+        Self {
+            tag_stack: Vec::new(),
+            pending_tag: String::new(),
+            has_visible: false,
+            num_state: NumberScanState::Idle {
+                prev_boundary: false,
+            },
+            complete_numbers: 0,
+        }
+    }
+}
+
+fn parse_thought_tag(raw: &str) -> Option<(bool, &'static str)> {
+    let inner = raw.strip_prefix('<')?.strip_suffix('>')?.trim();
+    let (closing, rest) = if let Some(rest) = inner.strip_prefix('/') {
+        (true, rest.trim())
+    } else {
+        (false, inner)
+    };
+    let name = match () {
+        _ if rest.eq_ignore_ascii_case("think") => "think",
+        _ if rest.eq_ignore_ascii_case("thinking") => "thinking",
+        _ if rest.eq_ignore_ascii_case("reasoning") => "reasoning",
+        _ if rest.eq_ignore_ascii_case("analysis") => "analysis",
+        _ if rest.eq_ignore_ascii_case("seed:think") => "seed:think",
+        _ => return None,
+    };
+    Some((closing, name))
+}
+
+#[inline]
+fn is_number_boundary(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || matches!(c, '.' | '+' | '-')
+}
+
+#[inline]
+fn is_regex_digit(c: char) -> bool {
+    c.is_ascii_digit() || (!c.is_ascii() && NUMBERS.is_match(c.encode_utf8(&mut [0u8; 4])))
+}
+
+impl StreamAnswerTracker {
+    fn reset(&mut self) {
+        self.tag_stack.clear();
+        self.pending_tag.clear();
+        self.has_visible = false;
+        self.num_state = NumberScanState::Idle {
+            prev_boundary: false,
+        };
+        self.complete_numbers = 0;
+    }
+
+    fn feed_visible(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.has_visible = true;
+        for c in text.chars() {
+            match self.num_state {
+                NumberScanState::Idle { prev_boundary } => {
+                    if c == '+' || c == '-' {
+                        self.num_state = NumberScanState::Sign {
+                            valid_left: !prev_boundary,
+                        };
+                    } else if is_regex_digit(c) {
+                        self.num_state = NumberScanState::Digits {
+                            valid_left: !prev_boundary,
+                        };
+                    } else {
+                        self.num_state = NumberScanState::Idle {
+                            prev_boundary: is_number_boundary(c),
+                        };
+                    }
+                }
+                NumberScanState::Sign { valid_left } => {
+                    if is_regex_digit(c) {
+                        self.num_state = NumberScanState::Digits { valid_left };
+                    } else if c == '+' || c == '-' {
+                        self.num_state = NumberScanState::Sign { valid_left: false };
+                    } else {
+                        self.num_state = NumberScanState::Idle {
+                            prev_boundary: is_number_boundary(c),
+                        };
+                    }
+                }
+                NumberScanState::Digits { valid_left } => {
+                    if is_regex_digit(c) {
+                        continue;
+                    }
+                    if valid_left && !is_number_boundary(c) {
+                        self.complete_numbers += 1;
+                    }
+                    if c == '+' || c == '-' {
+                        self.num_state = NumberScanState::Sign { valid_left: false };
+                    } else {
+                        self.num_state = NumberScanState::Idle {
+                            prev_boundary: is_number_boundary(c),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn feed(&mut self, chunk: &str) {
+        let mut rest = chunk;
+        while !rest.is_empty() {
+            if self.pending_tag.is_empty() {
+                if let Some(pos) = rest.find('<') {
+                    if self.tag_stack.is_empty() && pos > 0 {
+                        self.feed_visible(&rest[..pos]);
+                    }
+                    self.pending_tag.push('<');
+                    rest = &rest[pos + 1..];
+                } else {
+                    if self.tag_stack.is_empty() {
+                        self.feed_visible(rest);
+                    }
+                    break;
+                }
+            } else {
+                let next_lt = rest.find('<');
+                let next_gt = rest.find('>');
+                match (next_lt, next_gt) {
+                    (Some(lt), Some(gt)) if lt < gt => {
+                        self.pending_tag.push_str(&rest[..lt]);
+                        let flushed = std::mem::take(&mut self.pending_tag);
+                        if self.tag_stack.is_empty() {
+                            self.feed_visible(&flushed);
+                        }
+                        self.pending_tag.push('<');
+                        rest = &rest[lt + 1..];
+                    }
+                    (_, Some(gt)) => {
+                        self.pending_tag.push_str(&rest[..=gt]);
+                        let candidate = std::mem::take(&mut self.pending_tag);
+                        if let Some((closing, name)) = parse_thought_tag(&candidate) {
+                            if closing {
+                                if self.tag_stack.last() == Some(&name) {
+                                    self.tag_stack.pop();
+                                }
+                            } else {
+                                self.tag_stack.push(name);
+                            }
+                        } else if self.tag_stack.is_empty() {
+                            self.feed_visible(&candidate);
+                        }
+                        rest = &rest[gt + 1..];
+                    }
+                    (Some(lt), None) => {
+                        self.pending_tag.push_str(&rest[..lt]);
+                        let flushed = std::mem::take(&mut self.pending_tag);
+                        if self.tag_stack.is_empty() {
+                            self.feed_visible(&flushed);
+                        }
+                        self.pending_tag.push('<');
+                        rest = &rest[lt + 1..];
+                    }
+                    (None, None) => {
+                        self.pending_tag.push_str(rest);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Collector {
     expected: usize,
@@ -120,6 +305,8 @@ pub struct Collector {
     channels: BTreeMap<(i64, i64), bool>,
     total_bytes: usize,
     answer_bytes: usize,
+    tracker: StreamAnswerTracker,
+    tracker_dirty: bool,
     pub completed: bool,
     pub returned_model: Option<String>,
     pub recognized: bool,
@@ -138,6 +325,8 @@ impl Collector {
             channels: BTreeMap::new(),
             total_bytes: 0,
             answer_bytes: 0,
+            tracker: StreamAnswerTracker::default(),
+            tracker_dirty: false,
             completed: false,
             returned_model: None,
             recognized: false,
@@ -145,6 +334,22 @@ impl Collector {
             end_reason: String::new(),
             metadata: json!({}),
         }
+    }
+    fn sync_tracker(&mut self) {
+        if !self.tracker_dirty {
+            return;
+        }
+        self.tracker.reset();
+        for (key, value) in &self.parts {
+            if !self.channels.get(key).copied().unwrap_or(false) {
+                self.tracker.feed(value);
+            }
+        }
+        self.tracker_dirty = false;
+    }
+    pub fn has_visible_answer(&mut self) -> bool {
+        self.sync_tracker();
+        self.tracker.has_visible
     }
     pub fn text(&self) -> String {
         self.parts
@@ -244,6 +449,16 @@ impl Collector {
         if next_total > MAX_TEXT {
             return Err(Failure::new("output_limit", true));
         }
+        let is_tail_append = !snapshot
+            && !reasoning
+            && !old_reasoning
+            && !self.tracker_dirty
+            && self
+                .parts
+                .iter()
+                .rev()
+                .find(|(k, _)| !self.channels.get(k).copied().unwrap_or(false))
+                .is_none_or(|(last_key, _)| key >= *last_key);
         let entry = self.parts.entry(key).or_default();
         if snapshot {
             entry.clear();
@@ -254,25 +469,14 @@ impl Collector {
         let new_answer = if reasoning { 0 } else { new_len };
         self.answer_bytes = self.answer_bytes - old_answer + new_answer;
         self.channels.insert(key, reasoning);
+        if is_tail_append {
+            self.tracker.feed(value);
+        } else if !reasoning || !old_reasoning {
+            self.tracker_dirty = true;
+        }
         if guard && !snapshot && !reasoning && self.answer_bytes >= self.expected * 4 {
-            let answer = isolated_answer(&self.text());
-            let boundary =
-                |c: char| c.is_alphanumeric() || c == '_' || matches!(c, '.' | '+' | '-');
-            let count = NUMBERS
-                .find_iter(&answer)
-                .filter(|m| {
-                    m.end() < answer.len()
-                        && answer[..m.start()]
-                            .chars()
-                            .next_back()
-                            .is_none_or(|c| !boundary(c))
-                        && answer[m.end()..]
-                            .chars()
-                            .next()
-                            .is_none_or(|c| !boundary(c))
-                })
-                .count();
-            if count > self.expected * 2 {
+            self.sync_tracker();
+            if self.tracker.complete_numbers > self.expected * 2 {
                 return Err(Failure::new("output_limit", true));
             }
         }
@@ -718,7 +922,7 @@ async fn received(
         .extend(collector.metadata.as_object().unwrap().clone());
     diag["response_protocol"] = json!(collector.protocol);
     result?;
-    if diag.get("ttft_ms").is_none() && !isolated_answer(&collector.text()).is_empty() {
+    if diag.get("ttft_ms").is_none() && collector.has_visible_answer() {
         diag["ttft_ms"] = json!(started.elapsed().as_millis());
         if let Some(callback) = callback {
             callback(json!({"ttft_ms":diag["ttft_ms"],"diagnostics":diag}))
@@ -942,4 +1146,194 @@ async fn execute_request(
     }
     .into();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_count(text: &str) -> (bool, usize) {
+        let answer = isolated_answer(text);
+        let count = NUMBERS
+            .find_iter(&answer)
+            .filter(|m| {
+                m.end() < answer.len()
+                    && answer[..m.start()]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !is_number_boundary(c))
+                    && answer[m.end()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !is_number_boundary(c))
+            })
+            .count();
+        (!answer.is_empty(), count)
+    }
+
+    #[test]
+    fn incremental_tracker_matches_reference_across_arbitrary_chunk_splits() {
+        let samples = [
+            "<think>1 2 3 </think>45, 67, -8, +9, 10.5, 11+12, a13, --14, 15 ",
+            "<THINKING>nested <reasoning>inner</think> still hidden</reasoning> done</THINKING><seed:think>999</seed:think> 1, 2, 3<analysis>x</analysis>, 4 ",
+            "prefix <not_thought> 100, 200 <unclosed",
+            "prefix <a <b <think>hidden</think> 123, 456 ",
+            "</think>7, 8, 9",
+            "<  Seed:Think  > 1 2 3 < / seed:think > 10 20 30 ",
+            "123",
+        ];
+        for sample in samples {
+            for step in [1usize, 2, 3, 5, 7, 13, sample.len().max(1)] {
+                let mut tracker = StreamAnswerTracker::default();
+                let mut prefix = String::new();
+                let chars: Vec<char> = sample.chars().collect();
+                for chunk in chars.chunks(step) {
+                    let s: String = chunk.iter().collect();
+                    prefix.push_str(&s);
+                    tracker.feed(&s);
+                    let (expected_visible, expected_count) = reference_count(&prefix);
+                    assert_eq!(
+                        tracker.has_visible, expected_visible,
+                        "visible mismatch step={step} prefix={prefix:?}"
+                    );
+                    assert_eq!(
+                        tracker.complete_numbers, expected_count,
+                        "count mismatch step={step} prefix={prefix:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collector_chunk_splitting_keeps_identical_ttft_and_output_limit() {
+        let numbers = (1..=30)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = format!("<think>hidden thinking 1 2 3 4 5</think>{numbers}, ");
+        let expected = 4; // cutoff triggers when complete_numbers > 8 and answer_bytes >= 16
+
+        let run_split = |chunk_size: usize| -> (Option<usize>, Option<&'static str>) {
+            let mut collector = Collector::new(expected);
+            let mut ttft_byte = None;
+            let mut fed = 0usize;
+            let chars: Vec<char> = body.chars().collect();
+            for chunk in chars.chunks(chunk_size) {
+                let s: String = chunk.iter().collect();
+                fed += s.len();
+                let res = collector.update((0, 0), &json!(s), false, false, true);
+                if ttft_byte.is_none() && collector.has_visible_answer() {
+                    ttft_byte = Some(fed);
+                }
+                if let Err(err) = res {
+                    return (ttft_byte, Some(err.code));
+                }
+            }
+            (ttft_byte, None)
+        };
+
+        let (ttft_1, err_1) = run_split(1);
+        assert_eq!(err_1, Some("output_limit"));
+        assert!(ttft_1.is_some());
+        for size in [2, 3, 5, 7] {
+            let (ttft, err) = run_split(size);
+            assert_eq!(err, Some("output_limit"), "chunk size {size}");
+            assert!(ttft.is_some(), "ttft missing for chunk size {size}");
+        }
+    }
+
+    #[test]
+    fn snapshot_replacement_recomputes_tracker_cleanly() {
+        let mut collector = Collector::new(10);
+        collector
+            .update((0, 0), &json!("<think>hidden"), false, false, true)
+            .unwrap();
+        assert!(!collector.has_visible_answer());
+        collector
+            .update((0, 0), &json!("1, 2, 3 "), true, false, false)
+            .unwrap();
+        assert!(collector.has_visible_answer());
+        collector.sync_tracker();
+        assert_eq!(collector.tracker.complete_numbers, 3);
+    }
+
+    #[test]
+    fn token_usage_extraction_covers_openai_responses_and_anthropic_vectors() {
+        // OpenAI Chat Completions
+        let mut chat = Collector::new(10);
+        chat.accept(
+            &json!({
+                "choices": [{"index": 0, "delta": {"content": "1"}, "finish_reason": "stop"}],
+                "usage": {
+                    "prompt_tokens": 123,
+                    "completion_tokens": 45,
+                    "completion_tokens_details": {"reasoning_tokens": 12}
+                }
+            }),
+            "",
+            false,
+        )
+        .unwrap();
+        assert_eq!(chat.protocol, Some("chat_completions"));
+        assert_eq!(chat.metadata["input_tokens"], 123);
+        assert_eq!(chat.metadata["output_tokens"], 45);
+        assert_eq!(chat.metadata["reasoning_tokens"], 12);
+
+        // OpenAI Responses API
+        let mut resp = Collector::new(10);
+        resp.accept(
+            &json!({
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "1"}]}],
+                    "usage": {
+                        "input_tokens": 234,
+                        "output_tokens": 56,
+                        "output_tokens_details": {"reasoning_tokens": 20}
+                    }
+                }
+            }),
+            "response.completed",
+            false,
+        )
+        .unwrap();
+        assert_eq!(resp.protocol, Some("responses"));
+        assert_eq!(resp.metadata["input_tokens"], 234);
+        assert_eq!(resp.metadata["output_tokens"], 56);
+        assert_eq!(resp.metadata["reasoning_tokens"], 20);
+
+        // Anthropic Messages API (sums input_tokens + cache_read + cache_creation across start & delta)
+        let mut msg = Collector::new(10);
+        msg.accept(
+            &json!({
+                "type": "message_start",
+                "message": {
+                    "model": "claude-sonnet-5",
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_read_input_tokens": 40,
+                        "cache_creation_input_tokens": 15
+                    }
+                }
+            }),
+            "message_start",
+            false,
+        )
+        .unwrap();
+        msg.accept(
+            &json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {"output_tokens": 77}
+            }),
+            "message_delta",
+            false,
+        )
+        .unwrap();
+        assert_eq!(msg.protocol, Some("messages"));
+        assert_eq!(msg.metadata["input_tokens"], 155);
+        assert_eq!(msg.metadata["output_tokens"], 77);
+    }
 }

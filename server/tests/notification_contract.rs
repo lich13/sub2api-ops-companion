@@ -2245,9 +2245,11 @@ async fn gateway_history_remains_queryable_while_upgrade_clues_are_not_backfille
         queries::error_dto(input, false),
         reference["gateway"]["sql_contract"]["dto_expected"]
     );
-    assert!(sql::ERRORS_ERROR_WHERE.contains("e.error_owner='provider'"));
-    assert!(sql::ERRORS_ERROR_WHERE.contains("e.error_owner='platform'"));
-    assert!(sql::ERRORS_ERROR_WHERE.contains("EXISTS (SELECT 1 FROM accounts evidence_account"));
+    let error_where = sql::category_error_where(None, sub2ops_server::db::OptionalColumns::all())
+        .expect("default error category");
+    assert!(error_where.contains("e.error_owner='provider'"));
+    assert!(error_where.contains("e.error_owner='platform'"));
+    assert!(error_where.contains("EXISTS (SELECT 1 FROM accounts evidence_account"));
     let history = queries.errors(None, None, 100, None).await.unwrap();
     let ids = history["items"]
         .as_array()
@@ -2619,6 +2621,27 @@ async fn slow_poll_cache_ignores_non_openai_traffic_catches_out_of_order_commits
     alerts.poll().await.unwrap();
     let s4 = alerts.store.shared_snapshot().unwrap();
     assert_eq!(s4["slow_ttft"][openai_id.to_string()]["active"], true);
+
+    // Account eligibility change (soft-deleting the OpenAI account) within the 30s cache window
+    // must immediately invalidate the watermark cache via accounts_count/accounts_xor.
+    sqlx::query("UPDATE accounts SET deleted_at = now() WHERE id = $1")
+        .bind(openai_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    *now_cell.lock().unwrap() = t0 + Duration::seconds(19);
+    alerts.poll().await.unwrap();
+    let s5 = alerts.store.shared_snapshot().unwrap();
+    assert!(
+        s5["slow_ttft"].get(openai_id.to_string()).is_none()
+            || s5["slow_ttft"][openai_id.to_string()]["active"] == false,
+        "account eligibility removal must immediately invalidate slow-poll watermark cache"
+    );
+    sqlx::query("UPDATE accounts SET deleted_at = NULL WHERE id = $1")
+        .bind(openai_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     sqlx::query("DELETE FROM usage_logs WHERE id >= $1")
         .bind(high_base)

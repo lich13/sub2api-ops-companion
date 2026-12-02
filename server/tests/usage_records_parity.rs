@@ -289,18 +289,14 @@ fn assert_read_only_queries(statements: &[String], context: &str) {
     }
 }
 
-fn assert_native_compaction_probe(statements: &[String], context: &str) {
+fn assert_no_per_request_catalog_probe(statements: &[String], context: &str) {
     let probes = statements
         .iter()
-        .filter(|statement| {
-            statement.contains("pg_catalog.pg_attribute")
-                && statement.contains("to_regclass('usage_logs')")
-                && statement.contains("native_compaction_v2")
-        })
+        .filter(|statement| statement.contains("pg_catalog.pg_attribute"))
         .count();
     assert_eq!(
-        probes, 1,
-        "{context}: expected one native compaction catalog probe"
+        probes, 0,
+        "{context}: steady-state usage reads must reuse cached OptionalColumns without per-request catalog probes"
     );
 }
 
@@ -1007,7 +1003,7 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
         &missing_statements,
         "native_compaction_v2 missing-column list",
     );
-    assert_native_compaction_probe(
+    assert_no_per_request_catalog_probe(
         &missing_statements,
         "native_compaction_v2 missing-column list",
     );
@@ -1032,7 +1028,7 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
         &missing_detail_statements,
         "native_compaction_v2 missing-column detail",
     );
-    assert_native_compaction_probe(
+    assert_no_per_request_catalog_probe(
         &missing_detail_statements,
         "native_compaction_v2 missing-column detail",
     );
@@ -1055,6 +1051,11 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
     .execute(&seed)
     .await
     .expect("seed true, false, and NULL compatibility values");
+    database.close().await;
+    let database = Database::open(&database_url("usage-parity-native-compaction"))
+        .await
+        .expect("reopen database after schema migration to refresh OptionalColumns");
+    let service = UsageRecords(database.clone());
 
     let before = sql_log_barrier(&database.pool, application_name).await;
     let present_list = service
@@ -1067,7 +1068,7 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
         &present_statements,
         "native_compaction_v2 present-column list",
     );
-    assert_native_compaction_probe(
+    assert_no_per_request_catalog_probe(
         &present_statements,
         "native_compaction_v2 present-column list",
     );
@@ -1100,7 +1101,10 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
         let after = sql_log_barrier(&database.pool, application_name).await;
         let statements = operation_statements(application_name, &before, &after);
         assert_read_only_queries(&statements, "native_compaction_v2 present-column detail");
-        assert_native_compaction_probe(&statements, "native_compaction_v2 present-column detail");
+        assert_no_per_request_catalog_probe(
+            &statements,
+            "native_compaction_v2 present-column detail",
+        );
         assert_eq!(detail["native_compaction_v2"], json!(expected));
         let list_item = present_items
             .iter()
@@ -1108,6 +1112,42 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
             .expect("present-column list contains detail row");
         assert_eq!(list_item, &detail);
     }
+
+    // Drop legacy video columns live while cached; 42703 retry must recover transparently.
+    sqlx::query(
+        "ALTER TABLE usage_logs DROP COLUMN video_count, DROP COLUMN video_duration_seconds, DROP COLUMN video_resolution",
+    )
+    .execute(&seed)
+    .await
+    .expect("drop optional video columns to simulate older Sub2API schema");
+    let no_video_list = service
+        .list_at(&filter, at)
+        .await
+        .expect("list recovers via 42703 re-probe when video columns are absent");
+    let no_video_item = no_video_list["items"]
+        .as_array()
+        .expect("no-video list items")
+        .iter()
+        .find(|row| row["id"] == json!(1))
+        .expect("no-video list contains row 1");
+    assert_eq!(no_video_item["video_count"], json!(0));
+    assert_eq!(no_video_item["video_duration_seconds"], Value::Null);
+    assert_eq!(no_video_item["video_resolution"], Value::Null);
+    let before = sql_log_barrier(&database.pool, application_name).await;
+    let no_video_detail = service
+        .detail(1)
+        .await
+        .expect("detail uses refreshed OptionalColumns when video columns are absent");
+    let after = sql_log_barrier(&database.pool, application_name).await;
+    let no_video_detail_statements = operation_statements(application_name, &before, &after);
+    assert_read_only_queries(&no_video_detail_statements, "missing-video-columns detail");
+    assert_no_per_request_catalog_probe(
+        &no_video_detail_statements,
+        "missing-video-columns detail",
+    );
+    assert_eq!(no_video_detail["video_count"], json!(0));
+    assert_eq!(no_video_detail["video_duration_seconds"], Value::Null);
+    assert_eq!(no_video_detail["video_resolution"], Value::Null);
 
     sqlx::query("DROP TABLE usage_logs")
         .execute(&seed)
@@ -1122,7 +1162,7 @@ async fn native_compaction_v2_is_schema_compatible_and_read_only() {
         &failed_statements,
         "native_compaction_v2 missing-table error",
     );
-    assert_native_compaction_probe(
+    assert_no_per_request_catalog_probe(
         &failed_statements,
         "native_compaction_v2 missing-table error",
     );

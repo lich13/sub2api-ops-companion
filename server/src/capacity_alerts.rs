@@ -353,10 +353,11 @@ impl CapacityAlerts {
         {
             return Ok(());
         }
-        self.store.transaction(|data| {
+        self.store.0.transaction_checked(|data, mutated| {
             for key in ["gateway_since", "apikey_since", "detection_since"] {
                 if !truthy(&data[key]) {
                     data[key] = datetime(at).into();
+                    *mutated = true;
                 }
             }
             Ok(())
@@ -468,7 +469,7 @@ impl CapacityAlerts {
     }
     pub async fn poll(&self) -> Result<()> {
         let at = (self.clock)();
-        let state = self.store.shared_snapshot()?;
+        let (store_rev, state) = self.store.shared_snapshot_versioned()?;
         if state["cursor"].is_null() {
             let row = self
                 .db
@@ -492,6 +493,100 @@ impl CapacityAlerts {
             }
             return Ok(());
         }
+        let since = (at - Duration::minutes(5))
+            .max(parse_datetime(&state["initialized_at"]).ok_or_else(Error::internal)?);
+        let (upper_cursor, seen_ids) = self.effective_cursor_and_seen(at)?;
+        let slow_in_backoff = self
+            .slow_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .is_some_and(|(failed_at, retry_at)| at >= failed_at && at < retry_at);
+        let window_start = at - Duration::hours(24);
+        let valid_slow = if slow_in_backoff {
+            None
+        } else {
+            self.slow_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .filter(|cached| {
+                    cached.store_rev == store_rev
+                        && at >= cached.scanned_at
+                        && at < cached.scanned_at + Duration::seconds(300)
+                        && cached
+                            .earliest_sample_at
+                            .is_none_or(|earliest| earliest >= window_start)
+                })
+                .cloned()
+        };
+        if let Some(cached) = valid_slow {
+            if let Ok(Some(check)) = self
+                .db
+                .one(
+                    "SELECT \
+                       COALESCE((SELECT MAX(id) FROM ops_error_logs), 0)::bigint AS err_max_id, \
+                       CASE WHEN $1 > 0 THEN EXISTS ( \
+                         SELECT 1 FROM ops_error_logs \
+                         WHERE created_at >= $2 AND id <= $1 AND NOT (id = ANY($3)) \
+                       ) ELSE FALSE END AS has_recent_err, \
+                       b.global_max_id, s.accounts_count, s.accounts_max_id, s.accounts_xor, t.tail_max_id, t.tail_count \
+                     FROM (SELECT COALESCE(MAX(id), 0)::bigint AS global_max_id FROM usage_logs) b \
+                     CROSS JOIN ( \
+                       SELECT COUNT(*)::bigint AS accounts_count, \
+                              COALESCE(MAX(id), 0)::bigint AS accounts_max_id, \
+                              COALESCE(BIT_XOR(hashint8extended(id, 0)), 0)::bigint AS accounts_xor \
+                       FROM accounts \
+                       WHERE deleted_at IS NULL AND platform='openai' AND type IN ('oauth','apikey') \
+                     ) s \
+                     LEFT JOIN LATERAL ( \
+                       SELECT COALESCE(MAX(u.id), 0)::bigint AS tail_max_id, COUNT(*)::bigint AS tail_count \
+                       FROM usage_logs u JOIN accounts a ON a.id=u.account_id \
+                       WHERE u.id > $4 AND u.created_at <= $5 \
+                         AND a.deleted_at IS NULL AND a.platform='openai' AND a.type IN ('oauth','apikey') \
+                     ) t ON b.global_max_id >= $4 AND b.global_max_id - $4 <= 20000",
+                    &[
+                        upper_cursor.into(),
+                        since.into(),
+                        crate::db::Param::Ints(seen_ids.clone()),
+                        cached.floor_id.into(),
+                        at.into(),
+                    ],
+                )
+                .await
+            {
+                let err_max_id = integer(&check["err_max_id"]).unwrap_or(0);
+                let has_recent_err = check["has_recent_err"] == true;
+                if err_max_id <= upper_cursor && !has_recent_err {
+                    if let (Some(tail_max_id), Some(tail_count)) = (
+                        integer(&check["tail_max_id"]),
+                        integer(&check["tail_count"]),
+                    ) {
+                        let current_wm = (
+                            (
+                                integer(&check["accounts_count"]).unwrap_or(0),
+                                integer(&check["accounts_max_id"]).unwrap_or(0),
+                                integer(&check["accounts_xor"]).unwrap_or(0),
+                            ),
+                            tail_max_id,
+                            tail_count,
+                        );
+                        if current_wm == cached.watermark {
+                            let mut last = self
+                                .last_seen_cleanup
+                                .lock()
+                                .map_err(|_| Error::internal())?;
+                            if last.is_none_or(|last| at - last >= Duration::seconds(60)) {
+                                self.collect_polled(&[], false, at)?;
+                                *last = Some(at);
+                            }
+                            self.clear_slow_backoff();
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
         for _ in 0..20 {
             let cursor = self.effective_cursor(at)?;
             let rows = self
@@ -506,8 +601,6 @@ impl CapacityAlerts {
                 break;
             }
         }
-        let since = (at - Duration::minutes(5))
-            .max(parse_datetime(&state["initialized_at"]).ok_or_else(Error::internal)?);
         let (upper_cursor, seen_ids) = self.effective_cursor_and_seen(at)?;
         let has_recent = upper_cursor > 0
             && self
@@ -602,25 +695,31 @@ impl CapacityAlerts {
                 return Ok(());
             }
         }
-        let emitted = self.store.transaction(|data| {
+        let emitted = self.store.0.transaction_checked(|data, mutated| {
             let mut cursor = integer(&data["cursor"]).unwrap_or(0);
             if let Some((buffered_cursor, buffered_seen)) = &buffered {
                 if *buffered_cursor > cursor {
                     cursor = *buffered_cursor;
                     data["cursor"] = json!(cursor);
+                    *mutated = true;
                 }
                 let map = data["seen"].as_object_mut().unwrap();
                 for (k, v) in buffered_seen {
                     let val = Value::String(v.clone());
-                    if keep_seen(k, &val, cursor) {
-                        map.entry(k.clone()).or_insert(val);
+                    if keep_seen(k, &val, cursor) && !map.contains_key(k) {
+                        map.insert(k.clone(), val);
+                        *mutated = true;
                     }
                 }
             }
+            let seen_before = data["seen"].as_object().map_or(0, |m| m.len());
             data["seen"]
                 .as_object_mut()
                 .unwrap()
                 .retain(|key, t| keep_seen(key, t, cursor));
+            if data["seen"].as_object().map_or(0, |m| m.len()) != seen_before {
+                *mutated = true;
+            }
             let mut emitted = vec![];
             for row in rows {
                 let Some(id) = integer(&row["id"]) else {
@@ -631,6 +730,7 @@ impl CapacityAlerts {
                     continue;
                 }
                 data["seen"][&key] = datetime(at).into();
+                *mutated = true;
                 if truthy(&row["account_deleted_at"])
                     || error_evidence::match_message(row).is_none()
                 {
@@ -679,12 +779,16 @@ impl CapacityAlerts {
                 emitted.push((status, id, aid, reason));
             }
             if advance {
-                data["cursor"] = json!(cursor.max(
+                let next_cursor = cursor.max(
                     rows.iter()
                         .filter_map(|r| integer(&r["id"]))
                         .max()
-                        .unwrap_or(cursor)
-                ));
+                        .unwrap_or(cursor),
+                );
+                if next_cursor != cursor {
+                    data["cursor"] = json!(next_cursor);
+                    *mutated = true;
+                }
             }
             Ok(emitted)
         })?;
@@ -1000,11 +1104,6 @@ fn slow_projection(
     json!({"slow_ttft":states,"alerts":alerts})
 }
 
-const NON_TEXT: &[&str] = &[
-    "/audio", "/images", "/videos", "-image", "-video", "-tts", "-stt", "realtime", "whisper",
-    "dall-e",
-];
-
 fn text_stream(row: &Value) -> Option<String> {
     if row["stream"] != true {
         return None;
@@ -1028,7 +1127,7 @@ fn text_stream(row: &Value) -> Option<String> {
         return None;
     }
     let source = format!("{} {}", string(&row["inbound_endpoint"]), model).to_lowercase();
-    if NON_TEXT.iter().any(|v| source.contains(v)) {
+    if sql::NON_TEXT_TOKENS.iter().any(|v| source.contains(v)) {
         return None;
     }
     Some(model.into())

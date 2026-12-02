@@ -1,5 +1,5 @@
 //! A local, fixed-target authority. No request can supply a file or command.
-use super::{effective, environment_override, get, parse_yaml, prepare, CATALOG, MAX_CONFIG_BYTES};
+use super::{effective_with_overrides, get, parse_yaml, prepare, CATALOG, MAX_CONFIG_BYTES};
 use crate::{
     compat::{sha256, string},
     error::{Error, Result},
@@ -24,7 +24,7 @@ const MAX_IPC_CONCURRENCY: usize = 32;
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const IPC_BUSY_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(super) async fn read_frame(stream: &mut UnixStream) -> Result<Value> {
+pub(super) async fn read_frame_bytes(stream: &mut UnixStream) -> Result<Vec<u8>> {
     let n = stream.read_u32().await? as usize;
     if n > MAX_FRAME {
         return Err(Error::invalid());
@@ -34,6 +34,10 @@ pub(super) async fn read_frame(stream: &mut UnixStream) -> Result<Value> {
     if bytes.len() != n {
         return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
     }
+    Ok(bytes)
+}
+pub(super) async fn read_frame(stream: &mut UnixStream) -> Result<Value> {
+    let bytes = read_frame_bytes(stream).await?;
     serde_json::from_slice(&bytes).map_err(|_| Error::invalid())
 }
 pub(super) async fn write_frame<T: serde::Serialize + ?Sized>(
@@ -59,9 +63,12 @@ struct SnapshotReply {
     healthy: bool,
     runtime_revision: String,
     revision: String,
-    catalog: &'static serde_json::value::RawValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog: Option<&'static serde_json::value::RawValue>,
     values: Value,
     unknown: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_sha256: Option<&'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -239,11 +246,13 @@ impl Host {
         }
     }
     fn read(&self) -> Result<Vec<u8>> {
-        let m = std::fs::symlink_metadata(&self.config)?;
-        if !m.is_file() || m.len() > MAX_CONFIG_BYTES as u64 {
-            return Err(Error::new(409, "配置文件类型或大小不受支持"));
-        }
-        Ok(std::fs::read(&self.config)?)
+        crate::store::blocking_file_io(|| {
+            let m = std::fs::symlink_metadata(&self.config)?;
+            if !m.is_file() || m.len() > MAX_CONFIG_BYTES as u64 {
+                return Err(Error::new(409, "配置文件类型或大小不受支持"));
+            }
+            Ok(std::fs::read(&self.config)?)
+        })
     }
     fn update(&self, status: &str, message: &str) {
         *self.operation.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -254,23 +263,37 @@ impl Host {
         let bytes = self.read()?;
         Ok((o, bytes))
     }
-    async fn snapshot_reply(&self) -> Result<SnapshotReply> {
+    async fn snapshot_reply(&self, omit_matching_catalog: bool) -> Result<SnapshotReply> {
         static CATALOG_RAW: LazyLock<&'static serde_json::value::RawValue> = LazyLock::new(|| {
-            serde_json::from_str::<&serde_json::value::RawValue>(super::CATALOG_JSON)
+            serde_json::from_str::<&serde_json::value::RawValue>(super::CATALOG_JSON.as_str())
                 .expect("valid compact catalog json")
         });
         let (o, bytes) = self.current().await?;
         let config = parse_yaml(&bytes)?;
         let supported = o.version == CATALOG["version"] && o.commit == CATALOG["revision"];
-        let effective = effective(&config, &o.env);
+        let (effective, overrides) = effective_with_overrides(&config, &o.env);
         let mut values = json!({});
         for f in CATALOG["fields"].as_array().unwrap() {
             if f["internal"] == true {
                 continue;
             }
             let path = string(&f["path"]);
-            let overridden = environment_override(f, &config, &o.env);
-            values[path] = json!({"configured":get(&config,path).is_some(),"yaml":get(&config,path),"effective":get(&effective,path),"source":if overridden.is_some(){"environment"}else if get(&config,path).is_some(){"yaml"}else{"default"},"environment":overridden.as_ref().map(|(k,_)|k),"editable":f["editable"]==true&&overridden.is_none()});
+            let overridden = overrides.get(path);
+            let yaml_val = get(&config, path);
+            values[path] = json!({
+                "configured": yaml_val.is_some(),
+                "yaml": yaml_val,
+                "effective": get(&effective, path),
+                "source": if overridden.is_some() {
+                    "environment"
+                } else if yaml_val.is_some() {
+                    "yaml"
+                } else {
+                    "default"
+                },
+                "environment": overridden,
+                "editable": f["editable"] == true && overridden.is_none(),
+            });
         }
         let mut unknown = vec![];
         fn walk(v: &Value, path: &str, out: &mut Vec<Value>) {
@@ -294,6 +317,11 @@ impl Host {
             }
         }
         walk(&config, "", &mut unknown);
+        let (catalog, catalog_sha256) = if omit_matching_catalog {
+            (None, Some(super::CATALOG_SHA256))
+        } else {
+            (Some(*CATALOG_RAW), None)
+        };
         Ok(SnapshotReply {
             available: true,
             editable: true,
@@ -307,14 +335,15 @@ impl Host {
             healthy: o.healthy,
             runtime_revision: o.process,
             revision: sha256(&bytes),
-            catalog: *CATALOG_RAW,
+            catalog,
             values,
             unknown,
+            catalog_sha256,
         })
     }
     #[cfg(test)]
     async fn snapshot(&self) -> Result<Value> {
-        Ok(serde_json::to_value(self.snapshot_reply().await?)?)
+        Ok(serde_json::to_value(self.snapshot_reply(false).await?)?)
     }
     async fn checked(&self, payload: &Value) -> Result<(Observed, Vec<u8>, Vec<u8>)> {
         let (o, before) = self.current().await?;
@@ -429,9 +458,13 @@ impl Host {
             return Err(Error::new(409, "当前连接与宿主机绑定的 Sub2API 不一致"));
         }
         match string(&request["action"]) {
-            "read" => Ok(HostPayload::Snapshot(Box::new(
-                self.snapshot_reply().await?,
-            ))),
+            "read" => {
+                let omit_catalog = request.get("catalog_sha256").and_then(Value::as_str)
+                    == Some(super::CATALOG_SHA256);
+                Ok(HostPayload::Snapshot(Box::new(
+                    self.snapshot_reply(omit_catalog).await?,
+                )))
+            }
             "operation" => Ok(HostPayload::Json(
                 self.operation
                     .lock()
@@ -472,21 +505,23 @@ impl Host {
     }
 }
 fn atomic(path: &Path, bytes: &[u8], original: &Path) -> Result<()> {
-    let metadata = std::fs::metadata(original)?;
-    let parent = path.parent().ok_or_else(Error::invalid)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(metadata.mode() & 0o777))?;
-    use std::os::fd::AsRawFd;
-    // Preserve the file's actual owner, even though the host helper is root.
-    if unsafe { libc::fchown(tmp.as_file().as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
-        return Err(Error::internal());
-    }
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|_| Error::internal())?;
-    std::fs::File::open(parent)?.sync_all()?;
-    Ok(())
+    crate::store::blocking_file_io(|| {
+        let metadata = std::fs::metadata(original)?;
+        let parent = path.parent().ok_or_else(Error::invalid)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(metadata.mode() & 0o777))?;
+        use std::os::fd::AsRawFd;
+        // Preserve the file's actual owner, even though the host helper is root.
+        if unsafe { libc::fchown(tmp.as_file().as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
+            return Err(Error::internal());
+        }
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|_| Error::internal())?;
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })
 }
 fn dispatch_ipc_stream(
     mut stream: UnixStream,
@@ -539,6 +574,7 @@ pub async fn run(args: &[String]) -> Result<()> {
                 | "--container"
                 | "--config"
                 | "--client-uid"
+                | "--client-gid"
                 | "--upstream-url"
                 | "--public-url"
         ) {
@@ -561,6 +597,10 @@ pub async fn run(args: &[String]) -> Result<()> {
     let uid = required("--client-uid")?
         .parse::<u32>()
         .map_err(|_| Error::invalid())?;
+    let gid = match options.get("--client-gid") {
+        Some(raw) => raw.parse::<u32>().map_err(|_| Error::invalid())?,
+        None => uid,
+    };
     let targets = [options.get("--upstream-url"), options.get("--public-url")]
         .into_iter()
         .flatten()
@@ -577,6 +617,12 @@ pub async fn run(args: &[String]) -> Result<()> {
     ));
     let parent = socket.parent().ok_or_else(Error::invalid)?;
     std::fs::create_dir_all(parent)?;
+    let directory = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes())
+        .map_err(|_| Error::invalid())?;
+    if unsafe { libc::chown(directory.as_ptr(), 0, gid) } != 0 {
+        return Err(Error::internal());
+    }
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o750))?;
     if socket.exists() {
         if UnixStream::connect(&socket).await.is_ok() {
             return Err(Error::conflict("宿主机配置接口已在运行"));
@@ -586,14 +632,9 @@ pub async fn run(args: &[String]) -> Result<()> {
     let listener = UnixListener::bind(&socket)?;
     let name = std::ffi::CString::new(socket.as_os_str().as_encoded_bytes())
         .map_err(|_| Error::invalid())?;
-    let directory = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes())
-        .map_err(|_| Error::invalid())?;
-    if unsafe { libc::chown(name.as_ptr(), 0, uid) } != 0
-        || unsafe { libc::chown(directory.as_ptr(), 0, uid) } != 0
-    {
+    if unsafe { libc::chown(name.as_ptr(), 0, gid) } != 0 {
         return Err(Error::internal());
     }
-    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o750))?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o660))?;
     let ipc_limit = Arc::new(tokio::sync::Semaphore::new(MAX_IPC_CONCURRENCY));
     let busy_limit = Arc::new(tokio::sync::Semaphore::new(MAX_IPC_CONCURRENCY));

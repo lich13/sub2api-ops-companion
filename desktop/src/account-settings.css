@@ -10,6 +10,7 @@
 }
 .account-settings-dialog {
   width: min(620px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
   max-height: calc(100dvh - 32px);
   display: flex;
   flex-direction: column;
@@ -159,9 +160,6 @@
   grid-column: 1;
   grid-row: 1;
 }
-.settings-model-row.mapping > svg {
-  display: none;
-}
 .settings-model-row.mapping > input:nth-of-type(2) {
   grid-column: 1;
   grid-row: 2;
@@ -274,37 +272,46 @@
   line-height: 17px;
   font-variant-numeric: tabular-nums;
 }
-.scheduling-parameters > div > button:hover {
-  background: var(--hover);
-  border-color: var(--line);
+@media (hover: hover) and (pointer: fine) {
+  .scheduling-parameters > div > button:hover {
+    background: var(--hover);
+    border-color: var(--line);
+  }
 }
 .numeric-editor-backdrop {
-  position: fixed;
-  inset: 0;
   z-index: 350;
-  background: transparent;
 }
 .numeric-editor {
-  position: fixed;
+  position: relative;
   margin: 0;
-  font-size: 12px;
-  max-height: calc(100dvh - 24px);
+  width: min(320px, calc(100vw - 24px));
+  background: var(--surface-elevated);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   overflow-y: auto;
 }
 .numeric-editor > header {
-  padding: 10px 12px 4px;
+  display: flex;
+  align-items: center;
+  padding: 12px 14px 4px;
   justify-content: space-between;
 }
 .numeric-editor > header .icon-button {
-  min-height: 26px;
-  min-width: 26px;
-  padding: 4px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 6px;
 }
 .numeric-input-row {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 36px;
-  gap: 6px;
-  margin: 8px 12px 12px;
+  grid-template-columns: var(--control-h-touch) minmax(0, 1fr) var(
+      --control-h-touch
+    );
+  gap: 8px;
+  margin: 10px 14px 12px;
 }
 .numeric-input-row input {
   width: 100%;
@@ -312,11 +319,12 @@
   font-size: 15px;
   font-variant-numeric: tabular-nums;
   padding: 6px 10px;
-  height: 36px;
+  min-height: var(--control-h-touch);
 }
 .numeric-input-row button {
   padding: 6px;
-  min-height: 36px;
+  min-height: var(--control-h-touch);
+  min-width: var(--control-h-touch);
   justify-content: center;
 }
 .numeric-auto {

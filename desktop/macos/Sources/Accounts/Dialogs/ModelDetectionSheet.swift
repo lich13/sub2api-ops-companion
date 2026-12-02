@@ -3,7 +3,7 @@ import os
 
 /// Matches `desktop/src/ModelDetectionDialog.tsx` (`schedule_mode: "smart" | "fixed"`, `last_automatic_started_at`, API-key `model_override`).
 public struct ModelDetectionSheet: View {
-    private static let logger = Logger(subsystem: "com.sub2ops.desktop", category: "ModelDetectionSheet")
+    private static let logger = Logger(subsystem: DS.logSubsystem, category: "ModelDetectionSheet")
     public let account: Account
     @Bindable public var store: AppStore
     public let onClose: () -> Void
@@ -166,27 +166,21 @@ public struct ModelDetectionSheet: View {
                             .font(DS.fontCompactMedium)
                             .foregroundStyle(DS.muted)
                         if isSmartMode {
-                            TextField(text: $smartMinIntervalText, prompt: Text(verbatim: "5–30")) { EmptyView() }
-                                .textFieldStyle(.plain)
-                                .font(DS.fontBody)
-                                .monospacedDigit()
-                                .padding(.horizontal, 10)
-                                .frame(height: DS.controlHeight)
-                                .background(DS.surface)
-                                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(invalidInterval ? DS.bad : DS.line, lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                                .disabled(saving || !store.state.online)
+                            LinearTextField(
+                                text: $smartMinIntervalText,
+                                prompt: "5–30",
+                                height: DS.controlHeight,
+                                invalid: invalidInterval,
+                                disabled: saving || !store.state.online
+                            )
                         } else {
-                            TextField(text: $fixedIntervalText, prompt: Text(verbatim: "≥ 1")) { EmptyView() }
-                                .textFieldStyle(.plain)
-                                .font(DS.fontBody)
-                                .monospacedDigit()
-                                .padding(.horizontal, 10)
-                                .frame(height: DS.controlHeight)
-                                .background(DS.surface)
-                                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(invalidInterval ? DS.bad : DS.line, lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                                .disabled(saving || !store.state.online)
+                            LinearTextField(
+                                text: $fixedIntervalText,
+                                prompt: "≥ 1",
+                                height: DS.controlHeight,
+                                invalid: invalidInterval,
+                                disabled: saving || !store.state.online
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -353,7 +347,8 @@ public struct ModelDetectionSheet: View {
             await readAll(replaceDraft: true, refreshDirectory: false)
             var hadPollError = false
             while !Task.isCancelled && store.state.online {
-                try? await Task.sleep(for: .seconds(2))
+                let isActive = ["queued", "running", "retrying", "handling"].contains(serverState?.status ?? "")
+                try? await Task.sleep(for: .seconds(isActive ? 2 : 10))
                 guard !Task.isCancelled, store.state.online, !saving else { continue }
                 do {
                     let latest: ModelDetectionReply = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-detection")

@@ -266,7 +266,27 @@ pub(crate) mod state {
     }
 }
 
-const SELECT: &str = "SELECT id,status,schedulable,temp_unschedulable_until,temp_unschedulable_reason,rate_limited_at,overload_until,error_message,updated_at,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id,jsonb_build_object('parent_account_id',extra->'parent_account_id') AS extra FROM accounts WHERE deleted_at IS NULL";
+fn keepalive_select_sql(
+    cols: crate::db::OptionalColumns,
+    filter: &str,
+) -> std::borrow::Cow<'static, str> {
+    let parent_col = if cols.account_parent_id {
+        "nullif(parent_account_id::text,'')::bigint"
+    } else {
+        "NULL::bigint"
+    };
+    std::borrow::Cow::Owned(format!(
+        "SELECT id,status,schedulable,temp_unschedulable_until,temp_unschedulable_reason,rate_limited_at,overload_until,error_message,updated_at,{parent_col} AS parent_account_id,jsonb_build_object('parent_account_id',extra->'parent_account_id') AS extra FROM accounts WHERE deleted_at IS NULL {filter}"
+    ))
+}
+
+#[derive(Default)]
+struct GatesCache {
+    models_rev: u64,
+    models: BTreeSet<i64>,
+    ops_rev: u64,
+    operations: BTreeSet<i64>,
+}
 
 #[derive(Clone)]
 pub struct Keepalive {
@@ -279,6 +299,7 @@ pub struct Keepalive {
     cursor: Arc<Mutex<i64>>,
     tick_lock: Arc<tokio::sync::Mutex<()>>,
     notice_lock: Arc<tokio::sync::Mutex<()>>,
+    gates_cache: Arc<Mutex<GatesCache>>,
 }
 
 struct Running {
@@ -325,10 +346,25 @@ impl Keepalive {
             cursor: Default::default(),
             tick_lock: Default::default(),
             notice_lock: Default::default(),
+            gates_cache: Default::default(),
         }
     }
     fn now(&self) -> DateTime<Utc> {
         self.detection.now()
+    }
+    pub(crate) fn idle_schedule_delay(
+        &self,
+        default_interval: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        let Ok(data) = self.store.read_shared() else {
+            return Some(default_interval);
+        };
+        let has_enabled = data["accounts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, value)| value["enabled"] == true);
+        has_enabled.then_some(default_interval)
     }
     pub fn control(&self, id: i64) -> Result<Control> {
         match self.store.read_shared()?["accounts"].get(id.to_string()) {
@@ -353,7 +389,7 @@ impl Keepalive {
             .actions
             .queries
             .db
-            .one(&format!("{SELECT} AND id=$1"), &[id.into()])
+            .one_with_columns(|cols| keepalive_select_sql(cols, "AND id=$1"), &[id.into()])
             .await
     }
     fn inflight(&self, id: i64) -> bool {
@@ -386,18 +422,32 @@ impl Keepalive {
                 .filter(|id| *id > 0)
                 .collect()
         };
+        let models_rev = self.detection.tests.store.cache_revision()?;
+        let ops_rev = self.operations.store.0.cache_revision()?;
+        let (models, operations) = {
+            let mut cache = self.gates_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.models_rev != models_rev || models_rev == 0 {
+                cache.models = active(
+                    self.detection.tests.shared_data()?.as_ref(),
+                    crate::model_tests::ACTIVE,
+                );
+                cache.models_rev = models_rev;
+            }
+            if cache.ops_rev != ops_rev || ops_rev == 0 {
+                cache.operations = active(
+                    self.operations.store.read_shared()?.as_ref(),
+                    crate::operations::PENDING,
+                );
+                cache.ops_rev = ops_rev;
+            }
+            (cache.models.clone(), cache.operations.clone())
+        };
         Ok(Gates {
             marks: self.detection.capacity.store.shared_snapshot()?,
             detection: self.detection.store.read_shared()?,
             oauth: self.detection.monitor.shared_state()?,
-            models: active(
-                self.detection.tests.shared_data()?.as_ref(),
-                crate::model_tests::ACTIVE,
-            ),
-            operations: active(
-                self.operations.store.read_shared()?.as_ref(),
-                crate::operations::PENDING,
-            ),
+            models,
+            operations,
         })
     }
     fn blocked_in(&self, id: i64, row: &Value, gates: &Gates) -> &'static str {
@@ -525,16 +575,25 @@ impl Keepalive {
         if controls.is_empty() {
             return Ok(());
         }
+        let now = self.now();
         let rows = self
             .detection
             .actions
             .queries
             .db
-            .all(
-                &format!("{SELECT} AND id=ANY($1) ORDER BY id"),
-                &[Param::Ints(controls.keys().copied().collect())],
+            .all_with_columns(
+                |cols| {
+                    keepalive_select_sql(
+                        cols,
+                        "AND id=ANY($1) AND temp_unschedulable_until > $2 ORDER BY id",
+                    )
+                },
+                &[Param::Ints(controls.keys().copied().collect()), now.into()],
             )
             .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
         let gates = self.gates()?;
         let cursor = *self.cursor.lock().map_err(|_| Error::internal())?;
         let mut rows = rows;

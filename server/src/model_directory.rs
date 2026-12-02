@@ -167,15 +167,26 @@ pub(crate) async fn fetch(
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| Failure::permanent(Error::new(502, "上游模型分页标识缺失")))?;
-            if !cursors.insert(cursor.to_owned()) || cursors.len() > 100 {
-                return Err(Failure::permanent(Error::new(502, "上游模型分页无效")));
-            }
-            page_url = url.clone();
-            page_url.query_pairs_mut().append_pair("after_id", cursor);
+            page_url = next_page_url(&url, &mut cursors, "after_id", cursor)
+                .map_err(Failure::permanent)?;
         }
     })
     .await
     .map_err(|_| Failure::temporary(Error::new(504, "上游模型目录读取超时，请稍后重试")))?
+}
+
+fn next_page_url(
+    base: &reqwest::Url,
+    cursors: &mut BTreeSet<String>,
+    key: &str,
+    cursor: &str,
+) -> Result<reqwest::Url> {
+    if !cursors.insert(cursor.to_owned()) || cursors.len() > 100 {
+        return Err(Error::new(502, "上游模型分页无效"));
+    }
+    let mut page_url = base.clone();
+    page_url.query_pairs_mut().append_pair(key, cursor);
+    Ok(page_url)
 }
 
 async fn read_http_timeout(
@@ -215,15 +226,7 @@ async fn catalog_request(db: &Database, account: &Value) -> Result<(reqwest::Url
     let kind = string(&account["type"]);
     if !matches!(
         platform,
-        "openai"
-            | "grok"
-            | "anthropic"
-            | "gemini"
-            | "kimi"
-            | "zhipu"
-            | "deepseek"
-            | "minimax"
-            | "opencode_go"
+        "grok" | "anthropic" | "gemini" | "kimi" | "zhipu" | "deepseek" | "minimax" | "opencode_go"
     ) {
         return Err(Error::new(422, "该平台没有只读目录协议"));
     }
@@ -241,26 +244,8 @@ async fn catalog_request(db: &Database, account: &Value) -> Result<(reqwest::Url
         return Err(Error::new(422, "当前凭据不可用"));
     }
     let mut headers: Headers = [("Accept".into(), "application/json".into())].into();
-    let mut url;
-    if platform == "openai" && kind == "oauth" {
-        url =
-            format!("https://chatgpt.com/backend-api/codex/models?client_version={CLIENT_VERSION}");
-        headers.extend([
-            ("Authorization".into(), format!("Bearer {token}")),
-            ("Originator".into(), "codex_cli_rs".into()),
-            ("Version".into(), CLIENT_VERSION.into()),
-            (
-                "User-Agent".into(),
-                format!("codex_cli_rs/{CLIENT_VERSION} (Ubuntu 22.4.0; x86_64) xterm-256color"),
-            ),
-        ]);
-        if truthy(&credentials["chatgpt_account_id"]) {
-            headers.insert(
-                "ChatGPT-Account-ID".into(),
-                string(&credentials["chatgpt_account_id"]).into(),
-            );
-        }
-    } else if platform == "gemini" {
+    let url;
+    if platform == "gemini" {
         if kind != "apikey" {
             return Err(Error::new(422, "该凭据没有只读目录接口"));
         }
@@ -300,7 +285,6 @@ async fn catalog_request(db: &Database, account: &Value) -> Result<(reqwest::Url
         }
         if base.is_empty() {
             base = match platform {
-                "openai" => "https://api.openai.com/v1",
                 "grok" => "https://api.x.ai/v1",
                 "anthropic" => "https://api.anthropic.com/v1",
                 _ => "",
@@ -327,9 +311,6 @@ async fn catalog_request(db: &Database, account: &Value) -> Result<(reqwest::Url
                 }
             )
         };
-        if platform == "openai" {
-            url.push_str(&format!("?client_version={CLIENT_VERSION}"));
-        }
         headers.insert("Authorization".into(), format!("Bearer {token}"));
         if platform == "anthropic" {
             headers.insert("anthropic-version".into(), "2023-06-01".into());
@@ -373,17 +354,7 @@ async fn catalog_request(db: &Database, account: &Value) -> Result<(reqwest::Url
 
 async fn catalog_client(db: &Database, account: &Value) -> Result<reqwest::Client> {
     let proxy_url = if let Some(id) = integer(&account["proxy_id"]).filter(|v| *v != 0) {
-        let proxy = db
-            .one(
-                "SELECT protocol,host,port,username,password FROM proxies WHERE id=$1 AND deleted_at IS NULL",
-                &[id.into()],
-            )
-            .await?
-            .ok_or_else(|| Error::new(422, "账号代理不可用"))?;
-        Some(
-            crate::model_target::format_proxy_url(&proxy)
-                .map_err(|_| Error::new(422, "账号代理不可用"))?,
-        )
+        Some(crate::model_target::proxy_url_for_id(db, id, 422).await?)
     } else {
         None
     };
@@ -445,11 +416,7 @@ async fn catalog_pages(
         let Some((key, cursor, field)) = next else {
             break;
         };
-        if !cursors.insert(cursor.clone()) || cursors.len() > 100 {
-            return Err(Error::new(502, "上游模型分页无效"));
-        }
-        let mut page_url = parsed.clone();
-        page_url.query_pairs_mut().append_pair(key, &cursor);
+        let page_url = next_page_url(parsed, &mut cursors, key, &cursor)?;
         let (reply_status, reply_body) = tokio::time::timeout_at(
             deadline,
             read_http_timeout(client, page_url.as_str(), headers, timeout),
@@ -508,8 +475,18 @@ fn redact_catalog(data: &mut Value, credentials: &Value) {
 
 pub async fn account_models_read(db: &Database, id: i64) -> Result<Vec<Value>> {
     let account = db
-        .one(
-            "SELECT a.id,a.platform,a.type,coalesce(p.credentials,a.credentials) AS credentials,a.extra,coalesce(a.proxy_id,p.proxy_id) AS proxy_id FROM accounts a LEFT JOIN accounts p ON p.id=coalesce(nullif(to_jsonb(a)->>'parent_account_id','')::bigint,nullif(a.extra->>'parent_account_id','')::bigint) AND p.deleted_at IS NULL WHERE a.id=$1 AND a.deleted_at IS NULL",
+        .one_with_columns(
+            |cols| {
+                let parent_expr = if cols.account_parent_id {
+                    "coalesce(a.parent_account_id,nullif(a.extra->>'parent_account_id','')::bigint)"
+                } else {
+                    "nullif(a.extra->>'parent_account_id','')::bigint"
+                };
+                format!(
+                    "SELECT a.id,a.platform,a.type,coalesce(p.credentials,a.credentials) AS credentials,a.extra,coalesce(a.proxy_id,p.proxy_id) AS proxy_id FROM accounts a LEFT JOIN accounts p ON p.id={parent_expr} AND p.deleted_at IS NULL WHERE a.id=$1 AND a.deleted_at IS NULL"
+                )
+                .into()
+            },
             &[id.into()],
         )
         .await?

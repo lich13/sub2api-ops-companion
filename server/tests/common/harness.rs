@@ -9,7 +9,7 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use sqlx::types::Json as SqlJson;
+use sqlx::{types::Json as SqlJson, Connection, PgConnection};
 use std::{
     fs,
     future::Future,
@@ -359,5 +359,171 @@ impl PriorityOrdersTestExt for PriorityOrders {
     async fn submit_test(&self, request: &Value) -> Result<Value> {
         priority_orders::validate_request(request)?;
         self.submit_validated(request).await
+    }
+}
+
+pub struct IsolatedSchema {
+    pub owner: Database,
+    schema: String,
+    pub url: String,
+}
+
+impl IsolatedSchema {
+    pub async fn new(prefix: &str, seed_sql: Option<&str>) -> Self {
+        let database_url =
+            std::env::var("DATABASE_URL").expect("runner must provide temporary DATABASE_URL");
+        let owner = Database::open(&database_url)
+            .await
+            .expect("open owner PostgreSQL connection");
+        let schema = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&owner.pool)
+            .await
+            .expect("create isolated fixture schema");
+        let mut url = reqwest::Url::parse(&database_url).expect("parse temporary DATABASE_URL");
+        url.query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema}"));
+        let scoped = Database::open(url.as_str())
+            .await
+            .expect("open schema-scoped PostgreSQL connection");
+        let ddl = include_str!("../../../tests/contracts/http/schema.sql")
+            .split("-- Every row below")
+            .next()
+            .expect("schema.sql DDL prefix");
+        sqlx::raw_sql(ddl)
+            .execute(&scoped.pool)
+            .await
+            .expect("initialize isolated fixture schema DDL");
+        if let Some(extra_sql) = seed_sql {
+            sqlx::raw_sql(extra_sql)
+                .execute(&scoped.pool)
+                .await
+                .expect("seed isolated fixture schema");
+        }
+        scoped.close().await;
+        Self {
+            owner,
+            schema,
+            url: url.to_string(),
+        }
+    }
+
+    pub async fn close(self) {
+        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .execute(&self.owner.pool)
+            .await
+            .expect("drop isolated fixture schema");
+        self.owner.close().await;
+    }
+}
+
+pub struct IsolatedDatabase {
+    admin_connection: Option<PgConnection>,
+    pub database_name: String,
+    pub database_url: reqwest::Url,
+}
+
+impl IsolatedDatabase {
+    pub async fn new(prefix: &str, seed_app: Option<&str>, post_seed_sql: Option<&str>) -> Self {
+        let runner_url =
+            std::env::var("DATABASE_URL").expect("runner must provide temporary DATABASE_URL");
+        let mut database_url =
+            reqwest::Url::parse(&runner_url).expect("runner DATABASE_URL must be a PostgreSQL URL");
+        assert_eq!(
+            database_url.host_str(),
+            Some("127.0.0.1"),
+            "runner DATABASE_URL must point to loopback PostgreSQL"
+        );
+        let mut admin_connection = PgConnection::connect(&runner_url)
+            .await
+            .expect("connect to runner-owned temporary PostgreSQL");
+        let database_name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(&format!("CREATE DATABASE {database_name}"))
+            .execute(&mut admin_connection)
+            .await
+            .expect("create isolated fixture database");
+        database_url.set_path(&format!("/{database_name}"));
+        let mut seed_url = database_url.clone();
+        if let Some(app) = seed_app {
+            seed_url
+                .query_pairs_mut()
+                .append_pair("application_name", app);
+        }
+        let mut seed = PgConnection::connect(seed_url.as_str())
+            .await
+            .expect("connect to isolated fixture database");
+        sqlx::raw_sql(include_str!("../../../tests/contracts/http/schema.sql"))
+            .execute(&mut seed)
+            .await
+            .expect("initialize complete HTTP-contract schema and seed rows");
+        if let Some(sql) = post_seed_sql {
+            sqlx::raw_sql(sql)
+                .execute(&mut seed)
+                .await
+                .expect("apply post-seed SQL to isolated fixture database");
+        }
+        seed.close().await.expect("close schema writer");
+        Self {
+            admin_connection: Some(admin_connection),
+            database_name,
+            database_url,
+        }
+    }
+
+    pub fn runtime_url(&self, application_name: &str) -> String {
+        let mut url = self.database_url.clone();
+        url.query_pairs_mut()
+            .append_pair("application_name", application_name);
+        url.to_string()
+    }
+
+    pub async fn close(&mut self, verify_sessions_empty: bool) {
+        let admin = self
+            .admin_connection
+            .as_mut()
+            .expect("fixture administration connection is open until finish");
+        if verify_sessions_empty {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            let remaining_sessions: Vec<(String, String, i64)> = loop {
+                let sessions = sqlx::query_as(
+                    "SELECT COALESCE(application_name, 'unknown'), COALESCE(state, 'unknown'), COUNT(*) \
+                     FROM pg_stat_activity \
+                     WHERE datname = $1 AND pid <> pg_backend_pid() AND backend_type = 'client backend' \
+                     GROUP BY COALESCE(application_name, 'unknown'), COALESCE(state, 'unknown') ORDER BY 1, 2",
+                )
+                .bind(&self.database_name)
+                .fetch_all(&mut *admin)
+                .await
+                .expect("inspect isolated fixture database sessions before removal");
+                if sessions.is_empty() || tokio::time::Instant::now() >= deadline {
+                    break sessions;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            };
+            let remaining_count: i64 = remaining_sessions.iter().map(|(_, _, count)| count).sum();
+            assert_eq!(
+                remaining_count, 0,
+                "isolated fixture database still has {remaining_count} session(s) after pool closure (application/state counts: {remaining_sessions:?})"
+            );
+        }
+        sqlx::raw_sql(&format!("DROP DATABASE {}", self.database_name))
+            .execute(&mut *admin)
+            .await
+            .expect("drop isolated fixture database");
+        if verify_sessions_empty {
+            let database_exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(&self.database_name)
+                    .fetch_one(&mut *admin)
+                    .await
+                    .expect("verify isolated fixture database removal");
+            assert!(!database_exists, "fixture database should be removed");
+        }
+        self.admin_connection
+            .take()
+            .unwrap()
+            .close()
+            .await
+            .expect("close fixture administration connection");
     }
 }

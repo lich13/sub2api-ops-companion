@@ -112,7 +112,7 @@ impl Monitor {
         self.actions.audit(event, value);
     }
     pub async fn row(&self, id: i64) -> Result<Value> {
-        credit::account(&self.actions.queries.db, id).await
+        credit::account_with_last_success(&self.actions.queries.db, id).await
     }
     pub fn lease(&self, row: &Value) -> Result<crate::account_locks::Lease> {
         self.actions.locks.try_account(row)
@@ -120,7 +120,21 @@ impl Monitor {
     pub async fn inventory(&self, refresh: bool) -> Result<Arc<Vec<Value>>> {
         let mut cache = self.inventory.lock().await;
         if refresh || cache.0.is_none_or(|at| at.elapsed().as_secs() >= 60) {
-            let rows=self.actions.queries.db.all(&format!("{} AND lower(coalesce(platform,''))='openai' AND lower(coalesce(type,''))='oauth' ORDER BY id",credit::ACCOUNT_SELECT),&[]).await?;
+            let rows = self
+                .actions
+                .queries
+                .db
+                .all_with_columns(
+                    |cols| {
+                        credit::account_select_sql(
+                            cols,
+                            true,
+                            "AND lower(coalesce(platform,''))='openai' AND lower(coalesce(type,''))='oauth' ORDER BY id",
+                        )
+                    },
+                    &[],
+                )
+                .await?;
             self.config.reconcile(&rows).await?;
             self.initialize_queries(&rows)?;
             self.queries.retain_accounts(&rows);
@@ -171,14 +185,22 @@ impl Monitor {
             Ok(())
         })
     }
-    pub async fn live_rows<'a>(
+    #[cfg(test)]
+    pub(crate) async fn live_rows<'a>(
         &self,
         rows: &'a [Value],
+    ) -> Result<Vec<std::borrow::Cow<'a, Value>>> {
+        let state = self.shared_state()?;
+        self.live_rows_with_state(rows, &state).await
+    }
+    async fn live_rows_with_state<'a>(
+        &self,
+        rows: &'a [Value],
+        state: &Value,
     ) -> Result<Vec<std::borrow::Cow<'a, Value>>> {
         if rows.is_empty() {
             return Ok(vec![]);
         }
-        let state = self.shared_state()?;
         let ids = rows
             .iter()
             .filter_map(|v| integer(&v["id"]))
@@ -302,11 +324,12 @@ impl Monitor {
             }
         }
         let inventory = self.inventory(false).await?;
-        let all_live = self.live_rows(&inventory).await?;
+        let pre_state = self.shared_state()?;
+        let all_live = self.live_rows_with_state(&inventory, &pre_state).await?;
         self.credits.sweep(&all_live, now).await?;
         self.tick_early_reset(&all_live, &config, now, limits.usage + limits.recovery)
             .await?;
-        let early_state = self.shared_state()?;
+        let state_after_early = self.shared_state()?;
         let methods = recovery_rules::MethodIndex::from_config(&config);
         let rows = all_live
             .into_iter()
@@ -314,18 +337,23 @@ impl Monitor {
                 let id = integer(&row["id"]).unwrap_or(0);
                 methods.method(id).is_some()
                     && !crate::oauth_early_reset::pending(
-                        &early_state["scheduler"][id.to_string()]["recovery_intent"],
+                        &state_after_early["scheduler"][id.to_string()]["recovery_intent"],
                     )
             })
             .collect::<Vec<_>>();
         let enabled = config["oauth_recovery_monitor_enabled"] != false;
-        let state = self.shared_state()?;
-        self.queries
-            .observe_gates(&rows, &state["oauth_results"], &state["scheduler"], now)?;
-        if enabled {
+        self.queries.observe_gates(
+            &rows,
+            &state_after_early["oauth_results"],
+            &state_after_early["scheduler"],
+            now,
+        )?;
+        let state = if enabled {
             recovery_events::discover(&self.store, &rows, &config, now)?;
-        }
-        let state = self.shared_state()?;
+            self.shared_state()?
+        } else {
+            state_after_early
+        };
         let mut candidates = recovery_rules::candidates(
             &rows,
             &state["oauth_results"],
@@ -428,7 +456,8 @@ impl Monitor {
                 );
             }
         }
-        if !waiting.scheduler.is_empty() {
+        let waiting_committed = !waiting.scheduler.is_empty();
+        if waiting_committed {
             waiting.generations = Some(generations);
             waiting.methods = Some(methods);
             self.store.commit(waiting)?;
@@ -471,6 +500,15 @@ impl Monitor {
                 id,
             )
         });
+        let credit_state = if waiting_committed {
+            self.shared_state()?
+        } else {
+            state
+        };
+        let prefetched_depletion = self
+            .credits
+            .depletion_batch_for(&credit_rows, now, &credit_state)
+            .await?;
         for row in credit_rows {
             let id = integer(&row["id"]).unwrap_or(0);
             {
@@ -482,7 +520,11 @@ impl Monitor {
                     continue;
                 }
             }
-            if self.credits.candidate_ready(&row, now).await? {
+            if self
+                .credits
+                .candidate_ready_with_depletion(&row, now, Some(&prefetched_depletion))
+                .await?
+            {
                 let mut workers = self.workers.lock().await;
                 if self.is_closed() {
                     break;

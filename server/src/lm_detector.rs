@@ -17,18 +17,19 @@ use std::{
 };
 
 pub const ENGINE: &str = "lm_detector";
-const REVISION: &str = "33fb43f26670be0ed7817ab13e5c4c4731ccb76a";
+const REVISION: &str = "6060f691bd8190b71dbf5300bb80d6233fa82fca";
 const PREVIOUS_BUNDLED_REVISIONS: &[&str] = &[
     "fd9b4caf6feafbec64d45a1552432515bf4efa39",
     "7663b6580cb6c9123da72e9218e700537544f1db",
     "f920cfe2ff0bab94989ce01ac061e21425b6e321",
+    "33fb43f26670be0ed7817ab13e5c4c4731ccb76a",
 ];
 const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
     (
         "unified_bank.json",
         include_bytes!(concat!(env!("OUT_DIR"), "/lm-detector-bank.json")),
-        32 * 1024 * 1024,
+        64 * 1024 * 1024,
     ),
     (
         "shared_detector.bin",
@@ -41,6 +42,8 @@ const FILES: [(&str, &[u8], usize); 3] = [
         2 * 1024 * 1024,
     ),
 ];
+include!("lm_compact_bank.rs");
+
 pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../resources/lm-detector/manifest.json"))
         .expect("bundled manifest")
@@ -55,27 +58,7 @@ fn unavailable() -> Error {
 }
 
 fn compact_unified_bank(raw: &[u8]) -> Result<Vec<u8>> {
-    let bank: Value = serde_json::from_slice(raw).map_err(|_| unavailable())?;
-    let models = bank["models"]
-        .as_array()
-        .ok_or_else(unavailable)?
-        .iter()
-        .map(|model| {
-            let mut compact = serde_json::Map::with_capacity(5);
-            for key in [
-                "id",
-                "display_name",
-                "family",
-                "family_name",
-                "response_count",
-            ] {
-                compact.insert(key.into(), model.get(key).ok_or_else(unavailable)?.clone());
-            }
-            Ok(Value::Object(compact))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    serde_json::to_vec(&json!({"built_at": bank["built_at"], "models": models}))
-        .map_err(|_| unavailable())
+    compact_unified_bank_bytes(raw).map_err(|_| unavailable())
 }
 
 fn public_files_metadata(files: &Value) -> Value {
@@ -1327,5 +1310,93 @@ mod tests {
         std::fs::write(root.path().join("unified_bank.json"), &bytes).unwrap();
         meta["files"]["unified_bank.json"]["sha256"] = sha256(bytes).into();
         assert!(Snapshot::load(root.path(), &meta).is_err());
+    }
+
+    #[test]
+    fn packed_f32_references_match_inline_f64_across_79_model_bank() {
+        let bundled = Snapshot::bundled().unwrap();
+        assert_eq!(bundled.detector.models().len(), 79);
+        let bytes = FILES[1].1;
+        let header_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let mut header: Value = serde_json::from_slice(&bytes[4..4 + header_len]).unwrap();
+        let start = (4 + header_len).div_ceil(4) * 4;
+        let planes = &bytes[start..];
+        let count = planes.len() / 4;
+        let (b0, rest) = planes.split_at(count);
+        let (b1, rest) = rest.split_at(count);
+        let (b2, b3) = rest.split_at(count);
+        let floats: Vec<f32> = (0..count)
+            .map(|i| f32::from_le_bytes([b0[i], b1[i], b2[i], b3[i]]))
+            .collect();
+        // Expand every reference row to an inline f64 JSON array so codec takes the InlineF64 path.
+        for model_refs in header["ranker"]["references"].as_array_mut().unwrap() {
+            for row in model_refs.as_array_mut().unwrap() {
+                let offset = row["$f32"].as_u64().unwrap() as usize;
+                let n = row["n"].as_u64().unwrap() as usize;
+                let inline: Vec<Value> = floats[offset..offset + n]
+                    .iter()
+                    .map(|&v| json!(f64::from(v)))
+                    .collect();
+                *row = Value::Array(inline);
+            }
+        }
+        let inline_header = serde_json::to_vec(&header).unwrap();
+        let mut inline_bin = (inline_header.len() as u32).to_le_bytes().to_vec();
+        inline_bin.extend_from_slice(&inline_header);
+        inline_bin.resize(inline_bin.len().div_ceil(4) * 4, 0);
+        inline_bin.extend_from_slice(planes);
+        let inline_detector = lmfpd::Detector::load_bytes(FILES[0].1, &inline_bin).unwrap();
+
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/contracts/lm-detector/analyze.json"
+        ))
+        .unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 14);
+        assert!(cases.iter().any(|c| c["name"] == "strict-overlong"));
+        for case in cases {
+            let outputs: Vec<lmfpd::Output> =
+                serde_json::from_value(case["outputs"].clone()).unwrap();
+            let strict = case["strict"] == true;
+            let a = bundled.detector.analyze(&outputs, strict).unwrap();
+            let b = inline_detector.analyze(&outputs, strict).unwrap();
+            assert_eq!(a.results.len(), b.results.len(), "{}", case["name"]);
+            for (ra, rb) in a.results.iter().zip(&b.results) {
+                assert_eq!(ra.model, rb.model);
+                assert_eq!(ra.score.to_bits(), rb.score.to_bits(), "{}", case["name"]);
+                assert_eq!(
+                    ra.probability.map(f64::to_bits),
+                    rb.probability.map(f64::to_bits),
+                    "{}",
+                    case["name"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn background_sync_failure_records_idle_failed_and_concurrent_sync_returns_409() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let held = bank.sync_lock.clone().lock_owned().await;
+        assert_eq!(bank.request_sync().await.unwrap_err().status.as_u16(), 409);
+        drop(held);
+
+        let err = Error::new(409, "上游 SDK 已变化，请升级服务端；当前检测库已保留");
+        bank.state
+            .transaction(|state| {
+                state["checked_at"] = crate::compat::datetime((bank.clock)()).into();
+                state["error"] = crate::security::safe_error(&err.detail, 200).into();
+                state["result"] = json!("failed");
+                Ok(())
+            })
+            .unwrap();
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["status"], "idle");
+        assert_eq!(status["result"], "failed");
+        assert_eq!(
+            status["error"],
+            "上游 SDK 已变化，请升级服务端；当前检测库已保留"
+        );
     }
 }

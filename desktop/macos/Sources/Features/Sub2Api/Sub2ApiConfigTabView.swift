@@ -183,7 +183,6 @@ public final class Sub2ApiConfigController {
     public private(set) var statusSeq: UInt64 = 0
     public private(set) var statusChecked: Bool = false
     public var confirmModalToken: UInt64? = nil
-    public var fallbackShowConfirm: Bool = false
 
     public var busy: Bool { loadingBusy || mutatingBusy }
     public var isOperationRunning: Bool { Sub2ApiConfigSession.isRunning(session.hostOp) }
@@ -204,7 +203,6 @@ public final class Sub2ApiConfigController {
         loadingBusy = false
         mutatingBusy = false
         confirmModalToken = nil
-        fallbackShowConfirm = false
         session.resetForConnection()
         return true
     }
@@ -292,20 +290,18 @@ public final class Sub2ApiConfigController {
     }
 
     public func dismissConfirmModal(store: AppStore?) {
-        if let store {
-            if let token = confirmModalToken {
-                confirmModalToken = nil
-                store.dismissWindowModal(matching: token)
-            }
+        if let store, let token = confirmModalToken {
+            confirmModalToken = nil
+            store.dismissWindowModal(matching: token)
         } else {
-            fallbackShowConfirm = false
+            confirmModalToken = nil
         }
     }
 }
 
 /// Matches `Sub2ApiConfig` in `desktop/src/Sub2ApiConfig.tsx` (`features_sub2api_light.png`).
 public struct Sub2ApiConfigTabView: View {
-    public var store: AppStore?
+    public let store: AppStore
     public let active: Bool
     public let online: Bool
     public let connectionKey: String
@@ -554,15 +550,17 @@ public struct Sub2ApiConfigTabView: View {
     @State private var showSourceLegend: Bool = false
     @State private var expandedDescriptions: Set<String> = []
     @State private var revealedPaths: Set<String> = []
+    @State private var scrollTargetPath: String? = nil
 
     func resetTransientViewState() {
         query = ""
         filterMode = "all"
         expandedDescriptions.removeAll()
         revealedPaths.removeAll()
+        scrollTargetPath = nil
     }
 
-    public init(store: AppStore? = nil, active: Bool, online: Bool, connectionKey: String) {
+    public init(store: AppStore, active: Bool, online: Bool, connectionKey: String) {
         self.store = store
         self.active = active
         self.online = online
@@ -597,87 +595,77 @@ public struct Sub2ApiConfigTabView: View {
     }
 
     public var body: some View {
-        ZStack {
-            VStack(alignment: .leading, spacing: 0) {
-                headerStrip
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+        VStack(alignment: .leading, spacing: 0) {
+            headerStrip
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
 
-                Rectangle().fill(DS.line).frame(height: 1)
+            Rectangle().fill(DS.line).frame(height: 1)
 
-                Sub2ApiVersionCardView(
-                    active: active,
-                    online: online,
-                    connectionKey: connectionKey,
-                    knownVersion: controller.session.document?.version ?? "",
-                    embedded: true
-                ) {
-                    Task { await loadConfig(resetDraft: false) }
-                }
+            Sub2ApiVersionCardView(
+                active: active,
+                online: online,
+                connectionKey: connectionKey,
+                knownVersion: controller.session.document?.version ?? "",
+                embedded: true
+            ) {
+                Task { await loadConfig(resetDraft: false) }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            searchAndFilterBar
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
 
+            if let doc = controller.session.document, !doc.editable, !doc.reason.isEmpty {
                 Rectangle().fill(DS.line).frame(height: 1)
-
-                searchAndFilterBar
+                Text(doc.reason)
+                    .font(DS.fontCompactMedium)
+                    .foregroundStyle(DS.warn)
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-
-                if let doc = controller.session.document, !doc.editable, !doc.reason.isEmpty {
-                    Rectangle().fill(DS.line).frame(height: 1)
-                    Text(doc.reason)
-                        .font(DS.fontCompactMedium)
-                        .foregroundStyle(DS.warn)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DS.warnBg)
-                }
-
-                Rectangle().fill(DS.line).frame(height: 1)
-
-                if let doc = controller.session.document, doc.available {
-                    HStack(alignment: .top, spacing: 0) {
-                        groupSidebar(doc)
-                        Rectangle().fill(DS.line).frame(width: 1)
-                        fieldsPane(doc)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    VStack {
-                        Spacer()
-                        let unavailableReason = controller.session.document?.reason ?? ""
-                        let fallbackMsg = !controller.session.errorText.isEmpty
-                            ? controller.session.errorText
-                            : (!unavailableReason.isEmpty ? unavailableReason : "暂无可用配置数据")
-                        Text(controller.busy ? "正在读取 Sub2API 配置目录…" : fallbackMsg)
-                            .font(DS.fontCompact)
-                            .foregroundStyle((controller.session.errorText.isEmpty && unavailableReason.isEmpty) ? DS.muted : DS.bad)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                Rectangle().fill(DS.line).frame(height: 1)
-
-                bottomActionBar
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.warnBg)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            if controller.fallbackShowConfirm {
-                ZStack {
-                    DS.backdrop.ignoresSafeArea().onTapGesture {
-                        if !controller.mutatingBusy { controller.fallbackShowConfirm = false }
-                    }
-                    confirmApplyCard(dismiss: { controller.fallbackShowConfirm = false })
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            if let doc = controller.session.document, doc.available {
+                HStack(alignment: .top, spacing: 0) {
+                    groupSidebar(doc)
+                    Rectangle().fill(DS.line).frame(width: 1)
+                    fieldsPane(doc)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack {
+                    Spacer()
+                    let unavailableReason = controller.session.document?.reason ?? ""
+                    let fallbackMsg = !controller.session.errorText.isEmpty
+                        ? controller.session.errorText
+                        : (!unavailableReason.isEmpty ? unavailableReason : "暂无可用配置数据")
+                    LinearEmptyState(
+                        icon: (controller.session.errorText.isEmpty && unavailableReason.isEmpty) ? "slider.horizontal.3" : "exclamationmark.triangle",
+                        message: controller.busy ? "正在读取 Sub2API 配置目录…" : fallbackMsg
+                    )
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            bottomActionBar
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DS.surface)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .onAppear {
             controller.didAppear(active: active)
             bindConnectionIfNeeded()
@@ -691,17 +679,28 @@ public struct Sub2ApiConfigTabView: View {
         .onChange(of: connectionKey) { _, _ in
             bindConnectionIfNeeded()
         }
+        .onChange(of: controller.session.issues) { _, nextIssues in
+            guard let first = nextIssues.first, let doc = controller.session.document else { return }
+            if let field = doc.catalog.fields.first(where: { $0.path == first.path || first.path.hasPrefix("\($0.path).") }) {
+                query = ""
+                if filterMode == "configured" && doc.values[field.path]?.configured != true && controller.session.draft[field.path] == nil {
+                    filterMode = "all"
+                }
+                selectedGroup = field.group
+                scrollTargetPath = field.path
+            }
+        }
         .task(id: "\(connectionKey):\(active):\(online)") {
             bindConnectionIfNeeded()
             controller.setActive(active)
             guard active else { return }
-            let capturedKey = store?.connectionKey ?? connectionKey
+            let capturedKey = store.connectionKey
             if online || !controller.statusChecked {
                 await controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
             }
             guard !Task.isCancelled,
                   controller.boundConnectionKey == capturedKey,
-                  store == nil || store?.connectionKey == capturedKey
+                  store.connectionKey == capturedKey
             else { return }
             if online && !controller.isOperationRunning {
                 await loadConfig(resetDraft: false, protectDraft: true)
@@ -710,16 +709,16 @@ public struct Sub2ApiConfigTabView: View {
         .task(id: "\(connectionKey):\(isOperationRunning)") {
             guard isOperationRunning else { return }
             controller.invalidateStatusReads()
-            let capturedKey = store?.connectionKey ?? connectionKey
+            let capturedKey = store.connectionKey
             while !Task.isCancelled
                 && controller.isOperationRunning
                 && controller.boundConnectionKey == capturedKey
-                && (store == nil || store?.connectionKey == capturedKey)
+                && store.connectionKey == capturedKey
             {
                 try? await Task.sleep(for: .milliseconds(1500))
                 guard !Task.isCancelled,
                       controller.boundConnectionKey == capturedKey,
-                      store == nil || store?.connectionKey == capturedKey
+                      store.connectionKey == capturedKey
                 else { return }
                 guard let resolution = await controller.pollOperationOnce(
                     capturedKey: capturedKey,
@@ -793,14 +792,16 @@ public struct Sub2ApiConfigTabView: View {
             LinearSearchField(
                 text: $query,
                 prompt: "搜索字段、路径或中文含义",
-                height: DS.controlHeight
+                height: DS.controlHeightCompact,
+                compactFont: true
             )
 
             LinearSelect(
                 label: filterLabel,
                 accessibilityTitle: "字段筛选",
-                height: DS.controlHeight,
+                height: DS.controlHeightCompact,
                 minWidth: 124,
+                compactFont: true,
                 entries: [
                     LinearMenuEntry(id: "all", title: "全部字段", checked: filterMode == "all") { filterMode = "all" },
                     LinearMenuEntry(id: "configured", title: "已配置", checked: filterMode == "configured") { filterMode = "configured" },
@@ -861,6 +862,27 @@ public struct Sub2ApiConfigTabView: View {
         .frame(maxHeight: .infinity)
     }
 
+    private func groupJumpPrefixes(for fields: [CatalogField]) -> [(label: String, firstPath: String)] {
+        guard fields.count >= 12 else { return [] }
+        var seen = Set<String>()
+        var jumps: [(label: String, firstPath: String)] = []
+        for field in fields {
+            let parts = field.path.split(separator: ".")
+            let key: String
+            if parts.count >= 3 {
+                key = "\(parts[0]).\(parts[1])"
+            } else if let first = parts.first {
+                key = String(first)
+            } else {
+                continue
+            }
+            if seen.insert(key).inserted {
+                jumps.append((label: key, firstPath: field.path))
+            }
+        }
+        return jumps.count >= 2 ? jumps : []
+    }
+
     private func fieldsPane(_ doc: ConfigDocumentDTO) -> some View {
         let fields = visibleFields
         let activeGroupLabel = doc.catalog.groups.first(where: { $0.id == selectedGroup })?.label ?? selectedGroup
@@ -868,67 +890,101 @@ public struct Sub2ApiConfigTabView: View {
         let issuesByPath: [String: [HostFieldIssue]] = controller.session.issues.isEmpty
             ? [:]
             : Dictionary(grouping: controller.session.issues, by: \.path)
+        let prefixJumps = isSearching ? [] : groupJumpPrefixes(for: fields)
 
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("\(fields.count) 个字段")
-                            .font(DS.fontResetTime)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.muted)
-                        Spacer()
-                        Button {
-                            showSourceLegend.toggle()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: showSourceLegend ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
-                                    .font(DS.iconFont(8))
-                                Text("配置值来源")
-                                    .font(DS.fontResetTime)
+        return ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("\(fields.count) 个字段")
+                                .font(DS.fontResetTime)
+                                .monospacedDigit()
+                                .foregroundStyle(DS.muted)
+                            Spacer()
+                            Button {
+                                showSourceLegend.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: showSourceLegend ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
+                                        .font(DS.iconFont(8))
+                                    Text("配置值来源")
+                                        .font(DS.fontResetTime)
+                                }
+                                .foregroundStyle(DS.muted)
                             }
-                            .foregroundStyle(DS.muted)
+                            .buttonStyle(.linearPlain)
                         }
-                        .buttonStyle(.linearPlain)
-                    }
 
-                    if showSourceLegend {
-                        Text("优先级：宿主机环境变量 (ENV) > config.yaml 显式配置 > Sub2API 内置默认值。被 ENV 覆盖的项只读。")
-                            .font(DS.fontResetTime)
-                            .foregroundStyle(DS.muted)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(DS.surfaceSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
+                        if showSourceLegend {
+                            Text("优先级：宿主机环境变量 (ENV) > config.yaml 显式配置 > Sub2API 内置默认值。被 ENV 覆盖的项只读。")
+                                .font(DS.fontResetTime)
+                                .foregroundStyle(DS.muted)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(DS.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
 
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(isSearching ? "搜索结果" : activeGroupLabel)
-                            .font(DS.fontSectionTitle)
-                            .foregroundStyle(DS.ink)
-                        Text("\(fields.count)")
-                            .font(DS.fontCompact)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.muted)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(isSearching ? "搜索结果" : activeGroupLabel)
+                                .font(DS.fontSectionTitle)
+                                .foregroundStyle(DS.ink)
+                            Text("\(fields.count)")
+                                .font(DS.fontCompact)
+                                .monospacedDigit()
+                                .foregroundStyle(DS.muted)
+                        }
+
+                        if !prefixJumps.isEmpty {
+                            FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                                ForEach(prefixJumps, id: \.firstPath) { jump in
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            scrollProxy.scrollTo(jump.firstPath, anchor: .top)
+                                        }
+                                    } label: {
+                                        Text(verbatim: jump.label)
+                                            .font(DS.fontMono11)
+                                            .foregroundStyle(DS.muted)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(DS.surfaceSubtle)
+                                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.line, lineWidth: 1))
+                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.linearPlain)
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+
+                    Rectangle().fill(DS.line).frame(height: 1)
+
+                    if fields.isEmpty {
+                        LinearEmptyState(icon: "magnifyingglass", message: "当前筛选下没有匹配的配置字段")
+                    } else {
+                        ForEach(Array(fields.enumerated()), id: \.element.id) { idx, field in
+                            fieldRow(field, doc: doc, fieldIssues: issuesByPath[field.path] ?? [])
+                                .id(field.path)
+                            if idx < fields.count - 1 {
+                                Rectangle().fill(DS.hairline).frame(height: 0.5)
+                            }
+                        }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-
-                Rectangle().fill(DS.line).frame(height: 1)
-
-                if fields.isEmpty {
-                    Text("当前筛选下没有匹配的配置字段")
-                        .font(DS.fontCompact)
-                        .foregroundStyle(DS.muted)
-                        .padding(24)
-                } else {
-                    ForEach(Array(fields.enumerated()), id: \.element.id) { idx, field in
-                        fieldRow(field, doc: doc, fieldIssues: issuesByPath[field.path] ?? [])
-                        if idx < fields.count - 1 {
-                            Rectangle().fill(DS.line).frame(height: 1)
-                        }
+            }
+            .onChange(of: scrollTargetPath) { _, target in
+                guard let target else { return }
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        scrollProxy.scrollTo(target, anchor: .center)
                     }
+                    scrollTargetPath = nil
                 }
             }
         }
@@ -981,15 +1037,24 @@ public struct Sub2ApiConfigTabView: View {
                     .foregroundStyle(DS.muted)
                     .textSelection(.enabled)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Text(field.type_label)
                         .foregroundStyle(DS.muted)
                     Text(sourceText)
                         .foregroundStyle(overridden ? DS.warn : DS.muted)
                     if let change {
-                        Text(change.remove ? "待恢复默认" : "已修改")
+                        let diffBadge: (label: String, fg: Color, bg: Color) = {
+                            if change.remove { return ("恢复默认", DS.bad, DS.badBg) }
+                            if runtime?.configured != true { return ("新增", DS.good, DS.goodBg) }
+                            return ("修改", DS.accent, DS.accentBg)
+                        }()
+                        Text(diffBadge.label)
                             .font(DS.fontResetTimeSemibold)
-                            .foregroundStyle(DS.accent)
+                            .foregroundStyle(diffBadge.fg)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(diffBadge.bg)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
                 }
                 .font(DS.fontResetTime)
@@ -1044,7 +1109,10 @@ public struct Sub2ApiConfigTabView: View {
                         }
 
                         HStack(spacing: 12) {
-                            if let url = URL(string: field.source_url), !field.source_url.isEmpty {
+                            if let url = URL(string: field.source_url),
+                               let scheme = url.scheme?.lowercased(),
+                               scheme == "http" || scheme == "https"
+                            {
                                 Button {
                                     NSWorkspace.shared.open(url)
                                 } label: {
@@ -1234,20 +1302,16 @@ public struct Sub2ApiConfigTabView: View {
 
     func presentConfirmApply() {
         let ctl = controller
-        if let store {
-            let token = store.presentWindowModal(onBackdrop: {
-                if !ctl.mutatingBusy {
-                    ctl.dismissConfirmModal(store: store)
-                }
-            }) {
-                confirmApplyCard(dismiss: {
-                    ctl.dismissConfirmModal(store: store)
-                })
+        let token = store.presentWindowModal(onBackdrop: {
+            if !ctl.mutatingBusy {
+                ctl.dismissConfirmModal(store: store)
             }
-            ctl.confirmModalToken = token
-        } else {
-            ctl.fallbackShowConfirm = true
+        }) {
+            confirmApplyCard(dismiss: {
+                ctl.dismissConfirmModal(store: store)
+            })
         }
+        ctl.confirmModalToken = token
     }
 
     nonisolated public static func confirmSummaryValue(change: DraftChange, field: CatalogField?) -> String {

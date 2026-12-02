@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Dialog sheets for IP/Proxy management (`ProxyDialogs.tsx`).
 public struct ProxyEditorSheet: View {
-    private static let logger = Logger(subsystem: "Sub2Ops", category: "proxy")
+    private static let logger = Logger(subsystem: DS.logSubsystem, category: "proxy")
     public let row: ProxyManagedRow?
     public let online: Bool
     public let onSaved: () -> Void
@@ -131,7 +131,8 @@ public struct ProxyEditorSheet: View {
                         row?.username_set == true ? "用户名（已保存，留空保留）" : "用户名（可选）",
                         text: $username,
                         prompt: "username",
-                        mono: true
+                        mono: true,
+                        disabled: clearAuth
                     )
                     .onChange(of: username) { _, _ in usernameDirty = true }
 
@@ -254,18 +255,17 @@ public struct ProxyEditorSheet: View {
         }
     }
 
-    private func labeledField(_ title: String, text: Binding<String>, prompt: String, mono: Bool = false, width: CGFloat? = nil) -> some View {
+    private func labeledField(_ title: String, text: Binding<String>, prompt: String, mono: Bool = false, width: CGFloat? = nil, disabled: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(DS.fontCompactMedium).foregroundStyle(DS.muted)
-            TextField(text: text, prompt: Text(verbatim: prompt)) { EmptyView() }
-                .textFieldStyle(.plain)
-                .font(mono ? DS.fontMono12 : DS.fontBody)
-                .foregroundStyle(DS.ink)
-                .padding(.horizontal, 10)
-                .frame(width: width, height: DS.controlHeight)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            LinearTextField(
+                text: text,
+                prompt: prompt,
+                font: mono ? DS.fontMono12 : DS.fontBody,
+                height: DS.controlHeight,
+                disabled: disabled
+            )
+            .frame(width: width)
         }
     }
 
@@ -360,35 +360,33 @@ public struct ProxyBatchAddSheet: View {
         results.filter { $0.ok != nil }
     }
 
+    private func handleDismiss() {
+        guard !busy else { return }
+        if !completedResults.isEmpty {
+            let okCount = results.filter { $0.ok == true }.count
+            onSaved("批量添加完成：成功 \(okCount) / \(results.count)")
+        } else {
+            onClose()
+        }
+    }
+
     public var body: some View {
         LinearModalCard(
             title: "批量添加 IP",
             width: 540,
             closeDisabled: busy,
-            onClose: onClose
+            onClose: handleDismiss
         ) {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $text)
-                    .font(DS.fontMono12)
-                    .foregroundStyle(DS.ink)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 156)
-                    .padding(6)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-                    .disabled(busy || !results.isEmpty)
-                    .onChange(of: text) { _, next in
-                        parsed = ProxyDataParser.parseProxyLines(next)
-                    }
-                if text.isEmpty {
-                    Text(verbatim: "http://host:port\nsocks5://user:pass@host:port")
-                        .font(DS.fontMono12)
-                        .foregroundStyle(DS.muted)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 14)
-                        .allowsHitTesting(false)
-                }
+            LinearTextEditor(
+                text: $text,
+                prompt: "http://host:port\nsocks5://user:pass@host:port",
+                font: DS.fontMono12,
+                minHeight: 156,
+                maxHeight: 156,
+                disabled: busy || !results.isEmpty
+            )
+            .onChange(of: text) { _, next in
+                parsed = ProxyDataParser.parseProxyLines(next)
             }
 
             HStack(spacing: 10) {
@@ -429,16 +427,9 @@ public struct ProxyBatchAddSheet: View {
             }
         } footer: {
             Spacer()
-            Button(results.isEmpty ? "取消" : "完成") {
-                if results.isEmpty {
-                    onClose()
-                } else {
-                    let okCount = results.filter { $0.ok == true }.count
-                    onSaved("批量添加完成：成功 \(okCount) / \(results.count)")
-                }
-            }
-            .buttonStyle(LinearButtonStyle(variant: .secondary))
-            .disabled(busy)
+            Button(results.isEmpty ? "取消" : "完成", action: handleDismiss)
+                .buttonStyle(LinearButtonStyle(variant: .secondary))
+                .disabled(busy)
 
             if results.isEmpty {
                 Button(busy ? "提交中…" : "开始添加") {
@@ -450,7 +441,8 @@ public struct ProxyBatchAddSheet: View {
         }
         .sub2opsDialogFocus(
             canBackdropDismiss: !busy && (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !results.isEmpty),
-            onEscape: { if !busy { onClose() } }
+            onBackdrop: handleDismiss,
+            onEscape: handleDismiss
         )
     }
 

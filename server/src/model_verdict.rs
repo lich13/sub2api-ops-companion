@@ -88,6 +88,10 @@ pub(crate) fn is_lm(job: &Value) -> bool {
     job["engine"] == ENGINE
 }
 
+pub(crate) fn uses_unified_classify(job: &Value) -> bool {
+    is_lm(job) || relaxed(job)
+}
+
 // Model identity and comparison rules match lich13-switch 6cdef7a.
 pub(crate) fn normalize(model: &str) -> String {
     let value = model.trim().to_ascii_lowercase();
@@ -177,6 +181,9 @@ fn compare_models(requested: &str, predicted: &str) -> Option<bool> {
     if a == 3 && predicted == LEGACY_TARGET {
         return Some(true);
     }
+    if requested == predicted {
+        return Some(false);
+    }
     if a == 2 {
         static GROK: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^grok-([0-9]+(?:\.[0-9]+)*)(-(?:fast|code))?$").unwrap());
@@ -235,11 +242,10 @@ pub(crate) fn classify_lm(job: &Value) -> Value {
             return unknown("存在合并类别、未知型号或无法判断的样本，已保留原状态");
         }
     }
+    let requested_family = family(&normalize(requested));
     let lower = groups
         .iter()
-        .filter(|g| {
-            family(&normalize(string(&g["report"]["prediction"]))) < family(&normalize(requested))
-        })
+        .filter(|g| family(&normalize(string(&g["report"]["prediction"]))) < requested_family)
         .map(|g| g["index"].clone())
         .collect::<Vec<_>>();
     let degraded = aggregate || !lower.is_empty();
@@ -434,6 +440,10 @@ mod tests {
             ("deepseek-v4-flash", "deepseek-v4-pro", Some(false)),
             ("deepseek-v4", "deepseek-v3", None),
             ("claude-custom", "gpt-6-sol", None),
+            ("claude-fable-5.2", "claude-fable-5.2", Some(false)),
+            ("claude-fable-5-2", "claude-fable-5.2", Some(false)),
+            ("claude-fable-5.2", "claude-sonnet-5", None),
+            ("claude-fable-5.2", "gpt-6-sol", Some(true)),
             ("gpt-6-sol", "grok-alias", None),
             ("grok-4", "deepseek-v4", Some(true)),
             ("deepseek-v4", "grok-4", Some(false)),

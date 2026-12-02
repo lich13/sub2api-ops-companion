@@ -229,7 +229,7 @@ export interface AccountRecord {
   last_error_status?: number;
   error_message?: string;
   success_after_error?: boolean;
-  usage_windows: UsageWindowRecord[];
+  usage_windows?: UsageWindowRecord[];
   usage?: UsageSummaryRecord;
   recovery_monitor?: RecoveryMonitorStateRecord;
   auto_reset_credit?: AutoResetCreditStateRecord;

@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { useEffect, useRef, useState, type InputHTMLAttributes } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, LoaderCircle, Plus, X } from "lucide-react";
 import { api, command } from "./bridge";
-import { errorMessage as message } from "./bridgeError";
+import { bridgeFailure, errorMessage as message } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
+import { NumberFieldInput } from "./NumberFieldInput";
 import {
   isCleanEscape,
   useBackdropDismiss,
@@ -51,48 +52,16 @@ import {
 import "./account-settings.css";
 import "./account-creation.css";
 
-function CreationNumberInput({
-  value,
-  onChange,
-  ...props
-}: Omit<
-  InputHTMLAttributes<HTMLInputElement>,
-  "value" | "onChange" | "type"
-> & {
-  value: number;
-  onChange: (next: number) => void;
-}) {
-  const [raw, setRaw] = useState(() =>
-    Number.isFinite(value) ? String(value) : "",
-  );
-  useEffect(() => {
-    if (!Number.isFinite(value)) return;
-    setRaw((current) =>
-      current.trim() !== "" && Number(current) === value
-        ? current
-        : String(value),
-    );
-  }, [value]);
-  return (
-    <input
-      {...props}
-      type="number"
-      value={raw}
-      onChange={(e) => {
-        const text = e.currentTarget.value;
-        setRaw(text);
-        onChange(text.trim() === "" ? Number.NaN : Number(text));
-      }}
-    />
-  );
-}
-
 type Outcome = {
   index: number;
   status: "success" | "failed" | "unknown";
   message: string;
 };
-const uncertainCreation = (error: unknown) => !/\[4\d\d\]/.test(message(error));
+const uncertainCreation = (error: unknown) => {
+  const status = bridgeFailure(error)?.status;
+  if (typeof status === "number") return status < 400 || status >= 500;
+  return !/\[4\d\d\]/.test(message(error));
+};
 
 export default function AccountCreationDialog({
   accounts,
@@ -148,14 +117,14 @@ export default function AccountCreationDialog({
     dialog = useRef<HTMLElement>(null),
     draftRef = useRef(draft),
     sourceRef = useRef(source);
-  draftRef.current = draft;
-  sourceRef.current = source;
-  const initialDraft = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+    sourceRef.current = source;
+  }, [draft, source]);
+  const [initialDraftJson] = useState(() => JSON.stringify(draft));
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const dirty =
-    JSON.stringify(draft) !== JSON.stringify(initialDraft.current) ||
-    !!input ||
-    !!authorization;
+  const draftJson = useMemo(() => JSON.stringify(draft), [draft]);
+  const dirty = draftJson !== initialDraftJson || !!input || !!authorization;
   const dismiss = () => {
     if (!guard.current) {
       if (dirty) setConfirmDiscard(true);
@@ -170,17 +139,6 @@ export default function AccountCreationDialog({
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
   });
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!isCleanEscape(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (confirmDiscard) setConfirmDiscard(false);
-      else if (!dirty && !guard.current) close();
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, [close, dirty, confirmDiscard]);
   const candidates = useMemo(
     () =>
       accounts.filter(
@@ -768,14 +726,27 @@ export default function AccountCreationDialog({
     blockedDirect = ledger.current.get("direct:direct")?.status === "unknown";
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           className="account-settings-dialog account-creation-dialog"
           ref={dialog}
           role="dialog"
           aria-modal="true"
           aria-label="添加账号"
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (isCleanEscape(e)) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (confirmDiscard) setConfirmDiscard(false);
+              else dismiss();
+            }
+          }}
         >
           <header>
             <div>
@@ -947,10 +918,12 @@ export default function AccountCreationDialog({
                   </label>
                   <label>
                     并发
-                    <CreationNumberInput
+                    <NumberFieldInput
                       min={1}
                       value={draft.concurrency}
-                      onChange={(next) => change("concurrency", next)}
+                      onChange={(next) =>
+                        change("concurrency", next ?? Number.NaN)
+                      }
                     />
                   </label>
                   <label>
@@ -970,19 +943,23 @@ export default function AccountCreationDialog({
                   </label>
                   <label>
                     优先级
-                    <CreationNumberInput
+                    <NumberFieldInput
                       min={0}
                       value={draft.priority}
-                      onChange={(next) => change("priority", next)}
+                      onChange={(next) =>
+                        change("priority", next ?? Number.NaN)
+                      }
                     />
                   </label>
                   <label>
                     计费倍率
-                    <CreationNumberInput
+                    <NumberFieldInput
                       min={0}
                       step="any"
                       value={draft.rate_multiplier}
-                      onChange={(next) => change("rate_multiplier", next)}
+                      onChange={(next) =>
+                        change("rate_multiplier", next ?? Number.NaN)
+                      }
                     />
                   </label>
                   <label>

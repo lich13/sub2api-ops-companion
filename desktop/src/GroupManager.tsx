@@ -25,8 +25,9 @@ import {
   operationTerminal,
   submitAccountBatch,
 } from "./accountOperations";
-import type { Account, Group } from "./types";
+import { accountTypeLabel, type Account, type Group } from "./types";
 import { command } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { DegradationBadge } from "./DegradationMark";
 import AccountActions, { type AccountActionItem } from "./AccountActions";
 import {
@@ -354,8 +355,7 @@ function GroupManagerImpl(props: Props) {
         current,
       );
     } catch (error) {
-      if (current())
-        setMessage(String(error instanceof Error ? error.message : error));
+      if (current()) setMessage(errorMessage(error));
     } finally {
       if (current()) {
         setBusy(false);
@@ -391,13 +391,7 @@ function GroupManagerImpl(props: Props) {
           <strong>{a.name}</strong>
           <span className="group-account-meta">
             <span>#{a.id}</span>
-            <span>
-              {a.type === "oauth"
-                ? "OAuth"
-                : a.type === "apikey"
-                  ? "Key"
-                  : a.type}
-            </span>
+            <span>{accountTypeLabel(a.type)}</span>
             <DegradationBadge account={a} />
             {!a.available && (
               <span className="group-account-status">
@@ -469,7 +463,7 @@ function GroupManagerImpl(props: Props) {
     else unassigned.push(a);
   }
   return (
-    <section className="group-manager" hidden={!active} aria-hidden={!active}>
+    <section className="group-manager">
       <div className="group-manager-toolbar">
         <button
           className="icon-button"

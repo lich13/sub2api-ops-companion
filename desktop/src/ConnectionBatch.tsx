@@ -13,6 +13,7 @@ import {
 } from "./accountOperations";
 import type { Account } from "./types";
 import { nextAdaptiveDelay } from "./pollBackoff";
+import { useDocumentVisible } from "./useDocumentVisible";
 import "./connection-batch.css";
 
 type Submission = {
@@ -100,7 +101,7 @@ export function useConnectionBatch({
   const [error, setError] = useState(""),
     [refresh, setRefresh] = useState(0);
   const [visible, setVisible] = useState(true);
-  const visibility = useRef(true);
+  const pageVisible = useDocumentVisible();
   const focusTarget = useRef<string | null>(null);
   const deadline = useRef<{ id: string; at: number } | null>(null);
   const restoring = useRef(false);
@@ -123,8 +124,7 @@ export function useConnectionBatch({
     const saved = readSaved(key);
     submission.current = saved.request ?? null;
     restoring.current = !!saved.batchId;
-    visibility.current = !!saved.request || !saved.batchId;
-    setVisible(visibility.current);
+    setVisible(!!saved.request || !saved.batchId);
     setView({ scope: connectionKey, batch: null });
     setBatchId(saved.batchId ?? null);
     setStarting(false);
@@ -171,9 +171,7 @@ export function useConnectionBatch({
           return;
         if (restoring.current) {
           restoring.current = false;
-          visibility.current =
-            running(next) && readSaved(key).visible !== false;
-          setVisible(visibility.current);
+          setVisible(running(next) && readSaved(key).visible !== false);
           if (!running(next))
             remember(key, { batchId: next.batch_id, visible: false });
         }
@@ -190,7 +188,6 @@ export function useConnectionBatch({
           version === revision.current
         ) {
           setError(message(e));
-          visibility.current = true;
           setVisible(true);
         }
       }
@@ -211,7 +208,7 @@ export function useConnectionBatch({
     key,
   ]);
 
-  async function send(request: Submission) {
+  async function send(request: Submission, show: boolean) {
     if (!online || guard.current) return;
     guard.current = true;
     setStarting(true);
@@ -219,7 +216,7 @@ export function useConnectionBatch({
     const token = generation.current;
     revision.current = revision.current + 1;
     try {
-      remember(key, { request, visible: visibility.current });
+      remember(key, { request, visible: show });
       submission.current = request;
       const next = await api<OperationBatch>(
         "POST",
@@ -227,7 +224,7 @@ export function useConnectionBatch({
         request,
       );
       if (token !== generation.current) return;
-      remember(key, { batchId: next.batch_id, visible: visibility.current });
+      remember(key, { batchId: next.batch_id, visible: show });
       submission.current = null;
       setView({ scope: connectionKey, batch: next });
       setBatchId(next.batch_id);
@@ -253,7 +250,6 @@ export function useConnectionBatch({
       return;
     deadline.current = null;
     restoring.current = false;
-    visibility.current = true;
     setVisible(true);
     if (accounts.length > 1000) {
       setError("每批最多测试 1000 个账号");
@@ -269,10 +265,10 @@ export function useConnectionBatch({
       request_id: crypto.randomUUID(),
       client_id: clientId(),
     };
-    await send(request);
+    await send(request, true);
   }
   async function retry() {
-    if (submission.current) await send(submission.current);
+    if (submission.current) await send(submission.current, visible);
     else setRefresh((value) => value + 1);
   }
   function close(automatic = false) {
@@ -283,20 +279,15 @@ export function useConnectionBatch({
         ?.contains(document.activeElement)
     )
       focusTarget.current = "connection-batch-start";
-    visibility.current = false;
     setVisible(false);
-    try {
-      remember(key, {
-        ...(submission.current
-          ? { request: submission.current }
-          : batchId
-            ? { batchId }
-            : {}),
-        visible: false,
-      });
-    } catch {
-      /* Closing a result must remain possible when storage is unavailable. */
-    }
+    remember(key, {
+      ...(submission.current
+        ? { request: submission.current }
+        : batchId
+          ? { batchId }
+          : {}),
+      visible: false,
+    });
   }
   const closeAfterDelay = useEffectEvent(close);
   useEffect(() => {
@@ -318,14 +309,20 @@ export function useConnectionBatch({
       Math.max(0, deadline.current.at - Date.now()),
     );
     window.addEventListener("focus", expire);
-    document.addEventListener("visibilitychange", expire);
     expire();
     return () => {
       clearTimeout(timer);
       window.removeEventListener("focus", expire);
-      document.removeEventListener("visibilitychange", expire);
     };
-  }, [connectionKey, terminalId, visible, active, starting, error]);
+  }, [
+    connectionKey,
+    terminalId,
+    visible,
+    active,
+    starting,
+    error,
+    pageVisible,
+  ]);
   async function stop() {
     if (!online || !batchId || stopping) return;
     const token = generation.current;

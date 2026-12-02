@@ -58,7 +58,14 @@ export default function DegradationAction({
       const result = await accountOperation<{
         verified: boolean;
         degradation_mark: DegradationMark;
-      }>(account, "degradation_mark", { marked: !mark.marked }, mark.version);
+      }>(
+        account,
+        "degradation_mark",
+        { marked: !mark.marked },
+        mark.version,
+        undefined,
+        () => alive.current,
+      );
       if (!alive.current) return;
       if (!result.verified) throw new Error("降智标记保存未确认");
       setSaved(result.degradation_mark);

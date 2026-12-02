@@ -33,7 +33,22 @@ impl Runtime {
             return Ok(self.quota_progress());
         }
         let limit = self.config.concurrency()?.usage;
-        let rows = self.db.all("SELECT id,name,platform,type,extra,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id FROM accounts WHERE deleted_at IS NULL AND type='oauth' ORDER BY id", &[]).await?
+        let rows = self
+            .db
+            .all_with_columns(
+                |cols| {
+                    let parent_col = if cols.account_parent_id {
+                        "nullif(parent_account_id::text,'')::bigint"
+                    } else {
+                        "NULL::bigint"
+                    };
+                    std::borrow::Cow::Owned(format!(
+                        "SELECT id,name,platform,type,extra,{parent_col} AS parent_account_id FROM accounts WHERE deleted_at IS NULL AND type='oauth' ORDER BY id"
+                    ))
+                },
+                &[],
+            )
+            .await?
             .into_iter()
             .filter(|row| {
                 row["type"] == "oauth"
@@ -110,24 +125,25 @@ impl Runtime {
             if self.closing.load(Ordering::Acquire) || self.actions.supervisor.is_stopping() {
                 return Err(Error::new(503, "服务正在停止"));
             }
-            let notified = self.actions.locks.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let lease = match self.actions.locks.try_ids(lock_set.iter().copied()) {
-                Ok(lease) => lease,
-                Err(error) if error.status.as_u16() == 409 => {
-                    self.quota_item(index, json!({"status":"queued"}), false);
-                    let _ = tokio::time::timeout(Duration::from_millis(100), notified).await;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
             let budget = self
                 .budget
                 .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| Error::internal())?;
+            let notified = self.actions.locks.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let lease = match self.actions.locks.try_ids(lock_set.iter().copied()) {
+                Ok(lease) => lease,
+                Err(error) if error.status.as_u16() == 409 => {
+                    drop(budget);
+                    self.quota_item(index, json!({"status":"queued"}), false);
+                    let _ = tokio::time::timeout(Duration::from_millis(100), notified).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let row = self.monitor.row(id).await?;
             if row["platform"] != original["platform"] || row["type"] != "oauth" {
                 return Err(Error::new(409, "账号类型已变化"));

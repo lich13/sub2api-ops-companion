@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -18,7 +19,9 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { errorMessage } from "./bridgeError";
 import { fullTime, type Account, type Preferences } from "./types";
+import { useDocumentVisible } from "./useDocumentVisible";
 import {
   cacheTokenCount,
   decimal,
@@ -457,13 +460,13 @@ const MobileRecordRow = React.memo(function MobileRecordRow({
   row,
   active,
   hasCost,
-  shown,
+  nonCostColumns,
   onOpen,
 }: {
   row: UsageRecord;
   active: boolean;
   hasCost: boolean;
-  shown: readonly (readonly [RecordColumn, string])[];
+  nonCostColumns: readonly (readonly [RecordColumn, string])[];
   onOpen: (id: number) => void;
 }) {
   return (
@@ -494,17 +497,12 @@ const MobileRecordRow = React.memo(function MobileRecordRow({
         </strong>
       </div>
       <div className="mobile-record-fields">
-        {shown
-          .filter(([key]) => key !== "cost")
-          .map(([key, label]) => (
-            <div
-              key={key}
-              className={`mobile-record-field mobile-record-${key}`}
-            >
-              <span className="mobile-record-label">{label}</span>
-              <Cell column={key} row={row} />
-            </div>
-          ))}
+        {nonCostColumns.map(([key, label]) => (
+          <div key={key} className={`mobile-record-field mobile-record-${key}`}>
+            <span className="mobile-record-label">{label}</span>
+            <Cell column={key} row={row} />
+          </div>
+        ))}
       </div>
     </article>
   );
@@ -554,7 +552,7 @@ export default function UsageRecords({
     },
     [],
   );
-  const [visible, setVisible] = useState(document.visibilityState !== "hidden");
+  const visible = useDocumentVisible();
   const [scrolled, setScrolled] = useState(false),
     [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<UsageRecord | null>(null),
@@ -607,19 +605,14 @@ export default function UsageRecords({
   useDialogFocus(filterSheet, filtersOpen);
   const filterBackdrop = useBackdropDismiss(closeFilters);
   useBackAction(filtersOpen, closeFilters);
-  useBackAction(columnsOpen, () => {
-    if (menu.current) menu.current.open = false;
-  });
+  useBackAction(columnsOpen, () => setColumnsOpen(false));
   useEffect(() => {
-    const visibility = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", visibility);
     const outsideMenu = (event: PointerEvent) => {
-      if (menu.current?.open && !menu.current.contains(event.target as Node))
-        menu.current.open = false;
+      if (menu.current && !menu.current.contains(event.target as Node))
+        setColumnsOpen(false);
     };
     document.addEventListener("pointerdown", outsideMenu);
     return () => {
-      document.removeEventListener("visibilitychange", visibility);
       document.removeEventListener("pointerdown", outsideMenu);
     };
   }, []);
@@ -691,21 +684,22 @@ export default function UsageRecords({
     more,
     visibleItems.length,
   ]);
+  const checkDate = useEffectEvent(() => {
+    if (!range.preset) return;
+    const next = presetRange(range.preset);
+    if (next.start === range.start && next.end === range.end) return;
+    if (
+      datePending ||
+      scrolled ||
+      selected !== null ||
+      filtersOpen ||
+      feed.items.length > 50
+    )
+      setDatePending(true);
+    else setRange(next);
+  });
   useEffect(() => {
     if (!active || !range.preset) return;
-    const checkDate = () => {
-      const next = presetRange(range.preset!);
-      if (next.start === range.start && next.end === range.end) return;
-      if (
-        datePending ||
-        scrolled ||
-        selected !== null ||
-        filtersOpen ||
-        feed.items.length > 50
-      )
-        setDatePending(true);
-      else setRange(next);
-    };
     checkDate();
     let timer: ReturnType<typeof setTimeout>;
     const scheduleMidnight = () => {
@@ -725,19 +719,15 @@ export default function UsageRecords({
       clearTimeout(timer);
       window.removeEventListener("focus", checkDate);
     };
-  }, [
-    active,
-    range,
-    scrolled,
-    selected,
-    filtersOpen,
-    feed.items.length,
-    datePending,
-  ]);
+  }, [active, range]);
   const chosen = useMemo(() => normalizeRecordColumns(columns), [columns]);
   const shown = useMemo(
     () => recordColumns.filter(([key]) => chosen.includes(key)),
     [chosen],
+  );
+  const nonCostColumns = useMemo(
+    () => shown.filter(([key]) => key !== "cost"),
+    [shown],
   );
   const hasCost = chosen.includes("cost");
   useEffect(() => {
@@ -759,7 +749,9 @@ export default function UsageRecords({
     setDetailError("");
   };
   const detailFnRef = useRef(feed.detail);
-  detailFnRef.current = feed.detail;
+  useEffect(() => {
+    detailFnRef.current = feed.detail;
+  }, [feed.detail]);
   const openDetail = useCallback((id: number) => {
     void (async () => {
       const generation = ++detailEpoch.current;
@@ -770,8 +762,7 @@ export default function UsageRecords({
         const row = await detailFnRef.current(id);
         if (detailEpoch.current === generation) setDetail(row);
       } catch (e) {
-        if (detailEpoch.current === generation)
-          setDetailError(String(e instanceof Error ? e.message : e));
+        if (detailEpoch.current === generation) setDetailError(errorMessage(e));
       }
     })();
   }, []);
@@ -953,7 +944,6 @@ export default function UsageRecords({
       <div className="records-actions">
         <span className="records-status">
           {feed.items.length ? `${feed.items.length} 条` : ""}
-          {feed.observed && <time>更新于 {fullTime(feed.observed)}</time>}
         </span>
         {(feed.newCount > 0 || datePending) && (
           <button
@@ -976,15 +966,20 @@ export default function UsageRecords({
         <details
           className="records-column-menu"
           ref={menu}
-          onToggle={(event) => setColumnsOpen(event.currentTarget.open)}
+          open={columnsOpen}
           onKeyDown={(e) => {
             if (isCleanEscape(e)) {
-              e.currentTarget.open = false;
+              setColumnsOpen(false);
               e.stopPropagation();
             }
           }}
         >
-          <summary onClick={() => setColumnsOpen(!menu.current?.open)}>
+          <summary
+            onClick={(e) => {
+              e.preventDefault();
+              setColumnsOpen((open) => !open);
+            }}
+          >
             <ListFilter size={14} />
             显示字段
             <ChevronDown size={12} />
@@ -996,9 +991,7 @@ export default function UsageRecords({
                 type="button"
                 className="icon-button"
                 aria-label="关闭显示字段"
-                onClick={() => {
-                  if (menu.current) menu.current.open = false;
-                }}
+                onClick={() => setColumnsOpen(false)}
               >
                 <X size={20} />
               </button>
@@ -1057,7 +1050,7 @@ export default function UsageRecords({
               row={row}
               active={active}
               hasCost={hasCost}
-              shown={shown}
+              nonCostColumns={nonCostColumns}
               onOpen={openDetail}
             />
           ))}

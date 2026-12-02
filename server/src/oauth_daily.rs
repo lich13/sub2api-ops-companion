@@ -203,8 +203,31 @@ impl Schedule {
             Ok(None)
         })
     }
-    pub fn save_batch(&self, batch: &Value, pending: &Value) -> Result<()> {
+    pub(crate) fn save_batch(&self, batch: &Value, pending: &Value) -> Result<()> {
+        self.save_batch_with_auth(batch, pending, &[])
+    }
+    pub(crate) fn save_batch_with_auth(
+        &self,
+        batch: &Value,
+        pending: &Value,
+        auth_updates: &[(i64, i64, String, String, Value)],
+    ) -> Result<()> {
         self.store.transaction(|state| {
+            for (id, generation, auth, fingerprint, checked_at) in auth_updates {
+                if credit::generation(state, *id) != *generation {
+                    continue;
+                }
+                let saved = state["oauth_results"][id.to_string()].clone();
+                let meta = &mut state["scheduler"][id.to_string()];
+                if !meta.is_object() {
+                    *meta = json!({});
+                }
+                let mut query = crate::oauth_state::query_metadata(meta, &saved)?;
+                query["auth_fingerprint"] = fingerprint.clone().into();
+                meta["quota_query"] = query;
+                meta["last_error_code"] = auth.clone().into();
+                meta["last_error_at"] = checked_at.clone();
+            }
             daily(state)["batches"][string(&batch["date"])] = batch.clone();
             if let Some(events) = pending.as_object() {
                 state["pending_events"]
@@ -257,6 +280,10 @@ impl Monitor {
                 (id, row, generation, result)
             }
         })).buffer_unordered(concurrency);
+        const BATCH_FLUSH_SIZE: usize = 16;
+        let mut dirty = 0usize;
+        let mut pending_events = json!({});
+        let mut auth_updates: Vec<(i64, i64, String, String, Value)> = Vec::new();
         while let Some((id, row, generation, mut result)) = results.next().await {
             if self.generation(id)? != generation {
                 result = json!({"skipped":true,"error_code":"manual_intervention"});
@@ -276,36 +303,36 @@ impl Monitor {
             let reused = result["reused_recovery_test"] == true;
             let record = json!({"status":status,"checked_at":checked,"model_id":model,"reused_recovery_test":reused,"error_code":string(&result["error_code"]),"error":safe_error(&result["error"],800)});
             batch["accounts"][id.to_string()] = record.clone();
-            let mut pending = json!({});
             if status == "failed" && !reused {
                 let auth = recovery_events::auth_code(string(&record["error_code"]));
                 if !auth.is_empty() {
-                    self.store.transaction(|state| {
-                        if credit::generation(state, id) != generation {
-                            return Ok(());
-                        }
-                        let saved = state["oauth_results"][id.to_string()].clone();
-                        let meta = &mut state["scheduler"][id.to_string()];
-                        if !meta.is_object() {
-                            *meta = json!({});
-                        }
-                        let mut query = crate::oauth_state::query_metadata(meta, &saved)?;
-                        query["auth_fingerprint"] =
-                            oauth_admission::credential_fingerprint(&row).into();
-                        meta["quota_query"] = query;
-                        meta["last_error_code"] = auth.into();
-                        meta["last_error_at"] = record["checked_at"].clone();
-                        Ok(())
-                    })?;
+                    auth_updates.push((
+                        id,
+                        generation,
+                        auth.to_owned(),
+                        oauth_admission::credential_fingerprint(&row),
+                        record["checked_at"].clone(),
+                    ));
                 }
                 let key = format!("daily:{}:{id}", string(&batch["date"]));
-                pending[&key] = json!({"account_id":id,"account_name":row["name"].as_str().filter(|v|!v.is_empty()).unwrap_or("-"),"plan_type":quota::account_plan(&row),"window_labels":["每日测活"],"status":if auth.is_empty() {"daily_test_failed"} else {"auth_failed"},"stage":"daily_test","checked_at":record["checked_at"],"model_id":model,"error_code":if auth.is_empty() {string(&record["error_code"])} else {auth},"error":record["error"],"dedupe_key":key});
+                pending_events[&key] = json!({"account_id":id,"account_name":row["name"].as_str().filter(|v|!v.is_empty()).unwrap_or("-"),"plan_type":quota::account_plan(&row),"window_labels":["每日测活"],"status":if auth.is_empty() {"daily_test_failed"} else {"auth_failed"},"stage":"daily_test","checked_at":record["checked_at"],"model_id":model,"error_code":if auth.is_empty() {string(&record["error_code"])} else {auth},"error":record["error"],"dedupe_key":key});
             }
-            self.schedule.save_batch(&batch, &pending)?;
+            dirty += 1;
+            if dirty >= BATCH_FLUSH_SIZE
+                || !auth_updates.is_empty()
+                || !pending_events.as_object().unwrap().is_empty()
+            {
+                self.schedule
+                    .save_batch_with_auth(&batch, &pending_events, &auth_updates)?;
+                dirty = 0;
+                pending_events = json!({});
+                auth_updates.clear();
+            }
         }
         batch["status"] = "completed".into();
         batch["completed_at"] = datetime(self.now()).into();
-        self.schedule.save_batch(&batch, &json!({}))?;
+        self.schedule
+            .save_batch_with_auth(&batch, &pending_events, &auth_updates)?;
         let counts = ["success", "failed", "skipped"]
             .into_iter()
             .map(|status| {

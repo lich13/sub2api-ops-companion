@@ -13,7 +13,7 @@ pub fn owns_pause(value: &Value) -> bool {
         && value["disposition"]["schedule_verified"] == true
 }
 pub fn normal_result(job: &Value) -> bool {
-    if crate::model_verdict::is_lm(job) || crate::model_verdict::relaxed(job) {
+    if crate::model_verdict::uses_unified_classify(job) {
         return job["automatic"] == true
             && job["degradation_recheck"] == true
             && crate::model_verdict::classify(job)["outcome"] == "normal";
@@ -66,7 +66,6 @@ impl Detection {
             return Ok(value["recheck_recovery"].clone());
         }
         let row = crate::model_target::account(&self.actions, id).await?;
-        self.check_smart_dispatch(job).await?;
         let report = &job["report"];
         let mut receipt = json!({
             "status": "completed",
@@ -116,7 +115,7 @@ impl Detection {
             .clone(),
         );
 
-        self.store.transaction(|data| {
+        if let Err(error) = self.store.transaction(|data| {
             let current = &mut data["accounts"][id.to_string()];
             if current["generation"] != receipt["generation"] {
                 return Err(Error::new(409, "人工操作已替代复查结果"));
@@ -163,7 +162,14 @@ impl Detection {
                 });
             crate::detection_dispatch::prune_disposition_notifications(data);
             Ok(())
-        })?;
+        }) {
+            eprintln!(
+                "degradation_recheck_recovery_record_failed account_id={id} status={} detail={}",
+                error.status.as_u16(),
+                safe_error(&error.detail, 200)
+            );
+            return Err(error);
+        }
 
         self.log_receipt(string(&receipt["job_id"]), "recovery", &receipt);
         self.audit(

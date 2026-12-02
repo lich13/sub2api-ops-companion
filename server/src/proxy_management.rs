@@ -106,16 +106,6 @@ fn proxy_input(value: &Value, create: bool, data: bool) -> Result<()> {
     }
     Ok(())
 }
-fn ids(value: &Value) -> Result<()> {
-    let a = value
-        .as_array()
-        .filter(|a| !a.is_empty() && a.len() <= 1000)
-        .ok_or_else(Error::invalid)?;
-    for v in a {
-        validation::integer_in_range(v, 1, i64::MAX)?;
-    }
-    Ok(())
-}
 pub fn validate_body(path: &[&str], method: &str, value: &Value) -> Result<()> {
     match path {
         ["proxy-management"] if method == "POST" => {
@@ -139,7 +129,7 @@ pub fn validate_body(path: &[&str], method: &str, value: &Value) -> Result<()> {
         }
         ["proxy-management", "batch-delete"] => {
             validation::fields(value, &["ids"], &["ids"])?;
-            ids(&value["ids"])?;
+            validation::positive_ids(&value["ids"], 1, 1000)?;
         }
         ["proxy-management", "data"] if method == "POST" => {
             validation::fields(value, &["data"], &["data"])?;
@@ -172,21 +162,12 @@ pub fn validate_body(path: &[&str], method: &str, value: &Value) -> Result<()> {
             }
         }
         ["proxy-management", id] if method == "PUT" => {
-            parse_id(id)?;
+            validation::positive_id_str(id)?;
             proxy_input(value, false, false)?;
         }
         _ => return Err(Error::invalid()),
     }
     Ok(())
-}
-fn parse_id(id: &str) -> Result<i64> {
-    if !id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::invalid());
-    }
-    id.parse::<i64>()
-        .ok()
-        .filter(|v| *v > 0)
-        .ok_or_else(Error::invalid)
 }
 fn query_string(query: &BTreeMap<String, String>, export: bool) -> Result<String> {
     let mut url = reqwest::Url::parse("http://127.0.0.1").expect("static URL");
@@ -200,7 +181,9 @@ fn query_string(query: &BTreeMap<String, String>, export: bool) -> Result<String
             "sort_order" => ["asc", "desc"].contains(&v.as_str()),
             "search" => v.chars().count() <= 100 && !v.chars().any(char::is_control),
             "ids" => {
-                export && v.split(',').count() <= 1000 && v.split(',').all(|s| parse_id(s).is_ok())
+                export
+                    && v.split(',').count() <= 1000
+                    && v.split(',').all(|s| validation::positive_id_str(s).is_ok())
             }
             _ => false,
         };
@@ -313,10 +296,10 @@ pub async fn handle(
     let suffix = match path {
         ["proxy-management"] => String::new(),
         ["proxy-management", "batch" | "batch-delete" | "data"] => format!("/{}", path[1]),
-        ["proxy-management", id] => format!("/{}", parse_id(id)?),
+        ["proxy-management", id] => format!("/{}", validation::positive_id_str(id)?),
         ["proxy-management", id, "credentials" | "accounts"] => format!(
             "/{}{}",
-            parse_id(id)?,
+            validation::positive_id_str(id)?,
             if path[2] == "accounts" {
                 "/accounts"
             } else {

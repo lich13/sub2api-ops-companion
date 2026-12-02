@@ -10,7 +10,8 @@ public struct RecoveryHistoryView: View {
     @State private var loading: Bool = false
     @State private var error: String = ""
     @State private var viewportWidth: CGFloat = 1100
-    @State private var hoveredRowId: Int? = nil
+    @State private var lastConnectionKey: String = ""
+    @State private var loadGeneration: UInt64 = 0
 
     public init(online: Bool, connectionKey: String, initialItems: [Recovery] = []) {
         self.online = online
@@ -51,23 +52,22 @@ public struct RecoveryHistoryView: View {
             }
 
             if displayItems.isEmpty {
-                Text(loading ? "正在读取恢复记录…" : "暂无自动恢复记录")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 28)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                LinearEmptyState(
+                    icon: "clock.arrow.circlepath",
+                    message: loading ? "正在读取恢复记录…" : "暂无自动恢复记录"
+                )
+                .background(DS.surface)
+                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(spacing: 0) {
                         headerRow
                         Rectangle().fill(DS.line).frame(height: 1)
                         ForEach(Array(displayItems.enumerated()), id: \.element.recordId) { idx, row in
-                            tableRow(row)
+                            RecoveryHistoryRowView(row: row)
                             if idx < displayItems.count - 1 {
-                                Rectangle().fill(DS.line).frame(height: 1)
+                                Rectangle().fill(DS.hairline).frame(height: 0.5)
                             }
                         }
                     }
@@ -89,6 +89,14 @@ public struct RecoveryHistoryView: View {
             }
         }
         .task(id: "\(connectionKey):\(online)") {
+            if lastConnectionKey != connectionKey {
+                lastConnectionKey = connectionKey
+                loadGeneration &+= 1
+                items = []
+                nextCursor = nil
+                error = ""
+                loading = false
+            }
             guard online else { return }
             await load(replace: true)
         }
@@ -117,11 +125,47 @@ public struct RecoveryHistoryView: View {
         .font(DS.fontTableHeader)
         .foregroundStyle(DS.muted)
         .padding(.horizontal, 14)
-        .frame(height: 36)
+        .frame(height: DS.tableHeaderHeight)
         .background(DS.surfaceSubtle)
     }
 
-    private func tableRow(_ row: Recovery) -> some View {
+    private func load(replace: Bool) async {
+        guard online else { return }
+        if !replace && nextCursor == nil { return }
+        loadGeneration &+= 1
+        let capturedGen = loadGeneration
+        let capturedKey = connectionKey
+        loading = true
+        defer {
+            if loadGeneration == capturedGen && connectionKey == capturedKey {
+                loading = false
+            }
+        }
+        let suffix = (!replace && nextCursor != nil) ? "?before_id=\(nextCursor!)" : ""
+        do {
+            let env: CursorPage<Recovery, Int> = try await RustBridge.shared.api("GET", "/recoveries\(suffix)")
+            guard !Task.isCancelled, loadGeneration == capturedGen, connectionKey == capturedKey else { return }
+            if replace {
+                items = env.items
+            } else {
+                let existing = Set(items.compactMap(\.id))
+                items.append(contentsOf: env.items.filter { $0.id.map { !existing.contains($0) } ?? true })
+            }
+            nextCursor = env.next_cursor
+            error = ""
+        } catch {
+            if !Task.isCancelled && loadGeneration == capturedGen && connectionKey == capturedKey {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct RecoveryHistoryRowView: View {
+    let row: Recovery
+    @State private var isHovered: Bool = false
+
+    var body: some View {
         let kindLabel: String = {
             if row.kind == "connection_test" { return "预约测试" }
             if row.kind == "reset_credit" || row.reset_credit != nil { return "用卡恢复" }
@@ -160,7 +204,7 @@ public struct RecoveryHistoryView: View {
             }
         }()
 
-        return HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             Text(row.accountNameText.isEmpty ? "账号 #\(row.account_id ?? 0)" : row.accountNameText)
                 .font(DS.fontCompactMedium)
                 .foregroundStyle(DS.ink)
@@ -210,34 +254,7 @@ public struct RecoveryHistoryView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(row.id != nil && hoveredRowId == row.id ? DS.rowHover : DS.clear)
-        .onHover { hovering in
-            if hovering {
-                hoveredRowId = row.id
-            } else if hoveredRowId == row.id {
-                hoveredRowId = nil
-            }
-        }
-    }
-
-    private func load(replace: Bool) async {
-        guard online else { return }
-        if !replace && nextCursor == nil { return }
-        loading = true
-        defer { loading = false }
-        let suffix = (!replace && nextCursor != nil) ? "?before_id=\(nextCursor!)" : ""
-        do {
-            let env: CursorPage<Recovery, Int> = try await RustBridge.shared.api("GET", "/recoveries\(suffix)")
-            if replace {
-                items = env.items
-            } else {
-                let existing = Set(items.compactMap(\.id))
-                items.append(contentsOf: env.items.filter { $0.id.map { !existing.contains($0) } ?? true })
-            }
-            nextCursor = env.next_cursor
-            error = ""
-        } catch {
-            self.error = error.localizedDescription
-        }
+        .background(isHovered ? DS.rowHover : DS.clear)
+        .onHover { isHovered = $0 }
     }
 }

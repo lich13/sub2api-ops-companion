@@ -1,8 +1,8 @@
 #[path = "common/harness.rs"]
 mod test_harness;
 use test_harness::{
-    operation_settings, spawn_loopback, write_loopback_config, OperationsBatchExt,
-    OperationsSubmitExt,
+    operation_settings, spawn_loopback, write_loopback_config, IsolatedDatabase,
+    OperationsBatchExt, OperationsSubmitExt,
 };
 #[path = "common/fingerprint_cache.rs"]
 mod fingerprint_cache;
@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, types::Json as SqlJson, Connection, PgConnection, PgPool};
+use sqlx::{postgres::PgPoolOptions, types::Json as SqlJson, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -816,8 +816,7 @@ impl std::ops::Deref for RuntimeHandle {
 
 struct Harness {
     _temp: tempfile::TempDir,
-    admin_connection: Option<PgConnection>,
-    database_name: String,
+    isolated: IsolatedDatabase,
     runtime: RuntimeHandle,
     upstream: MockUpstream,
     client: reqwest::Client,
@@ -832,41 +831,9 @@ impl Harness {
     }
 
     async fn with_model_setting(model: Option<&str>) -> Self {
-        let runner_database_url =
-            std::env::var("DATABASE_URL").expect("runner must provide temporary DATABASE_URL");
-        let mut database_url = reqwest::Url::parse(&runner_database_url)
-            .expect("runner DATABASE_URL must be a PostgreSQL URL");
-        assert_eq!(
-            database_url.host_str(),
-            Some("127.0.0.1"),
-            "runner DATABASE_URL must point to loopback PostgreSQL"
-        );
-        let mut admin_connection = PgConnection::connect(&runner_database_url)
-            .await
-            .expect("connect to runner-owned temporary PostgreSQL");
-        let database_name = format!("account_mutation_{}", uuid::Uuid::new_v4().simple());
-        sqlx::raw_sql(&format!("CREATE DATABASE {database_name}"))
-            .execute(&mut admin_connection)
-            .await
-            .expect("create isolated account-mutation fixture database");
-        database_url.set_path(&format!("/{database_name}"));
-        let mut seed_database_url = database_url.clone();
-        seed_database_url
-            .query_pairs_mut()
-            .append_pair("application_name", "account_mutation_seed");
-        let mut seed_connection = PgConnection::connect(seed_database_url.as_str())
-            .await
-            .expect("connect to isolated account-mutation fixture database");
-        sqlx::raw_sql(include_str!("../../tests/contracts/http/schema.sql"))
-            .execute(&mut seed_connection)
-            .await
-            .expect("initialize complete HTTP-contract schema and seed rows");
-        seed_connection.close().await.expect("close schema writer");
-        let mut runtime_database_url = database_url;
-        runtime_database_url
-            .query_pairs_mut()
-            .append_pair("application_name", "account_mutation_runtime");
-        let database_url = runtime_database_url.to_string();
+        let isolated =
+            IsolatedDatabase::new("account_mutation", Some("account_mutation_seed"), None).await;
+        let database_url = isolated.runtime_url("account_mutation_runtime");
 
         let temp = tempfile::tempdir().expect("create test state directory");
         fingerprint_cache::seed(temp.path(), chrono::Utc::now());
@@ -923,8 +890,7 @@ impl Harness {
             .expect("construct no-proxy fixture client");
         Self {
             _temp: temp,
-            admin_connection: Some(admin_connection),
-            database_name,
+            isolated,
             runtime: RuntimeHandle(Some(runtime)),
             upstream,
             client,
@@ -1129,46 +1095,7 @@ impl Harness {
             let _ = task.await;
         }
         self.upstream.pool.close().await;
-        let admin = self
-            .admin_connection
-            .as_mut()
-            .expect("fixture administration connection is open until finish");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let remaining_sessions: Vec<(String, String, i64)> = loop {
-            let sessions = sqlx::query_as(
-                "SELECT COALESCE(application_name, 'unknown'), COALESCE(state, 'unknown'), COUNT(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() AND backend_type = 'client backend' GROUP BY COALESCE(application_name, 'unknown'), COALESCE(state, 'unknown') ORDER BY 1, 2",
-            )
-            .bind(&self.database_name)
-            .fetch_all(&mut *admin)
-            .await
-            .expect("inspect isolated fixture database sessions before removal");
-            if sessions.is_empty() || tokio::time::Instant::now() >= deadline {
-                break sessions;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        };
-        let remaining_count: i64 = remaining_sessions.iter().map(|(_, _, count)| count).sum();
-        assert_eq!(
-            remaining_count, 0,
-            "isolated fixture database still has {remaining_count} session(s) after pool closure (application/state counts: {remaining_sessions:?})"
-        );
-        sqlx::raw_sql(&format!("DROP DATABASE {}", self.database_name))
-            .execute(&mut *admin)
-            .await
-            .expect("drop isolated account-mutation fixture database");
-        let database_exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-                .bind(&self.database_name)
-                .fetch_one(&mut *admin)
-                .await
-                .expect("verify isolated fixture database removal");
-        assert!(!database_exists, "fixture database should be removed");
-        self.admin_connection
-            .take()
-            .unwrap()
-            .close()
-            .await
-            .expect("close fixture administration connection");
+        self.isolated.close(true).await;
     }
 
     async fn restart_api(&mut self) {
@@ -7307,5 +7234,116 @@ async fn failed_usage_query_ends_failed_instead_of_waiting_for_confirmation() {
     assert!(done["reason"]
         .as_str()
         .is_some_and(|reason| !reason.is_empty()));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn children_query_resolves_zero_parent_col_via_extra_and_ignores_dirty_non_numeric_extra() {
+    let mut h = Harness::new().await;
+    let parent = h
+        .insert_account("openai", "oauth", json!({}), json!({}), None, &[])
+        .await;
+    let child = h
+        .insert_account(
+            "openai",
+            "apikey",
+            json!({}),
+            json!({"parent_account_id": parent}),
+            Some(0),
+            &[],
+        )
+        .await;
+    let _dirty = h
+        .insert_account(
+            "openai",
+            "apikey",
+            json!({}),
+            json!({"parent_account_id": "not-a-number"}),
+            None,
+            &[],
+        )
+        .await;
+    let map = h.runtime.operations.children(&[parent]).await.unwrap();
+    assert_eq!(map.get(&parent).cloned().unwrap_or_default(), vec![child]);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn large_proxy_import_requires_valid_auth_and_accepts_over_2mib_when_authenticated() {
+    let mut h = Harness::new().await;
+    let url = format!("{}/api/desktop/v1/proxy-management/data", h.base_url);
+    let pad = "a".repeat(2042);
+    let proxies: Vec<Value> = (0..1000)
+        .map(|i| {
+            json!({
+                "proxy_key": format!("k{i:04}-{pad}"),
+                "name": format!("p-{i}"),
+                "protocol": "http",
+                "host": "198.51.100.1",
+                "port": 8080,
+                "status": "active",
+            })
+        })
+        .collect();
+    let big_body = serde_json::to_vec(&json!({
+        "data": {
+            "type": "sub2api-data",
+            "version": 1,
+            "proxies": proxies,
+        }
+    }))
+    .unwrap();
+    assert!(
+        big_body.len() > 2 * 1024 * 1024,
+        "synthetic proxy import must exceed 2 MiB"
+    );
+
+    // Wrong API key on > 2 MiB request with Content-Length must be rejected with 401 before buffering body.
+    let wrong_resp = h
+        .client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("x-api-key", "wrong-key")
+        .body(big_body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_resp.status().as_u16(), 401);
+
+    // Chunked > 2 MiB request without Content-Length and wrong API key must also return 401.
+    let chunked_stream = futures_util::stream::iter(
+        big_body
+            .chunks(65_536)
+            .map(|chunk| Ok::<_, std::io::Error>(chunk.to_vec()))
+            .collect::<Vec<_>>(),
+    );
+    let chunked_resp = h
+        .client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("x-api-key", "wrong-key")
+        .body(reqwest::Body::wrap_stream(chunked_stream))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chunked_resp.status().as_u16(), 401);
+
+    // Authenticated > 2 MiB schema-valid proxy import succeeds end-to-end (200 OK).
+    let auth_resp = h
+        .client
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("x-api-key", ADMIN_KEY)
+        .body(big_body)
+        .send()
+        .await
+        .unwrap();
+    let auth_status = auth_resp.status().as_u16();
+    let auth_json: Value = auth_resp.json().await.unwrap();
+    assert_eq!(
+        auth_status, 200,
+        "authenticated > 2 MiB proxy import should succeed: {auth_json}"
+    );
+    assert_eq!(auth_json["proxy_created"], 1);
     h.finish().await;
 }

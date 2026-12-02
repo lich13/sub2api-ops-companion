@@ -124,7 +124,8 @@ def seed_fingerprint_cache(state_dir: Path) -> None:
     lm_root = state_dir / "lm-detector"
     lm_root.mkdir(exist_ok=True)
     lm_revision = json.loads((ROOT / "server/resources/lm-detector/manifest.json").read_text())["revision"]
-    (lm_root / "state.json").write_text(json.dumps({"revision": lm_revision, "checked_at": now, "error": ""}))
+    checked_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    (lm_root / "state.json").write_text(json.dumps({"revision": lm_revision, "checked_at": checked_iso, "error": ""}))
     (state_dir / "modeltrace-bank-state.json").write_text(
         json.dumps(state, ensure_ascii=False), encoding="utf-8"
     )
@@ -442,6 +443,8 @@ ROUTE_PROBES = [
     RouteProbe("PUT", API + "/accounts/4001/model-detection", {}, (401, 422)),
     RouteProbe("GET", API + "/modeltrace/fingerprint-bank"),
     RouteProbe("POST", API + "/modeltrace/fingerprint-bank/sync"),
+    RouteProbe("GET", API + "/lm-detector/fingerprint-bank"),
+    RouteProbe("POST", API + "/lm-detector/fingerprint-bank/sync"),
     RouteProbe("POST", API + "/accounts/4001/model-tests", {}, (401, 422)),
     RouteProbe("GET", API + "/accounts/4001/model-tests/latest"),
     RouteProbe("GET", API + "/model-tests/11111111111111111111111111111111"),

@@ -337,6 +337,11 @@ impl Queries {
             .all_with_columns(sql::desktop_accounts_sql, &[])
             .await
     }
+    pub(crate) async fn accounts_metadata(&self) -> Result<Vec<Value>> {
+        self.db
+            .all_with_columns(sql::desktop_accounts_metadata_sql, &[])
+            .await
+    }
     pub async fn account(&self, id: i64) -> Result<Value> {
         self.db
             .one_with_columns(
@@ -346,14 +351,92 @@ impl Queries {
             .await?
             .ok_or_else(|| Error::new(404, "账号不存在"))
     }
-    pub(crate) async fn private_account(&self, id: i64) -> Result<Value> {
+    pub(crate) async fn account_metadata(&self, id: i64) -> Result<Value> {
         self.db
             .one_with_columns(
-                |cols| sql::build_account_sql(cols, "a.credentials, ", false, "AND a.id=$1"),
+                |cols| sql::build_account_metadata_sql(cols, "", "AND a.id=$1"),
                 &[id.into()],
             )
             .await?
             .ok_or_else(|| Error::new(404, "账号不存在"))
+    }
+    pub(crate) async fn private_account_metadata(&self, id: i64) -> Result<Value> {
+        self.db
+            .one_with_columns(
+                |cols| sql::build_account_metadata_sql(cols, "a.credentials, ", "AND a.id=$1"),
+                &[id.into()],
+            )
+            .await?
+            .ok_or_else(|| Error::new(404, "账号不存在"))
+    }
+    pub(crate) async fn group_rows_fast(
+        &self,
+        accounts: &[Value],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>> {
+        let mut member_counts: BTreeMap<i64, usize> = BTreeMap::new();
+        for account in accounts {
+            for gid in account["group_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(integer)
+            {
+                *member_counts.entry(gid).or_insert(0) += 1;
+            }
+        }
+        let cutoff = now - chrono::Duration::days(30);
+        let recent_rows = self
+            .db
+            .all(sql::DESKTOP_GROUP_RECENT_SQL, &[Param::Time(Some(cutoff))])
+            .await?;
+        let mut found: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+        let mut group_order: Vec<i64> = Vec::new();
+        for row in &recent_rows {
+            if let Some(gid) = integer(&row["id"]) {
+                let entry = found.entry(gid).or_insert_with(|| {
+                    group_order.push(gid);
+                    BTreeSet::new()
+                });
+                if let Some(aid) = integer(&row["account_id"]) {
+                    entry.insert(aid);
+                }
+            }
+        }
+        let sparse: Vec<i64> = group_order
+            .into_iter()
+            .filter(|gid| {
+                let target = member_counts.get(gid).copied().unwrap_or(0).min(3);
+                found.get(gid).map_or(0, BTreeSet::len) < target
+            })
+            .collect();
+        if sparse.is_empty() {
+            return Ok(recent_rows);
+        }
+        let fallback_rows = self
+            .db
+            .all(sql::DESKTOP_GROUP_FALLBACK_SQL, &[Param::Ints(sparse)])
+            .await?;
+        let mut fallback_by_group: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+        for row in fallback_rows {
+            if let Some(gid) = integer(&row["id"]) {
+                fallback_by_group.entry(gid).or_default().push(row);
+            }
+        }
+        let mut merged = Vec::with_capacity(recent_rows.len());
+        let mut emitted_fallback = BTreeSet::new();
+        for row in recent_rows {
+            if let Some(gid) = integer(&row["id"]) {
+                if let Some(replacement) = fallback_by_group.get(&gid) {
+                    if emitted_fallback.insert(gid) {
+                        merged.extend(replacement.iter().cloned());
+                    }
+                    continue;
+                }
+            }
+            merged.push(row);
+        }
+        Ok(merged)
     }
     pub(crate) fn groups_from_rows(rows: &[Value], accounts: &[Value]) -> Vec<Value> {
         let memberships = accounts
@@ -375,10 +458,8 @@ impl Queries {
         group_dtos(rows, &memberships)
     }
     pub async fn groups(&self, accounts: &[Value]) -> Result<Vec<Value>> {
-        Ok(Self::groups_from_rows(
-            &self.db.all(sql::DESKTOP_GROUP_SQL, &[]).await?,
-            accounts,
-        ))
+        let rows = self.group_rows_fast(accounts, Utc::now()).await?;
+        Ok(Self::groups_from_rows(&rows, accounts))
     }
     fn validate_error_category(category: Option<&str>) -> Result<()> {
         match category {

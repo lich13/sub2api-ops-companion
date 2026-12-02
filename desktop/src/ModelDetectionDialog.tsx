@@ -16,6 +16,8 @@ import {
 } from "./dialogFocus";
 import { useBackAction } from "./mobile";
 import { fullTime, type Account } from "./types";
+import { useDocumentVisible } from "./useDocumentVisible";
+import "./dialogs.css";
 
 type Model = { id: string; display_name?: string };
 type Detection = Omit<ModelDetectionReply, "model_override"> & {
@@ -56,13 +58,15 @@ export default function ModelDetectionDialog({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [confirmDiscard, setConfirmDiscard] = useState(false),
-    [visible, setVisible] = useState(!document.hidden);
+    visible = useDocumentVisible();
   const closed = useRef(false),
     dialogRef = useRef<HTMLElement>(null);
   const generation = useRef(0),
     loadedAccount = useRef(account.id),
     draftRef = useRef(draft);
-  draftRef.current = draft;
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
   const dirty =
     !!draft &&
     !!value &&
@@ -88,11 +92,6 @@ export default function ModelDetectionDialog({
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
   });
-  useEffect(() => {
-    const onVisibility = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
   async function read(replaceDraft = false, refresh = false) {
     const current = ++generation.current;
     setDirectoryLoading(true);
@@ -130,15 +129,11 @@ export default function ModelDetectionDialog({
           setModels([]);
           setModelsReady(false);
         }
-        setError(
-          directory.reason instanceof Error
-            ? directory.reason.message
-            : "模型候选读取失败",
-        );
+        setError(errorText(directory.reason) || "模型候选读取失败");
       }
     } catch (e) {
       if (current === generation.current)
-        setError(e instanceof Error ? e.message : "检测设置读取失败");
+        setError(errorText(e) || "检测设置读取失败");
     } finally {
       if (current === generation.current) {
         setLoading(false);
@@ -164,9 +159,11 @@ export default function ModelDetectionDialog({
   }, [account.id, online]);
   const loaded = !!value;
   const activeStatusRef = useRef(false);
-  activeStatusRef.current = ["queued", "running", "handling"].includes(
-    value?.status ?? "",
-  );
+  useEffect(() => {
+    activeStatusRef.current = ["queued", "running", "handling"].includes(
+      value?.status ?? "",
+    );
+  }, [value?.status]);
   const stationary =
     !!value &&
     !value.enabled &&
@@ -251,7 +248,7 @@ export default function ModelDetectionDialog({
       }
     } catch (e) {
       if (current === generation.current) {
-        setError(e instanceof Error ? e.message : "检测设置保存失败");
+        setError(errorText(e) || "检测设置保存失败");
         report(e);
       }
     } finally {
@@ -298,7 +295,11 @@ export default function ModelDetectionDialog({
     : value?.disposition_notification;
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialogRef}
           className="model-detection-dialog"
@@ -311,7 +312,7 @@ export default function ModelDetectionDialog({
             if (isCleanEscape(e)) {
               e.preventDefault();
               e.stopPropagation();
-              if (!dirty && !busy) forceClose();
+              if (!busy) dismiss();
             }
           }}
         >
@@ -383,8 +384,7 @@ export default function ModelDetectionDialog({
                       }
                     />
                     <span className="muted">
-                      根据最近一小时调用量在 5–30
-                      分钟内调整，不低于此下限。没有调用时暂停定时检测及降智复查。
+                      按近一小时调用量在 5–30 分钟内动态调整，无调用时暂停。
                     </span>
                   </label>
                 ) : (

@@ -23,10 +23,15 @@ pub(crate) struct FeatureBank {
     pub centroids: Vec<Vec<f64>>,
 }
 
+enum ReferenceRows {
+    PackedF32(Vec<f32>),
+    InlineF64(Vec<f64>),
+}
+
 /// One identity's reference rows, stored contiguously with their precomputed squared norms.
 pub(crate) struct References {
     width: usize,
-    rows: Vec<f64>,
+    rows: ReferenceRows,
     norms: Vec<f64>,
 }
 
@@ -54,6 +59,23 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     let mut sum = 0.0;
     for (x, y) in a.iter().zip(b) {
         sum += x * y;
+    }
+    sum
+}
+
+fn dot_f64_f32(a: &[f64], b: &[f32]) -> f64 {
+    let mut sum = 0.0;
+    for (x, y) in a.iter().zip(b) {
+        sum += x * f64::from(*y);
+    }
+    sum
+}
+
+fn squared_norm_f32(row: &[f32]) -> f64 {
+    let mut sum = 0.0;
+    for &x in row {
+        let x = f64::from(x);
+        sum += x * x;
     }
     sum
 }
@@ -150,20 +172,39 @@ impl References {
     pub fn new(width: usize, rows: &[Vec<f64>]) -> Self {
         Self {
             width,
-            rows: rows.concat(),
+            rows: ReferenceRows::InlineF64(rows.concat()),
             norms: rows.iter().map(|row| dot(row, row)).collect(),
+        }
+    }
+
+    pub fn from_f32(width: usize, rows: Vec<f32>) -> Self {
+        let norms = rows.chunks_exact(width).map(squared_norm_f32).collect();
+        Self {
+            width,
+            rows: ReferenceRows::PackedF32(rows),
+            norms,
         }
     }
 
     /// Mean squared distance to the nearest references. `distances` is scratch space.
     fn nearest(&self, x: &[f64], xx: f64, distances: &mut Vec<f64>) -> f64 {
         distances.clear();
-        distances.extend(
-            self.rows
-                .chunks_exact(self.width)
-                .zip(&self.norms)
-                .map(|(row, rr)| (xx + rr - 2.0 * dot(x, row)).max(0.0)),
-        );
+        match &self.rows {
+            ReferenceRows::PackedF32(rows) => {
+                distances.extend(
+                    rows.chunks_exact(self.width)
+                        .zip(&self.norms)
+                        .map(|(row, rr)| (xx + rr - 2.0 * dot_f64_f32(x, row)).max(0.0)),
+                );
+            }
+            ReferenceRows::InlineF64(rows) => {
+                distances.extend(
+                    rows.chunks_exact(self.width)
+                        .zip(&self.norms)
+                        .map(|(row, rr)| (xx + rr - 2.0 * dot(x, row)).max(0.0)),
+                );
+            }
+        }
         let k = NEIGHBOURS.min(distances.len());
         if k < distances.len() {
             distances.select_nth_unstable_by(k - 1, f64::total_cmp);
@@ -352,5 +393,44 @@ pub(crate) fn sequence_shape(numbers: &[Vec<u32>]) -> Sequence {
                     .map(|n| nearby_pair_share(n))
                     .collect::<Vec<_>>(),
             ) <= NEARBY_PAIR_SHARE_LIMIT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_f32_references_match_f64_bit_for_bit_and_inline_keeps_f64_precision() {
+        let f32_rows: Vec<Vec<f32>> = (0..10)
+            .map(|r| {
+                (0..16)
+                    .map(|c| ((r * 17 + c * 31) as f32) * 0.0137 - 0.5)
+                    .collect()
+            })
+            .collect();
+        let f64_rows: Vec<Vec<f64>> = f32_rows
+            .iter()
+            .map(|row| row.iter().map(|&v| f64::from(v)).collect())
+            .collect();
+        let packed = References::from_f32(16, f32_rows.concat());
+        let widened = References::new(16, &f64_rows);
+        assert_eq!(packed.norms.len(), widened.norms.len());
+        for (a, b) in packed.norms.iter().zip(&widened.norms) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        let query: Vec<f64> = (0..16).map(|c| (c as f64) * 0.1234567890123 - 0.7).collect();
+        let qq = dot(&query, &query);
+        let mut d1 = Vec::new();
+        let mut d2 = Vec::new();
+        assert_eq!(
+            packed.nearest(&query, qq, &mut d1).to_bits(),
+            widened.nearest(&query, qq, &mut d2).to_bits()
+        );
+
+        let high_precision = vec![vec![1.0 + 1e-12_f64; 16]];
+        let inline = References::new(16, &high_precision);
+        let truncated = References::from_f32(16, vec![(1.0 + 1e-12_f64) as f32; 16]);
+        assert_ne!(inline.norms[0].to_bits(), truncated.norms[0].to_bits());
     }
 }

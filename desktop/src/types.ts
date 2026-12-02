@@ -136,7 +136,7 @@ export type Account = Omit<
   degradation_mark?: DegradationMark;
   model_detection?: ModelDetectionSummary;
   blockers: AccountBlockerRecord[];
-  usage_windows: UsageWindow[];
+  usage_windows?: UsageWindow[];
   usage?: UsageSummary;
   recovery_monitor?: WireNull<
     RecoveryMonitorStateRecord,
@@ -441,4 +441,96 @@ export function sortRecentCall(
       );
     })
     .map((entry) => entry.account);
+}
+
+export function resolvedUsageWindows(
+  account: Pick<Account, "usage" | "usage_windows">,
+): UsageWindow[] {
+  return account.usage?.windows ?? account.usage_windows ?? [];
+}
+
+const DEFAULT_PLATFORM_LABELS: Record<string, string> = {
+  openai: "OpenAI",
+  grok: "Grok",
+  anthropic: "Claude",
+  gemini: "Gemini",
+  antigravity: "Antigravity",
+  deepseek: "DeepSeek",
+  kimi: "Kimi",
+  zhipu: "智谱",
+  minimax: "MiniMax",
+  opencode_go: "OpenCode",
+  typesafe: "TypeSafe / Jev",
+  command_code: "Command Code",
+  cline: "Cline",
+};
+
+const PRIORITY_PLATFORM_LABELS: Record<string, string> = {
+  ...DEFAULT_PLATFORM_LABELS,
+  openai: "Codex",
+  opencode_go: "OpenCode Go",
+};
+
+export function platformLabel(
+  platform: string,
+  style: "default" | "priority" = "default",
+): string {
+  const map =
+    style === "priority" ? PRIORITY_PLATFORM_LABELS : DEFAULT_PLATFORM_LABELS;
+  return map[platform] ?? platform;
+}
+
+const COMPACT_TYPE_LABELS: Record<string, string> = {
+  oauth: "OAuth",
+  apikey: "Key",
+  "setup-token": "Setup Token",
+  bedrock: "Bedrock",
+  service_account: "Vertex",
+};
+
+const FULL_TYPE_LABELS: Record<string, string> = {
+  ...COMPACT_TYPE_LABELS,
+  apikey: "API Key",
+};
+
+export function accountTypeLabel(
+  type: string,
+  style: "compact" | "full" = "compact",
+): string {
+  const map = style === "full" ? FULL_TYPE_LABELS : COMPACT_TYPE_LABELS;
+  return map[type] ?? type;
+}
+
+const beijingDateTimeFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/**
+ * Formats an ISO timestamp or epoch seconds into `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`.
+ * Explicit timezone parameter preserves local-browser vs Beijing (+08:00) semantics across callers.
+ */
+export function formatDateTimeLocal(
+  value: string | number | null | undefined,
+  timeZone: "local" | "beijing" = "local",
+): string {
+  if (value === null || value === undefined || value === "") return "";
+  const date =
+    typeof value === "number" ? new Date(value * 1000) : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  if (timeZone === "beijing") {
+    const parts = Object.fromEntries(
+      beijingDateTimeFormatter
+        .formatToParts(date)
+        .map(({ type, value: v }) => [type, v]),
+    );
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

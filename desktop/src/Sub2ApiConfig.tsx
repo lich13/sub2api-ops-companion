@@ -13,6 +13,8 @@ import type {
 import Sub2ApiVersion from "./Sub2ApiVersion";
 import { ProxyDialog } from "./ProxyDialogs";
 import { NumberFieldInput } from "./NumberFieldInput";
+import { SwitchControl } from "./SwitchControl";
+import { useDocumentVisible } from "./useDocumentVisible";
 import "./sub2api-config.css";
 
 type ConfigField = {
@@ -165,19 +167,15 @@ function FieldEditor({
   if (field.type === "boolean")
     return (
       <div className="config-boolean">
-        <button
-          type="button"
-          role="switch"
-          className={`switch ${value === true ? "on" : ""}`}
+        <SwitchControl
           id={id}
-          aria-label={field.path}
-          aria-checked={value === true}
-          {...a11y}
+          on={value === true}
           disabled={disabled}
-          onClick={() => change(value !== true)}
-        >
-          <span />
-        </button>
+          label={field.path}
+          ariaDescribedBy={a11y["aria-describedby"]}
+          ariaInvalid={a11y["aria-invalid"]}
+          onChange={() => change(value !== true)}
+        />
         <span>{value == null ? "未配置" : value ? "开启" : "关闭"}</span>
       </div>
     );
@@ -633,8 +631,9 @@ export default function Sub2ApiConfig({
     if (!online && statusChecked.current) return;
     refreshStatus();
   }, [active, online, connectionKey]);
+  const pageVisible = useDocumentVisible();
   useEffect(() => {
-    if (!applying) return;
+    if (!applying || !pageVisible) return;
     statusSeq.current += 1;
     let cancelled = false,
       inFlight = false,
@@ -681,12 +680,7 @@ export default function Sub2ApiConfig({
       } finally {
         inFlight = false;
       }
-      if (
-        shouldContinue &&
-        !cancelled &&
-        alive.current &&
-        !globalThis.document.hidden
-      ) {
+      if (shouldContinue && !cancelled && alive.current) {
         clearScheduled();
         timer = setTimeout(() => {
           timer = undefined;
@@ -694,18 +688,12 @@ export default function Sub2ApiConfig({
         }, 1500);
       }
     }
-    const onVisibility = () => {
-      clearScheduled();
-      if (!cancelled && !globalThis.document.hidden && !inFlight) void poll();
-    };
-    globalThis.document.addEventListener("visibilitychange", onVisibility);
-    if (!globalThis.document.hidden) void poll();
+    void poll();
     return () => {
       cancelled = true;
       clearScheduled();
-      globalThis.document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [applying, connectionKey]);
+  }, [applying, connectionKey, pageVisible]);
   const fieldByPath = useMemo(
     () => new Map(document?.catalog.fields.map((f) => [f.path, f]) ?? []),
     [document],
@@ -1034,17 +1022,13 @@ export default function Sub2ApiConfig({
   }, [query, filter, selectedGroup]);
   useEffect(() => {
     if (!focusTarget) return;
-    const field =
-      findPublicOwner(focusTarget.path) ??
-      document?.catalog.fields.find(
-        (f) => !f.internal && containsPath(f.path, focusTarget.path),
-      );
+    const field = findPublicOwner(focusTarget.path);
     const input =
       field &&
       rootRef.current?.ownerDocument.getElementById(`config-${field.path}`);
     input?.focus({ preventScroll: true });
     input?.scrollIntoView?.({ block: "nearest" });
-  }, [focusTarget, document?.catalog.fields, findPublicOwner]);
+  }, [focusTarget, findPublicOwner]);
   const undo = useCallback((path: string) => {
     setDraft((old) => {
       const next = { ...old };
@@ -1395,7 +1379,6 @@ export default function Sub2ApiConfig({
           title="应用配置并重启"
           close={() => setConfirm(false)}
           busy={busy}
-          wide
         >
           <p>
             Sub2API 会短暂中断服务；未恢复健康时将自动恢复上次配置并重启一次。

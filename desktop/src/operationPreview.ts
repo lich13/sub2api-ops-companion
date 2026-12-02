@@ -50,7 +50,7 @@ function recordScheduled(job: Operation) {
 }
 function cycleTime(account: Account, previous = 0) {
   const now = Date.now();
-  const times = (account.usage?.windows ?? account.usage_windows)
+  const times = (account.usage?.windows ?? account.usage_windows ?? [])
     .filter((w) => !["error", "unknown"].includes(w.status))
     .map((w) =>
       w.reset_at ? Math.ceil(Date.parse(w.reset_at) / 1000) * 1000 + 3000 : NaN,

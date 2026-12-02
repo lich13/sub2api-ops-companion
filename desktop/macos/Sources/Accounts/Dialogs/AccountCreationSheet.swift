@@ -145,7 +145,10 @@ public struct AccountCreationSheet: View {
         ZStack {
             creationCard
             if confirmDiscard {
-                discardConfirmCard
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
             }
         }
         .onAppear {
@@ -160,29 +163,6 @@ public struct AccountCreationSheet: View {
         .task(id: "\(draft.platform):\(draft.type):\(store.state.online)") {
             await loadAntigravityDefaults()
         }
-    }
-
-    private var discardConfirmCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("放弃未保存的更改？")
-                .font(DS.fontSectionTitle)
-                .foregroundStyle(DS.ink)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("继续编辑") {
-                    confirmDiscard = false
-                }
-                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                Button("放弃修改", action: onClose)
-                    .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-            }
-        }
-        .padding(18)
-        .frame(width: 320)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.lineStrong, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: DS.modalShadowColor, radius: 16, x: 0, y: 8)
     }
 
     private func requestClose(fromEscape: Bool) {
@@ -434,7 +414,7 @@ public struct AccountCreationSheet: View {
                     .font(DS.fontCompactMedium)
                     .foregroundStyle(DS.muted)
                 if !availableGroups.isEmpty {
-                    HStack(spacing: 14) {
+                    FlowLayout(horizontalSpacing: 14, verticalSpacing: 8) {
                         ForEach(availableGroups, id: \.id) { g in
                             LinearCheckbox(
                                 isChecked: draft.groupIds.contains(g.id),
@@ -450,7 +430,6 @@ public struct AccountCreationSheet: View {
                                 mixedConfirmed = false
                             }
                         }
-                        Spacer(minLength: 0)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

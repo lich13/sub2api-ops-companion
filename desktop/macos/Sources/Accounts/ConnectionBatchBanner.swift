@@ -2,16 +2,22 @@ import SwiftUI
 
 public struct ConnectionBatchBanner: View {
     public let batch: OperationBatch?
+    public var online: Bool
     public let onOpenBatchDetails: (String) -> Void
+    public var onCancelBatch: ((String) -> Void)?
     public let onDismiss: () -> Void
 
     public init(
         batch: OperationBatch?,
+        online: Bool = true,
         onOpenBatchDetails: @escaping (String) -> Void,
+        onCancelBatch: ((String) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.batch = batch
+        self.online = online
         self.onOpenBatchDetails = onOpenBatchDetails
+        self.onCancelBatch = onCancelBatch
         self.onDismiss = onDismiss
     }
 
@@ -21,6 +27,11 @@ public struct ConnectionBatchBanner: View {
             let okCount = batch.items.filter { $0.status == "completed" }.count
             let failCount = doneCount - okCount
             let finished = doneCount == batch.items.count
+            let canCancel = !finished && batch.items.contains {
+                $0.action == "test"
+                    && ($0.status == "queued" || $0.status == "needs_confirmation")
+                    && ($0.started_at == nil || $0.started_at?.isEmpty == true)
+            }
             HStack(spacing: 10) {
                 if !finished {
                     ProgressView().controlSize(.small)
@@ -38,12 +49,20 @@ public struct ConnectionBatchBanner: View {
 
                 Spacer()
 
+                if canCancel, let onCancelBatch {
+                    Button("取消批次") {
+                        onCancelBatch(batch.batch_id)
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
+                    .disabled(!online)
+                }
+
                 Button("查看详情") {
                     onOpenBatchDetails(batch.batch_id)
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
 
-                LinearIconButton(systemName: "xmark", label: "收起测活状态", size: 11, action: onDismiss)
+                LinearIconButton(systemName: "xmark", label: "收起测活状态", size: 11, boxSize: 24, action: onDismiss)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

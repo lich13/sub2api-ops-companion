@@ -221,7 +221,7 @@ public final class RustBridge: Sendable {
             }
             // Dictionary keys and array indices can be user data. Only log model CodingKeys.
             let fields = path.map { key in String(describing: type(of: key)) == "CodingKeys" ? key.stringValue : "[]" }.joined(separator: ".")
-            Logger(subsystem: "Sub2Ops", category: "bridge").error("response_decode path=\(fields, privacy: .public)")
+            Logger(subsystem: DS.logSubsystem, category: "bridge").error("response_decode path=\(fields, privacy: .public)")
             throw RustBridgeError("响应数据解析失败", code: "invalid_response")
         }
     }

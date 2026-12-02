@@ -109,6 +109,22 @@ pub fn ids(value: &Value, min: usize, max: usize) -> Result<Vec<i64>> {
         .map(|v| integer_in_range(v, i64::MIN, i64::MAX))
         .collect()
 }
+pub fn positive_ids(value: &Value, min: usize, max: usize) -> Result<Vec<i64>> {
+    let values = ids(value, min, max)?;
+    if values.iter().any(|v| *v <= 0) {
+        return Err(Error::invalid());
+    }
+    Ok(values)
+}
+pub fn positive_id_str(id: &str) -> Result<i64> {
+    if !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::invalid());
+    }
+    id.parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(Error::invalid)
+}
 pub fn operation_payload(action: &str, payload: &Value) -> Result<Value> {
     let mut value = payload.clone();
     let (allowed, required): (&[&str], &[&str]) = match action {

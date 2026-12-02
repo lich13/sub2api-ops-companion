@@ -1,5 +1,6 @@
 import catalog from "../../server/src/account_creation_fields.json";
 import type { ChoiceRecord, CreationOptionsReply } from "./protocol";
+import { formatDateTimeLocal } from "./types";
 export type { CreatedAccountReply as Created } from "./protocol";
 
 export type RecordValue = Record<string, unknown>;
@@ -879,11 +880,7 @@ export function importParameters(draft: CreationDraft) {
   return { ...rest, credential_extras: credentials };
 }
 export function expiryInput(value: number | null) {
-  if (!value) return "";
-  const date = new Date(value * 1000);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+  return formatDateTimeLocal(value, "local");
 }
 export function parseExpiry(value: string) {
   return value ? Math.floor(new Date(value).getTime() / 1000) : null;

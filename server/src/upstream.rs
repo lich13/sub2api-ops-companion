@@ -106,6 +106,7 @@ impl Upstream {
     }
     pub(crate) fn with_clock(settings: Arc<Settings>, clock: WallClock) -> Result<Self> {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(5))
@@ -142,7 +143,7 @@ impl Upstream {
     }
 
     fn candidates(&self) -> Vec<(String, String)> {
-        let Ok(stamp) = self.connection_stamp() else {
+        let Ok(stamp) = crate::store::blocking_file_io(|| self.connection_stamp()) else {
             self.cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -159,7 +160,8 @@ impl Upstream {
                 return pairs.clone();
             }
         }
-        let Ok(config) = self.settings.connection_config() else {
+        let Ok(config) = crate::store::blocking_file_io(|| self.settings.connection_config())
+        else {
             return vec![];
         };
         let mut values = Vec::new();
@@ -169,7 +171,7 @@ impl Upstream {
                 values.push((kind.to_owned(), value.to_owned()));
             }
         }
-        if self.connection_stamp() == Ok(stamp.clone()) {
+        if crate::store::blocking_file_io(|| self.connection_stamp()) == Ok(stamp.clone()) {
             self.cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -437,7 +439,6 @@ impl Upstream {
     pub async fn authenticate(&self, key: &str, fresh: bool) -> Result<Probe> {
         let requested = Instant::now();
         if key.is_empty() || key.chars().count() > 4096 || key.chars().any(|c| (c as u32) < 33) {
-            let _guard = self.probe_lock.lock().await;
             let result = Probe::new(
                 &self.clock,
                 "auth_rejected",
@@ -446,10 +447,8 @@ impl Upstream {
                 "管理员 API Key 无效",
                 false,
             );
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.auth = None;
-            cache.completed_probe = None;
-            cache.status = result.clone();
+            // Isolate empty/malformed key probes so they never evict a valid
+            // admin session cache or poison global /connection-status.
             return Err(result.error());
         }
         let candidates = self.candidates();
@@ -531,9 +530,16 @@ impl Upstream {
             }
         }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.status = last.clone();
-        cache.auth = None;
-        cache.completed_probe = Some((signature.clone(), last.clone(), Instant::now()));
+        let preserve_valid_admin = last.state == "auth_rejected"
+            && cache
+                .auth
+                .as_ref()
+                .is_some_and(|(digest, until)| digest != &signature && *until > Instant::now());
+        if !preserve_valid_admin {
+            cache.status = last.clone();
+            cache.auth = None;
+            cache.completed_probe = Some((signature.clone(), last.clone(), Instant::now()));
+        }
         cache.failure = if last.retryable {
             let count = cache
                 .failure

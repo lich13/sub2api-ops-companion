@@ -1,13 +1,6 @@
 import { useEffectEvent } from "react";
-import { useEffect, useRef, useState } from "react";
-import {
-  ArrowRight,
-  LoaderCircle,
-  Plus,
-  RefreshCw,
-  Save,
-  X,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { LoaderCircle, Plus, RefreshCw, Save, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
 import {
@@ -75,11 +68,16 @@ export default function AccountSettingsDialog({
   useDialogFocus(dialog, !confirmDiscard);
   const isProxy = section === "proxy",
     action = isProxy ? "proxy" : "model_config";
+  const savedProfileJson = useMemo(
+    () => (settings ? JSON.stringify(settings.model_config) : ""),
+    [settings],
+  );
+  const currentProfileJson = useMemo(() => JSON.stringify(profile), [profile]);
   const dirty =
     !!settings &&
     (isProxy
       ? proxyId !== settings.proxy_id
-      : JSON.stringify(profile) !== JSON.stringify(settings.model_config));
+      : currentProfileJson !== savedProfileJson);
   const dismiss = () => {
     if (dirty) setConfirmDiscard(true);
     else close();
@@ -91,17 +89,6 @@ export default function AccountSettingsDialog({
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
   });
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!isCleanEscape(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (confirmDiscard) setConfirmDiscard(false);
-      else if (!dirty) close();
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, [close, dirty, confirmDiscard]);
   async function read() {
     const current = ++generation.current;
     setLoading(true);
@@ -179,9 +166,14 @@ export default function AccountSettingsDialog({
         verified: boolean;
         field_version?: string;
         settings_versions?: Record<string, string>;
-      }>(job, undefined, (next) => {
-        if (current === generation.current) setNotice(operationLabel(next));
-      });
+      }>(
+        job,
+        undefined,
+        (next) => {
+          if (current === generation.current) setNotice(operationLabel(next));
+        },
+        () => current === generation.current,
+      );
       if (epoch === operationEpoch()) void command("refresh").catch(() => {});
       if (current !== generation.current) return;
       if (!result.verified) throw new Error("保存尚未确认，请在待办中查看");
@@ -242,6 +234,7 @@ export default function AccountSettingsDialog({
                   : operationLabel(next),
             );
         },
+        () => current === generation.current,
       );
       if (current === generation.current) {
         setCatalog(result);
@@ -279,14 +272,27 @@ export default function AccountSettingsDialog({
   }
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialog}
           className="account-settings-dialog"
           role="dialog"
           aria-modal="true"
           aria-label="账号设置"
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (isCleanEscape(e)) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (confirmDiscard) setConfirmDiscard(false);
+              else if (!dirty) close();
+            }
+          }}
         >
           <header>
             <div>
@@ -571,7 +577,6 @@ export default function AccountSettingsDialog({
                                 }
                               }}
                             />
-                            <ArrowRight size={14} />
                             <input
                               aria-label={`转发模型 ${i + 1}`}
                               placeholder="转发模型"

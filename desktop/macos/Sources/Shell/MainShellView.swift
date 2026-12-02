@@ -42,10 +42,7 @@ public struct MainShellView: View {
                         }
                         .padding(24)
                         .frame(width: 460)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.modalRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.modalRadius))
-                        .shadow(color: DS.modalShadowColor, radius: 24, x: 0, y: 12)
+                        .linearSurface(.modal, radius: DS.modalRadius, background: DS.surface)
                         .sub2opsDialogFocus {
                             store.connectionModal = nil
                         }
@@ -66,6 +63,9 @@ public struct MainShellView: View {
                     AccountModalHostView(
                         store: store,
                         destination: modal,
+                        onDeletedIds: { ids in
+                            store.notifyDeletedAccounts(ids)
+                        },
                         onClose: { store.accountModal = nil }
                     )
                 }
@@ -119,15 +119,16 @@ public struct MainShellView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: compact ? 8 : 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 9)
+                    RoundedRectangle(cornerRadius: 8)
                         .fill(DS.accent)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 28, height: 28)
                     Image(systemName: "waveform.path.ecg")
-                        .font(DS.iconFont(15, weight: .semibold))
+                        .font(DS.iconFont(13, weight: .semibold))
                         .foregroundStyle(DS.onPrimary)
                 }
                 Text("Sub2Ops")
                     .font(compact ? DS.fontBrandCompact : DS.fontBrand)
+                    .tracking(-0.3)
                     .foregroundStyle(DS.ink)
                     .lineLimit(1)
             }
@@ -135,11 +136,6 @@ public struct MainShellView: View {
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(LinearWindowDragHandle())
-
-            if !store.savedConnections.isEmpty || store.state.connected {
-                SidebarInstanceButton(store: store, compact: compact)
-                    .padding(.bottom, 2)
-            }
 
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(AppPage.allCases) { item in
@@ -153,60 +149,12 @@ public struct MainShellView: View {
 
             Spacer()
         }
-        .padding(.top, 48)
-        .padding(.horizontal, compact ? 10 : 14)
+        .padding(.top, 38)
+        .padding(.horizontal, compact ? 10 : 12)
         .padding(.bottom, 16)
         .frame(width: width)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(DS.sidebar.overlay(LinearWindowDragHandle()))
-    }
-
-    private struct SidebarInstanceButton: View {
-        @Bindable var store: AppStore
-        var compact: Bool = false
-        @State private var hovered: Bool = false
-
-        var body: some View {
-            let isOpen = store.switcherAnchor == .sidebar
-            Button {
-                store.switcherAnchor = isOpen ? nil : .sidebar
-            } label: {
-                HStack(spacing: compact ? 5 : 7) {
-                    StatusDot(store.state.online ? .good : (store.state.connected ? .warning : .muted))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(store.activeConnection?.name ?? "未连接实例")
-                            .font(DS.fontCompactSemibold)
-                            .foregroundStyle(DS.ink)
-                            .lineLimit(1)
-                        Text(verbatim: store.activeConnection?.base_url ?? "点击选择或新增")
-                            .font(DS.fontPriorityMeta)
-                            .foregroundStyle(DS.muted)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                        .font(DS.iconFont(10, weight: .semibold))
-                        .foregroundStyle(isOpen ? DS.accent : DS.muted)
-                }
-                .padding(.horizontal, compact ? 7 : 9)
-                .padding(.vertical, 7)
-                .background(isOpen ? DS.surface : (hovered ? DS.hover : DS.surfaceSubtle))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(isOpen ? DS.accentBorder : (hovered ? DS.lineStrong : DS.line), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.linearPlain)
-            .onHover { hovered = $0 }
-            .help(store.activeConnection?.base_url ?? "切换或新增 Sub2API 实例")
-            .sub2opsSwitcherPopover(anchor: .sidebar, store: store, arrowEdge: .trailing) {
-                InstanceSwitcherPopoverContent(store: store) {
-                    store.switcherAnchor = nil
-                }
-            }
-        }
     }
 
     private struct SidebarNavButton: View {
@@ -219,7 +167,7 @@ public struct MainShellView: View {
             Button(action: action) {
                 HStack(spacing: 9) {
                     Image(systemName: item.symbolName)
-                        .font(DS.iconFont(14, weight: active ? .semibold : .regular))
+                        .font(DS.iconFont(14, weight: .medium))
                         .frame(width: 18)
                     Text(item.label)
                         .font(active ? DS.fontBodySemibold : DS.fontBody)
@@ -227,8 +175,16 @@ public struct MainShellView: View {
                 }
                 .foregroundStyle(active ? DS.accent : (hovered ? DS.ink : DS.muted))
                 .padding(.horizontal, 11)
-                .frame(height: DS.controlHeightField)
+                .frame(height: 32)
                 .background(active ? DS.accentBg : (hovered ? DS.sidebarHover : DS.clear))
+                .overlay(alignment: .leading) {
+                    if active {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(DS.accent)
+                            .frame(width: 2.5, height: 14)
+                            .padding(.leading, 2)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
                 .contentShape(Rectangle())
             }
@@ -240,11 +196,11 @@ public struct MainShellView: View {
     private func mainColumn(compact: Bool, mainWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             topbar(compact: compact)
-            Rectangle().fill(DS.line).frame(height: 1)
+            Rectangle().fill(DS.hairline).frame(height: 1)
 
             if store.state.connected && !store.state.online {
                 offlineBanner
-                Rectangle().fill(DS.line).frame(height: 1)
+                Rectangle().fill(DS.hairline).frame(height: 1)
             }
 
             mainSurface(compact: compact, mainWidth: mainWidth)
@@ -264,11 +220,14 @@ public struct MainShellView: View {
 
             HStack(spacing: 8) {
                 connectionStatusGroup
+                Rectangle()
+                    .fill(DS.hairline)
+                    .frame(width: 1, height: 14)
                 OperationToolbarButton(store: store)
-                LinearIconButton(systemName: "rectangle.grid.2x2", label: "打开快捷面板", size: 13, boxSize: 30) {
+                LinearIconButton(systemName: "rectangle.grid.2x2", label: "打开快捷面板", size: 12, boxSize: 28) {
                     store.onShowQuickPanel?()
                 }
-                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 13, boxSize: 30) {
+                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 28) {
                     store.refresh()
                 }
             }
@@ -286,8 +245,8 @@ public struct MainShellView: View {
                     .font(DS.fontPriorityMeta)
                     .foregroundStyle(DS.muted)
             }
-            .padding(.horizontal, 9)
-            .frame(height: 26)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
             .background(DS.surface)
             .overlay(Capsule().strokeBorder(DS.line, lineWidth: 1))
             .clipShape(Capsule())
@@ -414,27 +373,19 @@ public struct MainShellView: View {
     }
 
     private var toastBanner: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text(store.toast)
                 .font(DS.fontCompact)
                 .foregroundStyle(DS.ink)
                 .lineLimit(3)
-            Button {
+            LinearIconButton(systemName: "xmark", label: "关闭提示", size: 11, boxSize: 24) {
                 store.toast = ""
-            } label: {
-                Image(systemName: "xmark")
-                    .font(DS.iconFont(11, weight: .semibold))
-                    .foregroundStyle(DS.muted)
             }
-            .buttonStyle(.linearPlain)
-            .accessibilityLabel("关闭提示")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DS.lineStrong, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .shadow(color: DS.modalShadowColor, radius: 16, x: 0, y: 6)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .linearSurface(.popover, radius: 9, background: DS.surface)
     }
 
     private var discardDraftDialog: some View {

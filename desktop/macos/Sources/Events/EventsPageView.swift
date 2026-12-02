@@ -167,20 +167,23 @@ public struct EventsPageView: View {
             }
 
             if feed.items.isEmpty {
-                Text(feed.loading ? "正在读取错误列表…" : emptyLabel)
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 28)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                LinearEmptyState(
+                    icon: "checkmark.shield",
+                    message: feed.loading ? "正在读取错误列表…" : emptyLabel
+                )
+                .background(DS.surface)
+                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
-                        errorRow(err, category: category)
+                        EventErrorRowView(err: err) {
+                            if let errId = err.id {
+                                store.openErrorDetail(id: errId, category: category)
+                            }
+                        }
                         if idx < feed.items.count - 1 {
-                            Rectangle().fill(DS.line).frame(height: 1)
+                            Rectangle().fill(DS.hairline).frame(height: 0.5)
                         }
                     }
                 }
@@ -198,8 +201,14 @@ public struct EventsPageView: View {
             }
         }
     }
+}
 
-    private func errorRow(_ err: OpsError, category: String) -> some View {
+private struct EventErrorRowView: View {
+    let err: OpsError
+    let onTap: () -> Void
+    @State private var isHovered: Bool = false
+
+    var body: some View {
         let isWarnCode = err.statusCodeValue == 429 || err.statusCodeValue == 529
         let detailSummary: String = {
             var parts: [String] = []
@@ -209,11 +218,7 @@ public struct EventsPageView: View {
             return parts.isEmpty ? err.messageText : parts.joined(separator: " · ")
         }()
 
-        return Button {
-            if let errId = err.id {
-                store.openErrorDetail(id: errId, category: category)
-            }
-        } label: {
+        Button(action: onTap) {
             HStack(alignment: .center, spacing: 14) {
                 Text("\(err.statusCodeValue)")
                     .font(DS.fontCompactSemibold)
@@ -255,8 +260,10 @@ public struct EventsPageView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
+            .background(isHovered ? DS.rowHover : DS.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
+        .onHover { isHovered = $0 }
     }
 }

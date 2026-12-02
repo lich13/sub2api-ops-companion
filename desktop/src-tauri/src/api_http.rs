@@ -185,6 +185,30 @@ pub(crate) async fn http_detailed(
     }
 }
 
+fn request_timeout(method: &str, path: &str) -> Option<Duration> {
+    let route = path.split('?').next().unwrap_or("");
+    match route {
+        "/sub2api-system/update" => Some(Duration::from_secs(930)),
+        r if r.ends_with("/apply-oauth-credentials")
+            || r == "/account-creation"
+            || r.starts_with("/account-creation/") =>
+        {
+            Some(Duration::from_secs(390))
+        }
+        r if r.starts_with("/proxies/")
+            || r.starts_with("/proxy-management")
+            || r.ends_with("/usage") =>
+        {
+            Some(Duration::from_secs(105))
+        }
+        r if r.starts_with("/sub2api-config") => Some(Duration::from_secs(65)),
+        _ if model_directory_request(method, path) || method == "DELETE" => {
+            Some(Duration::from_secs(20))
+        }
+        _ => None,
+    }
+}
+
 async fn http_detailed_inner(
     client: &reqwest::Client,
     base: &str,
@@ -207,30 +231,8 @@ async fn http_detailed_inner(
     if let Some(tag) = if_none_match.filter(|t| !t.is_empty()) {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
     }
-    if path == "/sub2api-system/update" {
-        req = req.timeout(Duration::from_secs(930));
-    }
-    if path.starts_with("/sub2api-config") {
-        req = req.timeout(Duration::from_secs(65));
-    }
-    if path.starts_with("/proxies/") || path.starts_with("/proxy-management") {
-        req = req.timeout(Duration::from_secs(105));
-    }
-    if path.ends_with("/apply-oauth-credentials")
-        || path == "/account-creation"
-        || path.starts_with("/account-creation/")
-        || path == "/account-creation?sync_models=true"
-    {
-        req = req.timeout(Duration::from_secs(390));
-    }
-    if path.ends_with("/usage") {
-        req = req.timeout(Duration::from_secs(105));
-    }
-    if method == "DELETE" {
-        req = req.timeout(Duration::from_secs(20));
-    }
-    if model_directory_request(method, path) {
-        req = req.timeout(Duration::from_secs(20));
+    if let Some(timeout) = request_timeout(method, path) {
+        req = req.timeout(timeout);
     }
     if let Some(body) = body {
         req = req.json(&body);
@@ -858,5 +860,38 @@ mod tests {
             SnapshotFetch::Full { .. } => panic!("expected 304 NotModified"),
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn request_timeout_strips_query_and_preserves_proxy_delete_budget() {
+        assert_eq!(
+            request_timeout("POST", "/sub2api-system/update"),
+            Some(Duration::from_secs(930))
+        );
+        assert_eq!(
+            request_timeout("POST", "/account-creation?sync_models=true"),
+            Some(Duration::from_secs(390))
+        );
+        assert_eq!(
+            request_timeout("DELETE", "/proxy-management/42?force=true"),
+            Some(Duration::from_secs(105))
+        );
+        assert_eq!(
+            request_timeout("DELETE", "/proxies/7"),
+            Some(Duration::from_secs(105))
+        );
+        assert_eq!(
+            request_timeout("GET", "/accounts/7/usage?refresh=true"),
+            Some(Duration::from_secs(105))
+        );
+        assert_eq!(
+            request_timeout("GET", "/sub2api-config?schema=2"),
+            Some(Duration::from_secs(65))
+        );
+        assert_eq!(
+            request_timeout("DELETE", "/accounts/7"),
+            Some(Duration::from_secs(20))
+        );
+        assert_eq!(request_timeout("GET", "/snapshot"), None);
     }
 }

@@ -81,9 +81,12 @@ def compose_contract(image: str, scratch: Path) -> tuple[str, list[str], dict[st
     require(restart == "unless-stopped", "Compose restart policy differs from unless-stopped")
     health = service.get("healthcheck") or {}
     test = health.get("test") or []
-    require(len(test) >= 2 and test[0] == "CMD" and test[1] == "curl", "Compose healthcheck must invoke curl directly")
+    require(
+        len(test) >= 3 and test[0] == "CMD" and test[1] == "/usr/local/bin/sub2ops-server" and test[2] == "healthcheck",
+        "Compose healthcheck must invoke /usr/local/bin/sub2ops-server healthcheck directly",
+    )
     require(test[-1] == f"http://127.0.0.1:{PORT}/healthz", "Compose healthcheck target differs")
-    require("--max-time" in test and test[test.index("--max-time") + 1] == "2", "Compose curl timeout must be two seconds")
+    require("--timeout" in test and test[test.index("--timeout") + 1] == "2", "Compose healthcheck timeout must be two seconds")
     interval = duration_ns(health.get("interval"))
     timeout = duration_ns(health.get("timeout"))
     start_period = duration_ns(health.get("start_period"))
@@ -256,8 +259,8 @@ def run(args: argparse.Namespace) -> None:
             require(info["Config"].get("User") == user, "running service user differs from Compose")
             uid = docker("exec", healthy_name, "id", "-u")
             require(uid == "10001", "health service process is running as root")
-            response = docker("exec", healthy_name, "/usr/bin/curl", "--fail", "--silent", "--show-error",
-                              "--max-time", "2", f"http://127.0.0.1:{PORT}/healthz")
+            response = docker("exec", healthy_name, "/usr/local/bin/sub2ops-server", "healthcheck",
+                              "--timeout", "2", "--url", f"http://127.0.0.1:{PORT}/healthz")
             try:
                 health = json.loads(response)
             except json.JSONDecodeError as exc:
@@ -323,7 +326,7 @@ def main() -> int:
         return 1
     print(json.dumps({
         "status": "passed",
-        "checks": ["non-root image", "curl healthcheck", "/healthz", "supervised nonzero exit", "unless-stopped recovery"],
+        "checks": ["non-root image", "builtin healthcheck", "/healthz", "supervised nonzero exit", "unless-stopped recovery"],
         "not_covered": ["production environment and data", "cross-platform runtime behavior"],
     }, ensure_ascii=False))
     return 0

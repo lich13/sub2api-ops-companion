@@ -4,25 +4,17 @@ import UniformTypeIdentifiers
 
 extension ProxyManagementTabView {
     func presentModal(_ kind: ModalKind) {
-        if let store {
-            let backdropGuard = ModalBackdropGuard()
-            store.presentWindowModal(onBackdrop: {
-                backdropGuard.attemptDismiss(defaultClose: { store.dismissWindowModal() })
-            }) {
-                modalView(kind, dismiss: { store.dismissWindowModal() })
-                    .environment(\.modalBackdropGuard, backdropGuard)
-            }
-        } else {
-            fallbackModal = kind
+        let backdropGuard = ModalBackdropGuard()
+        store.presentWindowModal(onBackdrop: {
+            backdropGuard.attemptDismiss(defaultClose: { store.dismissWindowModal() })
+        }) {
+            modalView(kind, dismiss: { store.dismissWindowModal() })
+                .environment(\.modalBackdropGuard, backdropGuard)
         }
     }
 
     func dismissCurrentModal() {
-        if let store {
-            store.dismissWindowModal()
-        } else {
-            fallbackModal = nil
-        }
+        store.dismissWindowModal()
     }
 
     @ViewBuilder
@@ -125,12 +117,14 @@ extension ProxyManagementTabView {
                                     .foregroundStyle(DS.ink)
                                     .frame(width: 112, alignment: .leading)
 
+                                let isPass = item.status == "pass"
+                                let isFail = item.status == "fail" || item.status == "failed"
                                 Text(Self.qualityTargetLabels[item.status] ?? item.status)
                                     .font(DS.fontResetTimeSemibold)
-                                    .foregroundStyle(item.status == "pass" ? DS.good : DS.warn)
+                                    .foregroundStyle(isPass ? DS.good : (isFail ? DS.bad : DS.warn))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(item.status == "pass" ? DS.goodBg : DS.warnBg)
+                                    .background(isPass ? DS.goodBg : (isFail ? DS.badBg : DS.warnBg))
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                                     .frame(width: 54, alignment: .leading)
 
@@ -208,7 +202,7 @@ extension ProxyManagementTabView {
                                     Text(acc.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
                                     Text("#\(acc.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
                                     Spacer()
-                                    Text("\(acc.platform) · \(acc.type)").font(DS.fontResetTime).foregroundStyle(DS.muted)
+                                    Text("\(PlatformMeta.priorityName(acc.platform)) · \(PlatformMeta.typeLabel(acc.type))").font(DS.fontResetTime).foregroundStyle(DS.muted)
                                 }
                             }
                         }

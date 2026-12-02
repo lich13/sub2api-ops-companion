@@ -10,7 +10,10 @@ import {
   X,
 } from "lucide-react";
 import { api, command } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { nextAdaptiveDelay } from "./pollBackoff";
+import { useDocumentVisible } from "./useDocumentVisible";
+import "./dialogs.css";
 import {
   clientId,
   getOperations,
@@ -332,14 +335,7 @@ export default function AccountTemplates({
   const backdrop = useBackdropDismiss(() => {
     if (!dirtyAny) close();
   });
-  const [pageVisible, setPageVisible] = useState(
-    () => typeof document === "undefined" || !document.hidden,
-  );
-  useEffect(() => {
-    const sync = () => setPageVisible(!document.hidden);
-    document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, []);
+  const pageVisible = useDocumentVisible();
   useBackAction(true, () => {
     if (confirmDiscard) setConfirmDiscard(false);
     else if (deleteId) setDeleteId(null);
@@ -376,7 +372,7 @@ export default function AccountTemplates({
       if (current === configGeneration.current) accept(value);
     } catch (e) {
       if (current === configGeneration.current)
-        setError(e instanceof Error ? e.message : "模板读取失败");
+        setError(errorMessage(e) || "模板读取失败");
     } finally {
       if (current === configGeneration.current) setBusy(false);
     }
@@ -407,8 +403,8 @@ export default function AccountTemplates({
         next[id] = result.value.account;
       else
         failures[id] =
-          result.status === "rejected" && result.reason instanceof Error
-            ? result.reason.message
+          result.status === "rejected"
+            ? errorMessage(result.reason) || "账号配置读取失败"
             : "账号配置读取失败";
     });
     setAccountConfigs(next);
@@ -441,18 +437,6 @@ export default function AccountTemplates({
       ...saved.templates[id],
     });
   const dirtyAny = !!creating || Object.keys(drafts).some(dirty);
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!isCleanEscape(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (confirmDiscard) setConfirmDiscard(false);
-      else if (deleteId) setDeleteId(null);
-      else if (!dirtyAny) close();
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, [close, dirtyAny, confirmDiscard, deleteId]);
   const selectedProfile = saved?.templates[selected];
   const ready =
     targetIds.length > 0 &&
@@ -500,7 +484,7 @@ export default function AccountTemplates({
       if (method === "DELETE") setDeleteId(null);
     } catch (e) {
       if (current === configGeneration.current) {
-        setError(e instanceof Error ? e.message : "模板保存失败");
+        setError(errorMessage(e) || "模板保存失败");
         report(e);
       }
     } finally {
@@ -534,7 +518,7 @@ export default function AccountTemplates({
       setBatchError("");
     } catch (e) {
       if (generation === configGeneration.current && epoch === operationEpoch())
-        setBatchError(e instanceof Error ? e.message : "批次读取失败");
+        setBatchError(errorMessage(e) || "批次读取失败");
     }
   }
   const pollBatch = useEffectEvent(readBatch);
@@ -593,7 +577,7 @@ export default function AccountTemplates({
         void command("refresh").catch(report);
     } catch (e) {
       if (current === configGeneration.current && epoch === operationEpoch()) {
-        setError(e instanceof Error ? e.message : "模板应用失败");
+        setError(errorMessage(e) || "模板应用失败");
         report(e);
       }
     } finally {
@@ -626,7 +610,11 @@ export default function AccountTemplates({
 
   return (
     <>
-      <div className="modal-backdrop" inert={confirmDiscard} {...backdrop}>
+      <div
+        className="modal-backdrop modal-backdrop--sheet"
+        inert={confirmDiscard}
+        {...backdrop}
+      >
         <section
           ref={dialogRef}
           className="account-templates-dialog"
@@ -635,6 +623,15 @@ export default function AccountTemplates({
           aria-label="账号模板"
           tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (isCleanEscape(e)) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (confirmDiscard) setConfirmDiscard(false);
+              else if (deleteId) setDeleteId(null);
+              else dismiss();
+            }
+          }}
         >
           <header>
             <h2>账号模板</h2>

@@ -178,7 +178,7 @@ impl ModelTests {
         } else {
             "completed"
         };
-        if crate::model_verdict::is_lm(&current) || crate::model_verdict::relaxed(&current) {
+        if crate::model_verdict::uses_unified_classify(&current) {
             let mut finished = current.clone();
             finished["status"] = status.into();
             finished["groups"] = json!(groups);
@@ -199,8 +199,7 @@ impl ModelTests {
                 }
             }
         }
-        if !crate::model_verdict::is_lm(&current)
-            && !crate::model_verdict::relaxed(&current)
+        if !crate::model_verdict::uses_unified_classify(&current)
             && status == "completed"
             && current["automatic"] == true
             && crate::model_tests::ACTIVE.contains(&string(&current["status"]))

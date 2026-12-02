@@ -37,5 +37,10 @@ export function ignoredFailure(error: unknown) {
 }
 
 export function errorMessage(error: unknown): string {
+  const failure = bridgeFailure(error);
+  if (failure) return failure.message;
+  if (error instanceof Error)
+    return (error.message || String(error)).replace(/^Error: /, "");
+  if (typeof error === "string") return error.replace(/^Error: /, "");
   return String(error).replace(/^Error: /, "");
 }

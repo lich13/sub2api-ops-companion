@@ -350,14 +350,12 @@ public struct AccountsPageView: View {
     private var filteredSortedAccounts: [Account] {
         filterCache.resolve(
             accounts: store.accounts,
-            accountById: store.accountById,
             query: query,
             group: groupFilter,
             platform: platformFilter,
             status: statusFilter,
             type: typeFilter,
-            sortStore: sortStore,
-            nativeUsage: nativeUsage
+            sortStore: sortStore
         )
     }
 
@@ -369,12 +367,12 @@ public struct AccountsPageView: View {
         Array(Set(store.accounts.map(\.type))).sorted()
     }
 
-    private var selectedAccounts: [Account] {
-        guard session.connectionKey == store.connectionKey else { return [] }
-        return filteredSortedAccounts.filter { session.selectedIds.contains($0.id) }
-    }
-
     public var body: some View {
+        let visibleAccounts = filteredSortedAccounts
+        let selectedAccounts: [Account] = session.connectionKey == store.connectionKey
+            ? visibleAccounts.filter { session.selectedIds.contains($0.id) }
+            : []
+
         VStack(alignment: .leading, spacing: 12) {
             primaryActionBar
             filterToolbar
@@ -395,21 +393,42 @@ public struct AccountsPageView: View {
 
             ConnectionBatchBanner(
                 batch: session.connectionKey == store.connectionKey ? session.connectionBatch : nil,
+                online: store.state.online,
                 onOpenBatchDetails: { batchId in
                     store.operations.batchItems = []
                     store.operations.batchId = batchId
                     store.operations.isOpen = true
+                },
+                onCancelBatch: { batchId in
+                    Task {
+                        do {
+                            let reply = try await store.operations.cancelBatch(batchId)
+                            if session.connectionBatch?.batch_id == batchId {
+                                session.connectionBatch = OperationBatch(
+                                    batch_id: batchId,
+                                    items: reply.items,
+                                    pending: reply.pending
+                                )
+                            }
+                            store.refresh()
+                        } catch {
+                            store.report(error)
+                        }
+                    }
                 },
                 onDismiss: { session.connectionBatch = nil }
             )
 
             QuotaRefreshBarView(job: session.connectionKey == store.connectionKey ? session.quotaJob : nil)
 
-            accountsTable
+            accountsTable(rows: visibleAccounts)
         }
         .background(LinearWidthObserver { if viewportWidth == nil { measuredWidth = $0 } })
         .onChange(of: store.connectionKey) { _, next in
             session.bindConnection(next, liveAccountIds: Set(store.accounts.map(\.id)))
+        }
+        .onChange(of: store.deletedAccountToken) { _, _ in
+            session.selectedIds.subtract(store.lastDeletedAccountIds)
         }
         .onChange(of: "\(query)|\(groupFilter)|\(platformFilter)|\(typeFilter)|\(statusFilter)") { _, _ in
             session.selectedIds.removeAll()
@@ -483,7 +502,6 @@ public struct AccountsPageView: View {
                     case (.recent, true): return "最早调用"
                     case (.priority, true): return "优先级 ↑"
                     case (.priority, false): return "优先级 ↓"
-                    default: return "\(sortStore.option.key.label) \(sortStore.option.ascending ? "↑" : "↓")"
                     }
                 }()
 
@@ -613,13 +631,14 @@ public struct AccountsPageView: View {
         }
     }
 
-    private var accountsTable: some View {
-        let rows = filteredSortedAccounts
+    private func accountsTable(rows: [Account]) -> some View {
         let isBound = session.connectionKey == store.connectionKey
         let allSelected = isBound && !rows.isEmpty && rows.allSatisfy { session.selectedIds.contains($0.id) }
         let pendingByAccount = store.operations.pendingByAccount
         let metrics = TableColumnMetrics(containerWidth: max(320, availableWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > availableWidth + 0.5
+        let online = store.state.online
+        let busyScheduleId = store.busyScheduleAccountId
 
         let tableContent = VStack(spacing: 0) {
             HStack(spacing: metrics.gap) {
@@ -644,6 +663,7 @@ public struct AccountsPageView: View {
                     HStack(spacing: 4) {
                         Text("账号")
                             .font(DS.fontTableHeader)
+                            .tracking(0.15)
                             .foregroundStyle(DS.muted)
                         Image(systemName: nameExpanded ? "chevron.left" : "chevron.right")
                             .font(DS.iconFont(9, weight: .semibold))
@@ -664,6 +684,7 @@ public struct AccountsPageView: View {
                         }
                     }
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
                     .frame(width: metrics.paramsW, alignment: .leading)
                 }
@@ -671,47 +692,51 @@ public struct AccountsPageView: View {
 
                 Text("当前状态")
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
                     .frame(width: metrics.statusW, alignment: .leading)
 
                 Text("用量窗口")
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
                     .frame(width: metrics.usageW, alignment: .leading)
 
                 Text("最近报错")
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
                     .frame(width: metrics.errorW, alignment: .leading)
 
                 Text("允许调度")
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
                     .frame(width: metrics.scheduleW, alignment: .center)
 
                 Text("操作")
                     .font(DS.fontTableHeader)
+                    .tracking(0.15)
                     .foregroundStyle(DS.muted)
-                    .frame(width: metrics.actionsW, height: 35, alignment: .leading)
+                    .frame(width: metrics.actionsW, height: DS.tableHeaderHeight, alignment: .leading)
             }
             .padding(.horizontal, metrics.horizontalPad)
-            .frame(width: metrics.totalWidth, height: 35, alignment: .leading)
+            .frame(width: metrics.totalWidth, height: DS.tableHeaderHeight, alignment: .leading)
             .background(DS.surfaceSubtle)
             .overlay(alignment: .trailing) {
                 HStack(spacing: 0) {
-                    Rectangle().fill(DS.line).frame(width: 1)
+                    Rectangle().fill(DS.hairline).frame(width: 1)
                     DS.clear.frame(width: metrics.actionsW + metrics.horizontalPad + metrics.separatorInset - 1)
                 }
             }
 
-            Rectangle().fill(DS.line).frame(height: 1)
+            Rectangle().fill(DS.hairline).frame(height: 1)
 
             if rows.isEmpty {
-                Text(store.accounts.isEmpty ? "当前实例暂无账号" : "无匹配当前筛选条件的账号")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 36)
+                LinearEmptyState(
+                    icon: "person.2.slash",
+                    message: store.accounts.isEmpty ? "当前实例暂无账号" : "无匹配当前筛选条件的账号"
+                )
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { idx, account in
@@ -719,6 +744,8 @@ public struct AccountsPageView: View {
                             account: account,
                             checked: isBound && session.selectedIds.contains(account.id),
                             pendingCount: pendingByAccount[account.id]?.count ?? 0,
+                            online: online,
+                            scheduleBusy: busyScheduleId == account.id,
                             nameExpanded: nameExpanded,
                             metrics: metrics,
                             store: store,
@@ -732,7 +759,7 @@ public struct AccountsPageView: View {
                             }
                         }
                         if idx < rows.count - 1 {
-                            Rectangle().fill(DS.line).frame(height: 1)
+                            Rectangle().fill(DS.hairline).frame(height: 1)
                         }
                     }
                 }
@@ -750,10 +777,7 @@ public struct AccountsPageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
-        .shadow(color: DS.shadowColor, radius: 2, x: 0, y: 1)
+        .linearSurface(.card, radius: DS.cardRadius, background: DS.surface)
     }
 }
 
@@ -767,44 +791,25 @@ private final class AccountFilterCache {
     private var lastStatus: String = ""
     private var lastType: String = ""
     private var lastSortOption: AccountSortOption?
-    private var lastUsagePeaks: [Int: Double] = [:]
     private var cachedResult: [Account] = []
 
     func resolve(
         accounts: [Account],
-        accountById: [Int: Account],
         query: String,
         group: String,
         platform: String,
         status: String,
         type: String,
-        sortStore: AccountSortStore,
-        nativeUsage: NativeUsageReader
+        sortStore: AccountSortStore
     ) -> [Account] {
         let opt = sortStore.option
-        var currentPeaks: [Int: Double] = [:]
-        var resolvedById: [Int: UsageSummary] = [:]
-        if opt.key == .usage {
-            currentPeaks.reserveCapacity(accounts.count)
-            for account in accounts {
-                let resolved = nativeUsage.resolvedUsage(for: account, accountById: accountById)
-                if let resolved {
-                    resolvedById[account.id] = resolved
-                }
-                currentPeaks[account.id] = AccountSortStore.effectiveUsagePeak(
-                    for: account,
-                    resolvedUsage: resolved
-                )
-            }
-        }
         if lastSortOption == opt,
            lastQuery == query,
            lastGroup == group,
            lastPlatform == platform,
            lastStatus == status,
            lastType == type,
-           lastAccounts == accounts,
-           (opt.key != .usage || lastUsagePeaks == currentPeaks)
+           lastAccounts == accounts
         {
             return cachedResult
         }
@@ -816,9 +821,7 @@ private final class AccountFilterCache {
             status: status,
             type: type
         )
-        let sorted = sortStore.sort(filtered) { account in
-            resolvedById[account.id]
-        }
+        let sorted = sortStore.sort(filtered)
         lastAccounts = accounts
         lastQuery = query
         lastGroup = group
@@ -826,7 +829,6 @@ private final class AccountFilterCache {
         lastStatus = status
         lastType = type
         lastSortOption = opt
-        lastUsagePeaks = currentPeaks
         cachedResult = sorted
         return sorted
     }
@@ -836,9 +838,11 @@ private struct AccountTableRowView: View {
     let account: Account
     let checked: Bool
     let pendingCount: Int
+    let online: Bool
+    let scheduleBusy: Bool
     let nameExpanded: Bool
     let metrics: AccountsPageView.TableColumnMetrics
-    @Bindable var store: AppStore
+    let store: AppStore
     let nativeUsage: NativeUsageReader
     let onToggleSelected: () -> Void
 
@@ -906,7 +910,7 @@ private struct AccountTableRowView: View {
 
             LinearSwitch(
                 isOn: account.schedulable,
-                disabled: !store.state.online || store.busyScheduleAccountId == account.id,
+                disabled: !online || scheduleBusy,
                 label: "\(account.name) 允许调度"
             ) {
                 Task { await store.toggleSchedulable(account) }
@@ -916,7 +920,7 @@ private struct AccountTableRowView: View {
             AccountActionsView(
                 account: account,
                 totalWidth: metrics.actionsW,
-                disabled: !store.state.online
+                disabled: !online
             ) { action in
                 store.triggerAccountAction(action)
             }
@@ -928,7 +932,7 @@ private struct AccountTableRowView: View {
         .background(checked ? DS.accentBg.opacity(0.32) : (isHovered ? DS.rowHover : DS.surface))
         .overlay(alignment: .trailing) {
             HStack(spacing: 0) {
-                Rectangle().fill(DS.line).frame(width: 1)
+                Rectangle().fill(DS.hairline).frame(width: 1)
                 DS.clear.frame(width: metrics.actionsW + metrics.horizontalPad + metrics.separatorInset - 1)
             }
         }

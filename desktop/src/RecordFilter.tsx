@@ -2,6 +2,7 @@ import { useEffectEvent } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import { api } from "./bridge";
+import { errorMessage } from "./bridgeError";
 import { isCleanEscape } from "./dialogFocus";
 import type { RecordOption, RecordOptionPage } from "./records";
 import { useBackAction } from "./mobile";
@@ -94,8 +95,7 @@ export default function RecordFilter({
           );
           setCursor(result.next_cursor);
         } catch (cause) {
-          if (valid())
-            setError(cause instanceof Error ? cause.message : String(cause));
+          if (valid()) setError(errorMessage(cause));
         } finally {
           if (valid()) setLoading(false);
         }

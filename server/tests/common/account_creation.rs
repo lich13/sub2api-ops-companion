@@ -241,6 +241,79 @@ async fn account_creation_http_forwards_supported_types_and_native_auth_without_
             assert_eq!(result["errors"][0]["index"], 3);
         }
     }
+    // > 2 MiB legal grok-sso import is allowed for authenticated callers (36 MiB route cap),
+    // rejected with 401 and 0 upstream calls when unauthenticated (without buffering the body),
+    // and > 2 MiB on ordinary routes returns 422.
+    let large_tokens = (0..120)
+        .map(|i| format!("fixture-sso-{i:04}-{}", "x".repeat(20_000)))
+        .collect::<Vec<_>>();
+    let large_body = json!({"sso_tokens": large_tokens});
+    let large_bytes = serde_json::to_vec(&large_body).unwrap();
+    assert!(large_bytes.len() > 2 * 1024 * 1024);
+    let upstream_before_unauth = h
+        .upstream
+        .matching(Method::POST, "/api/v1/admin/grok/sso-to-oauth")
+        .len();
+    let addr = h.base_url.strip_prefix("http://").unwrap();
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "POST /api/desktop/v1/account-creation/import/grok-sso HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            large_bytes.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        let head = String::from_utf8_lossy(&resp);
+        assert!(
+            head.starts_with("HTTP/1.1 401 "),
+            "expected immediate 401 before body read, got: {head}"
+        );
+    }
+    assert_eq!(
+        h.upstream
+            .matching(Method::POST, "/api/v1/admin/grok/sso-to-oauth")
+            .len(),
+        upstream_before_unauth,
+        "unauthenticated >2 MiB import must fail locally with 0 upstream calls"
+    );
+    let (large_status, _, large_text) = h
+        .request(
+            Method::POST,
+            "account-creation/import/grok-sso",
+            Some(large_body),
+        )
+        .await;
+    assert_eq!(large_status, 200);
+    assert!(!large_text.contains("fixture-native-secret"));
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let ordinary_oversize_bytes =
+            serde_json::to_vec(&json!({"platform": "a".repeat(2_200_000), "group_ids": []}))
+                .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut rd, mut wr) = stream.split();
+        let head = format!(
+            "POST /api/desktop/v1/account-creation/check-mixed-channel HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nx-api-key: {ADMIN_KEY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            ordinary_oversize_bytes.len()
+        );
+        let write_fut = async move {
+            let _ = wr.write_all(head.as_bytes()).await;
+            let _ = wr.write_all(&ordinary_oversize_bytes).await;
+        };
+        let read_fut = async move {
+            let mut resp = Vec::new();
+            let _ = rd.read_to_end(&mut resp).await;
+            resp
+        };
+        let (_, resp) = tokio::join!(write_fut, read_fut);
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 422 "),
+            "expected 422 for >2 MiB ordinary route, got: {text}"
+        );
+    }
     let (_, risk, text) = h
         .request(
             Method::POST,

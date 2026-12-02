@@ -130,14 +130,22 @@ public struct RecoveryDetectionTabView: View {
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                     }
                     .padding(10)
-                    .padding(.top, 12)
                     .background(DS.warnBg)
                     .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.warn, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .padding(.top, 12)
                 }
             }
         }
         .onAppear { syncFromServer(force: false) }
+        .onChange(of: store.connectionKey) { _, _ in
+            draft = [:]
+            changes = [:]
+            conflict = false
+            seededRevision = ""
+            busy = false
+            syncFromServer(force: true)
+        }
         .onChange(of: serverRevision) { _, _ in syncFromServer(force: false) }
     }
 
@@ -275,28 +283,24 @@ private struct RecoveryIntInput: View {
     }
 
     var body: some View {
-        TextField(text: $text, prompt: Text(verbatim: "\(min)")) { EmptyView() }
-            .textFieldStyle(.plain)
-            .font(DS.fontBody)
-            .monospacedDigit()
-            .foregroundStyle(disabled ? DS.muted : DS.ink)
-            .padding(.horizontal, 12)
-            .frame(width: 128, height: DS.controlHeight)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-            .disabled(disabled)
-            .opacity(disabled ? 0.6 : 1.0)
-            .onChange(of: value) { _, next in
-                let formatted = "\(next)"
-                if Int(text.trimmingCharacters(in: .whitespaces)) != next {
-                    text = formatted
-                }
+        LinearTextField(
+            text: $text,
+            prompt: "\(min)",
+            height: DS.controlHeight,
+            disabled: disabled
+        )
+        .frame(width: 128)
+        .linearDisabledOpacity(disabled ? 0.6 : 1.0)
+        .onChange(of: value) { _, next in
+            let formatted = "\(next)"
+            if Int(text.trimmingCharacters(in: .whitespaces)) != next {
+                text = formatted
             }
-            .onChange(of: text) { _, raw in
-                if let parsed = Int(raw.trimmingCharacters(in: .whitespaces)), parsed >= min, parsed != value {
-                    onCommit(parsed)
-                }
+        }
+        .onChange(of: text) { _, raw in
+            if let parsed = Int(raw.trimmingCharacters(in: .whitespaces)), parsed >= min, parsed != value {
+                onCommit(parsed)
             }
+        }
     }
 }

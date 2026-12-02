@@ -98,15 +98,13 @@ extension AccountCreationSheet {
                     Text(authMethod == "manual" ? "授权码或回调地址" : currentMethodLabel)
                         .font(DS.fontCompactMedium)
                         .foregroundStyle(DS.muted)
-                    TextEditor(text: $authInput)
-                        .font(DS.fontMono12)
-                        .foregroundStyle(DS.ink)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 92)
-                        .padding(6)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    LinearTextEditor(
+                        text: $authInput,
+                        font: DS.fontMono12,
+                        minHeight: 92,
+                        maxHeight: 92,
+                        disabled: busy
+                    )
                 }
 
                 Text(
@@ -143,15 +141,13 @@ extension AccountCreationSheet {
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                 }
-                TextEditor(text: $draft.serviceAccountJSON)
-                    .font(DS.fontMono11)
-                    .foregroundStyle(DS.ink)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 120)
-                    .padding(6)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                LinearTextEditor(
+                    text: $draft.serviceAccountJSON,
+                    font: DS.fontMono11,
+                    minHeight: 120,
+                    maxHeight: 120,
+                    disabled: busy
+                )
             }
         } else if draft.type == "bedrock" && (draft.values["credentials.auth_mode"]?.stringValue ?? "sigv4") == "sigv4" {
             VStack(alignment: .leading, spacing: 10) {
@@ -223,33 +219,25 @@ extension AccountCreationSheet {
     func labeledTextField(_ title: String, text: Binding<String>, prompt: String, monospaced: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(DS.fontCompactMedium).foregroundStyle(DS.muted)
-            TextField(text: text, prompt: Text(verbatim: prompt).foregroundStyle(DS.placeholder)) { EmptyView() }
-                .textFieldStyle(.plain)
-                .font(monospaced ? DS.fontMono12 : DS.fontBody)
-                .monospacedDigit()
-                .foregroundStyle(DS.ink)
-                .disabled(busy)
-                .padding(.horizontal, 10)
-                .frame(height: DS.controlHeight)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            LinearTextField(
+                text: text,
+                prompt: prompt,
+                font: monospaced ? DS.fontMono12 : DS.fontBody,
+                height: DS.controlHeight,
+                disabled: busy
+            )
         }
     }
 
     private func labeledSecureField(_ title: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(DS.fontCompactMedium).foregroundStyle(DS.muted)
-            SecureField(text: text, prompt: Text(verbatim: "粘贴密钥").foregroundStyle(DS.placeholder)) { EmptyView() }
-                .textFieldStyle(.plain)
-                .font(DS.fontBody)
-                .foregroundStyle(DS.ink)
-                .disabled(busy)
-                .padding(.horizontal, 10)
-                .frame(height: DS.controlHeight)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            LinearSecureField(
+                text: text,
+                prompt: "粘贴密钥",
+                height: DS.controlHeight,
+                disabled: busy
+            )
         }
     }
 }

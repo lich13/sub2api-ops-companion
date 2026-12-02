@@ -74,8 +74,18 @@ impl Operations {
             .actions
             .queries
             .db
-            .all(
-                "SELECT a.id,nullif(to_jsonb(a)->>'parent_account_id','')::bigint AS parent_account_id FROM accounts a WHERE a.deleted_at IS NULL AND nullif(to_jsonb(a)->>'parent_account_id','')::bigint=ANY($1)",
+            .all_with_columns(
+                |cols| {
+                    let extra_parent = "CASE WHEN (a.extra->>'parent_account_id') ~ '^[0-9]{1,18}$' THEN nullif((a.extra->>'parent_account_id')::bigint,0) ELSE NULL END";
+                    let parent_expr = if cols.account_parent_id {
+                        format!("coalesce(nullif(nullif(a.parent_account_id::text,'')::bigint,0),{extra_parent})")
+                    } else {
+                        extra_parent.to_owned()
+                    };
+                    std::borrow::Cow::Owned(format!(
+                        "SELECT a.id,{parent_expr} AS parent_account_id FROM accounts a WHERE a.deleted_at IS NULL AND {parent_expr}=ANY($1)"
+                    ))
+                },
                 &[Param::Ints(ids.to_vec())],
             )
             .await?;
@@ -232,33 +242,60 @@ impl Operations {
         }
         let rows = self.native_rows(&jobs).await?;
         let mut candidates = vec![];
+        let mut updates: Vec<(String, &'static str, Value)> = Vec::new();
         for job in jobs {
             let row = rows.get(&integer(&job["account_id"]).unwrap());
-            let jid = string(&job["id"]);
+            let jid = string(&job["id"]).to_owned();
+            let expected_status = if job["status"] == "checking" {
+                "checking"
+            } else {
+                "queued"
+            };
             if native_reached(row, &job) {
-                self.update(jid,json!({"status":"completed","reason":"","result":native_confirmed(row,&job,job["status"]=="queued")}))?;
+                updates.push((
+                    jid,
+                    expected_status,
+                    json!({"status":"completed","reason":"","result":native_confirmed(row,&job,job["status"]=="queued")}),
+                ));
             } else if job["status"] == "checking" {
-                self.update(jid,json!({"status":"needs_confirmation","reason":"已派发请求尚未确认，未重复执行","current":self.current(row.unwrap_or(&json!({})),&job)?}))?;
+                updates.push((
+                    jid,
+                    "checking",
+                    json!({"status":"needs_confirmation","reason":"已派发请求尚未确认，未重复执行","current":self.current(row.unwrap_or(&json!({})),&job)?}),
+                ));
             } else if row.is_some() {
                 candidates.push(job);
             } else {
-                self.update(
+                updates.push((
                     jid,
+                    expected_status,
                     json!({"status":"needs_confirmation","reason":"账号已删除或不存在"}),
-                )?;
+                ));
             }
+        }
+        if !updates.is_empty() {
+            let borrowed: Vec<(&str, &str, Value)> = updates
+                .iter()
+                .map(|(id, expected, changes)| (id.as_str(), *expected, changes.clone()))
+                .collect();
+            self.update_many_matching(&borrowed)?;
         }
         if candidates.is_empty() {
             return Ok(());
         }
         let key = self.key(string(&candidates[0]["id"]))?;
         if key.is_empty() {
-            for job in candidates {
-                self.update(
-                    string(&job["id"]),
-                    json!({"status":"needs_confirmation","reason":"管理员授权不可用"}),
-                )?;
-            }
+            let missing: Vec<(&str, &str, Value)> = candidates
+                .iter()
+                .map(|job| {
+                    (
+                        string(&job["id"]),
+                        "queued",
+                        json!({"status":"needs_confirmation","reason":"管理员授权不可用"}),
+                    )
+                })
+                .collect();
+            self.update_many_matching(&missing)?;
             return Ok(());
         }
         self.actions.upstream.authenticate(&key, true).await?;
@@ -296,7 +333,7 @@ impl Operations {
                 ids.insert(parent);
             }
             if delete {
-                ids.extend(ids_ref(&job["child_account_ids"]));
+                ids.extend(super::ids(&job["child_account_ids"]));
             }
             needed.insert(string(&job["id"]).to_owned(), ids);
         }
@@ -323,18 +360,21 @@ impl Operations {
         } else {
             BTreeMap::new()
         };
+        let current_jobs = self.store.read_shared()?;
         let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut pending_updates: Vec<(&str, Value)> = Vec::new();
+        let mut deleted_jobs: Vec<&Value> = Vec::new();
         for job in jobs {
             let jid = string(&job["id"]);
             let aid = integer(&job["account_id"]).unwrap();
-            if self.store.read_shared()?["jobs"][jid]["status"] != "queued" {
+            if current_jobs["jobs"][jid]["status"] != "queued" {
                 continue;
             }
             if needed
                 .get(jid)
                 .is_none_or(|ids| ids.iter().any(|id| !held.contains_key(id)))
             {
-                self.update(jid, json!({"reason":"等待账号空闲"}))?;
+                pending_updates.push((jid, json!({"reason":"等待账号空闲"})));
                 continue;
             }
             let Some(row) = rows.get(&aid) else {
@@ -368,22 +408,37 @@ impl Operations {
             .await;
             match target {
                 Err(error) => {
-                    self.update(
+                    pending_updates.push((
                         jid,
                         json!({"status":"needs_confirmation","reason":error.detail}),
-                    )?;
+                    ));
                 }
                 Ok(target) => {
                     if native_reached(Some(row), job) {
-                        self.update(jid,json!({"status":"completed","reason":"","result":native_confirmed(Some(row),job,true)}))?;
+                        pending_updates.push((
+                            jid,
+                            json!({"status":"completed","reason":"","result":native_confirmed(Some(row),job,true)}),
+                        ));
                         if delete {
-                            self.notify_deleted_job(job);
+                            deleted_jobs.push(job);
                         }
                     } else {
                         let mut job = job.clone();
                         job["native_target"] = target.clone();
                         groups.entry(digest(&target)).or_default().push(job);
                     }
+                }
+            }
+        }
+        if !pending_updates.is_empty() {
+            let guarded: Vec<(&str, &str, Value)> = pending_updates
+                .into_iter()
+                .map(|(jid, changes)| (jid, "queued", changes))
+                .collect();
+            let applied = self.update_many_matching(&guarded)?;
+            for job in deleted_jobs {
+                if applied.contains(string(&job["id"])) {
+                    self.notify_deleted_job(job);
                 }
             }
         }
@@ -557,8 +612,4 @@ impl Operations {
             self.backend.account_deleted(child_id);
         }
     }
-}
-
-fn ids_ref(value: &Value) -> BTreeSet<i64> {
-    ids(value)
 }

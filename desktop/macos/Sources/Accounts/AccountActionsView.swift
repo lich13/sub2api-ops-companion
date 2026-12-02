@@ -82,7 +82,7 @@ public struct AccountActionEntry: Identifiable, Sendable {
         list.append(AccountActionEntry(
             id: "keepalive",
             label: "账号保活",
-            icon: "waveform.path.ecg",
+            icon: "bolt.heart",
             destructive: false,
             command: .keepalive(account)
         ))
@@ -202,12 +202,14 @@ public struct AccountActionsView: View {
         @State private var hovered: Bool = false
 
         var body: some View {
+            let isHover = hovered && !disabled
             Button {
                 onTrigger(item.command)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: item.icon)
                         .font(DS.iconFont(10, weight: .medium))
+                        .foregroundStyle(item.destructive ? DS.bad : (isHover ? DS.ink : DS.muted))
                         .frame(width: 12, alignment: .center)
                     Text(item.label)
                         .font(DS.fontPriorityMeta)
@@ -217,18 +219,17 @@ public struct AccountActionsView: View {
                 .foregroundStyle(item.destructive ? DS.bad : DS.ink)
                 .padding(.horizontal, 6)
                 .frame(width: width, height: 24, alignment: .leading)
-                .background(hovered && !disabled ? (item.destructive ? DS.badBg : DS.hover) : DS.surface)
+                .background(isHover ? (item.destructive ? DS.badBg : DS.hover) : DS.surfaceSubtle)
                 .overlay(
                     RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(hovered && !disabled ? (item.destructive ? DS.bad : DS.lineStrong) : DS.line, lineWidth: 1)
+                        .strokeBorder(isHover ? (item.destructive ? DS.bad.opacity(0.6) : DS.lineStrong) : DS.clear, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)
             .disabled(disabled)
-            .compositingGroup()
-            .opacity(disabled ? 0.45 : 1.0)
+            .linearDisabledOpacity(disabled ? 0.45 : 1.0)
             .onHover { hovered = $0 }
         }
     }

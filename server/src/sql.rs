@@ -1,9 +1,6 @@
 //! SQL targets the existing Sub2API schema; no companion tables are required.
 use crate::db::OptionalColumns;
-use std::{
-    borrow::Cow,
-    sync::{LazyLock, OnceLock},
-};
+use std::{borrow::Cow, sync::OnceLock};
 
 const PLAIN_UPSTREAM_MSG: &str =
     r####"CASE WHEN e.upstream_error_message !~ '^\s*\{' THEN e.upstream_error_message END"####;
@@ -130,15 +127,6 @@ fn error_variant(cols: OptionalColumns) -> &'static ErrorSqlVariant {
     error_variant_by_idx(error_cols_idx(cols))
 }
 
-pub static ERRORS_ERROR_WHERE: LazyLock<&'static str> =
-    LazyLock::new(|| error_variant_by_idx(7).desktop_where.as_str());
-pub static ERRORS_DEGRADATION_WHERE: LazyLock<&'static str> =
-    LazyLock::new(|| error_variant_by_idx(7).degradation_where.as_str());
-pub static ERRORS_OTHER_WHERE: LazyLock<&'static str> =
-    LazyLock::new(|| error_variant_by_idx(7).other_where.as_str());
-pub static ERRORS_LOCAL_THROTTLE: LazyLock<&'static str> =
-    LazyLock::new(|| error_variant_by_idx(7).local_throttle.as_str());
-
 pub(crate) fn local_throttle_where(cols: OptionalColumns) -> &'static str {
     error_variant(cols).local_throttle.as_str()
 }
@@ -147,10 +135,7 @@ pub(crate) fn desktop_error_where(cols: OptionalColumns) -> &'static str {
     error_variant(cols).desktop_where.as_str()
 }
 
-pub(crate) fn category_error_where(
-    category: Option<&str>,
-    cols: OptionalColumns,
-) -> Option<&'static str> {
+pub fn category_error_where(category: Option<&str>, cols: OptionalColumns) -> Option<&'static str> {
     let v = error_variant(cols);
     match category {
         None => Some(v.desktop_where.as_str()),
@@ -159,7 +144,7 @@ pub(crate) fn category_error_where(
         _ => None,
     }
 }
-pub const DESKTOP_ERROR_FIELDS: &str = r####"e.id, e.account_id, e.group_id, e.created_at, e.platform, e.model,
+pub(crate) const DESKTOP_ERROR_FIELDS: &str = r####"e.id, e.account_id, e.group_id, e.created_at, e.platform, e.model,
  e.requested_model, e.upstream_model, e.status_code, e.upstream_status_code,
  e.provider_error_code, e.error_type, e.error_message, e.upstream_error_message,
  e.error_owner,e.error_phase,e.error_source,
@@ -181,12 +166,26 @@ pub(crate) fn desktop_error_fields(cols: OptionalColumns) -> &'static str {
     }
 }
 
-pub fn build_account_sql(
+const ACCOUNT_GROUP_CTE: &str = "WITH ag AS (\
+ SELECT ag.account_id,\
+ md5(jsonb_agg(jsonb_build_array(g.id,g.model_allowlist) ORDER BY g.id)::text) AS model_catalog_version,\
+ array_agg(ag.group_id ORDER BY ag.group_id) AS group_ids \
+ FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL \
+ GROUP BY ag.account_id) ";
+
+const ACCOUNT_GROUP_LATERAL: &str = " LEFT JOIN LATERAL (\
+ SELECT md5(jsonb_agg(jsonb_build_array(g.id,g.model_allowlist) ORDER BY g.id)::text) AS model_catalog_version,\
+ array_agg(ag.group_id ORDER BY ag.group_id) AS group_ids \
+ FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL \
+ WHERE ag.account_id=a.id) ag ON true ";
+
+fn build_account_query(
     cols: OptionalColumns,
     private_prefix: &str,
     with_parent_join: bool,
+    with_activity_joins: bool,
     filter: &str,
-) -> Cow<'static, str> {
+) -> String {
     let parent_expr = if cols.account_parent_id {
         "nullif(a.parent_account_id::text,'')::bigint"
     } else {
@@ -211,9 +210,27 @@ pub fn build_account_sql(
     } else {
         ""
     };
-    let err_where = desktop_error_where(cols);
-    Cow::Owned(format!(
-        "SELECT {private_prefix}a.id, a.name, a.platform, a.type, a.status, a.schedulable, a.updated_at, a.priority, a.concurrency, a.load_factor, a.error_message, a.extra, \
+    let (cte_prefix, ag_join) = if filter.is_empty() {
+        (ACCOUNT_GROUP_CTE, " LEFT JOIN ag ON ag.account_id=a.id ")
+    } else {
+        ("", ACCOUNT_GROUP_LATERAL)
+    };
+    let (activity_cols, activity_joins) = if with_activity_joins {
+        let err_where = desktop_error_where(cols);
+        (
+            ", u.created_at AS last_success_at, u.created_at AS last_called_at, e.created_at AS last_error_at, e.id AS last_error_id, \
+             e.provider_error_code AS last_error_code, coalesce(e.upstream_status_code,e.status_code) AS last_error_status, \
+             coalesce(nullif(e.upstream_error_message,''),e.error_message) AS last_error_message",
+            format!(
+                " LEFT JOIN LATERAL (SELECT created_at FROM usage_logs WHERE account_id=a.id ORDER BY created_at DESC,id DESC LIMIT 1) u ON true \
+                 LEFT JOIN LATERAL (SELECT e.created_at,e.id,e.provider_error_code,e.upstream_status_code,e.status_code,e.upstream_error_message,e.error_message FROM ops_error_logs e WHERE e.account_id=a.id AND {err_where} ORDER BY e.created_at DESC,e.id DESC LIMIT 1) e ON true"
+            ),
+        )
+    } else {
+        ("", String::new())
+    };
+    format!(
+        "{cte_prefix}SELECT {private_prefix}a.id, a.name, a.platform, a.type, a.status, a.schedulable, a.updated_at, a.priority, a.concurrency, a.load_factor, a.error_message, a.extra, \
          {parent_expr} AS parent_account_id, \
          coalesce(nullif(a.credentials->>'plan_type',''),nullif(a.credentials->>'chatgpt_plan_type',''),a.extra->>'plan_type') AS quota_plan_type, \
          a.credentials->>'account_mode' AS usage_account_mode, a.credentials->>'base_url' AS usage_base_url, \
@@ -224,19 +241,42 @@ pub fn build_account_sql(
          a.credentials->'model_mapping' AS model_mapping, \
          nullif(a.credentials->>'project_id','') IS NOT NULL AS model_sync_project, \
          md5(coalesce(a.credentials->'model_mapping','{{}}'::jsonb)::text) AS model_mapping_version, \
-         (SELECT md5(jsonb_agg(jsonb_build_array(g.id,g.model_allowlist) ORDER BY g.id)::text) \
-          FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL WHERE ag.account_id=a.id) AS model_catalog_version, \
+         ag.model_catalog_version, \
          a.credentials->>'subscription_tier' AS quota_grok_tier, a.credentials->>'entitlement_status' AS quota_grok_entitlement, \
          a.temp_unschedulable_until, a.temp_unschedulable_reason, a.rate_limited_at, a.rate_limit_reset_at, a.overload_until, a.expires_at, a.auto_pause_on_expired, \
          coalesce(a.extra->>'grok_needs_reauth','false') = 'true' AS needs_reauth, \
-         ARRAY(SELECT ag.group_id FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL WHERE ag.account_id=a.id ORDER BY ag.group_id) AS group_ids, \
-         u.created_at AS last_success_at, u.created_at AS last_called_at, e.created_at AS last_error_at, e.id AS last_error_id, \
-         e.provider_error_code AS last_error_code, coalesce(e.upstream_status_code,e.status_code) AS last_error_status, \
-         coalesce(nullif(e.upstream_error_message,''),e.error_message) AS last_error_message \
-         FROM accounts a{parent_join} \
-         LEFT JOIN LATERAL (SELECT created_at FROM usage_logs WHERE account_id=a.id ORDER BY created_at DESC,id DESC LIMIT 1) u ON true \
-         LEFT JOIN LATERAL (SELECT e.created_at,e.id,e.provider_error_code,e.upstream_status_code,e.status_code,e.upstream_error_message,e.error_message FROM ops_error_logs e WHERE e.account_id=a.id AND {err_where} ORDER BY e.created_at DESC,e.id DESC LIMIT 1) e ON true \
+         coalesce(ag.group_ids, ARRAY[]::bigint[]) AS group_ids{activity_cols} \
+         FROM accounts a{parent_join}{ag_join}{activity_joins} \
          WHERE a.deleted_at IS NULL {filter} ORDER BY a.id"
+    )
+}
+
+pub fn build_account_sql(
+    cols: OptionalColumns,
+    private_prefix: &str,
+    with_parent_join: bool,
+    filter: &str,
+) -> Cow<'static, str> {
+    Cow::Owned(build_account_query(
+        cols,
+        private_prefix,
+        with_parent_join,
+        true,
+        filter,
+    ))
+}
+
+pub(crate) fn build_account_metadata_sql(
+    cols: OptionalColumns,
+    private_prefix: &str,
+    filter: &str,
+) -> Cow<'static, str> {
+    Cow::Owned(build_account_query(
+        cols,
+        private_prefix,
+        false,
+        false,
+        filter,
     ))
 }
 
@@ -273,18 +313,29 @@ pub(crate) fn build_usage_only_sql(cols: OptionalColumns) -> Cow<'static, str> {
 }
 
 static ACCOUNT_LIST_SQL_CACHE: [OnceLock<String>; 64] = [const { OnceLock::new() }; 64];
+static ACCOUNT_META_LIST_SQL_CACHE: [OnceLock<String>; 8] = [const { OnceLock::new() }; 8];
+
+fn account_cols_idx(cols: OptionalColumns) -> usize {
+    usize::from(cols.account_parent_id)
+        | (usize::from(cols.account_session_window_end) << 1)
+        | (usize::from(cols.account_session_window_status) << 2)
+}
 
 fn account_cache_idx(cols: OptionalColumns) -> usize {
-    let a = usize::from(cols.account_parent_id)
-        | (usize::from(cols.account_session_window_end) << 1)
-        | (usize::from(cols.account_session_window_status) << 2);
-    error_cols_idx(cols) * 8 + a
+    error_cols_idx(cols) * 8 + account_cols_idx(cols)
 }
 
 pub(crate) fn desktop_accounts_sql(cols: OptionalColumns) -> Cow<'static, str> {
     let idx = account_cache_idx(cols);
     let cached = ACCOUNT_LIST_SQL_CACHE[idx]
         .get_or_init(|| build_account_sql(cols, "", false, "").into_owned());
+    Cow::Borrowed(cached.as_str())
+}
+
+pub(crate) fn desktop_accounts_metadata_sql(cols: OptionalColumns) -> Cow<'static, str> {
+    let idx = account_cols_idx(cols);
+    let cached = ACCOUNT_META_LIST_SQL_CACHE[idx]
+        .get_or_init(|| build_account_metadata_sql(cols, "", "").into_owned());
     Cow::Borrowed(cached.as_str())
 }
 
@@ -344,9 +395,86 @@ FROM groups g LEFT JOIN LATERAL (
 WHERE g.deleted_at IS NULL ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
 "####;
 
-pub const USAGE_SELECT: &str = r####"u.id,u.user_id,u.api_key_id,u.account_id,u.group_id,u.request_id,u.upstream_request_id,u.model,u.requested_model,u.upstream_model,u.upstream_response_model,u.model_mapping_chain,u.upstream_model_mismatch,u.reasoning_effort,u.requested_reasoning_effort,u.request_type,u.stream,u.openai_ws_mode,u.input_tokens,u.output_tokens,u.cache_creation_tokens,u.cache_read_tokens,u.cache_creation_5m_tokens,u.cache_creation_1h_tokens,u.input_cost,u.output_cost,u.cache_creation_cost,u.cache_read_cost,u.total_cost,u.actual_cost,u.account_stats_cost,u.account_rate_multiplier,u.rate_multiplier,u.first_token_ms,u.duration_ms,u.created_at,u.user_agent,u.ip_address,u.inbound_endpoint,u.upstream_endpoint,u.billing_type,u.billing_mode,u.service_tier,u.image_count,u.image_output_tokens,u.image_output_cost,u.image_input_tokens,u.image_input_cost,u.video_count,u.video_duration_seconds,u.video_resolution,
- p.username AS user_name,p.email AS user_email,k.name AS api_key_name,
- a.name AS account_name,g.name AS group_name"####;
+pub(crate) const DESKTOP_GROUP_RECENT_SQL: &str = r####"
+SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,
+ a.name AS account_name,u.model,u.upstream_model,u.created_at AS called_at
+FROM groups g LEFT JOIN LATERAL (
+ SELECT latest.* FROM (
+   SELECT DISTINCT ON (l.account_id) l.id,l.account_id,l.model,l.upstream_model,l.created_at
+   FROM usage_logs l JOIN accounts live ON live.id=l.account_id AND live.deleted_at IS NULL
+   WHERE l.group_id=g.id
+     AND l.created_at >= $1
+     AND EXISTS (
+       SELECT 1 FROM account_groups current_membership
+       WHERE current_membership.group_id=g.id
+         AND current_membership.account_id=l.account_id
+     )
+   ORDER BY l.account_id,l.created_at DESC,l.id DESC
+ ) latest ORDER BY created_at DESC,id DESC LIMIT 3
+) u ON true LEFT JOIN accounts a ON a.id=u.account_id
+WHERE g.deleted_at IS NULL ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
+"####;
+
+pub(crate) const DESKTOP_GROUP_FALLBACK_SQL: &str = r####"
+SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,
+ a.name AS account_name,u.model,u.upstream_model,u.created_at AS called_at
+FROM groups g LEFT JOIN LATERAL (
+ SELECT latest.* FROM (
+   SELECT DISTINCT ON (l.account_id) l.id,l.account_id,l.model,l.upstream_model,l.created_at
+   FROM usage_logs l JOIN accounts live ON live.id=l.account_id AND live.deleted_at IS NULL
+   WHERE l.group_id=g.id
+     AND EXISTS (
+       SELECT 1 FROM account_groups current_membership
+       WHERE current_membership.group_id=g.id
+         AND current_membership.account_id=l.account_id
+     )
+   ORDER BY l.account_id,l.created_at DESC,l.id DESC
+ ) latest ORDER BY created_at DESC,id DESC LIMIT 3
+) u ON true LEFT JOIN accounts a ON a.id=u.account_id
+WHERE g.deleted_at IS NULL AND g.id = ANY($1) ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
+"####;
+
+pub(crate) const DESKTOP_GROUP_WATERMARK_SQL: &str = r####"
+SELECT coalesce((SELECT max(id) FROM usage_logs), 0) AS max_usage_id,
+ coalesce((SELECT md5(string_agg(id::text || ':' || sort_order::text || ':' || name || ':' || platform, E'\n' ORDER BY id))
+           FROM groups WHERE deleted_at IS NULL), '') AS groups_sig
+"####;
+
+static USAGE_SELECT_CACHE: [OnceLock<String>; 16] = [const { OnceLock::new() }; 16];
+
+pub(crate) fn usage_select(cols: OptionalColumns) -> &'static str {
+    let idx = usize::from(cols.usage_video_count)
+        | (usize::from(cols.usage_video_duration) << 1)
+        | (usize::from(cols.usage_video_resolution) << 2)
+        | (usize::from(cols.usage_native_compaction_v2) << 3);
+    USAGE_SELECT_CACHE[idx]
+        .get_or_init(|| {
+            let vc = if cols.usage_video_count {
+                "u.video_count"
+            } else {
+                "0::integer AS video_count"
+            };
+            let vd = if cols.usage_video_duration {
+                "u.video_duration_seconds"
+            } else {
+                "NULL::numeric AS video_duration_seconds"
+            };
+            let vr = if cols.usage_video_resolution {
+                "u.video_resolution"
+            } else {
+                "NULL::text AS video_resolution"
+            };
+            let nc = if cols.usage_native_compaction_v2 {
+                "COALESCE(u.native_compaction_v2, false) AS native_compaction_v2"
+            } else {
+                "false AS native_compaction_v2"
+            };
+            format!(
+                "u.id,u.user_id,u.api_key_id,u.account_id,u.group_id,u.request_id,u.upstream_request_id,u.model,u.requested_model,u.upstream_model,u.upstream_response_model,u.model_mapping_chain,u.upstream_model_mismatch,u.reasoning_effort,u.requested_reasoning_effort,u.request_type,u.stream,u.openai_ws_mode,u.input_tokens,u.output_tokens,u.cache_creation_tokens,u.cache_read_tokens,u.cache_creation_5m_tokens,u.cache_creation_1h_tokens,u.input_cost,u.output_cost,u.cache_creation_cost,u.cache_read_cost,u.total_cost,u.actual_cost,u.account_stats_cost,u.account_rate_multiplier,u.rate_multiplier,u.first_token_ms,u.duration_ms,u.created_at,u.user_agent,u.ip_address,u.inbound_endpoint,u.upstream_endpoint,u.billing_type,u.billing_mode,u.service_tier,u.image_count,u.image_output_tokens,u.image_output_cost,u.image_input_tokens,u.image_input_cost,{vc},{vd},{vr},\n p.username AS user_name,p.email AS user_email,k.name AS api_key_name,\n a.name AS account_name,g.name AS group_name, {nc}"
+            )
+        })
+        .as_str()
+}
 
 pub const USAGE_JOINS: &str = r####"LEFT JOIN users p ON p.id=u.user_id
  LEFT JOIN api_keys k ON k.id=u.api_key_id
@@ -360,7 +488,7 @@ pub const USAGE_MISMATCH: &str = r####"(u.upstream_model_mismatch IS TRUE OR
  coalesce(nullif(u.upstream_model,''),nullif(u.requested_model,''),nullif(u.model,''))))"####;
 
 pub const STATS_STATS_SQL: &str = r####"
-SELECT w.account_id,w.key,s.* FROM jsonb_to_recordset(%(windows)s::jsonb)
+SELECT w.account_id,w.key,s.* FROM jsonb_to_recordset($1::jsonb)
  AS w(account_id bigint,key text,start_at timestamptz)
 LEFT JOIN LATERAL (
  SELECT count(*) AS requests,
@@ -446,6 +574,11 @@ pub(crate) fn evidence_error_fields(cols: OptionalColumns) -> String {
     )
 }
 
+pub(crate) const NON_TEXT_TOKENS: &[&str] = &[
+    "/audio", "/images", "/videos", "-image", "-video", "-tts", "-stt", "realtime", "whisper",
+    "dall-e",
+];
+
 macro_rules! build_capacity_slow_sql {
     ($vc_col:expr, $vd_col:expr, $vc_pred:expr, $vd_pred:expr) => {
         concat!(
@@ -513,7 +646,7 @@ mod tests {
 
     #[test]
     fn all_optional_column_subsets_reference_exact_existing_columns() {
-        for bits in 0..=u8::MAX {
+        for bits in 0..=OptionalColumns::ALL_BITS_MASK {
             let cols = OptionalColumns::from_bits(bits);
             assert_eq!(cols.to_bits(), bits);
 
@@ -557,6 +690,19 @@ mod tests {
                 cols.error_upstream_errors
             );
 
+            let meta = desktop_accounts_metadata_sql(cols);
+            assert_eq!(meta.contains("a.parent_account_id"), cols.account_parent_id);
+            assert_eq!(
+                meta.contains("a.session_window_end"),
+                cols.account_session_window_end
+            );
+            assert_eq!(
+                meta.contains("a.session_window_status"),
+                cols.account_session_window_status
+            );
+            assert!(!meta.contains("usage_logs"));
+            assert!(!meta.contains("ops_error_logs"));
+
             for cat in [None, Some("degradation"), Some("other")] {
                 for has_account in [false, true] {
                     for has_before in [false, true] {
@@ -579,6 +725,27 @@ mod tests {
             assert_eq!(
                 slow.contains("u.video_duration_seconds"),
                 cols.usage_video_duration
+            );
+
+            let usage = usage_select(cols);
+            assert_eq!(usage.contains("u.video_count"), cols.usage_video_count);
+            assert_eq!(
+                usage.contains("u.video_duration_seconds"),
+                cols.usage_video_duration
+            );
+            assert_eq!(
+                usage.contains("u.video_resolution"),
+                cols.usage_video_resolution
+            );
+            assert_eq!(
+                usage.contains("u.native_compaction_v2"),
+                cols.usage_native_compaction_v2
+            );
+        }
+        for token in NON_TEXT_TOKENS {
+            assert!(
+                CAPACITY_SLOW_SQL.contains(token),
+                "CAPACITY_SLOW_SQL missing non-text token {token}"
             );
         }
     }

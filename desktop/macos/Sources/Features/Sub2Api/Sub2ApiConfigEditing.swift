@@ -264,7 +264,7 @@ extension Sub2ApiConfigTabView {
     }
 
     func bindConnectionIfNeeded() {
-        let liveKey = store?.connectionKey ?? connectionKey
+        let liveKey = store.connectionKey
         if controller.bindConnection(liveKey) {
             selectedGroup = "server"
             resetTransientViewState()
@@ -273,8 +273,8 @@ extension Sub2ApiConfigTabView {
 
     func loadConfig(resetDraft: Bool, protectDraft: Bool = true, forceOnline: Bool = false) async {
         bindConnectionIfNeeded()
-        let liveKey = store?.connectionKey ?? connectionKey
-        let liveOnline = forceOnline || (store?.state.online ?? online)
+        let liveKey = store.connectionKey
+        let liveOnline = forceOnline || store.state.online
         if let firstGroup = await controller.loadConfig(
             online: liveOnline,
             capturedKey: liveKey,
@@ -289,7 +289,7 @@ extension Sub2ApiConfigTabView {
     }
 
     func validateChanges(openConfirm: Bool) async {
-        let liveKey = store?.connectionKey ?? connectionKey
+        let liveKey = store.connectionKey
         await controller.validateChanges(
             online: online,
             capturedKey: liveKey,
@@ -300,7 +300,7 @@ extension Sub2ApiConfigTabView {
     }
 
     func applyChanges() async {
-        let liveKey = store?.connectionKey ?? connectionKey
+        let liveKey = store.connectionKey
         await controller.applyChanges(online: online, capturedKey: liveKey, store: store)
     }
 }
@@ -319,22 +319,19 @@ struct ConfigStructuredEditorView: View {
     }
 
     var body: some View {
-        TextEditor(text: $text)
-            .font(DS.fontMono11)
-            .foregroundStyle(DS.ink)
-            .scrollContentBackground(.hidden)
-            .frame(height: 84)
-            .padding(6)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-            .disabled(!editable)
-            .onChange(of: textValue) { _, next in
-                if text != next { text = next }
-            }
-            .onChange(of: text) { _, next in
-                if next != textValue { onTextChange(next) }
-            }
+        LinearTextEditor(
+            text: $text,
+            font: DS.fontMono11,
+            minHeight: 84,
+            maxHeight: 84,
+            disabled: !editable
+        )
+        .onChange(of: textValue) { _, next in
+            if text != next { text = next }
+        }
+        .onChange(of: text) { _, next in
+            if next != textValue { onTextChange(next) }
+        }
     }
 }
 
@@ -347,6 +344,7 @@ struct ConfigScalarEditorView: View {
     let onToggleSecret: () -> Void
     let onTextChange: (String) -> Void
     @State var text: String
+    @State private var hovered: Bool = false
     @FocusState private var isFocused: Bool
 
     init(
@@ -388,6 +386,7 @@ struct ConfigScalarEditorView: View {
                     systemName: isSecret ? "eye" : "eye.slash",
                     label: isSecret ? "显示" : "隐藏",
                     size: 12,
+                    boxSize: 24,
                     action: onToggleSecret
                 )
             }
@@ -395,9 +394,21 @@ struct ConfigScalarEditorView: View {
         .padding(.horizontal, 12)
         .frame(height: DS.controlHeight)
         .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.cornerRadius)
+                .strokeBorder(
+                    isFocused ? DS.accent : (hovered && editable ? DS.lineStrong : DS.line),
+                    lineWidth: 1
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.cornerRadius + 1.5)
+                .strokeBorder(isFocused ? DS.accent.opacity(0.22) : DS.clear, lineWidth: 2.5)
+                .padding(-1.5)
+        )
         .disabled(!editable)
+        .onHover { hovered = $0 }
         .onChange(of: textValue) { _, next in
             if text != next && (!isFocused || !text.trimmingCharacters(in: .whitespaces).isEmpty) {
                 text = next

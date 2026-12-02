@@ -95,7 +95,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -114,7 +113,6 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]
@@ -993,7 +991,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "lmfpd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "getrandom 0.4.3",
  "regex",
@@ -1807,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "sub2ops-server"
-version = "0.1.109"
+version = "0.1.110"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2019,7 +2017,6 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]

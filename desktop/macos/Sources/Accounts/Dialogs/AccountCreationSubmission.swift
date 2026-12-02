@@ -64,28 +64,50 @@ extension AccountCreationSheet {
     func loadOptions() async {
         optionError = ""
         var partial = false
-        do {
-            let opt: CreationOptionsReply = try await RustBridge.shared.api("GET", "/account-creation/options")
-            options = opt
-        } catch {
-            optionError = "账号选项读取失败，请重试"
+        async let optTask: Result<CreationOptionsReply, Error> = {
+            do { return .success(try await RustBridge.shared.api("GET", "/account-creation/options")) }
+            catch { return .failure(error) }
+        }()
+        async let tlsTask: Result<[ChoiceRecord], Error> = {
+            do { return .success(try await RustBridge.shared.api("GET", "/account-creation/catalog/tls")) }
+            catch { return .failure(error) }
+        }()
+        async let geminiTask: Result<GeminiCatalogResponse, Error> = {
+            do { return .success(try await RustBridge.shared.api("GET", "/account-creation/catalog/gemini")) }
+            catch { return .failure(error) }
+        }()
+        async let settingsTask: Result<[String: JSONValue], Error> = {
+            do { return .success(try await RustBridge.shared.api("GET", "/account-creation/catalog/settings")) }
+            catch { return .failure(error) }
+        }()
+        async let wsTask: Result<[String: JSONValue], Error> = {
+            do { return .success(try await RustBridge.shared.api("GET", "/account-creation/catalog/web-search")) }
+            catch { return .failure(error) }
+        }()
+
+        let (optRes, tlsRes, geminiRes, settingsRes, wsRes) = await (optTask, tlsTask, geminiTask, settingsTask, wsTask)
+        switch optRes {
+        case .success(let opt): options = opt
+        case .failure: optionError = "账号选项读取失败，请重试"
         }
-        do {
-            let tls: [ChoiceRecord] = try await RustBridge.shared.api("GET", "/account-creation/catalog/tls")
-            tlsProfiles = tls
-        } catch { partial = true }
-        do {
-            let gemini: GeminiCatalogResponse = try await RustBridge.shared.api("GET", "/account-creation/catalog/gemini")
-            aiStudioEnabled = gemini.ai_studio_oauth_enabled
-        } catch { partial = true }
-        do {
-            let settingsObj: [String: JSONValue] = try await RustBridge.shared.api("GET", "/account-creation/catalog/settings")
+        switch tlsRes {
+        case .success(let tls): tlsProfiles = tls
+        case .failure: partial = true
+        }
+        switch geminiRes {
+        case .success(let gemini): aiStudioEnabled = gemini.ai_studio_oauth_enabled
+        case .failure: partial = true
+        }
+        switch settingsRes {
+        case .success(let settingsObj):
             quotaNotifyEnabled = settingsObj["account_quota_notify_enabled"]?.boolValue ?? false
-        } catch { partial = true }
-        do {
-            let wsObj: [String: JSONValue] = try await RustBridge.shared.api("GET", "/account-creation/catalog/web-search")
+        case .failure: partial = true
+        }
+        switch wsRes {
+        case .success(let wsObj):
             webSearchEnabled = wsObj["enabled"]?.boolValue ?? false
-        } catch { partial = true }
+        case .failure: partial = true
+        }
         if partial && optionError.isEmpty {
             optionError = "部分高级选项读取失败，请重试以读取完整选项"
         }
@@ -425,7 +447,8 @@ extension AccountCreationSheet {
                 } catch {
                     let text = error.localizedDescription
                     // A request that left the client without a definite 4xx answer may have created the account.
-                    let unknown = sent && text.range(of: "\\[4\\d\\d\\]", options: .regularExpression) == nil
+                    let definite4xx = (error as? RustBridgeError)?.failure.status.map { (400..<500).contains($0) } ?? false
+                    let unknown = sent && !definite4xx
                     if text.contains("mixed_channel_warning") {
                         mixedRisk = true
                         mixedConfirmed = false

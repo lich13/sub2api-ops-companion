@@ -46,6 +46,13 @@ impl TestSseParser {
         let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
             return false;
         };
+        self.feed_event(&event)
+    }
+
+    fn feed_event(&mut self, event: &Value) -> bool {
+        if self.terminal_error.is_some() {
+            return true;
+        }
         if !event.is_object() {
             return false;
         }
@@ -137,6 +144,12 @@ pub fn parse_test_sse(payload: &str) -> Value {
             break;
         }
     }
+    parser.finish()
+}
+
+pub(crate) fn parse_test_sse_value(event: &Value) -> Value {
+    let mut parser = TestSseParser::default();
+    parser.feed_event(event);
     parser.finish()
 }
 

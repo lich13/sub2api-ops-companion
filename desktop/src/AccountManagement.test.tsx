@@ -146,6 +146,9 @@ async function openAutoResetSettings(
   });
   await act(async () => root.render(<App />));
   await act(async () => button("功能").click());
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   const toggle = () =>
     container.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="7d 100% 且 429 时自动用卡"]',

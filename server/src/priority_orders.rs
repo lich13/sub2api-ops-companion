@@ -23,17 +23,23 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 tokio::task_local! { static ORDER: String; }
 const ACTIVE: &[&str] = &["queued", "running", "checking"];
-const ACCOUNT_SQL: &str = "SELECT id,name,platform,type,priority,status,schedulable,extra,nullif(to_jsonb(accounts)->>'parent_account_id','')::bigint AS parent_account_id FROM accounts WHERE deleted_at IS NULL ORDER BY id";
-
 async fn account_rows(db: &crate::db::Database, platform: Option<&str>) -> Result<Vec<Value>> {
+    let build = |cols: crate::db::OptionalColumns, filter: &str| {
+        let parent_col = if cols.account_parent_id {
+            "nullif(parent_account_id::text,'')::bigint"
+        } else {
+            "NULL::bigint"
+        };
+        std::borrow::Cow::Owned(format!(
+            "SELECT id,name,platform,type,priority,status,schedulable,extra,{parent_col} AS parent_account_id FROM accounts WHERE deleted_at IS NULL {filter} ORDER BY id"
+        ))
+    };
     match platform {
         Some(platform) => {
-            static BY_PLATFORM_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                ACCOUNT_SQL.replace("ORDER BY id", "AND platform=$1 ORDER BY id")
-            });
-            db.all(&BY_PLATFORM_SQL, &[platform.into()]).await
+            db.all_with_columns(|cols| build(cols, "AND platform=$1"), &[platform.into()])
+                .await
         }
-        None => db.all(ACCOUNT_SQL, &[]).await,
+        None => db.all_with_columns(|cols| build(cols, ""), &[]).await,
     }
 }
 fn platform_valid(value: &Value) -> bool {
@@ -396,15 +402,14 @@ pub struct PriorityOrders {
     actions: Actions,
     operations: Arc<Operations>,
     running: Arc<AtomicBool>,
+    tasks: crate::tasks::Tasks,
     pub(crate) wake: tokio::sync::Notify,
 }
 fn version(row: &Value) -> Value {
     priority_version(row).into()
 }
 fn identity(row: &Value) -> String {
-    let mut stable = row.clone();
-    stable["priority"] = 0.into();
-    string(&version(&stable)).to_owned()
+    crate::compat::priority_identity(row)
 }
 fn list_version<'a>(rows: impl IntoIterator<Item = &'a Value>, parallelism: u64) -> String {
     let entries = json!(rows
@@ -554,13 +559,18 @@ pub fn validate_parallelism_request(request: &Value) -> Result<()> {
 }
 impl PriorityOrders {
     pub fn new(actions: Actions, operations: Arc<Operations>) -> Arc<Self> {
+        let tasks = crate::tasks::Tasks::supervised(actions.supervisor.clone());
         Arc::new(Self {
             store: actions.priorities.store.clone(),
             actions,
             operations,
             running: Arc::new(AtomicBool::new(false)),
+            tasks,
             wake: tokio::sync::Notify::new(),
         })
+    }
+    pub async fn close(&self, seconds: u64) {
+        self.tasks.close(seconds).await;
     }
     async fn rows(&self, platform: Option<&str>) -> Result<Vec<Value>> {
         account_rows(&self.actions.queries.db, platform).await
@@ -828,18 +838,18 @@ impl PriorityOrders {
                 by_id
                     .get(&integer(&item["account_id"]).unwrap())
                     .is_some_and(|row| {
+                        let priority_cap = settings_capabilities(row)["priority"].clone();
+                        let expected_ver = if item["status"] == "verified" {
+                            &item["verified_version"]
+                        } else {
+                            &item["expected_version"]
+                        };
                         identity(row) == item["identity"]
-                            && settings_capabilities(row)["priority"] == item["capability"]
+                            && priority_cap == item["capability"]
                             && (item["original_priority"] == item["target_priority"]
-                                || settings_capabilities(row)["priority"]["editable"] == true)
+                                || priority_cap["editable"] == true)
                             && (item["status"] == "dispatched"
-                                || version(row)
-                                    == if item["status"] == "verified" {
-                                        &item["verified_version"]
-                                    } else {
-                                        &item["expected_version"]
-                                    }
-                                    .clone())
+                                || priority_version(row) == string(expected_ver))
                     })
             })
     }
@@ -1020,7 +1030,7 @@ impl PriorityOrders {
                 cleanup_self.wake.notify_one();
             }
         });
-        self.actions.supervisor.spawn("priority_order", async move {
+        let _ = self.tasks.spawn(async move {
             let _cleanup = cleanup;
             if let Err(error) = this.run(&id).await {
                 let _ = this.finish(

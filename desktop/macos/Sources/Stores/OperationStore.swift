@@ -72,6 +72,20 @@ public final class OperationStore {
         terminalStatuses.contains(status)
     }
 
+    public static func statusLabel(_ status: String) -> String {
+        switch status {
+        case "queued": return "排队中"
+        case "running": return "执行中"
+        case "checking": return "核对中"
+        case "completed": return "已完成"
+        case "failed": return "失败"
+        case "cancelled": return "已取消"
+        case "needs_confirmation": return "待核对"
+        case "superseded": return "已覆盖"
+        default: return status
+        }
+    }
+
     public static func isRepeating(_ job: Operation) -> Bool {
         job.repeat_mode == "quota_cycle"
             && (job.repeat_state == "active" || job.repeat_state == "needs_confirmation")
@@ -416,5 +430,23 @@ public final class OperationStore {
 
     public func cancelJob(_ job: Operation) async throws {
         _ = try await cancelJobId(job.id)
+    }
+
+    @discardableResult
+    public func cancelBatch(_ bid: String) async throws -> OperationListReply {
+        let currentEpoch = epoch
+        let reply: OperationListReply = try await RustBridge.shared.api(
+            "POST",
+            "/account-operations/batches/\(bid)/cancel",
+            body: .object([:])
+        )
+        if epoch == currentEpoch {
+            if batchId == bid {
+                batchItems = reply.items
+            }
+            let ids = Set(reply.items.map(\.id))
+            setOperations(reply.items + rows.filter { !ids.contains($0.id) })
+        }
+        return reply
     }
 }

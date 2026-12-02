@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 #[derive(Deserialize)]
@@ -53,7 +53,6 @@ pub struct Bank {
     scales: Vec<f64>,
     aliases: Vec<Vec<Regex>>,
     api_patterns: Vec<Regex>,
-    roots: Mutex<Roots>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Observation {
@@ -172,7 +171,6 @@ impl Bank {
             scales,
             aliases,
             api_patterns,
-            roots: Mutex::new(BTreeMap::new()),
         })
     }
     pub fn text(&self, probe: Option<&str>) -> Result<String> {
@@ -326,6 +324,16 @@ impl Bank {
         asked: &BTreeSet<String>,
         count: usize,
     ) -> Vec<String> {
+        let mut roots = BTreeMap::new();
+        self.next_with_cache(posterior, asked, count, &mut roots)
+    }
+    pub(crate) fn next_with_cache(
+        &self,
+        posterior: Option<&Posterior>,
+        asked: &BTreeSet<String>,
+        count: usize,
+        cache: &mut Roots,
+    ) -> Vec<String> {
         // (class index, hypothesis kind, weight, distinct comparison group).
         let mut atoms: Vec<(usize, u8, f64, usize)> = vec![];
         if let Some(p) = posterior {
@@ -369,31 +377,12 @@ impl Bank {
             .enumerate()
             .filter(|(_, p)| !asked.contains(&p.id))
             .collect();
-        let mut needed = BTreeSet::new();
-        let mut local_roots: Roots = {
-            let cache = self.roots.lock().unwrap_or_else(|e| e.into_inner());
-            let mut found = BTreeMap::new();
-            for &(j, _) in &unasked {
-                for &(c, k, _, _) in &atoms {
-                    let key = (j, c, k);
-                    if let Some(v) = cache.get(&key) {
-                        found.insert(key, v.clone());
-                    } else {
-                        needed.insert(key);
-                    }
-                }
-            }
-            found
-        };
-        if !needed.is_empty() {
-            let computed: Vec<(RootKey, Arc<[f64]>)> = needed
-                .into_iter()
-                .map(|key @ (j, c, k)| (key, self.compute_roots(j, c, k)))
-                .collect();
-            let mut cache = self.roots.lock().unwrap_or_else(|e| e.into_inner());
-            for (key, raw) in computed {
-                let entry = cache.entry(key).or_insert_with(|| raw.clone()).clone();
-                local_roots.insert(key, entry);
+        for &(j, _) in &unasked {
+            for &(c, k, _, _) in &atoms {
+                let key = (j, c, k);
+                cache
+                    .entry(key)
+                    .or_insert_with(|| self.compute_roots(j, c, k));
             }
         }
         let candidates = unasked
@@ -401,7 +390,7 @@ impl Bank {
             .map(|(j, p)| {
                 let roots = atoms
                     .iter()
-                    .map(|(c, k, _, _)| local_roots[&(j, *c, *k)].clone())
+                    .map(|(c, k, _, _)| cache[&(j, *c, *k)].clone())
                     .collect::<Vec<_>>();
                 (
                     p.id.clone(),
@@ -574,6 +563,7 @@ impl crate::model_tests::ModelTests {
         let mut baseline_drift = false;
         let mut next: Vec<Option<String>> = vec![None];
         let mut ending = false;
+        let mut session_roots: Roots = BTreeMap::new();
         loop {
             let mut pending = FuturesUnordered::new();
             for probe in &next {
@@ -657,11 +647,18 @@ impl crate::model_tests::ModelTests {
             let probes = if finished {
                 vec![]
             } else {
-                crate::supervision::join(tokio::task::spawn_blocking(move || {
-                    bank.tokenizer.next(p.as_ref(), &seen, count)
-                }))
-                .await
-                .map_err(|_| Error::internal())?
+                let mut roots = std::mem::take(&mut session_roots);
+                let (probes, roots) =
+                    crate::supervision::join(tokio::task::spawn_blocking(move || {
+                        let probes =
+                            bank.tokenizer
+                                .next_with_cache(p.as_ref(), &seen, count, &mut roots);
+                        (probes, roots)
+                    }))
+                    .await
+                    .map_err(|_| Error::internal())?;
+                session_roots = roots;
+                probes
             };
             if probes.is_empty() {
                 ending = true;

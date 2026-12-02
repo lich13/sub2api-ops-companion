@@ -206,7 +206,7 @@ for (const account of accounts) {
         : account.platform === "grok"
           ? "grok_paid"
           : "openai_oauth",
-    windows: account.usage_windows,
+    windows: account.usage_windows ?? [],
     today:
       account.type === "apikey"
         ? { requests: 0, tokens: 0, cost: 0, standard_cost: 0, user_cost: 0 }
@@ -226,7 +226,7 @@ for (const account of accounts) {
           }
         : null,
   };
-  for (const window of account.usage.windows) {
+  for (const window of account.usage?.windows ?? []) {
     window.stats = stats;
     window.color =
       window.label === "7d" && account.platform === "openai"
