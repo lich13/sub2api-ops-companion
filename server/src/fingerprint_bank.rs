@@ -645,13 +645,18 @@ impl FingerprintBank {
         } else {
             self.fallback_files(&revision, &manifest, deadline).await?
         };
-        if expected.is_some_and(|digest| git_blob_digest(&raw) != digest) {
-            return Err(Failure::new("invalid-data"));
-        }
-        let raw_digest = sha256(&raw);
-        let raw_str = String::from_utf8(raw).map_err(|_| Failure::new("invalid-data"))?;
-        let compiled = modeltrace::CompiledBank::compile_str(&raw_str)
-            .map_err(|_| Failure::new("invalid-data"))?;
+        let (raw_digest, raw_str, compiled) = tokio::task::spawn_blocking(move || {
+            if expected.is_some_and(|digest| git_blob_digest(&raw) != digest) {
+                return Err(Failure::new("invalid-data"));
+            }
+            let raw_digest = sha256(&raw);
+            let raw_str = String::from_utf8(raw).map_err(|_| Failure::new("invalid-data"))?;
+            let compiled = modeltrace::CompiledBank::compile_str(&raw_str)
+                .map_err(|_| Failure::new("invalid-data"))?;
+            Ok((raw_digest, raw_str, compiled))
+        })
+        .await
+        .map_err(|_| Failure::new("invalid-data"))??;
         if parse_datetime(compiled.built_at()) < parse_datetime(current_built_at) {
             return Err(Failure::new("incompatible"));
         }

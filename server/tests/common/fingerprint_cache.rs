@@ -18,7 +18,7 @@ pub fn seed(root: &Path, checked_at: chrono::DateTime<chrono::Utc>) {
         ),
         (
             "lm-detector/state.json",
-            json!({"revision":sub2ops_server::lm_detector::manifest()["revision"],"checked_at":now}),
+            json!({"revision":sub2ops_server::lm_detector::manifest()["revision"],"checked_at":sub2ops_server::compat::datetime(checked_at)}),
         ),
     ] {
         Store::new(root.join(file), json!({}), valid_object)

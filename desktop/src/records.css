@@ -887,8 +887,6 @@
   padding: 10px 12px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
 }
 .mobile-record > header {
   display: flex;
