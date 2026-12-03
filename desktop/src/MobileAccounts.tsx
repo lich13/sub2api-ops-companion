@@ -34,9 +34,12 @@ import AccountStatus from "./AccountStatus";
 
 type Props = {
   accounts: Account[];
+  accountById?: ReadonlyMap<number, Account>;
   online: boolean;
   selected: Set<number>;
   busyAccountId?: number | null;
+  pendingScheduleIds?: ReadonlySet<number>;
+  optimisticSchedulable?: ReadonlyMap<number, boolean>;
   active?: boolean;
   connectionKey?: string;
   select: (id: number, checked: boolean) => void;
@@ -44,6 +47,7 @@ type Props = {
     account: Account,
     disabled?: boolean,
     isBusy?: boolean,
+    schedulableOverride?: boolean,
   ) => ReactNode;
   error: (id: number) => void;
   report: (error: unknown) => void;
@@ -54,9 +58,11 @@ const refreshSnapshot = () => command("refresh");
 
 const MobileAccountCard = memo(function MobileAccountCard({
   account: a,
+  parentAccount,
   online,
   isSelected,
   isSchedulingBusy,
+  effectiveSchedulable,
   actionState: _actionState,
   active,
   connectionKey,
@@ -68,9 +74,11 @@ const MobileAccountCard = memo(function MobileAccountCard({
   openActions,
 }: {
   account: Account;
+  parentAccount?: Account;
   online: boolean;
   isSelected: boolean;
   isSchedulingBusy: boolean;
+  effectiveSchedulable: boolean;
   actionState: string;
   active?: boolean;
   connectionKey?: string;
@@ -79,6 +87,7 @@ const MobileAccountCard = memo(function MobileAccountCard({
     account: Account,
     disabled?: boolean,
     isBusy?: boolean,
+    schedulableOverride?: boolean,
   ) => ReactNode;
   error: (id: number) => void;
   report: (error: unknown) => void;
@@ -103,7 +112,7 @@ const MobileAccountCard = memo(function MobileAccountCard({
             {platformLabel(a.platform)} · {accountTypeLabel(a.type)}
           </span>
         </div>
-        {schedule(a, false, isSchedulingBusy)}
+        {schedule(a, false, isSchedulingBusy, effectiveSchedulable)}
         <button
           className="icon-button"
           aria-label={`${a.name}操作`}
@@ -119,6 +128,7 @@ const MobileAccountCard = memo(function MobileAccountCard({
       </div>
       <UsageCell
         account={a}
+        parentAccount={parentAccount}
         online={online}
         active={active}
         connectionKey={connectionKey}
@@ -169,11 +179,11 @@ const MobileAccountCard = memo(function MobileAccountCard({
 
 export default function MobileAccounts(props: Props) {
   const [activeId, setActiveId] = useState<number | null>(null);
-  const accountById = useMemo(
-    () => new Map(props.accounts.map((a) => [a.id, a])),
-    [props.accounts],
+  const fallbackById = useMemo(
+    () => props.accountById ?? new Map(props.accounts.map((a) => [a.id, a])),
+    [props.accountById, props.accounts],
   );
-  const active = activeId != null ? accountById.get(activeId) : undefined;
+  const active = activeId != null ? fallbackById.get(activeId) : undefined;
   const sheetRef = useRef<HTMLElement>(null);
   useDialogFocus(sheetRef, !!active);
   const closeSheet = useCallback(() => setActiveId(null), []);
@@ -187,9 +197,21 @@ export default function MobileAccounts(props: Props) {
           <MobileAccountCard
             key={a.id}
             account={a}
+            parentAccount={
+              a.parent_account_id != null
+                ? fallbackById.get(a.parent_account_id)
+                : undefined
+            }
             online={props.online}
             isSelected={props.selected.has(a.id)}
-            isSchedulingBusy={props.busyAccountId === a.id}
+            isSchedulingBusy={
+              props.pendingScheduleIds
+                ? props.pendingScheduleIds.has(a.id)
+                : props.busyAccountId === a.id
+            }
+            effectiveSchedulable={
+              props.optimisticSchedulable?.get(a.id) ?? a.schedulable
+            }
             actionState={props.accountActions.getAccountState?.(a.id) ?? ""}
             active={props.active}
             connectionKey={props.connectionKey}

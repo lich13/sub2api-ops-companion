@@ -252,9 +252,6 @@ export default function KeepaliveDialog({
               <X size={19} />
             </button>
           </header>
-          <p className="muted">
-            临时不可调度时自动恢复，不改动手动禁用与降智标记。
-          </p>
           {loading && (
             <LoaderCircle className="spin" aria-label="正在读取保活设置" />
           )}
@@ -298,9 +295,6 @@ export default function KeepaliveDialog({
                   </>
                 )}
               </dl>
-              <p className="muted">
-                间隔 ≥60 秒，每小时最多 5 次；达上限后暂停。
-              </p>
             </>
           )}
           {error && (

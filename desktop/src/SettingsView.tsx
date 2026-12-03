@@ -54,6 +54,7 @@ const oauthLabels: Record<string, string> = {
 
 export default function SettingsView({
   page,
+  active = true,
   config,
   accounts,
   state,
@@ -68,6 +69,7 @@ export default function SettingsView({
   switchingUrl = null,
 }: {
   page: "features" | "settings";
+  active?: boolean;
   config: Config;
   accounts: Account[];
   state: ViewState;
@@ -94,11 +96,11 @@ export default function SettingsView({
     null,
   );
   const removeDialogRef = useRef<HTMLElement>(null);
-  useDialogFocus(removeDialogRef, !!pendingRemove);
+  useDialogFocus(removeDialogRef, active && !!pendingRemove);
   const removeBackdrop = useBackdropDismiss(() => {
     if (!removingUrl) setPendingRemove(null);
   });
-  useBackAction(!!pendingRemove, () => {
+  useBackAction(active && !!pendingRemove, () => {
     if (!removingUrl) setPendingRemove(null);
   });
   const selectFeatureTab = (next: string) => {
@@ -236,7 +238,8 @@ export default function SettingsView({
                     value={draft.model_detection_platforms}
                     set={(v) => set("model_detection_platforms", v)}
                   />
-                  {featureTab === "recovery" &&
+                  {active &&
+                    featureTab === "recovery" &&
                     (["modeltrace", "lm_detector"] as const).map((engine) => (
                       <FingerprintBankStatus
                         key={connectionKey + engine}
@@ -274,7 +277,9 @@ export default function SettingsView({
                   key={connectionKey}
                   connectionKey={connectionKey}
                   active={
-                    featureTab === "sub2api" && state.foreground !== false
+                    active &&
+                    featureTab === "sub2api" &&
+                    state.foreground !== false
                   }
                   online={state.online}
                 />
@@ -292,7 +297,7 @@ export default function SettingsView({
                 <LazyProxyManagement
                   key={connectionKey}
                   connectionKey={connectionKey}
-                  active={featureTab === "ip"}
+                  active={active && featureTab === "ip"}
                   online={state.online}
                 />
               </Suspense>
@@ -486,6 +491,7 @@ export default function SettingsView({
           </ConfigForm>
           <section className="settings-card">
             <ConnectionView
+              key={`${state.preferences.base_url}:${connections.find((item) => item.base_url === activeUrl)?.name ?? ""}`}
               state={state}
               onError={onError}
               beforeChange={beforeConnectionChange}
@@ -605,6 +611,12 @@ function ConfigForm({
       const same =
         Object.is(v, original) ||
         (v === "" && original == null) ||
+        (key.endsWith("_account_ids") &&
+          Array.isArray(v) &&
+          Array.isArray(original) &&
+          v.length === original.length &&
+          new Set(v).size === original.length &&
+          v.every((id) => original.includes(id))) ||
         (v !== undefined &&
           original !== undefined &&
           typeof v === "object" &&

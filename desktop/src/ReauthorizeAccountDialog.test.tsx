@@ -182,7 +182,14 @@ it("confirms before discarding a dirty callback draft", async () => {
   expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
   await click("继续编辑");
   expect(container.querySelector('[role="alertdialog"]')).toBeNull();
-  await click("取消");
+  await act(async () => {
+    container
+      .querySelector("textarea")!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+  });
+  expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
   await click("放弃修改");
   expect(close).toHaveBeenCalledOnce();
 });

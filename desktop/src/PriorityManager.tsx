@@ -1,6 +1,7 @@
 import { useEffectEvent } from "react";
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -37,7 +38,7 @@ import {
   type PriorityTask,
   type PriorityView,
 } from "./priorities";
-import type { Account } from "./types";
+import { accountStatusLabel, accountTypeLabel, type Account } from "./types";
 import { isCleanEscape } from "./dialogFocus";
 import "./priority-manager.css";
 
@@ -234,6 +235,13 @@ function PriorityManagerImpl(props: Props) {
   useEffect(() => {
     notifyChanges(changedCount);
   }, [changedCount]);
+  const moveFrameRef = useRef<number | null>(null);
+  const cancelMoveFrame = useCallback(() => {
+    if (moveFrameRef.current !== null) {
+      cancelAnimationFrame(moveFrameRef.current);
+      moveFrameRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     alive.current = true;
     const timers = resultTimers.current;
@@ -241,17 +249,19 @@ function PriorityManagerImpl(props: Props) {
       alive.current = false;
       generation.current = generation.current + 1;
       clearTimeout(pointer.current?.timer);
+      cancelMoveFrame();
       timers.forEach(clearTimeout);
     };
-  }, []);
-  function stopDrag() {
+  }, [cancelMoveFrame]);
+  const stopDrag = useCallback(() => {
     clearTimeout(pointer.current?.timer);
+    cancelMoveFrame();
     pointer.current = null;
     setDrag(null);
-  }
+  }, [cancelMoveFrame]);
   useEffect(() => {
     stopDrag();
-  }, [active, online, selectedPlatform]);
+  }, [active, online, selectedPlatform, stopDrag]);
   const platformState = useEffectEvent(state);
   useEffect(() => {
     const point = dragRef.current;
@@ -266,7 +276,7 @@ function PriorityManagerImpl(props: Props) {
       )
         stopDrag();
     }
-  }, [platforms, filtered, loading]);
+  }, [platforms, filtered, loading, stopDrag]);
   useEffect(() => {
     generation.current = generation.current + 1;
     completed.current.clear();
@@ -284,20 +294,20 @@ function PriorityManagerImpl(props: Props) {
     setSelected("");
     listScrollOffsets.current.clear();
     stopDrag();
-  }, [connectionKey]);
+  }, [connectionKey, stopDrag]);
   useEffect(() => {
     if (!visible) {
       generation.current = generation.current + 1;
       stopDrag();
     }
-  }, [visible]);
+  }, [visible, stopDrag]);
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
       if (active && isCleanEscape(event)) stopDrag();
     };
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
-  }, [active]);
+  }, [active, stopDrag]);
   function showResult(platform: string, message: string) {
     clearTimeout(resultTimers.current.get(platform));
     setResults((old) => ({ ...old, [platform]: message }));
@@ -600,6 +610,34 @@ function PriorityManagerImpl(props: Props) {
         setDrag({ id: item.id, platform: item.platform, target: null });
       }, 350);
   }
+  function applyHoveredTarget(
+    id: number,
+    platform: string,
+    x: number,
+    y: number,
+  ) {
+    const over = document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>("[data-priority-platform]");
+    if (over && over.dataset.priorityPlatform !== platform) {
+      stopDrag();
+      return;
+    }
+    const nextTarget = targetAt(x, y, platform, id);
+    const prev = dragRef.current;
+    if (
+      !prev ||
+      prev.id !== id ||
+      prev.platform !== platform ||
+      prev.target !== nextTarget
+    ) {
+      setDrag({
+        id,
+        platform,
+        target: nextTarget,
+      });
+    }
+  }
   function pointerMove(event: React.PointerEvent) {
     const item = pointer.current;
     if (!item) return;
@@ -609,31 +647,18 @@ function PriorityManagerImpl(props: Props) {
       return;
     }
     if (!item.ready || (distance < 5 && !dragRef.current)) return;
-    const over = document
-      .elementFromPoint(event.clientX, event.clientY)
-      ?.closest<HTMLElement>("[data-priority-platform]");
-    if (over && over.dataset.priorityPlatform !== item.platform) {
-      stopDrag();
+    updateGhostCoords(event.clientX, event.clientY);
+    if (!dragRef.current) {
+      applyHoveredTarget(item.id, item.platform, event.clientX, event.clientY);
       return;
     }
-    updateGhostCoords(event.clientX, event.clientY);
-    const nextTarget = targetAt(
-      event.clientX,
-      event.clientY,
-      item.platform,
-      item.id,
-    );
-    const prev = dragRef.current;
-    if (
-      !prev ||
-      prev.id !== item.id ||
-      prev.platform !== item.platform ||
-      prev.target !== nextTarget
-    ) {
-      setDrag({
-        id: item.id,
-        platform: item.platform,
-        target: nextTarget,
+    if (moveFrameRef.current === null) {
+      moveFrameRef.current = requestAnimationFrame(() => {
+        moveFrameRef.current = null;
+        const activeItem = pointer.current;
+        if (!activeItem) return;
+        const { x, y } = dragCoordsRef.current;
+        applyHoveredTarget(activeItem.id, activeItem.platform, x, y);
       });
     }
   }
@@ -1109,7 +1134,9 @@ function PriorityManagerImpl(props: Props) {
                                     <strong title={a.name}>{a.name}</strong>
                                     <small>
                                       <span>#{a.id}</span>
-                                      <span>{a.type}</span>
+                                      <span>
+                                        {accountTypeLabel(a.type, "full")}
+                                      </span>
                                     </small>
                                     {(!schedulable ||
                                       !a.editable ||
@@ -1119,7 +1146,8 @@ function PriorityManagerImpl(props: Props) {
                                           ? a.reason
                                           : !schedulable
                                             ? "不可调度"
-                                            : status}
+                                            : live?.blockers[0]?.label ||
+                                              accountStatusLabel(status)}
                                       </small>
                                     )}
                                   </div>
@@ -1274,10 +1302,6 @@ function PriorityManagerImpl(props: Props) {
 const PriorityManager = memo(
   PriorityManagerImpl,
   (prev, next) =>
-    !prev.active &&
-    !next.active &&
-    prev.connectionKey === next.connectionKey &&
-    prev.online === next.online &&
-    prev.accounts === next.accounts,
+    !prev.active && !next.active && prev.connectionKey === next.connectionKey,
 );
 export default PriorityManager;

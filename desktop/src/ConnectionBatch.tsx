@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, Square, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage as message } from "./bridgeError";
+import { serverCapabilities } from "./capabilities";
 import {
   clientId,
   getOperations,
   operationTerminal,
+  sameOperation,
   setOperations,
   type Operation,
   type OperationBatch,
@@ -154,14 +156,23 @@ export function useConnectionBatch({
       return;
     let alive = true,
       step = 0,
+      prevBatch: OperationBatch | null = null,
       timer: ReturnType<typeof setTimeout> | undefined;
     const token = generation.current;
     async function read() {
       const version = revision.current;
+      const isVisible =
+        typeof document === "undefined" ||
+        document.visibilityState !== "hidden";
+      const longPoll =
+        !restoring.current &&
+        isVisible &&
+        serverCapabilities().operation_long_poll;
+      const startedAt = Date.now();
       try {
         const next = await api<OperationBatch>(
           "GET",
-          `/account-operations?batch_id=${batchId}`,
+          `/account-operations?batch_id=${batchId}${longPoll ? "&wait_ms=1500" : ""}`,
         );
         if (
           !alive ||
@@ -175,12 +186,29 @@ export function useConnectionBatch({
           if (!running(next))
             remember(key, { batchId: next.batch_id, visible: false });
         }
+        const progressed =
+          !prevBatch ||
+          next.pending !== prevBatch.pending ||
+          next.items.length !== prevBatch.items.length ||
+          next.items.some(
+            (item, idx) => !sameOperation(item, prevBatch!.items[idx]),
+          );
+        prevBatch = next;
         setView({ scope: connectionKey, batch: next });
         publish(next);
         setError("");
-        if (running(next))
-          timer = setTimeout(() => void read(), nextAdaptiveDelay(step++));
-        else void command("refresh");
+        if (running(next)) {
+          if (longPoll) {
+            if (progressed) step = 0;
+            const fastIdle = !progressed && Date.now() - startedAt < 50;
+            timer = setTimeout(
+              () => void read(),
+              fastIdle ? nextAdaptiveDelay(step++) : 0,
+            );
+          } else {
+            timer = setTimeout(() => void read(), nextAdaptiveDelay(step++));
+          }
+        } else void command("refresh");
       } catch (e) {
         if (
           alive &&
@@ -460,17 +488,17 @@ export function ConnectionBatchResults({
       )}
       {items.length > 0 && (
         <div className="connection-batch-scroll">
-          <table>
+          <table role="table">
             <thead>
-              <tr>
-                <th>账号</th>
-                <th>结果</th>
-                <th>模型</th>
-                <th>耗时</th>
-                <th>反馈</th>
+              <tr role="row">
+                <th role="columnheader">账号</th>
+                <th role="columnheader">结果</th>
+                <th role="columnheader">模型</th>
+                <th role="columnheader">耗时</th>
+                <th role="columnheader">反馈</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {items.map((job) => {
                 const requested =
                   String(
@@ -482,9 +510,12 @@ export function ConnectionBatchResults({
                     : "";
                 const duration = job.result?.duration_ms;
                 return (
-                  <tr key={job.id}>
-                    <td title={job.account_name}>{job.account_name}</td>
+                  <tr key={job.id} role="row">
+                    <td role="cell" title={job.account_name}>
+                      {job.account_name}
+                    </td>
                     <td
+                      role="cell"
                       className={
                         job.result?.success === true
                           ? "good-text"
@@ -500,7 +531,7 @@ export function ConnectionBatchResults({
                       )}
                       {status(job)}
                     </td>
-                    <td>
+                    <td role="cell">
                       {requested}
                       {actual && actual !== requested ? (
                         <> → {actual}</>
@@ -508,12 +539,14 @@ export function ConnectionBatchResults({
                         <> → 未返回</>
                       ) : null}
                     </td>
-                    <td>
+                    <td role="cell">
                       {typeof duration === "number"
                         ? `${(duration / 1000).toFixed(2)} s`
                         : "—"}
                     </td>
-                    <td>{String(job.result?.error || job.reason || "—")}</td>
+                    <td role="cell">
+                      {String(job.result?.error || job.reason || "—")}
+                    </td>
                   </tr>
                 );
               })}

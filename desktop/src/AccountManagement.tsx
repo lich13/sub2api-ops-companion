@@ -232,7 +232,7 @@ export function DeleteAccountsDialog({
           </p>
         )}
         <footer>
-          <button onClick={close}>
+          <button disabled={phase === "running"} onClick={close}>
             {phase === "confirm" ? "取消" : "关闭"}
           </button>
           {phase !== "done" && (
@@ -336,6 +336,8 @@ export function ResetCreditsDialog({
           (job) => {
             status = job.status;
           },
+          undefined,
+          true,
         );
         ++used;
         show({ status: "done", message: result?.message || "重置已执行" });
@@ -436,7 +438,7 @@ export function ResetCreditsDialog({
           </p>
         )}
         <footer>
-          <button onClick={close}>
+          <button disabled={phase === "running"} onClick={close}>
             {phase === "confirm" ? "取消" : "关闭"}
           </button>
           {phase !== "done" && (

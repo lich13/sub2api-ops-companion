@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { LoaderCircle, Plug, X } from "lucide-react";
 import { command } from "./bridge";
 import {
@@ -48,11 +48,6 @@ export default function ConnectionView({
     [key, setKey] = useState(""),
     [busy, setBusy] = useState(false);
   const submitting = useRef(false);
-  useEffect(() => {
-    setUrl(defaultUrl);
-    setName(defaultName);
-    if (initialName) setNameOpen(true);
-  }, [defaultUrl, defaultName, initialName]);
   const normalizedUrl = url.trim().replace(/\/+$/, "");
   const normalizedInitial = (initialUrl ?? "").trim().replace(/\/+$/, "");
   const isEditingSaved = Boolean(
@@ -97,9 +92,13 @@ export default function ConnectionView({
       }}
     >
       <div className="connection-form-top">
-        <span className="connection-icon">
-          <Plug size={26} />
-        </span>
+        <h2>
+          {initialUrl === "" && showNameField
+            ? "新增 Sub2API 实例"
+            : state.connected
+              ? "更换或添加连接"
+              : "连接运维服务"}
+        </h2>
         {onCancel && (
           <button
             type="button"
@@ -111,13 +110,6 @@ export default function ConnectionView({
           </button>
         )}
       </div>
-      <h2>
-        {initialUrl === "" && showNameField
-          ? "新增 Sub2API 实例"
-          : state.connected
-            ? "更换或添加连接"
-            : "连接你的运维服务"}
-      </h2>
       {!state.connected && saved.length > 0 && onSwitchSaved && (
         <div
           className="saved-connections-quick"

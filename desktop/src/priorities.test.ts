@@ -9,7 +9,6 @@ import {
   sortPriorityPlatforms,
   type PriorityAccount,
 } from "./priorities";
-import { groupPriorityAccounts } from "./priorityPreview";
 
 const account = (
   id: number,
@@ -42,33 +41,6 @@ describe("priority data helpers", () => {
     expect(samePriorityAccounts([1, 1], rows)).toBe(false);
     expect(samePriorityAccounts([1], rows)).toBe(false);
     expect(samePriorityAccounts([1, 3], rows)).toBe(false);
-  });
-
-  it("keeps preferred platform order and groups accounts without sharing input arrays", () => {
-    const rows = [
-      account(5, "other", 1),
-      account(2, "grok", 2),
-      account(1, "openai", 1),
-      account(3, "grok", 1),
-    ];
-    const grouped = groupPriorityAccounts(rows, "fixture-version");
-    expect(grouped.map((group) => group.platform)).toEqual([
-      "openai",
-      "grok",
-      "other",
-    ]);
-    expect(
-      grouped
-        .find((group) => group.platform === "grok")
-        ?.items.map((item) => item.id),
-    ).toEqual([2, 3]);
-    expect(
-      grouped.every(
-        (group) =>
-          group.version === "fixture-version" && group.last_task === null,
-      ),
-    ).toBe(true);
-    expect(rows.map((item) => item.id)).toEqual([5, 2, 1, 3]);
   });
 
   it("sorts unknown platforms alphabetically after preferred platforms and maps labels", () => {

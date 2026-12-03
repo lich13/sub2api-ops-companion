@@ -225,6 +225,17 @@ describe("account settings dialog", () => {
       input.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[role="alertdialog"]')?.textContent,
+    ).toContain("放弃未保存的更改？");
+    await act(async () => {
+      container
+        .querySelector('[role="alertdialog"]')!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        );
       backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       backdrop.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));

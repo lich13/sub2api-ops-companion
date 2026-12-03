@@ -437,15 +437,19 @@ async function settingsDraftChecks(h, surface, account) {
   await h.state(await dialog.getByRole("button", { name: "保存", exact: true }).isEnabled(), "model-mapping-draft-not-dirty", dialog);
   await h.layout();
   await page.keyboard.press("Escape");
+  let discard = page.getByRole("alertdialog", { name: "放弃未保存的更改？", exact: true });
+  await h.within(discard, "model-settings-escape-discard-confirmation", { touch: false, scroll: false });
+  await page.keyboard.press("Escape");
+  await discard.waitFor({ state: "hidden" });
   await h.visible(dialog, "dirty-model-settings-stay-open");
   await h.state(await target.inputValue() === "draft-target", "escape-discarded-model-draft", target);
   await h.click(dialog.getByRole("button", { name: "关闭账号设置", exact: true }), "model-settings-close");
-  let discard = page.getByRole("alertdialog", { name: "放弃未保存的更改？", exact: true });
   await h.within(discard, "model-settings-discard-confirmation", { touch: false, scroll: false });
   await h.click(discard.getByRole("button", { name: "继续编辑", exact: true }), "model-settings-continue");
   await h.visible(dialog, "model-settings-draft-restored");
   await h.state(await target.inputValue() === "draft-target", "continue-discarded-model-draft", target);
-  await h.click(dialog.getByRole("button", { name: "关闭账号设置", exact: true }), "model-settings-close");
+  await page.keyboard.press("Escape");
+  await h.within(discard, "model-settings-escape-discard-confirm-again", { touch: false, scroll: false });
   await h.click(discard.getByRole("button", { name: "放弃修改", exact: true }), "model-settings-discard");
   await dialog.waitFor({ state: "hidden" });
   await h.state(isDeepStrictEqual(await accountSettingsData(page, account.id), original), "model-settings-draft-wrote-preview");
@@ -465,10 +469,9 @@ async function settingsDraftChecks(h, surface, account) {
   await h.state(await dialog.getByRole("button", { name: "保存", exact: true }).isEnabled(), "proxy-draft-not-dirty", dialog);
   await h.layout();
   await page.keyboard.press("Escape");
-  await h.visible(dialog, "dirty-proxy-settings-stay-open");
-  await h.state(await proxyRadio.isChecked(), "escape-discarded-proxy-draft", proxyLabel);
-  await h.click(dialog.getByRole("button", { name: "关闭账号设置", exact: true }), "proxy-settings-close");
   discard = page.getByRole("alertdialog", { name: "放弃未保存的更改？", exact: true });
+  await h.within(discard, "proxy-settings-escape-discard-confirmation", { touch: false, scroll: false });
+  await h.state(await proxyRadio.isChecked(), "escape-discarded-proxy-draft", proxyLabel);
   await h.click(discard.getByRole("button", { name: "放弃修改", exact: true }), "proxy-settings-discard");
   await dialog.waitFor({ state: "hidden" });
   await h.state(isDeepStrictEqual(await accountSettingsData(page, account.id), original), "proxy-settings-draft-wrote-preview");
@@ -1013,15 +1016,26 @@ async function featureChecks(h, baseline) {
   await h.visible(settings.locator('.connection-diagnostic [role="status"]'), "synthetic-connection-status");
   const bark = configForm(page, "Bark 事件推送");
   await h.within(bark.getByRole("switch", { name: "启用推送", exact: true }), "settings-switch");
-  await h.within(bark.getByLabel(/^Device Key/), "settings-key-input");
+  const barkKey = bark.getByLabel(/^Device Key/);
+  await h.within(barkKey, "settings-key-input");
+  await barkKey.fill("draft-bark-key");
+  await h.state(await bark.getByRole("button", { name: "保存", exact: true }).isEnabled(), "bark-draft-not-dirty", bark);
   await h.layout();
 
   await h.navigate("功能", "features");
-  h.phase = "features/draft-not-saved";
+  h.phase = "features/draft-preserved-across-tabs";
   await unchangedConfig(h, baseline);
-  await h.state(await oauth.getByRole("button", { name: "保存", exact: true }).isDisabled(), "recovery-draft-survived-remount");
-  await h.state(await connection.getByRole("checkbox").isChecked() && !(await model.getByRole("checkbox").isChecked()), "recovery-unsaved-selection-persisted", connection);
+  await h.state(await oauth.getByRole("button", { name: "保存", exact: true }).isEnabled(), "recovery-draft-lost-across-tab-switch");
+  await h.state(!(await connection.getByRole("checkbox").isChecked()) && await model.getByRole("checkbox").isChecked(), "recovery-unsaved-selection-lost", model);
+  await connection.getByRole("checkbox").check();
+  await h.state(await oauth.getByRole("button", { name: "保存", exact: true }).isDisabled(), "recovery-draft-reset-failed");
   await h.layout();
+
+  await h.navigate("设置", "settings");
+  await h.state(await barkKey.inputValue() === "draft-bark-key" && await bark.getByRole("button", { name: "保存", exact: true }).isEnabled(), "settings-draft-lost-across-tab-switch", barkKey);
+  await barkKey.fill("");
+  await h.state(await bark.getByRole("button", { name: "保存", exact: true }).isDisabled(), "settings-draft-reset-failed", bark);
+  await unchangedConfig(h, baseline);
 }
 
 async function templateChecks(h) {

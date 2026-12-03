@@ -6,13 +6,15 @@ import RecordDatePicker from "./RecordDatePicker";
 import { handleBack } from "./mobile";
 import {
   beijingDate,
+  datePresets,
   dateRangeLabel,
   presetRange,
   shiftDate,
   validDateRange,
-  type DatePreset,
   type RecordDateRange,
 } from "./recordDates";
+
+type DatePreset = (typeof datePresets)[number][0];
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 

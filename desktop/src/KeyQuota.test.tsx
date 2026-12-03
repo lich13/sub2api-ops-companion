@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "./bridge";
+import { bindServerCapabilities, syncServerCapabilities } from "./capabilities";
 import { accountOperation } from "./accountOperations";
 import KeyQuotaView from "./KeyQuota";
 import {
@@ -629,17 +630,14 @@ it("invalidates a child balance when its inherited parent credentials change", a
   const render = async (version: string) =>
     act(async () =>
       root.render(
-        <KeyQuotaProvider
-          accounts={[
-            child,
-            account({ id: 2, version, operation_versions: { usage: version } }),
-          ]}
-          enabled
-          online
-          active
-        >
+        <KeyQuotaProvider enabled online active>
           <UsageCell
             account={child}
+            parentAccount={account({
+              id: 2,
+              version,
+              operation_versions: { usage: version },
+            })}
             online
             report={vi.fn()}
             refresh={async () => {}}
@@ -653,4 +651,57 @@ it("invalidates a child balance when its inherited parent credentials change", a
   await render("new");
   expect(container.textContent).not.toContain("剩余 4 USD");
   expect(container.textContent).toContain("查询失败");
+});
+
+it("uses fast /key-quota read after manual refresh when key_quota_fast_read is negotiated and keeps manual button enabled during auto read", async () => {
+  bindServerCapabilities("conn-fast");
+  syncServerCapabilities("conn-fast", true, true, false);
+  let resolveAuto!: (value: UsageSummary) => void;
+  vi.mocked(api).mockImplementation((_method, path) => {
+    if (path === "/config/key-quota") {
+      return Promise.resolve({
+        seconds: 60,
+        revision: "a".repeat(64),
+      } as never);
+    }
+    if (path === "/accounts/1/usage") {
+      return new Promise((resolve) => {
+        resolveAuto = resolve as (value: UsageSummary) => void;
+      }) as never;
+    }
+    if (path === "/accounts/1/key-quota") {
+      return Promise.resolve({
+        account_id: 1,
+        key_quota: quota({ plans: [plan({ remaining: 12 })] }),
+      } as never);
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+  vi.mocked(accountOperation).mockResolvedValue({} as never);
+  try {
+    await act(async () =>
+      root.render(
+        <KeyQuotaProvider enabled online active>
+          <UsageCell
+            account={account()}
+            online
+            report={vi.fn()}
+            refresh={async () => {}}
+          />
+        </KeyQuotaProvider>,
+      ),
+    );
+    const queryBtn = button("刷新余额");
+    // Background auto-read is in-flight, yet manual query button stays clickable!
+    expect(queryBtn.disabled).toBe(false);
+    await act(async () => {
+      resolveAuto(usage(quota({ plans: [plan({ remaining: 5 })] })));
+    });
+    expect(container.textContent).toContain("剩余 5 USD");
+    await click("刷新余额");
+    expect(api).toHaveBeenCalledWith("GET", "/accounts/1/key-quota");
+    expect(container.textContent).toContain("剩余 12 USD");
+  } finally {
+    bindServerCapabilities("");
+  }
 });

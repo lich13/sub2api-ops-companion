@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import CostDetails, { costDetails } from "./CostDetails";
+import CostDetails from "./CostDetails";
 import type { UsageRecord } from "./records";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const record = (values: Partial<UsageRecord> = {}) =>
@@ -25,8 +25,31 @@ const record = (values: Partial<UsageRecord> = {}) =>
     ...values,
   }) as UsageRecord;
 
-it("uses each record's stored costs and token counts with the native precision", () => {
-  const rows = Object.fromEntries(costDetails(record()));
+async function renderedCostRows(
+  row: UsageRecord,
+): Promise<Record<string, string>> {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const testRoot = createRoot(host);
+  try {
+    await act(async () => testRoot.render(<CostDetails row={row} />));
+    const trigger = host.querySelector("button")!;
+    await act(async () => trigger.click());
+    const tip = document.querySelector('[role="tooltip"]')!;
+    return Object.fromEntries(
+      [...tip.querySelectorAll("dl > div")].map((item) => [
+        item.querySelector("dt")!.textContent ?? "",
+        item.querySelector("dd")!.textContent ?? "",
+      ]),
+    );
+  } finally {
+    await act(async () => testRoot.unmount());
+    host.remove();
+  }
+}
+
+it("uses each record's stored costs and token counts with the native precision", async () => {
+  const rows = await renderedCostRows(record());
   expect(rows).toMatchObject({
     输入费用: "$0.00746800",
     输出费用: "$0.00667800",
@@ -41,18 +64,16 @@ it("uses each record's stored costs and token counts with the native precision",
     账号计费: "$0.02208300",
   });
 });
-it("does not invent costs or divide by zero when fields are missing", () => {
-  const rows = Object.fromEntries(
-    costDetails(
-      record({
-        input_tokens: 0,
-        output_tokens: null,
-        input_cost: null,
-        output_cost: "0",
-        rate_multiplier: null,
-        account_cost: null,
-      }),
-    ),
+it("does not invent costs or divide by zero when fields are missing", async () => {
+  const rows = await renderedCostRows(
+    record({
+      input_tokens: 0,
+      output_tokens: null,
+      input_cost: null,
+      output_cost: "0",
+      rate_multiplier: null,
+      account_cost: null,
+    }),
   );
   expect(rows["输入单价"]).toBeUndefined();
   expect(rows["输出单价"]).toBeUndefined();
@@ -61,42 +82,42 @@ it("does not invent costs or divide by zero when fields are missing", () => {
   expect(rows["倍率"]).toBe("—");
   expect(rows["账号计费"]).toBe("—");
   expect(
-    Object.fromEntries(
-      costDetails(record({ actual_cost: "9007199254740993.123456789" })),
+    (
+      await renderedCostRows(
+        record({ actual_cost: "9007199254740993.123456789" }),
+      )
     )["用户扣费"],
   ).toBe("$9007199254740993.12345679");
 });
-it("separates image token costs, legacy image records and per-request billing", () => {
-  const mixed = Object.fromEntries(
-    costDetails(
-      record({
-        input_tokens: 150,
-        image_input_tokens: 50,
-        input_cost: "0.0002",
-        image_input_cost: "0.0004",
-        output_tokens: 100,
-        image_output_tokens: 80,
-        output_cost: "0.00006",
-        image_output_cost: "0.0008",
-        service_tier: "FAST",
-      }),
-    ),
+it("separates image token costs, legacy image records and per-request billing", async () => {
+  const mixed = await renderedCostRows(
+    record({
+      input_tokens: 150,
+      image_input_tokens: 50,
+      input_cost: "0.0002",
+      image_input_cost: "0.0004",
+      output_tokens: 100,
+      image_output_tokens: 80,
+      output_cost: "0.00006",
+      image_output_cost: "0.0008",
+      service_tier: "FAST",
+    }),
   );
   expect(mixed["输入单价"]).toBe("$2.0000 / 1M Token");
   expect(mixed["图片输入单价"]).toBe("$8.0000 / 1M Token");
   expect(mixed["输出单价"]).toBe("$3.0000 / 1M Token");
   expect(mixed["图片输出单价"]).toBe("$10.0000 / 1M Token");
   expect(mixed["服务档位"]).toBe("Priority");
-  const image = Object.fromEntries(
-    costDetails(
-      record({ billing_mode: null, image_count: 2, total_cost: "0.123456789" }),
-    ),
+  const image = await renderedCostRows(
+    record({ billing_mode: null, image_count: 2, total_cost: "0.123456789" }),
   );
   expect(image["图片单价"]).toBe("$0.06172839");
   expect(image["输入单价"]).toBeUndefined();
   expect(
-    Object.fromEntries(
-      costDetails(record({ billing_mode: "per_request", total_cost: "0.5" })),
+    (
+      await renderedCostRows(
+        record({ billing_mode: "per_request", total_cost: "0.5" }),
+      )
     )["每次费用"],
   ).toBe("$0.50000000");
 });

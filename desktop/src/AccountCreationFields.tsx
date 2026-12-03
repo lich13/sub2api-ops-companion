@@ -140,11 +140,6 @@ function Pairs({
           </>
         )}
       </div>
-      {field.kind === "mapping" && (
-        <p className="muted">
-          相同的请求与转发模型表示白名单；留空表示不限制。
-        </p>
-      )}
       {field.kind === "headers" && draft.type === "apikey" && (
         <div className="creation-inline">
           <small className="muted">可用变量：</small>

@@ -12,35 +12,35 @@ use std::{
 };
 use tauri::Manager;
 
-pub(crate) const EVENT_OPS_STATE: u32 = 1;
-pub(crate) const EVENT_UPDATE_RESULT: u32 = 2;
-pub(crate) const EVENT_TRAY_TOOLTIP: u32 = 3;
-pub(crate) const EVENT_REOPEN: u32 = 4;
-pub(crate) const EVENT_OBSERVED_AT: u32 = 5;
+const EVENT_OPS_STATE: u32 = 1;
+const EVENT_UPDATE_RESULT: u32 = 2;
+const EVENT_TRAY_TOOLTIP: u32 = 3;
+const EVENT_REOPEN: u32 = 4;
+const EVENT_OBSERVED_AT: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Sub2OpsHostCallbacks {
-    pub invoke: extern "C" fn(
+struct Sub2OpsHostCallbacks {
+    invoke: extern "C" fn(
         request_id: u64,
         cmd_ptr: *const u8,
         cmd_len: usize,
         payload_ptr: *const u8,
         payload_len: usize,
     ),
-    pub set_visibility: extern "C" fn(
+    set_visibility: extern "C" fn(
         main_visible: bool,
         main_minimized: bool,
         quick_visible: bool,
         app_active: bool,
     ),
-    pub panel_trace: extern "C" fn(
+    panel_trace: extern "C" fn(
         stage_ptr: *const u8,
         stage_len: usize,
         detail_ptr: *const u8,
         detail_len: usize,
     ),
-    pub quit: extern "C" fn(),
+    quit: extern "C" fn(),
 }
 
 extern "C" {
@@ -108,7 +108,7 @@ pub(crate) fn window_visibility() -> (bool, bool, bool) {
     )
 }
 
-pub(crate) fn any_window_visible() -> bool {
+fn any_window_visible() -> bool {
     MAIN_VISIBLE.load(Ordering::Acquire) || QUICK_VISIBLE.load(Ordering::Acquire)
 }
 
@@ -144,7 +144,7 @@ fn send_response(request_id: u64, ok: bool, body: &str) {
     }
 }
 
-pub(crate) fn send_event(kind: u32, payload: &str) {
+fn send_event(kind: u32, payload: &str) {
     let bytes = payload.as_bytes();
     let ptr = if bytes.is_empty() {
         NonNull::<u8>::dangling().as_ptr()
@@ -157,14 +157,89 @@ pub(crate) fn send_event(kind: u32, payload: &str) {
     }
 }
 
+static LAST_PUBLISHED_SNAPSHOT: std::sync::Mutex<Option<(u64, String, u64)>> =
+    std::sync::Mutex::new(None);
+
+#[derive(serde::Serialize)]
+struct LightweightViewState<'a> {
+    platform: &'static str,
+    foreground: bool,
+    initializing: bool,
+    connection_revision: u64,
+    snapshot_revision: u64,
+    connected: bool,
+    online: bool,
+    key_quota_fast_read: bool,
+    operation_long_poll: bool,
+    error: &'a str,
+    upstream_connection: &'a Option<Value>,
+    snapshot_unchanged: bool,
+    snapshot_observed_at: Option<&'a str>,
+    preferences: &'a crate::Preferences,
+}
+
+fn serialize_ops_state_event(
+    value: &mut ViewState,
+    last_published: &mut Option<(u64, String, u64)>,
+) -> Result<String, serde_json::Error> {
+    if value.snapshot.is_none() || value.snapshot_revision == 0 {
+        *last_published = None;
+        value.flush_observed_at();
+        return serde_json::to_string(&*value);
+    }
+    let unchanged = last_published
+        .as_ref()
+        .is_some_and(|(conn_rev, base_url, snap_rev)| {
+            *conn_rev == value.connection_revision
+                && base_url == &value.preferences.base_url
+                && *snap_rev == value.snapshot_revision
+        });
+    if unchanged {
+        let obs = value.current_observed_at();
+        return serde_json::to_string(&LightweightViewState {
+            platform: value.platform,
+            foreground: value.foreground,
+            initializing: value.initializing,
+            connection_revision: value.connection_revision,
+            snapshot_revision: value.snapshot_revision,
+            connected: value.connected,
+            online: value.online,
+            key_quota_fast_read: value.key_quota_fast_read,
+            operation_long_poll: value.operation_long_poll,
+            error: &value.error,
+            upstream_connection: &value.upstream_connection,
+            snapshot_unchanged: true,
+            snapshot_observed_at: obs.as_deref(),
+            preferences: &value.preferences,
+        });
+    }
+    value.flush_observed_at();
+    let json = serde_json::to_string(&*value)?;
+    *last_published = Some((
+        value.connection_revision,
+        value.preferences.base_url.clone(),
+        value.snapshot_revision,
+    ));
+    Ok(json)
+}
+
+fn emit_ops_state(value: &mut ViewState) {
+    let json = {
+        let mut last = LAST_PUBLISHED_SNAPSHOT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        serialize_ops_state_event(value, &mut last)
+    };
+    if let Ok(payload) = json {
+        send_event(EVENT_OPS_STATE, &payload);
+    }
+}
+
 pub(crate) fn publish_state(value: &mut ViewState) {
     if !any_window_visible() && !value.initializing {
         return;
     }
-    value.flush_observed_at();
-    if let Ok(json) = serde_json::to_string(&*value) {
-        send_event(EVENT_OPS_STATE, &json);
-    }
+    emit_ops_state(value);
 }
 
 pub(crate) fn publish_observed_at(observed_at: &str) {
@@ -174,7 +249,7 @@ pub(crate) fn publish_observed_at(observed_at: &str) {
     send_event(EVENT_OBSERVED_AT, observed_at);
 }
 
-pub(crate) fn emit_update_result(message: &str) {
+fn emit_update_result(message: &str) {
     send_event(EVENT_UPDATE_RESULT, message);
 }
 
@@ -182,7 +257,7 @@ pub(crate) fn emit_reopen() {
     send_event(EVENT_REOPEN, "");
 }
 
-pub(crate) fn tray_tooltip_text(view: &ViewState) -> &'static str {
+fn tray_tooltip_text(view: &ViewState) -> &'static str {
     if view.online {
         "Sub2Ops · 已连接"
     } else {
@@ -334,7 +409,7 @@ async fn dispatch_command(
                 args.body,
             )
             .await?;
-            serde_json::to_string(&value).map_err(|_| "响应序列化失败".into())
+            Ok(String::from(Box::<str>::from(value)))
         }
         "preferences" => {
             let args: PreferencesArgs = parse_args(&payload)?;
@@ -457,10 +532,7 @@ extern "C" fn host_set_visibility(
             tauri::async_runtime::spawn(async move {
                 let mut view = state.view.lock().await;
                 view.foreground = state.record_activity.active();
-                view.flush_observed_at();
-                if let Ok(json) = serde_json::to_string(&*view) {
-                    send_event(EVENT_OPS_STATE, &json);
-                }
+                emit_ops_state(&mut view);
             });
         }
     }));
@@ -516,5 +588,76 @@ mod tests {
         view.online = false;
         view.upstream_connection = Some(serde_json::json!({"state": "auth_rejected"}));
         assert_eq!(tray_tooltip_text(&view), "Sub2Ops · 管理员 Key 被拒绝");
+    }
+
+    #[test]
+    fn ops_state_event_uses_snapshot_unchanged_only_after_matching_full_snapshot() {
+        let mut last = None;
+        let mut view = ViewState {
+            platform: "macos",
+            foreground: true,
+            connection_revision: 1,
+            connected: true,
+            preferences: crate::Preferences {
+                base_url: "https://alpha.example.invalid".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // 1. Disconnected / null snapshot sends full ViewState with snapshot: null.
+        let initial: Value =
+            serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
+                .unwrap();
+        assert!(initial.get("snapshot_unchanged").is_none());
+        assert!(initial["snapshot"].is_null());
+        assert!(last.is_none());
+
+        // 2. First non-null snapshot sends full snapshot and records stamp.
+        crate::apply_refresh(
+            &mut view,
+            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]})),
+        );
+        let first_full: Value =
+            serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
+                .unwrap();
+        assert!(first_full.get("snapshot_unchanged").is_none());
+        assert_eq!(first_full["snapshot"]["accounts"][0]["id"], 1);
+        assert!(last.is_some());
+
+        // 3. Same revision (e.g. visibility toggle or 304 observed_at update) omits snapshot.
+        view.pending_observed_at = Some("2026-09-25T10:00:04Z".into());
+        view.online = false;
+        view.key_quota_fast_read = true;
+        view.operation_long_poll = true;
+        view.error = "网关暂不可用 [502]".into();
+        let light: Value =
+            serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
+                .unwrap();
+        assert_eq!(light["snapshot_unchanged"], true);
+        assert_eq!(light["snapshot_observed_at"], "2026-09-25T10:00:04Z");
+        assert_eq!(light["key_quota_fast_read"], true);
+        assert_eq!(light["operation_long_poll"], true);
+        assert!(light.get("snapshot").is_none());
+        assert_eq!(light["online"], false);
+
+        // 4. Changing base_url or connection_revision forces full snapshot again.
+        view.connection_revision = 2;
+        let switched: Value =
+            serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
+                .unwrap();
+        assert!(switched.get("snapshot_unchanged").is_none());
+        assert_eq!(switched["snapshot"]["observed_at"], "2026-09-25T10:00:04Z");
+
+        // 5. Disconnect clears stamp and sends explicit snapshot: null.
+        view.snapshot = None;
+        view.snapshot_revision = 0;
+        view.connected = false;
+        let disconnected: Value =
+            serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
+                .unwrap();
+        assert!(disconnected.get("snapshot_unchanged").is_none());
+        assert!(disconnected["snapshot"].is_null());
+        assert!(last.is_none());
     }
 }

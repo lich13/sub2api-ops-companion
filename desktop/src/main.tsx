@@ -8,6 +8,7 @@ import { closedDialog, type AccountDialog } from "./accountDialog";
 import React, {
   Suspense,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -40,6 +41,7 @@ import {
   X,
 } from "lucide-react";
 import { api, command, preview, subscribe } from "./bridge";
+import { bindServerCapabilities, syncServerCapabilities } from "./capabilities";
 import { subscribeObserved } from "./tauriEvents";
 import { isAccountSort, readAccountSort, saveAccountSort } from "./accountSort";
 import {
@@ -174,6 +176,12 @@ const secondarySurfaces = [
   LazyResetCreditsDialog,
 ];
 
+const hotAccountDialogs = [
+  LazyTestDialog,
+  LazyAccountSettingsDialog,
+  LazyModelTestDialog,
+];
+
 let secondaryPrewarmed = false;
 function prewarmSecondarySurfaces() {
   if (secondaryPrewarmed) return;
@@ -185,7 +193,7 @@ function prewarmSecondarySurfaces() {
     return;
   }
   void (async () => {
-    for (const surface of secondarySurfaces) {
+    for (const surface of hotAccountDialogs) {
       await surface.preload().catch(() => {});
     }
   })();
@@ -289,10 +297,116 @@ function sameUpstreamConnection(
   );
 }
 
+function deepSameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+      return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!deepSameJson(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!deepSameJson(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+function sameAccountRecord(a: Account, b: Account): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.version !== b.version ||
+    a.schedulable !== b.schedulable ||
+    a.available !== b.available ||
+    a.status !== b.status ||
+    a.priority !== b.priority ||
+    a.concurrency !== b.concurrency ||
+    a.load_factor !== b.load_factor ||
+    a.parent_account_id !== b.parent_account_id ||
+    a.name !== b.name ||
+    a.platform !== b.platform ||
+    a.type !== b.type ||
+    a.recoverable !== b.recoverable ||
+    a.recovery_selectable !== b.recovery_selectable ||
+    a.last_success_at !== b.last_success_at ||
+    a.last_called_at !== b.last_called_at ||
+    a.last_error_at !== b.last_error_at ||
+    a.last_error_id !== b.last_error_id ||
+    a.last_error_code !== b.last_error_code ||
+    a.last_error_status !== b.last_error_status ||
+    a.error_message !== b.error_message ||
+    a.success_after_error !== b.success_after_error ||
+    a.group_ids.length !== b.group_ids.length ||
+    a.blockers.length !== b.blockers.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.group_ids.length; i++) {
+    if (a.group_ids[i] !== b.group_ids[i]) return false;
+  }
+  return (
+    deepSameJson(a.blockers, b.blockers) &&
+    deepSameJson(a.operation_versions, b.operation_versions) &&
+    deepSameJson(a.settings_capabilities, b.settings_capabilities) &&
+    deepSameJson(a.degradation_mark, b.degradation_mark) &&
+    deepSameJson(a.model_detection, b.model_detection) &&
+    deepSameJson(a.recovery_monitor, b.recovery_monitor) &&
+    deepSameJson(a.auto_reset_credit, b.auto_reset_credit) &&
+    deepSameJson(a.usage_windows, b.usage_windows) &&
+    deepSameJson(a.usage, b.usage)
+  );
+}
+
+function shareSnapshotAccounts(
+  prevAccounts: Account[],
+  nextAccounts: Account[],
+): Account[] {
+  if (prevAccounts === nextAccounts || !prevAccounts.length)
+    return nextAccounts;
+  const prevById = new Map<number, Account>();
+  for (let i = 0; i < prevAccounts.length; i++) {
+    const item = prevAccounts[i];
+    prevById.set(item.id, item);
+  }
+  let allSameOrderAndRef = prevAccounts.length === nextAccounts.length;
+  const shared = new Array<Account>(nextAccounts.length);
+  for (let i = 0; i < nextAccounts.length; i++) {
+    const nextItem = nextAccounts[i];
+    const prevItem = prevById.get(nextItem.id);
+    if (prevItem && sameAccountRecord(prevItem, nextItem)) {
+      shared[i] = prevItem;
+      if (allSameOrderAndRef && prevAccounts[i] !== prevItem) {
+        allSameOrderAndRef = false;
+      }
+    } else {
+      shared[i] = nextItem;
+      allSameOrderAndRef = false;
+    }
+  }
+  return allSameOrderAndRef ? prevAccounts : shared;
+}
+
 function mergeIncomingState(prev: ViewState, next: ViewState): ViewState {
   publishObservedAt(next.snapshot?.observed_at);
   const prevKey = `${prev.preferences.base_url}:${prev.connected}:${prev.connection_revision ?? 0}`;
   const nextKey = `${next.preferences.base_url}:${next.connected}:${next.connection_revision ?? 0}`;
+  syncServerCapabilities(
+    nextKey,
+    next.connected,
+    next.key_quota_fast_read,
+    next.operation_long_poll,
+  );
   if (
     prevKey === nextKey &&
     prev.snapshot &&
@@ -305,12 +419,28 @@ function mergeIncomingState(prev: ViewState, next: ViewState): ViewState {
       prev.error === next.error &&
       prev.foreground === next.foreground &&
       prev.initializing === next.initializing &&
+      (prev.key_quota_fast_read ?? false) ===
+        (next.key_quota_fast_read ?? false) &&
+      (prev.operation_long_poll ?? false) ===
+        (next.operation_long_poll ?? false) &&
       samePreferences(prev.preferences, next.preferences) &&
       sameUpstreamConnection(prev.upstream_connection, next.upstream_connection)
     ) {
       return prev;
     }
     return { ...next, snapshot: prev.snapshot };
+  }
+  if (prevKey === nextKey && prev.snapshot && next.snapshot) {
+    const sharedAccounts = shareSnapshotAccounts(
+      prev.snapshot.accounts,
+      next.snapshot.accounts,
+    );
+    if (sharedAccounts !== next.snapshot.accounts) {
+      return {
+        ...next,
+        snapshot: { ...next.snapshot, accounts: sharedAccounts },
+      };
+    }
   }
   return next;
 }
@@ -381,7 +511,12 @@ export default function App() {
     [page, setPage] = useState<Page>("accounts"),
     [accountSort, setAccountSort] = useState(readAccountSort),
     [toast, setToast] = useState(""),
-    [busy, setBusy] = useState<number | null>(null),
+    [pendingScheduleIds, setPendingScheduleIds] = useState<ReadonlySet<number>>(
+      () => new Set(),
+    ),
+    [optimisticSchedulable, setOptimisticSchedulable] = useState<
+      ReadonlyMap<number, boolean>
+    >(() => new Map()),
     [detail, setDetail] = useState<OpsError | null>(null),
     [detailBusy, setDetailBusy] = useState(false),
     [query, setQuery] = useState(""),
@@ -416,7 +551,8 @@ export default function App() {
     groupsSurfaceRef = useRef<HTMLDivElement>(null),
     filtersSheetRef = useRef<HTMLDivElement>(null),
     drawerRef = useRef<HTMLElement>(null),
-    schedulePending = useRef(false),
+    pendingScheduleRef = useRef(new Set<number>()),
+    optimisticScheduleRef = useRef(new Map<number, boolean>()),
     detailGeneration = useRef(0);
   const [dialog, showDialog] = useState<AccountDialog>(closedDialog);
   const testAccount = dialog.kind === "test" ? dialog.account : null;
@@ -525,9 +661,16 @@ export default function App() {
     };
   }, [page]);
   const contentRef = useRef<HTMLDivElement>(null);
-  const retainedScrollRef = useRef<{ groups: number; priorities: number }>({
+  const retainedScrollRef = useRef<{
+    groups: number;
+    priorities: number;
+    features: number;
+    settings: number;
+  }>({
     groups: 0,
     priorities: 0,
+    features: 0,
+    settings: 0,
   });
   const previousPage = useRef(page);
   useEffect(() => {
@@ -555,7 +698,10 @@ export default function App() {
     }
     if (
       previousPage.current !== page &&
-      (page === "groups" || page === "priorities") &&
+      (page === "groups" ||
+        page === "priorities" ||
+        page === "features" ||
+        page === "settings") &&
       contentRef.current
     ) {
       contentRef.current.scrollTop = retainedScrollRef.current[page];
@@ -579,30 +725,63 @@ export default function App() {
     key: string;
     groups: boolean;
     priorities: boolean;
-  }>({ key: connectionKey, groups: false, priorities: false });
+    features: boolean;
+    settings: boolean;
+  }>({
+    key: connectionKey,
+    groups: false,
+    priorities: false,
+    features: false,
+    settings: false,
+  });
   const navigatePage = useCallback(
     (next: (typeof pages)[number]["id"]) => {
       setPage(next);
-      if (next === "groups" || next === "priorities") {
+      if (
+        next === "groups" ||
+        next === "priorities" ||
+        next === "features" ||
+        next === "settings"
+      ) {
         setVisitedRetained((prev) => {
           const sameKey = prev.key === connectionKey;
           const groups = (sameKey && prev.groups) || next === "groups";
           const priorities =
             (sameKey && prev.priorities) || next === "priorities";
+          const features = (sameKey && prev.features) || next === "features";
+          const settings = (sameKey && prev.settings) || next === "settings";
           if (
             sameKey &&
             prev.groups === groups &&
-            prev.priorities === priorities
+            prev.priorities === priorities &&
+            prev.features === features &&
+            prev.settings === settings
           ) {
             return prev;
           }
-          return { key: connectionKey, groups, priorities };
+          return { key: connectionKey, groups, priorities, features, settings };
         });
       }
     },
     [connectionKey],
   );
-  useEffect(() => bindOperationConnection(connectionKey), [connectionKey]);
+  useEffect(() => {
+    bindOperationConnection(connectionKey);
+    bindServerCapabilities(connectionKey);
+  }, [connectionKey]);
+  useEffect(() => {
+    syncServerCapabilities(
+      connectionKey,
+      state.connected,
+      state.key_quota_fast_read,
+      state.operation_long_poll,
+    );
+  }, [
+    connectionKey,
+    state.connected,
+    state.key_quota_fast_read,
+    state.operation_long_poll,
+  ]);
   useEffect(() => bindAccountModelsConnection(connectionKey), [connectionKey]);
   const connectionBatch = useConnectionBatch({
     connectionKey,
@@ -618,14 +797,21 @@ export default function App() {
     setSwitcherOpen(false);
   }, [page, connectionKey, eventTab]);
   useEffect(() => {
-    retainedScrollRef.current = { groups: 0, priorities: 0 };
+    retainedScrollRef.current = {
+      groups: 0,
+      priorities: 0,
+      features: 0,
+      settings: 0,
+    };
     setRemovedIds(new Set());
     showDialog(closedDialog);
     closeDetail();
     setConnectionModal(null);
     setSwitcherOpen(false);
-    schedulePending.current = false;
-    setBusy(null);
+    pendingScheduleRef.current.clear();
+    optimisticScheduleRef.current.clear();
+    setPendingScheduleIds(new Set());
+    setOptimisticSchedulable(new Map());
     setGroupsOpen(false);
     setFiltersOpen(false);
     setConfig(null);
@@ -714,6 +900,75 @@ export default function App() {
     () => new Map(accounts.map((a) => [a.id, a])),
     [accounts],
   );
+  useEffect(() => {
+    if (optimisticScheduleRef.current.size === 0) return;
+    let changed = false;
+    const nextMap = new Map(optimisticScheduleRef.current);
+    for (const [id, desired] of nextMap) {
+      if (pendingScheduleRef.current.has(id)) continue;
+      const live = accountById.get(id);
+      if (!live || live.schedulable === desired) {
+        nextMap.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      optimisticScheduleRef.current = nextMap;
+      setOptimisticSchedulable(nextMap);
+    }
+  }, [accountById]);
+  const prevAccountNameMapRef = useRef<ReadonlyMap<number, string>>(new Map());
+  const stableAccountNameById = useMemo(() => {
+    const prev = prevAccountNameMapRef.current;
+    if (prev.size === accounts.length) {
+      let same = true;
+      for (let i = 0; i < accounts.length; i++) {
+        const acc = accounts[i];
+        if (prev.get(acc.id) !== acc.name) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    const next = new Map<number, string>();
+    for (let i = 0; i < accounts.length; i++) {
+      next.set(accounts[i].id, accounts[i].name);
+    }
+    prevAccountNameMapRef.current = next;
+    return next;
+  }, [accounts]);
+  const prevRecordAccountsRef = useRef<
+    Pick<Account, "id" | "name" | "platform" | "status">[]
+  >([]);
+  const stableRecordAccounts = useMemo(() => {
+    const prev = prevRecordAccountsRef.current;
+    if (prev.length === accounts.length) {
+      let same = true;
+      for (let i = 0; i < accounts.length; i++) {
+        const p = prev[i];
+        const n = accounts[i];
+        if (
+          p.id !== n.id ||
+          p.name !== n.name ||
+          p.platform !== n.platform ||
+          p.status !== n.status
+        ) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    const next = accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      platform: a.platform,
+      status: a.status,
+    }));
+    prevRecordAccountsRef.current = next;
+    return next;
+  }, [accounts]);
   const keepaliveAccount =
     dialog.kind === "keepalive"
       ? (accountById.get(dialog.account.id) ?? null)
@@ -747,9 +1002,14 @@ export default function App() {
     detailBusy,
     testAccount,
   ]);
+  const wantsConfig =
+    page === "settings" ||
+    page === "features" ||
+    (visitedRetained.key === connectionKey &&
+      (visitedRetained.features || visitedRetained.settings));
   useEffect(() => {
     let disposed = false;
-    if (state.online && (page === "settings" || page === "features"))
+    if (state.online && wantsConfig && !config)
       void api<Config>("GET", "/config")
         .then((value) => {
           if (!disposed) setConfig(value);
@@ -760,7 +1020,7 @@ export default function App() {
     return () => {
       disposed = true;
     };
-  }, [page, state.online, connectionKey, report]);
+  }, [wantsConfig, config, state.online, connectionKey, report]);
   const degradationFeed = useErrorFeed(
     "degradation",
     page === "events" && eventTab === "degradation",
@@ -775,13 +1035,24 @@ export default function App() {
   );
   const eventFeed = eventTab === "other" ? otherFeed : degradationFeed;
   const loadEvents = eventFeed.load;
+  const deferredQuery = useDeferredValue(query);
+  const effectiveQuery = accounts.length > 60 ? deferredQuery : query;
   const filteredAccounts = useMemo(
     () =>
       (sortBy === "recent" ? sortRecentCall : sortPriority)(
-        filterAccounts(accounts, query, group, platform, filter, type),
+        filterAccounts(accounts, effectiveQuery, group, platform, filter, type),
         ascending,
       ),
-    [accounts, query, group, platform, filter, type, ascending, sortBy],
+    [
+      accounts,
+      effectiveQuery,
+      group,
+      platform,
+      filter,
+      type,
+      ascending,
+      sortBy,
+    ],
   );
   const eventRows = page === "events" ? eventFeed.items : [];
   const hasApiKey = useMemo(
@@ -827,32 +1098,43 @@ export default function App() {
   }
   const toggle = useCallback(
     async (a: Account) => {
-      if (!state.online || schedulePending.current) return;
+      if (!state.online || pendingScheduleRef.current.has(a.id)) return;
       const epoch = operationEpoch();
-      schedulePending.current = true;
-      setBusy(a.id);
+      const baseSchedulable =
+        optimisticScheduleRef.current.get(a.id) ?? a.schedulable;
+      const nextSchedulable = !baseSchedulable;
+      pendingScheduleRef.current.add(a.id);
+      setPendingScheduleIds(new Set(pendingScheduleRef.current));
+      const nextOptimistic = new Map(optimisticScheduleRef.current);
+      nextOptimistic.set(a.id, nextSchedulable);
+      optimisticScheduleRef.current = nextOptimistic;
+      setOptimisticSchedulable(nextOptimistic);
       try {
         const result = await accountOperation<{ verified: boolean }>(
           a,
           "schedulable",
           {
-            schedulable: !a.schedulable,
+            schedulable: nextSchedulable,
           },
         );
         if (!result.verified)
           throw new Error("调度写入未确认，请刷新查看实际状态");
         if (operationEpoch() === epoch) {
-          setToast(`${a.name}：${a.schedulable ? "已关闭" : "已打开"}调度`);
+          setToast(`${a.name}：${nextSchedulable ? "已打开" : "已关闭"}调度`);
         }
       } catch (e) {
         if (operationEpoch() === epoch) {
+          const rollback = new Map(optimisticScheduleRef.current);
+          rollback.delete(a.id);
+          optimisticScheduleRef.current = rollback;
+          setOptimisticSchedulable(rollback);
           report(e);
           void command("refresh");
         }
       } finally {
         if (operationEpoch() === epoch) {
-          schedulePending.current = false;
-          setBusy(null);
+          pendingScheduleRef.current.delete(a.id);
+          setPendingScheduleIds(new Set(pendingScheduleRef.current));
         }
       }
     },
@@ -889,27 +1171,34 @@ export default function App() {
   }
   const schedule = useCallback(
     function scheduleCell(a: Account, disabled = false) {
+      const isRowBusy = pendingScheduleIds.has(a.id);
+      const effective = optimisticSchedulable.get(a.id) ?? a.schedulable;
       return (
         <div className="switch-cell">
-          {busy === a.id ? <LoaderCircle size={14} className="spin" /> : null}
+          {isRowBusy ? <LoaderCircle size={14} className="spin" /> : null}
           <Switch
-            on={a.schedulable}
-            disabled={disabled || !state.online || busy !== null}
+            on={effective}
+            disabled={disabled || !state.online || isRowBusy}
             label={`${a.name}调度`}
             onChange={() => void toggle(a)}
           />
         </div>
       );
     },
-    [busy, state.online, toggle],
+    [pendingScheduleIds, optimisticSchedulable, state.online, toggle],
   );
   const mobileSchedule = useCallback(
-    function mobileScheduleCell(a: Account, disabled = false, isBusy = false) {
+    function mobileScheduleCell(
+      a: Account,
+      disabled = false,
+      isBusy = false,
+      schedulableOverride?: boolean,
+    ) {
       return (
         <div className="switch-cell">
           {isBusy ? <LoaderCircle size={14} className="spin" /> : null}
           <Switch
-            on={a.schedulable}
+            on={schedulableOverride ?? a.schedulable}
             disabled={disabled || !state.online || isBusy}
             label={`${a.name}调度`}
             onChange={() => void toggle(a)}
@@ -1055,7 +1344,7 @@ export default function App() {
                 className="text-button"
                 onClick={() => {
                   setSwitcherOpen(false);
-                  setPage("settings");
+                  navigatePage("settings");
                 }}
               >
                 管理实例
@@ -1200,7 +1489,12 @@ export default function App() {
           className={`content ${page === "events" ? "events-content" : ""} ${page === "records" ? "records-content" : ""}`}
           data-subtab={page === "features" ? featureSubtab : undefined}
           onScroll={(e) => {
-            if (page === "groups" || page === "priorities") {
+            if (
+              page === "groups" ||
+              page === "priorities" ||
+              page === "features" ||
+              page === "settings"
+            ) {
               retainedScrollRef.current[page] = e.currentTarget.scrollTop;
             }
           }}
@@ -1214,6 +1508,7 @@ export default function App() {
             ) : !state.connected ? (
               <div className="unconnected-shell">
                 <ConnectionView
+                  key={`${state.preferences.base_url}:${activeConnection?.name ?? ""}`}
                   state={state}
                   onError={report}
                   onSwitchSaved={(item) => void switchConnection(item)}
@@ -1229,7 +1524,9 @@ export default function App() {
                 <Plug size={28} />
                 <h2>等待云端数据</h2>
                 <p>{state.error || "正在连接运维服务"}</p>
-                <button onClick={() => setPage("settings")}>连接设置</button>
+                <button onClick={() => navigatePage("settings")}>
+                  连接设置
+                </button>
                 <ClientUpdateCard
                   runtimeVersion={runtimeVersion}
                   onError={report}
@@ -1238,6 +1535,7 @@ export default function App() {
                   <>
                     <ConnectionStatusCard connectionKey={connectionKey} />
                     <ConnectionView
+                      key={`${state.preferences.base_url}:${activeConnection?.name ?? ""}`}
                       state={state}
                       onError={report}
                       beforeChange={beforeConnectionChange}
@@ -1282,456 +1580,34 @@ export default function App() {
                     changed={setPriorityChanges}
                   />
                 )}
-                <div
-                  key={`surface:${page}:${connectionKey}`}
-                  className="page-surface"
-                  data-page={page}
-                  hidden={page === "groups" || page === "priorities"}
-                >
-                  <div className="page-heading">
-                    {page !== "records" && (
+                {(page === "features" ||
+                  (visitedRetained.key === connectionKey &&
+                    visitedRetained.features)) && (
+                  <div
+                    key={`surface:features:${connectionKey}`}
+                    className="page-surface"
+                    data-page="features"
+                    hidden={page !== "features"}
+                  >
+                    <div className="page-heading">
                       <span className="updated">
                         <Clock3 size={13} />
                         更新于{" "}
                         <SnapshotObservedTime fallback={snap.observed_at} />
                       </span>
-                    )}
-                  </div>
-                  {page === "records" && (
-                    <Suspense fallback={null}>
-                      <LazyUsageRecords
-                        key={connectionKey}
-                        online={state.online}
-                        foreground={state.foreground !== false}
-                        accounts={accounts}
-                        columns={state.preferences.record_columns}
-                        saveColumns={(columns) =>
-                          savePrefs({ record_columns: columns })
-                        }
-                      />
-                    </Suspense>
-                  )}
-                  {page === "accounts" && (
-                    <KeyQuotaProvider
-                      key={connectionKey}
-                      accounts={accounts}
-                      online={state.online}
-                      active={state.foreground !== false}
-                      enabled={hasApiKey}
-                    >
-                      <div className="mobile-group-entry">
-                        <button onClick={() => navigatePage("groups")}>
-                          <Layers3 size={18} />
-                          分组管理
-                          <ChevronRight size={16} />
-                        </button>
-                        <button onClick={() => navigatePage("priorities")}>
-                          <ListOrdered size={18} />
-                          优先级管理
-                          <ChevronRight size={16} />
-                        </button>
-                      </div>
-                      <div className="filters">
-                        <label className="search">
-                          <Search size={15} />
-                          <input
-                            placeholder="搜索名称或账号 ID"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                          />
-                        </label>
-                        <button
-                          aria-label="筛选账号"
-                          onClick={() => setFiltersOpen(true)}
-                        >
-                          <SlidersHorizontal size={18} />
-                          筛选
-                        </button>
-                        {filtersOpen && (
-                          <div
-                            className="filter-shade"
-                            onClick={() => setFiltersOpen(false)}
-                          />
-                        )}
-                        <div
-                          ref={filtersSheetRef}
-                          className={`filter-options${filtersOpen ? " open" : ""}`}
-                          role={filtersOpen ? "dialog" : undefined}
-                          aria-modal={filtersOpen ? "true" : undefined}
-                          aria-label="账号筛选"
-                        >
-                          <header>
-                            <h2>筛选账号</h2>
-                            <button
-                              className="icon-button"
-                              aria-label="关闭筛选"
-                              onClick={() => setFiltersOpen(false)}
-                            >
-                              <X size={20} />
-                            </button>
-                          </header>
-                          <select
-                            aria-label="分组筛选"
-                            value={group}
-                            onChange={(e) => setGroup(e.target.value)}
-                          >
-                            <option value="">全部分组</option>
-                            {groups.map((g) => (
-                              <option value={g.id} key={g.id}>
-                                {g.name}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="平台筛选"
-                            value={platform}
-                            onChange={(e) => setPlatform(e.target.value)}
-                          >
-                            <option value="">全部平台</option>
-                            {accountPlatforms.map((p) => (
-                              <option key={p}>{p}</option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="类型筛选"
-                            value={type}
-                            onChange={(e) => setType(e.target.value)}
-                          >
-                            <option value="">全部类型</option>
-                            {accountTypes.map((p) => (
-                              <option key={p}>{p}</option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="状态筛选"
-                            value={filter}
-                            onChange={(e) => setFilter(e.target.value)}
-                          >
-                            <option value="">全部状态</option>
-                            <option value="ready">可调度</option>
-                            <option value="off">调度关闭</option>
-                            <option value="error">曾有错误</option>
-                          </select>
-                          <button
-                            className="primary"
-                            onClick={() => setFiltersOpen(false)}
-                          >
-                            完成
-                          </button>
-                        </div>
-                      </div>
-                      <div className="account-toolbar">
-                        <LazyAccountCreationButton
-                          accounts={accounts}
-                          online={state.online}
-                          connectionKey={connectionKey}
-                          report={report}
-                        />
-                        {hasApiKey && (
-                          <KeyQuotaRefreshSettings online={state.online} />
-                        )}
-                        <QuotaRefresh
-                          key={connectionKey}
-                          connectionKey={connectionKey}
-                          online={state.online}
-                          active={state.foreground !== false}
-                          report={report}
-                        />
-                        <button
-                          onClick={() => {
-                            showDialog({ kind: "templates", account: null });
-                          }}
-                        >
-                          账号模板
-                        </button>
-                        <button onClick={() => setGroupsOpen(true)}>
-                          <Layers3 size={17} />
-                          分组动态
-                        </button>
-                      </div>
-                      <div className="mobile-sort">
-                        <label className="mobile-select-all">
-                          <input
-                            type="checkbox"
-                            aria-label="全选当前筛选账号"
-                            checked={
-                              filteredAccounts.length > 0 &&
-                              filteredAccounts.every((a) =>
-                                liveSelected.has(a.id),
-                              )
-                            }
-                            disabled={!state.online}
-                            onChange={(e) =>
-                              setSelected(
-                                e.target.checked
-                                  ? new Set(filteredAccounts.map((a) => a.id))
-                                  : new Set(),
-                              )
-                            }
-                          />
-                          全选
-                        </label>
-                        <span>{filteredAccounts.length} 个账号</span>
-                        <select
-                          aria-label="账号排序"
-                          value={accountSort}
-                          onChange={(e) => updateAccountSort(e.target.value)}
-                        >
-                          <option value="recent:desc">最近调用</option>
-                          <option value="recent:asc">最早调用</option>
-                          <option value="priority:asc">优先级 ↑</option>
-                          <option value="priority:desc">优先级 ↓</option>
-                        </select>
-                      </div>
-                      <div className="table-wrap">
-                        {liveSelected.size > 0 && (
-                          <div className="selection-bar">
-                            <div className="selection-summary">
-                              <span>已选 {liveSelected.size} 个账号</span>
-                            </div>
-                            <div
-                              className="selection-actions"
-                              role="group"
-                              aria-label="批量账号操作"
-                            >
-                              <button
-                                id="connection-batch-start"
-                                disabled={
-                                  !state.online || liveSelected.size === 0
-                                }
-                                aria-disabled={connectionBatch.busy}
-                                onClick={() =>
-                                  void connectionBatch.start(selectedAccounts)
-                                }
-                              >
-                                <Activity size={12} />
-                                测试连接
-                              </button>
-                              <RecoverSelectedButton
-                                key={connectionKey}
-                                accounts={selectedAccounts}
-                                online={state.online}
-                                report={report}
-                              />
-                              <button
-                                disabled={
-                                  !state.online || !hasSelectedResetCredit
-                                }
-                                onClick={() =>
-                                  showDialog({
-                                    kind: "reset",
-                                    accounts: selectedAccounts,
-                                  })
-                                }
-                              >
-                                <Ticket size={12} />
-                                使用重置卡
-                              </button>
-                              <button
-                                disabled={
-                                  !state.online || liveSelected.size === 0
-                                }
-                                onClick={() =>
-                                  showDialog({
-                                    kind: "proxy",
-                                    accounts: selectedAccounts,
-                                  })
-                                }
-                              >
-                                <Network size={12} />
-                                选择代理
-                              </button>
-                              <button
-                                disabled={
-                                  !state.online || liveSelected.size === 0
-                                }
-                                onClick={() => {
-                                  showDialog({
-                                    kind: "templates",
-                                    account: null,
-                                    accounts: selectedAccounts,
-                                  });
-                                }}
-                              >
-                                <LayoutTemplate size={12} />
-                                应用模板
-                              </button>
-                              <button
-                                className="danger-text"
-                                disabled={
-                                  !state.online || liveSelected.size === 0
-                                }
-                                onClick={() =>
-                                  showDialog({
-                                    kind: "delete",
-                                    accounts: selectedAccounts,
-                                  })
-                                }
-                              >
-                                <Trash2 size={12} />
-                                删除所选
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                        <ConnectionBatchResults control={connectionBatch} />
-                        <MobileAccounts
-                          active={state.foreground !== false}
-                          connectionKey={connectionKey}
-                          accounts={filteredAccounts}
-                          online={state.online}
-                          selected={liveSelected}
-                          busyAccountId={busy}
-                          select={toggleSelect}
-                          schedule={mobileSchedule}
-                          accountActions={accountActions}
-                          error={handleAccountError}
-                          report={report}
-                        />
-                      </div>
-                      {!filteredAccounts.length && (
-                        <Empty text="没有符合条件的账号" />
-                      )}
-                    </KeyQuotaProvider>
-                  )}
-                  {page === "events" && (
-                    <div className="events-view">
-                      <nav
-                        className="event-tabs"
-                        role="tablist"
-                        aria-label="事件类型"
-                      >
-                        {(
-                          [
-                            ["degradation", "降智错误"],
-                            ["other", "其他错误"],
-                            ["recoveries", "恢复历史"],
-                            ["logs", "日志"],
-                          ] as const
-                        ).map(([id, label]) => (
-                          <button
-                            key={id}
-                            role="tab"
-                            id={`${id}-tab`}
-                            aria-selected={eventTab === id}
-                            aria-controls={`${id}-panel`}
-                            onClick={() => setEventTab(id)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </nav>
-                      <div className="event-panels">
-                        {(eventTab === "degradation" ||
-                          eventTab === "other") && (
-                          <section
-                            id={`${eventTab}-panel`}
-                            className="event-panel"
-                            role="tabpanel"
-                            aria-labelledby={`${eventTab}-tab`}
-                          >
-                            <div className="section-heading">
-                              <span>{eventRows.length} 条记录</span>
-                              <button
-                                className="text-button"
-                                disabled={!state.online || eventFeed.loading}
-                                onClick={() => void loadEvents()}
-                              >
-                                刷新记录
-                              </button>
-                            </div>
-                            {eventFeed.error && (
-                              <p className="bad-text" role="alert">
-                                {eventFeed.error}{" "}
-                                <button onClick={() => void loadEvents()}>
-                                  重试
-                                </button>
-                              </p>
-                            )}
-                            <div className="error-list">
-                              {eventRows.map((error) =>
-                                errorRow(error, eventTab),
-                              )}
-                              {!eventRows.length && (
-                                <Empty
-                                  text={
-                                    eventFeed.loading
-                                      ? "正在读取"
-                                      : eventFeed.error
-                                        ? "记录暂不可用"
-                                        : "暂无错误记录"
-                                  }
-                                />
-                              )}
-                            </div>
-                            {eventFeed.cursor !== null && (
-                              <button
-                                className="load-more"
-                                disabled={!state.online || eventFeed.loading}
-                                onClick={() => void loadEvents("more")}
-                              >
-                                加载更早记录
-                              </button>
-                            )}
-                          </section>
-                        )}
-                        <section
-                          id="logs-panel"
-                          className="event-panel"
-                          role="tabpanel"
-                          aria-labelledby="logs-tab"
-                          hidden={eventTab !== "logs"}
-                        >
-                          {eventTab === "logs" && (
-                            <Suspense fallback={null}>
-                              <LazyDetectionLogs
-                                key={connectionKey}
-                                active={
-                                  page === "events" && eventTab === "logs"
-                                }
-                                online={state.online}
-                                connectionKey={connectionKey}
-                              />
-                            </Suspense>
-                          )}
-                        </section>
-                        <section
-                          id="recoveries-panel"
-                          className="event-panel"
-                          role="tabpanel"
-                          aria-labelledby="recoveries-tab"
-                          hidden={eventTab !== "recoveries"}
-                        >
-                          {eventTab === "recoveries" && (
-                            <Suspense fallback={null}>
-                              <LazyRecoveryHistory
-                                key={connectionKey}
-                                latest={snap.recoveries ?? []}
-                                accounts={accounts}
-                                online={state.online}
-                                active={eventTab === "recoveries"}
-                                connectionKey={connectionKey}
-                                report={report}
-                              />
-                            </Suspense>
-                          )}
-                        </section>
-                      </div>
                     </div>
-                  )}
-                  {page === "settings" && (
-                    <ConnectionStatusCard connectionKey={connectionKey} />
-                  )}
-                  {(page === "features" || page === "settings") &&
-                    (config ? (
+                    {config ? (
                       <LazySettingsView
-                        page={page}
+                        page="features"
+                        active={page === "features"}
                         config={config}
                         accounts={accounts}
                         state={state}
                         runtimeVersion={runtimeVersion}
                         onChange={(key, value) =>
-                          setConfig({ ...config, [key]: value })
+                          setConfig((prev) =>
+                            prev ? { ...prev, [key]: value } : prev,
+                          )
                         }
                         onMessage={setToast}
                         onError={report}
@@ -1743,7 +1619,51 @@ export default function App() {
                         onFeatureTabChange={setFeatureSubtab}
                         switchingUrl={switchingUrl}
                       />
-                    ) : page === "settings" ? (
+                    ) : (
+                      <Empty text="正在读取设置" />
+                    )}
+                  </div>
+                )}
+                {(page === "settings" ||
+                  (visitedRetained.key === connectionKey &&
+                    visitedRetained.settings)) && (
+                  <div
+                    key={`surface:settings:${connectionKey}`}
+                    className="page-surface"
+                    data-page="settings"
+                    hidden={page !== "settings"}
+                  >
+                    <div className="page-heading">
+                      <span className="updated">
+                        <Clock3 size={13} />
+                        更新于{" "}
+                        <SnapshotObservedTime fallback={snap.observed_at} />
+                      </span>
+                    </div>
+                    <ConnectionStatusCard connectionKey={connectionKey} />
+                    {config ? (
+                      <LazySettingsView
+                        page="settings"
+                        active={page === "settings"}
+                        config={config}
+                        accounts={accounts}
+                        state={state}
+                        runtimeVersion={runtimeVersion}
+                        onChange={(key, value) =>
+                          setConfig((prev) =>
+                            prev ? { ...prev, [key]: value } : prev,
+                          )
+                        }
+                        onMessage={setToast}
+                        onError={report}
+                        beforeConnectionChange={beforeConnectionChange}
+                        onSwitchConnection={(item) =>
+                          void switchConnection(item)
+                        }
+                        onOpenConnectionModal={setConnectionModal}
+                        switchingUrl={switchingUrl}
+                      />
+                    ) : (
                       <div className="settings-stack">
                         <ClientUpdateCard
                           runtimeVersion={runtimeVersion}
@@ -1751,6 +1671,7 @@ export default function App() {
                         />
                         <section className="settings-card">
                           <ConnectionView
+                            key={`${state.preferences.base_url}:${activeConnection?.name ?? ""}`}
                             state={state}
                             onError={report}
                             beforeChange={beforeConnectionChange}
@@ -1761,10 +1682,462 @@ export default function App() {
                           />
                         </section>
                       </div>
-                    ) : (
-                      <Empty text="正在读取设置" />
-                    ))}
-                </div>
+                    )}
+                  </div>
+                )}
+                {(page === "accounts" ||
+                  page === "records" ||
+                  page === "events") && (
+                  <div
+                    key={`surface:${page}:${connectionKey}`}
+                    className="page-surface"
+                    data-page={page}
+                  >
+                    <div className="page-heading">
+                      {page !== "records" && (
+                        <span className="updated">
+                          <Clock3 size={13} />
+                          更新于{" "}
+                          <SnapshotObservedTime fallback={snap.observed_at} />
+                        </span>
+                      )}
+                    </div>
+                    {page === "records" && (
+                      <Suspense fallback={null}>
+                        <LazyUsageRecords
+                          key={connectionKey}
+                          online={state.online}
+                          foreground={state.foreground !== false}
+                          accounts={stableRecordAccounts}
+                          accountNameById={stableAccountNameById}
+                          columns={state.preferences.record_columns}
+                          saveColumns={(columns) =>
+                            savePrefs({ record_columns: columns })
+                          }
+                        />
+                      </Suspense>
+                    )}
+                    {page === "accounts" && (
+                      <KeyQuotaProvider
+                        key={connectionKey}
+                        online={state.online}
+                        active={state.foreground !== false}
+                        enabled={hasApiKey}
+                      >
+                        <div className="mobile-group-entry">
+                          <button
+                            onPointerDown={() =>
+                              void LazyGroupManager.preload().catch(() => {})
+                            }
+                            onClick={() => navigatePage("groups")}
+                          >
+                            <Layers3 size={18} />
+                            分组管理
+                            <ChevronRight size={16} />
+                          </button>
+                          <button
+                            onPointerDown={() =>
+                              void LazyPriorityManager.preload().catch(() => {})
+                            }
+                            onClick={() => navigatePage("priorities")}
+                          >
+                            <ListOrdered size={18} />
+                            优先级管理
+                            <ChevronRight size={16} />
+                          </button>
+                        </div>
+                        <div className="filters">
+                          <label className="search">
+                            <Search size={15} />
+                            <input
+                              placeholder="搜索名称或账号 ID"
+                              value={query}
+                              onChange={(e) => setQuery(e.target.value)}
+                            />
+                          </label>
+                          <button
+                            aria-label="筛选账号"
+                            onClick={() => setFiltersOpen(true)}
+                          >
+                            <SlidersHorizontal size={18} />
+                            筛选
+                          </button>
+                          {filtersOpen && (
+                            <div
+                              className="filter-shade"
+                              onClick={() => setFiltersOpen(false)}
+                            />
+                          )}
+                          <div
+                            ref={filtersSheetRef}
+                            className={`filter-options${filtersOpen ? " open" : ""}`}
+                            role={filtersOpen ? "dialog" : undefined}
+                            aria-modal={filtersOpen ? "true" : undefined}
+                            aria-label="账号筛选"
+                          >
+                            <header>
+                              <h2>筛选账号</h2>
+                              <button
+                                className="icon-button"
+                                aria-label="关闭筛选"
+                                onClick={() => setFiltersOpen(false)}
+                              >
+                                <X size={20} />
+                              </button>
+                            </header>
+                            <select
+                              aria-label="分组筛选"
+                              value={group}
+                              onChange={(e) => setGroup(e.target.value)}
+                            >
+                              <option value="">全部分组</option>
+                              {groups.map((g) => (
+                                <option value={g.id} key={g.id}>
+                                  {g.name}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label="平台筛选"
+                              value={platform}
+                              onChange={(e) => setPlatform(e.target.value)}
+                            >
+                              <option value="">全部平台</option>
+                              {accountPlatforms.map((p) => (
+                                <option key={p}>{p}</option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label="类型筛选"
+                              value={type}
+                              onChange={(e) => setType(e.target.value)}
+                            >
+                              <option value="">全部类型</option>
+                              {accountTypes.map((p) => (
+                                <option key={p}>{p}</option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label="状态筛选"
+                              value={filter}
+                              onChange={(e) => setFilter(e.target.value)}
+                            >
+                              <option value="">全部状态</option>
+                              <option value="ready">可调度</option>
+                              <option value="off">调度关闭</option>
+                              <option value="error">曾有错误</option>
+                            </select>
+                            <button
+                              className="primary"
+                              onClick={() => setFiltersOpen(false)}
+                            >
+                              完成
+                            </button>
+                          </div>
+                        </div>
+                        <div className="account-toolbar">
+                          <LazyAccountCreationButton
+                            accounts={accounts}
+                            online={state.online}
+                            connectionKey={connectionKey}
+                            report={report}
+                          />
+                          {hasApiKey && (
+                            <KeyQuotaRefreshSettings online={state.online} />
+                          )}
+                          <QuotaRefresh
+                            key={connectionKey}
+                            connectionKey={connectionKey}
+                            online={state.online}
+                            active={state.foreground !== false}
+                            report={report}
+                          />
+                          <button
+                            onClick={() => {
+                              showDialog({ kind: "templates", account: null });
+                            }}
+                          >
+                            账号模板
+                          </button>
+                          <button onClick={() => setGroupsOpen(true)}>
+                            <Layers3 size={17} />
+                            分组动态
+                          </button>
+                        </div>
+                        <div className="mobile-sort">
+                          <label className="mobile-select-all">
+                            <input
+                              type="checkbox"
+                              aria-label="全选当前筛选账号"
+                              checked={
+                                filteredAccounts.length > 0 &&
+                                filteredAccounts.every((a) =>
+                                  liveSelected.has(a.id),
+                                )
+                              }
+                              disabled={!state.online}
+                              onChange={(e) =>
+                                setSelected(
+                                  e.target.checked
+                                    ? new Set(filteredAccounts.map((a) => a.id))
+                                    : new Set(),
+                                )
+                              }
+                            />
+                            全选
+                          </label>
+                          <span>{filteredAccounts.length} 个账号</span>
+                          <select
+                            aria-label="账号排序"
+                            value={accountSort}
+                            onChange={(e) => updateAccountSort(e.target.value)}
+                          >
+                            <option value="recent:desc">最近调用</option>
+                            <option value="recent:asc">最早调用</option>
+                            <option value="priority:asc">优先级 ↑</option>
+                            <option value="priority:desc">优先级 ↓</option>
+                          </select>
+                        </div>
+                        <div className="table-wrap">
+                          {liveSelected.size > 0 && (
+                            <div className="selection-bar">
+                              <div className="selection-summary">
+                                <span>已选 {liveSelected.size} 个账号</span>
+                              </div>
+                              <div
+                                className="selection-actions"
+                                role="group"
+                                aria-label="批量账号操作"
+                              >
+                                <button
+                                  id="connection-batch-start"
+                                  disabled={
+                                    !state.online || liveSelected.size === 0
+                                  }
+                                  aria-disabled={connectionBatch.busy}
+                                  onClick={() =>
+                                    void connectionBatch.start(selectedAccounts)
+                                  }
+                                >
+                                  <Activity size={12} />
+                                  测试连接
+                                </button>
+                                <RecoverSelectedButton
+                                  key={connectionKey}
+                                  accounts={selectedAccounts}
+                                  online={state.online}
+                                  report={report}
+                                />
+                                <button
+                                  disabled={
+                                    !state.online || !hasSelectedResetCredit
+                                  }
+                                  onClick={() =>
+                                    showDialog({
+                                      kind: "reset",
+                                      accounts: selectedAccounts,
+                                    })
+                                  }
+                                >
+                                  <Ticket size={12} />
+                                  使用重置卡
+                                </button>
+                                <button
+                                  disabled={
+                                    !state.online || liveSelected.size === 0
+                                  }
+                                  onClick={() =>
+                                    showDialog({
+                                      kind: "proxy",
+                                      accounts: selectedAccounts,
+                                    })
+                                  }
+                                >
+                                  <Network size={12} />
+                                  选择代理
+                                </button>
+                                <button
+                                  disabled={
+                                    !state.online || liveSelected.size === 0
+                                  }
+                                  onClick={() => {
+                                    showDialog({
+                                      kind: "templates",
+                                      account: null,
+                                      accounts: selectedAccounts,
+                                    });
+                                  }}
+                                >
+                                  <LayoutTemplate size={12} />
+                                  应用模板
+                                </button>
+                                <button
+                                  className="danger-text"
+                                  disabled={
+                                    !state.online || liveSelected.size === 0
+                                  }
+                                  onClick={() =>
+                                    showDialog({
+                                      kind: "delete",
+                                      accounts: selectedAccounts,
+                                    })
+                                  }
+                                >
+                                  <Trash2 size={12} />
+                                  删除所选
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          <ConnectionBatchResults control={connectionBatch} />
+                          <MobileAccounts
+                            active={state.foreground !== false}
+                            connectionKey={connectionKey}
+                            accounts={filteredAccounts}
+                            accountById={accountById}
+                            online={state.online}
+                            selected={liveSelected}
+                            pendingScheduleIds={pendingScheduleIds}
+                            optimisticSchedulable={optimisticSchedulable}
+                            select={toggleSelect}
+                            schedule={mobileSchedule}
+                            accountActions={accountActions}
+                            error={handleAccountError}
+                            report={report}
+                          />
+                        </div>
+                        {!filteredAccounts.length && (
+                          <Empty text="没有符合条件的账号" />
+                        )}
+                      </KeyQuotaProvider>
+                    )}
+                    {page === "events" && (
+                      <div className="events-view">
+                        <nav
+                          className="event-tabs"
+                          role="tablist"
+                          aria-label="事件类型"
+                        >
+                          {(
+                            [
+                              ["degradation", "降智错误"],
+                              ["other", "其他错误"],
+                              ["recoveries", "恢复历史"],
+                              ["logs", "日志"],
+                            ] as const
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              role="tab"
+                              id={`${id}-tab`}
+                              aria-selected={eventTab === id}
+                              aria-controls={`${id}-panel`}
+                              onClick={() => setEventTab(id)}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </nav>
+                        <div className="event-panels">
+                          {(eventTab === "degradation" ||
+                            eventTab === "other") && (
+                            <section
+                              id={`${eventTab}-panel`}
+                              className="event-panel"
+                              role="tabpanel"
+                              aria-labelledby={`${eventTab}-tab`}
+                            >
+                              <div className="section-heading">
+                                <span>{eventRows.length} 条记录</span>
+                                <button
+                                  className="text-button"
+                                  disabled={!state.online || eventFeed.loading}
+                                  onClick={() => void loadEvents()}
+                                >
+                                  刷新记录
+                                </button>
+                              </div>
+                              {eventFeed.error && (
+                                <p className="bad-text" role="alert">
+                                  {eventFeed.error}{" "}
+                                  <button onClick={() => void loadEvents()}>
+                                    重试
+                                  </button>
+                                </p>
+                              )}
+                              <div className="error-list">
+                                {eventRows.map((error) =>
+                                  errorRow(error, eventTab),
+                                )}
+                                {!eventRows.length && (
+                                  <Empty
+                                    text={
+                                      eventFeed.loading
+                                        ? "正在读取"
+                                        : eventFeed.error
+                                          ? "记录暂不可用"
+                                          : "暂无错误记录"
+                                    }
+                                  />
+                                )}
+                              </div>
+                              {eventFeed.cursor !== null && (
+                                <button
+                                  className="load-more"
+                                  disabled={!state.online || eventFeed.loading}
+                                  onClick={() => void loadEvents("more")}
+                                >
+                                  加载更早记录
+                                </button>
+                              )}
+                            </section>
+                          )}
+                          <section
+                            id="logs-panel"
+                            className="event-panel"
+                            role="tabpanel"
+                            aria-labelledby="logs-tab"
+                            hidden={eventTab !== "logs"}
+                          >
+                            {eventTab === "logs" && (
+                              <Suspense fallback={null}>
+                                <LazyDetectionLogs
+                                  key={connectionKey}
+                                  active={
+                                    page === "events" && eventTab === "logs"
+                                  }
+                                  online={state.online}
+                                  connectionKey={connectionKey}
+                                />
+                              </Suspense>
+                            )}
+                          </section>
+                          <section
+                            id="recoveries-panel"
+                            className="event-panel"
+                            role="tabpanel"
+                            aria-labelledby="recoveries-tab"
+                            hidden={eventTab !== "recoveries"}
+                          >
+                            {eventTab === "recoveries" && (
+                              <Suspense fallback={null}>
+                                <LazyRecoveryHistory
+                                  key={connectionKey}
+                                  latest={snap.recoveries ?? []}
+                                  accountNameById={stableAccountNameById}
+                                  online={state.online}
+                                  active={eventTab === "recoveries"}
+                                  connectionKey={connectionKey}
+                                  report={report}
+                                />
+                              </Suspense>
+                            )}
+                          </section>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1785,6 +2158,11 @@ export default function App() {
                 onPointerDown={() => {
                   if (p.id === "records") {
                     void LazyUsageRecords.preload().catch(() => {});
+                  } else if (p.id === "events") {
+                    void LazyDetectionLogs.preload().catch(() => {});
+                    void LazyRecoveryHistory.preload().catch(() => {});
+                  } else if (p.id === "features" || p.id === "settings") {
+                    void LazySettingsView.preload().catch(() => {});
                   }
                 }}
                 onClick={() => navigatePage(p.id)}
@@ -1860,6 +2238,7 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <ConnectionView
+              key={`${connectionModal.baseUrl}:${connectionModal.name}:${Boolean(connectionModal.requireKey)}`}
               state={state}
               initialUrl={connectionModal.baseUrl}
               initialName={connectionModal.name}
@@ -2206,9 +2585,18 @@ export default function App() {
   );
 }
 function Empty({ text }: { text: string }) {
+  const icon = text.startsWith("正在") ? (
+    <LoaderCircle size={22} className="spin" />
+  ) : text.includes("暂不可用") ? (
+    <CircleAlert size={22} />
+  ) : text.startsWith("没有") ? (
+    <Search size={22} />
+  ) : (
+    <Check size={23} />
+  );
   return (
     <div className="empty">
-      <Check size={23} />
+      {icon}
       <p>{text}</p>
     </div>
   );

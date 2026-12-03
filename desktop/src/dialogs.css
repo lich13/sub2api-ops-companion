@@ -485,11 +485,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@media (max-width: 520px) {
-  .lm-candidates > div {
-    grid-template-columns: minmax(0, 1fr) 70px 56px;
-    gap: 6px;
-  }
+@media (max-width: 640px) {
   .model-test-groups > div {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -500,6 +496,12 @@
   }
   .model-test-groups > div > span:nth-child(5) {
     grid-column: 2;
+  }
+}
+@media (max-width: 520px) {
+  .lm-candidates > div {
+    grid-template-columns: minmax(0, 1fr) 70px 56px;
+    gap: 6px;
   }
   .model-test-content .fingerprint-status-row > button {
     flex-basis: 100%;

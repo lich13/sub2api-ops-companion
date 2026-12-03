@@ -19,7 +19,7 @@ import { api, command } from "./bridge";
 import { errorMessage as errorText } from "./bridgeError";
 import { isCleanEscape } from "./dialogFocus";
 import type { DeleteProxyBatchReply } from "./protocol";
-import { fullTime } from "./types";
+import { accountTypeLabel, fullTime, platformLabel } from "./types";
 import {
   ProxyBatchAdd,
   ProxyDialog,
@@ -104,6 +104,10 @@ export default function ProxyManagement({
   const [diagnostics, setDiagnostics] = useState<
     Record<number, { connection?: ConnectionResult; quality?: QualityResult }>
   >({});
+  const [rowBusyById, setRowBusyById] = useState<
+    Record<number, "test" | "quality">
+  >({});
+  const rowBusyRef = useRef(new Set<number>());
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -141,6 +145,8 @@ export default function ProxyManagement({
     setSelected(new Set());
     setDialog(null);
     setDiagnostics({});
+    setRowBusyById({});
+    rowBusyRef.current.clear();
     setBusy("");
     setError("");
     operationLock.current = false;
@@ -154,6 +160,8 @@ export default function ProxyManagement({
       setBusy("");
       operationLock.current = false;
       setDiagnostics({});
+      setRowBusyById({});
+      rowBusyRef.current.clear();
       setDialog((d) => (d?.kind === "credentials" ? null : d));
     }
   }, [online]);
@@ -241,7 +249,128 @@ export default function ProxyManagement({
       return next;
     });
   }
+  function mergeRowConnection(id: number, result: ConnectionResult) {
+    setDiagnostics((old) => ({
+      ...old,
+      [id]: { ...old[id], connection: result },
+    }));
+    setData((prev) => ({
+      ...prev,
+      items: prev.items.map((item) =>
+        item.id !== id
+          ? item
+          : {
+              ...item,
+              latency_status: result.success ? "ok" : "failed",
+              latency_ms: result.latency_ms ?? item.latency_ms,
+              country: result.country || item.country,
+              region: result.region || item.region,
+              city: result.city || item.city,
+            },
+      ),
+    }));
+  }
+  function mergeRowQuality(id: number, result: QualityResult) {
+    const derivedStatus = result.items.some((i) => i.status === "fail")
+      ? "failed"
+      : result.items.some((i) => i.status === "challenge")
+        ? "challenge"
+        : result.items.some((i) => i.status === "warn")
+          ? "warn"
+          : "healthy";
+    setDiagnostics((old) => ({
+      ...old,
+      [id]: { ...old[id], quality: result },
+    }));
+    setData((prev) => ({
+      ...prev,
+      items: prev.items.map((item) =>
+        item.id !== id
+          ? item
+          : {
+              ...item,
+              quality_grade: result.grade,
+              quality_score: result.score,
+              quality_status: derivedStatus,
+            },
+      ),
+    }));
+  }
+  async function diagnoseRow(row: ProxyRow, action: "test" | "quality-check") {
+    if (!online || !!busy || rowBusyRef.current.has(row.id)) return;
+    const token = generation.current,
+      key = connectionKey;
+    const valid = () =>
+      alive.current &&
+      token === generation.current &&
+      current.current.online &&
+      current.current.connectionKey === key;
+    rowBusyRef.current.add(row.id);
+    setRowBusyById((prev) => ({
+      ...prev,
+      [row.id]: action === "test" ? "test" : "quality",
+    }));
+    setError("");
+    setMessage("");
+    try {
+      if (action === "test") {
+        const result = await api<ConnectionResult>(
+          "POST",
+          `/proxies/${row.id}/test`,
+        );
+        if (!valid()) return;
+        mergeRowConnection(row.id, result);
+        if (result.success) {
+          setMessage(
+            `连接成功${result.latency_ms == null ? "" : ` · ${result.latency_ms} ms`}`,
+          );
+        } else {
+          setDialog({
+            kind: "results",
+            title: "连接测试结果",
+            rows: [
+              {
+                name: row.name,
+                ok: false,
+                message: result.message || "连接失败",
+              },
+            ],
+          });
+        }
+      } else {
+        const result = await api<QualityResult>(
+          "POST",
+          `/proxies/${row.id}/quality-check`,
+        );
+        if (!valid()) return;
+        mergeRowQuality(row.id, result);
+        setDialog({ kind: "quality", row, value: result });
+      }
+    } catch (e) {
+      if (valid()) {
+        setDialog({
+          kind: "results",
+          title: `${action === "test" ? "连接测试" : "质量检测"}结果`,
+          rows: [{ name: row.name, ok: false, message: errorText(e) }],
+        });
+      }
+    } finally {
+      rowBusyRef.current.delete(row.id);
+      if (valid()) {
+        setRowBusyById((prev) => {
+          if (!(row.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[row.id];
+          return next;
+        });
+      }
+    }
+  }
   async function diagnose(rows: ProxyRow[], action: "test" | "quality-check") {
+    if (rows.length === 1) {
+      await diagnoseRow(rows[0], action);
+      return;
+    }
     await operate(
       action === "test" ? "测试连接" : "质量检测",
       async (valid) => {
@@ -258,10 +387,7 @@ export default function ProxyManagement({
                     `/proxies/${row.id}/test`,
                   );
                   if (!valid()) return;
-                  setDiagnostics((old) => ({
-                    ...old,
-                    [row.id]: { ...old[row.id], connection: result },
-                  }));
+                  mergeRowConnection(row.id, result);
                   results.push({
                     name: row.name,
                     ok: result.success,
@@ -275,10 +401,7 @@ export default function ProxyManagement({
                     `/proxies/${row.id}/quality-check`,
                   );
                   if (!valid()) return;
-                  setDiagnostics((old) => ({
-                    ...old,
-                    [row.id]: { ...old[row.id], quality: result },
-                  }));
+                  mergeRowQuality(row.id, result);
                   results.push({
                     name: row.name,
                     ok: true,
@@ -293,8 +416,6 @@ export default function ProxyManagement({
                       .filter(Boolean)
                       .join("\n"),
                   });
-                  if (rows.length === 1)
-                    setDialog({ kind: "quality", row, value: result });
                 }
               } catch (e) {
                 results.push({
@@ -307,15 +428,11 @@ export default function ProxyManagement({
           }),
         );
         if (!valid()) return;
-        if (rows.length > 1 || results.some((r) => !r.ok))
-          setDialog({
-            kind: "results",
-            title: `${action === "test" ? "连接测试" : "质量检测"}结果`,
-            rows: results,
-          });
-        else if (action === "test")
-          setMessage(results[0]?.message ?? "测试完成");
-        await load();
+        setDialog({
+          kind: "results",
+          title: `${action === "test" ? "连接测试" : "质量检测"}结果`,
+          rows: results,
+        });
       },
     );
   }
@@ -475,35 +592,47 @@ export default function ProxyManagement({
     );
   }
   function rowActions(row: ProxyRow) {
+    const rowAction = rowBusyById[row.id];
+    const rowBlocked = blocked || !!rowAction;
     return (
       <div className="proxy-row-actions">
         <button
           title="测试连接"
           aria-label="测试连接"
-          disabled={blocked}
-          onClick={() => void diagnose([row], "test")}
+          aria-busy={rowAction === "test"}
+          disabled={rowBlocked}
+          onClick={() => void diagnoseRow(row, "test")}
         >
-          <Check size={15} />
+          {rowAction === "test" ? (
+            <LoaderCircle size={15} className="spin" />
+          ) : (
+            <Check size={15} />
+          )}
           测试
         </button>
         <button
-          disabled={blocked}
-          onClick={() => void diagnose([row], "quality-check")}
+          disabled={rowBlocked}
+          aria-busy={rowAction === "quality"}
+          onClick={() => void diagnoseRow(row, "quality-check")}
           title="质量检测"
           aria-label="质量检测"
         >
-          <ShieldCheck size={15} />
+          {rowAction === "quality" ? (
+            <LoaderCircle size={15} className="spin" />
+          ) : (
+            <ShieldCheck size={15} />
+          )}
           质量
         </button>
         <button
-          disabled={blocked}
+          disabled={rowBlocked}
           onClick={() => setDialog({ kind: "edit", row })}
         >
           <Pencil size={15} />
           编辑
         </button>
         <button
-          disabled={blocked}
+          disabled={rowBlocked}
           className="danger-text"
           onClick={() => setDialog({ kind: "delete", rows: [row] })}
         >
@@ -1020,7 +1149,8 @@ export default function ProxyManagement({
               <li key={a.id}>
                 <b>{a.name}</b>
                 <span>
-                  #{a.id} · {a.platform} · {a.type}
+                  #{a.id} · {platformLabel(a.platform)} ·{" "}
+                  {accountTypeLabel(a.type, "full")}
                 </span>
               </li>
             ))}

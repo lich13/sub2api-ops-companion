@@ -29,8 +29,6 @@ import type {
   AccountTokenReply,
 } from "./protocol";
 const Context = createContext({
-  accounts: [] as Account[],
-  accountById: new Map<number, Account>(),
   seconds: 60,
   ready: true,
   visible: true,
@@ -45,13 +43,11 @@ export function KeyQuotaProvider({
   online,
   active,
   enabled,
-  accounts = [],
   children,
 }: {
   online: boolean;
   active: boolean;
   enabled: boolean;
-  accounts?: Account[];
   children: ReactNode;
 }) {
   const [value, setValue] = useState<Settings | null>(null),
@@ -75,14 +71,6 @@ export function KeyQuotaProvider({
       alive = false;
     };
   }, [online, active, visible, enabled, retry]);
-  const stableAccounts = useMemo(
-    () => (enabled ? accounts : []),
-    [enabled, accounts],
-  );
-  const accountById = useMemo(
-    () => new Map(stableAccounts.map((a) => [a.id, a])),
-    [stableAccounts],
-  );
   const reload = useCallback(() => setRetry((n) => n + 1), []);
   const saved = useCallback((v: Settings) => {
     setValue(v);
@@ -90,8 +78,6 @@ export function KeyQuotaProvider({
   }, []);
   const contextValue = useMemo(
     () => ({
-      accounts: stableAccounts,
-      accountById,
       seconds: value?.seconds ?? 60,
       revision: value?.revision ?? "",
       ready: !!value && !error,
@@ -100,7 +86,7 @@ export function KeyQuotaProvider({
       reload,
       saved,
     }),
-    [stableAccounts, accountById, value, error, visible, active, reload, saved],
+    [value, error, visible, active, reload, saved],
   );
   return <Context.Provider value={contextValue}>{children}</Context.Provider>;
 }

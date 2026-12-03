@@ -3,10 +3,7 @@ import { CircleHelp, TriangleAlert } from "lucide-react";
 import { fullTime, type Account } from "./types";
 import { useSharedCountdownNow } from "./useDocumentVisible";
 
-export function remainingRestriction(
-  until: string | undefined,
-  now: number,
-): string {
+function remainingRestriction(until: string | undefined, now: number): string {
   const end = until ? Date.parse(until) : NaN;
   if (!Number.isFinite(end)) return "时间未知";
   const seconds = Math.ceil((end - now) / 1000);

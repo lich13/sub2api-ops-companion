@@ -2,10 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import FingerprintBankStatus, {
-  type BankVersion,
-} from "./FingerprintBankStatus";
+import FingerprintBankStatus from "./FingerprintBankStatus";
 import { api } from "./bridge";
+import type { BankVersionReply } from "./protocol";
+
+type BankVersion = BankVersionReply<number | string> & { built_at: string };
 
 vi.mock("./bridge", () => ({ api: vi.fn() }));
 

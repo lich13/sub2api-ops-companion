@@ -75,7 +75,6 @@ export const normalizeProfile = (value: Profile): Profile => ({
     target: r.target.trim(),
   })),
 });
-const profileOf = (value: Profile): Profile => normalizeProfile(value);
 const running = (batch: Batch | null) =>
   batch?.items.some((item) =>
     ["queued", "running", "checking"].includes(item.status),
@@ -470,7 +469,7 @@ export default function AccountTemplates({
           expected_version: saved.version,
           ...(method === "DELETE"
             ? {}
-            : { name: value!.name.trim(), ...profileOf(value!) }),
+            : { name: value!.name.trim(), ...normalizeProfile(value!) }),
         },
       );
       if (current !== configGeneration.current) return;
@@ -499,6 +498,9 @@ export default function AccountTemplates({
       ...value.items,
       ...getOperations().filter((item) => !ids.has(item.id)),
     ]);
+    if (!running(value)) {
+      void command("refresh").catch(report);
+    }
     if (
       value.items.length > 0 &&
       value.items.every((item) => item.status === "completed")
@@ -572,9 +574,9 @@ export default function AccountTemplates({
         return;
       acceptBatch(result);
       setBatchError("");
-      await readBatch(result.batch_id, current);
-      if (current === configGeneration.current && epoch === operationEpoch())
-        void command("refresh").catch(report);
+      if (running(result)) {
+        await readBatch(result.batch_id, current);
+      }
     } catch (e) {
       if (current === configGeneration.current && epoch === operationEpoch()) {
         setError(errorMessage(e) || "模板应用失败");

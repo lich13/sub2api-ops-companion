@@ -9,26 +9,6 @@ import {
   type PriorityView,
 } from "./priorities";
 
-export function groupPriorityAccounts(
-  items: PriorityAccount[],
-  version = "",
-): PriorityPlatform[] {
-  const groups = new Map<string, PriorityAccount[]>();
-  for (const item of items) {
-    const group = groups.get(item.platform) ?? [];
-    group.push(item);
-    groups.set(item.platform, group);
-  }
-  return sortPriorityPlatforms(
-    [...groups].map(([platform, accounts]) => ({
-      platform,
-      items: accounts,
-      version,
-      last_task: null,
-      parallelism: 1,
-    })),
-  );
-}
 const jobs = new Map<string, PriorityTask>();
 const requests = new Map<string, { signature: string; id: string }>();
 let active: PriorityTask | null = null;
@@ -73,17 +53,26 @@ function list(accounts: Account[]): PriorityView {
     status: a.status,
     schedulable: a.schedulable,
   }));
+  const grouped = new Map<string, PriorityAccount[]>();
+  for (const item of items) {
+    const bucket = grouped.get(item.platform);
+    if (bucket) bucket.push(item);
+    else grouped.set(item.platform, [item]);
+  }
   return {
-    platforms: groupPriorityAccounts(items).map((group) => ({
-      ...group,
-      parallelism: widths.get(group.platform) ?? 1,
-      version: version(accounts, group.platform),
-      last_task: summary(
-        [...jobs.values()]
-          .reverse()
-          .find((task) => task.platform === group.platform) ?? null,
-      ),
-    })),
+    platforms: sortPriorityPlatforms(
+      [...grouped].map(([platform, platformItems]): PriorityPlatform => ({
+        platform,
+        items: platformItems,
+        parallelism: widths.get(platform) ?? 1,
+        version: version(accounts, platform),
+        last_task: summary(
+          [...jobs.values()]
+            .reverse()
+            .find((task) => task.platform === platform) ?? null,
+        ),
+      })),
+    ),
     active_task: summary(active),
   };
 }

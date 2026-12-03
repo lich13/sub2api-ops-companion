@@ -3,14 +3,11 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import sharedYaml from "../../tests/contracts/structured-config.json";
-import Sub2ApiConfig, {
-  structuredText,
-  structuredValue,
-  type ConfigDocument,
-} from "./Sub2ApiConfig";
+import Sub2ApiConfig, { type ConfigDocument } from "./Sub2ApiConfig";
+import { structuredText, structuredValue } from "./sub2apiStructuredYaml";
 import { configPreview } from "./sub2apiConfigPreview";
-import { api } from "./bridge";
-vi.mock("./bridge", () => ({ api: vi.fn() }));
+import { api, command } from "./bridge";
+vi.mock("./bridge", () => ({ api: vi.fn(), command: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let container: HTMLDivElement, root: Root, fixture: ConfigDocument;
 const button = (text: string) =>

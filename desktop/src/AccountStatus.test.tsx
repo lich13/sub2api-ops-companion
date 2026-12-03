@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import AccountStatus, { remainingRestriction } from "./AccountStatus";
+import AccountStatus from "./AccountStatus";
 import type { Account } from "./types";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -60,23 +60,30 @@ afterEach(async () => {
 });
 
 describe("remaining restriction", () => {
-  it("formats remaining days, hours, minutes, and seconds", () => {
-    expect(remainingRestriction("2026-10-27T19:00:00.000Z", now)).toBe(
-      "11天19小时",
+  async function limitText(until: string | undefined) {
+    await render(
+      account({
+        blockers: [{ code: "rate_limit_reset_at", label: "上游限流", until }],
+      }),
     );
-    expect(remainingRestriction("2026-10-16T05:27:00.000Z", now)).toBe(
-      "5小时27分钟",
+    return container.querySelector(".limit-until")?.textContent ?? "";
+  }
+
+  it("formats remaining days, hours, minutes, and seconds", async () => {
+    expect(await limitText("2026-10-27T19:00:00.000Z")).toBe(
+      "11天19小时后自动解除",
     );
-    expect(remainingRestriction("2026-10-16T00:02:30.000Z", now)).toBe("2分钟");
-    expect(remainingRestriction("2026-10-16T00:00:30.000Z", now)).toBe("30秒");
+    expect(await limitText("2026-10-16T05:27:00.000Z")).toBe(
+      "5小时27分钟后自动解除",
+    );
+    expect(await limitText("2026-10-16T00:02:30.000Z")).toBe("2分钟后自动解除");
+    expect(await limitText("2026-10-16T00:00:30.000Z")).toBe("30秒后自动解除");
   });
 
-  it("distinguishes an expired deadline from a missing or invalid one", () => {
-    expect(remainingRestriction("2026-10-15T23:59:59.000Z", now)).toBe(
-      "等待状态刷新",
-    );
-    expect(remainingRestriction(undefined, now)).toBe("时间未知");
-    expect(remainingRestriction("not-a-date", now)).toBe("时间未知");
+  it("distinguishes an expired deadline from a missing or invalid one", async () => {
+    expect(await limitText("2026-10-15T23:59:59.000Z")).toBe("等待状态刷新");
+    expect(await limitText(undefined)).toBe("时间未知");
+    expect(await limitText("not-a-date")).toBe("时间未知");
   });
 });
 
@@ -277,5 +284,35 @@ describe("account status display", () => {
         .querySelector('[aria-label^="状态说明："]')
         ?.getAttribute("aria-label"),
     ).not.toContain("最近上游错误");
+  });
+
+  it("toggles inline status reason on touch-friendly help button click", async () => {
+    await render(
+      account({
+        blockers: [
+          {
+            code: "rate_limit_reset_at",
+            label: "上游限流",
+            until: "2026-10-16T00:05:00.000Z",
+          },
+        ],
+      }),
+    );
+    const help = container.querySelector<HTMLButtonElement>(
+      ".account-status-help",
+    );
+    expect(help).not.toBeNull();
+    expect(help?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".account-status-reason")).toBeNull();
+
+    await act(async () => help!.click());
+    expect(help?.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      container.querySelector(".account-status-reason")?.textContent,
+    ).toContain("Fixture upstream rate limit");
+
+    await act(async () => help!.click());
+    expect(help?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".account-status-reason")).toBeNull();
   });
 });

@@ -210,16 +210,14 @@ export function useRecordFeed(
     refresh: () => request("head"),
     more,
     retryMore: () => request("more", epoch.current, true),
-    detail: (id: number) => {
+    detail: async (id: number) => {
       const generation = epoch.current;
-      return serial(async () => {
-        if (generation !== epoch.current || !enabled.current)
-          throw new Error("读取已取消");
-        const row = await api<UsageRecord>("GET", `/usage-records/${id}`);
-        if (generation !== epoch.current || !enabled.current)
-          throw new Error("读取已取消");
-        return row;
-      });
+      if (generation !== epoch.current || !enabled.current)
+        throw new Error("读取已取消");
+      const row = await api<UsageRecord>("GET", `/usage-records/${id}`);
+      if (generation !== epoch.current || !enabled.current)
+        throw new Error("读取已取消");
+      return row;
     },
   };
 }
