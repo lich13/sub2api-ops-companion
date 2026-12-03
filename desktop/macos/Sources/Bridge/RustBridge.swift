@@ -229,7 +229,25 @@ public final class RustBridge: Sendable {
     public func command<T: Decodable & Sendable>(_ name: String, args: JSONValue = .object([:])) async throws -> T {
         let payloadData = try Self.threadJSONEncoder().encode(args)
         let responseData = try await rawCommand(name, payloadData: payloadData)
-        return try decodeCommandResponse(responseData)
+        let result: T = try decodeCommandResponse(responseData)
+        if name == "get_state",
+           let vs = result as? ViewState,
+           let snap = vs.snapshot,
+           let rev = vs.snapshot_revision,
+           rev != 0
+        {
+            let connKey = "\(vs.connection_revision ?? 0)|\(vs.preferences.base_url)"
+            state.withLock { s in
+                if s.cachedSnapshot == nil {
+                    s.cachedSnapshot = CachedSnapshotContext(
+                        connectionKey: connKey,
+                        snapshotRevision: rev,
+                        snapshot: snap
+                    )
+                }
+            }
+        }
+        return result
     }
 
     public func commandVoid(_ name: String, args: JSONValue = .object([:])) async throws {

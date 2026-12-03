@@ -45,6 +45,8 @@ public struct ModelDetectionSheet: View {
     @State private var loading: Bool = true
     @State private var saving: Bool = false
     @State private var error: String = ""
+    @State private var loadSeq: UInt64 = 0
+    @State private var confirmDiscard: Bool = false
 
     public init(account: Account, store: AppStore, onClose: @escaping () -> Void) {
         self.account = account
@@ -108,17 +110,39 @@ public struct ModelDetectionSheet: View {
         return "暂无记录"
     }
 
+    private var isRunningJob: Bool {
+        ["queued", "running", "retrying", "handling"].contains(serverState?.status ?? "")
+    }
+
+    private func requestDismiss(fromEscape: Bool = false) {
+        switch LinearModalDismissPolicy.resolve(
+            busy: saving,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
+        ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
+    }
+
     public var body: some View {
         let activeJobId = serverState?.job_id ?? ""
         let rawStatus = serverState?.status ?? (enabled ? "waiting" : "disabled")
 
-        LinearModalCard(
-            title: "定时检测",
-            subtitle: "\(account.name) #\(account.id)",
-            width: 520,
-            closeDisabled: saving,
-            onClose: onClose
-        ) {
+        ZStack {
+            LinearModalCard(
+                title: "定时检测",
+                subtitle: "\(account.name) #\(account.id)",
+                width: 520,
+                closeDisabled: saving,
+                onClose: { requestDismiss() }
+            ) {
             if loading && serverState == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -325,7 +349,7 @@ public struct ModelDetectionSheet: View {
 
             Spacer()
 
-            Button("关闭", action: onClose)
+            Button("关闭") { requestDismiss() }
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(saving)
 
@@ -335,10 +359,26 @@ public struct ModelDetectionSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!store.state.online || loading || loadingModels || saving || invalidInterval || modelChangedExternally || blockedByModel)
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
-        .sub2opsDialogFocus(canBackdropDismiss: !saving && !isDirty) {
-            if !saving { onClose() }
-        }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !saving && !isRunningJob && !isDirty && !confirmDiscard,
+            onBackdrop: {
+                if confirmDiscard {
+                    confirmDiscard = false
+                } else if !isRunningJob {
+                    requestDismiss()
+                }
+            },
+            onEscape: { requestDismiss(fromEscape: true) }
+        )
         .task(id: "\(store.connectionKey):\(account.id):\(store.state.online)") {
             guard store.state.online else {
                 loading = false
@@ -385,17 +425,43 @@ public struct ModelDetectionSheet: View {
 
     private func readAll(replaceDraft: Bool, refreshDirectory: Bool) async {
         guard store.state.online else { return }
-        ModelDirectoryStore.shared.bindConnection(store.connectionKey)
+        loadSeq &+= 1
+        let capturedSeq = loadSeq
+        let capturedKey = store.connectionKey
+        let accountId = account.id
+        ModelDirectoryStore.shared.bindConnection(capturedKey)
         if serverState == nil { loading = true }
         loadingModels = true
         error = ""
         defer {
-            loading = false
-            loadingModels = false
+            if loadSeq == capturedSeq && store.connectionKey == capturedKey {
+                loading = false
+                loadingModels = false
+            }
         }
 
-        do {
-            let raw: ModelDetectionReply = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-detection")
+        async let detectionFetch: Result<ModelDetectionReply, Error> = {
+            do {
+                let raw: ModelDetectionReply = try await RustBridge.shared.api("GET", "/accounts/\(accountId)/model-detection")
+                return .success(raw)
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let modelsFetch: Result<[ModelOption], Error> = {
+            do {
+                let list = try await ModelDirectoryStore.shared.readModels(accountId: accountId, refresh: refreshDirectory)
+                return .success(list)
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        let (detResult, modResult) = await (detectionFetch, modelsFetch)
+        guard !Task.isCancelled, loadSeq == capturedSeq, store.connectionKey == capturedKey else { return }
+
+        switch detResult {
+        case .success(let raw):
             serverState = raw
             globalModelId = raw.global_model_id
             serverModelId = raw.model_id
@@ -407,21 +473,21 @@ public struct ModelDetectionSheet: View {
                 modelOverride = raw.model_override ?? ""
                 loadedModelId = serverModelId
             }
-        } catch {
-            self.error = error.localizedDescription
+        case .failure(let err):
+            self.error = err.localizedDescription
             return
         }
 
-        do {
-            let list = try await ModelDirectoryStore.shared.readModels(accountId: account.id, refresh: refreshDirectory)
+        switch modResult {
+        case .success(let list):
             candidateModels = list
             modelsReady = true
-        } catch {
-            if ModelDirectoryStore.isRevoked(error) {
+        case .failure(let err):
+            if ModelDirectoryStore.isRevoked(err) {
                 candidateModels = []
                 modelsReady = false
             }
-            self.error = error.localizedDescription
+            self.error = err.localizedDescription
         }
     }
 

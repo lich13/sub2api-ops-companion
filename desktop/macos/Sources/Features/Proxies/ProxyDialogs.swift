@@ -27,6 +27,7 @@ public struct ProxyEditorSheet: View {
     @State private var backupOptions: [ProxyManagedRow] = []
     @State private var busy: Bool = false
     @State private var errorText: String = ""
+    @State private var confirmDiscard: Bool = false
 
     public init(row: ProxyManagedRow?, online: Bool, onSaved: @escaping () -> Void, onClose: @escaping () -> Void) {
         self.row = row
@@ -77,14 +78,32 @@ public struct ProxyEditorSheet: View {
             || backupProxyId != initialBackup
     }
 
-    public var body: some View {
-        LinearModalCard(
-            title: row == nil ? "新增 IP" : "编辑 IP",
-            subtitle: row.map { "\($0.name) · #\($0.id)" },
-            width: 500,
-            closeDisabled: busy,
-            onClose: onClose
+    private func requestDismiss() {
+        switch LinearModalDismissPolicy.resolve(
+            busy: busy,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
         ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            LinearModalCard(
+                title: row == nil ? "新增 IP" : "编辑 IP",
+                subtitle: row.map { "\($0.name) · #\($0.id)" },
+                width: 500,
+                closeDisabled: busy,
+                onClose: requestDismiss
+            ) {
             VStack(alignment: .leading, spacing: 10) {
                 labeledField("名称", text: $name, prompt: "节点备注名")
 
@@ -231,7 +250,7 @@ public struct ProxyEditorSheet: View {
             }
         } footer: {
             Spacer()
-            Button("取消", action: onClose)
+            Button("取消", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(busy)
             Button(busy ? "保存中…" : (row == nil ? "新增" : "保存")) {
@@ -239,8 +258,20 @@ public struct ProxyEditorSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!online || busy)
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
-        .sub2opsDialogFocus(canBackdropDismiss: !busy && !isDirty, onEscape: { if !busy { onClose() } })
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
+            onBackdrop: requestDismiss,
+            onEscape: requestDismiss
+        )
         .task(id: fallbackMode) {
             guard fallbackMode == "proxy", online else { return }
             do {

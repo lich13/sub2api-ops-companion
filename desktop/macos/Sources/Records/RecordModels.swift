@@ -288,10 +288,37 @@ public enum RecordFormatting {
         return steps
     }
 
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let decimalFormat6 = Decimal.FormatStyle.number
+        .locale(posixLocale)
+        .grouping(.never)
+        .precision(.fractionLength(6))
+    private static let decimalFormat4 = Decimal.FormatStyle.number
+        .locale(posixLocale)
+        .grouping(.never)
+        .precision(.fractionLength(4))
+    private static let decimalFormat2 = Decimal.FormatStyle.number
+        .locale(posixLocale)
+        .grouping(.never)
+        .precision(.fractionLength(2))
+
+    private static func decimalFormatStyle(digits: Int) -> Decimal.FormatStyle {
+        switch digits {
+        case 6: return decimalFormat6
+        case 4: return decimalFormat4
+        case 2: return decimalFormat2
+        default:
+            return Decimal.FormatStyle.number
+                .locale(posixLocale)
+                .grouping(.never)
+                .precision(.fractionLength(digits))
+        }
+    }
+
     /// Exact Decimal rounding matching `desktop/src/records.ts` `decimal()` (including scientific notation).
     public static func decimal(_ raw: String?, digits: Int) -> String {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
-              let dec = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")),
+              let dec = Decimal(string: raw, locale: posixLocale),
               !dec.isNaN
         else {
             return "—"
@@ -299,8 +326,7 @@ public enum RecordFormatting {
         var input = dec
         var rounded = Decimal()
         NSDecimalRound(&rounded, &input, digits, .plain)
-        return rounded.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))
-            .grouping(.never).precision(.fractionLength(digits)))
+        return rounded.formatted(decimalFormatStyle(digits: digits))
     }
 
     public static func money(_ raw: String?, digits: Int = 6) -> String {

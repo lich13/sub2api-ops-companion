@@ -5,7 +5,6 @@ public struct PageContentRouterView: View {
     public var compact: Bool
     public var mainWidth: CGFloat?
     @State private var visitedPages: Set<AppPage>
-    @State private var accountsScrollWidth: CGFloat? = nil
 
     public init(store: AppStore, compact: Bool = false, mainWidth: CGFloat? = nil) {
         self.store = store
@@ -52,29 +51,15 @@ public struct PageContentRouterView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             case .accounts:
-                let effectiveScrollWidth = accountsScrollWidth.map {
-                    if let mainWidth { return min($0, mainWidth) }
-                    return $0
+                VStack(alignment: .leading, spacing: 16) {
+                    accountsHeading
+                    AccountsPageView(store: store, viewportWidth: contentWidth)
+                        .id("accounts:\(store.connectionKey)")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                let effectiveAccountsWidth = effectiveScrollWidth.map { max(320, $0 - hPad * 2) } ?? contentWidth
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        accountsHeading
-                        AccountsPageView(store: store, viewportWidth: effectiveAccountsWidth)
-                            .id("accounts:\(store.connectionKey)")
-                    }
-                    .padding(.horizontal, hPad)
-                    .padding(.vertical, 18)
-                    .frame(width: effectiveScrollWidth, alignment: .topLeading)
-                    .frame(maxWidth: effectiveScrollWidth == nil ? .infinity : nil, alignment: .topLeading)
-                    .background(
-                        LinearWidthObserver(preferScrollContentWidth: true) { width in
-                            if abs(width - (accountsScrollWidth ?? -1)) >= 0.5 {
-                                accountsScrollWidth = width
-                            }
-                        }
-                    )
-                }
+                .padding(.horizontal, hPad)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             case .groups, .priorities:

@@ -6,8 +6,11 @@ import Observation
 public final class OperationStore {
     public private(set) var rows: [Operation] = []
     public private(set) var pendingByAccount: [Int: [Operation]] = [:]
+    public private(set) var pendingCountByAccount: [Int: Int] = [:]
     public private(set) var epoch: UInt64 = 0
     public private(set) var connectionKey: String = ""
+    public var operationLongPoll: Bool = false
+    @ObservationIgnored public var onError: (@MainActor (Error) -> Void)?
     public var isOpen: Bool = false {
         didSet {
             if oldValue != isOpen {
@@ -107,6 +110,7 @@ public final class OperationStore {
         activePollingKey = nil
         lastOnline = false
         lastActive = false
+        operationLongPoll = false
     }
 
     public func bindConnection(_ key: String) {
@@ -119,6 +123,8 @@ public final class OperationStore {
         pollSeq &+= 1
         rows = []
         pendingByAccount = [:]
+        pendingCountByAccount = [:]
+        operationLongPoll = false
         isOpen = false
         error = ""
         batchId = nil
@@ -134,11 +140,16 @@ public final class OperationStore {
         guard rows != next else { return }
         rows = next
         var indexed: [Int: [Operation]] = [:]
+        var counts: [Int: Int] = [:]
         for op in next where Self.isPending(op) {
             indexed[op.account_id, default: []].append(op)
+            counts[op.account_id, default: 0] += 1
         }
         if pendingByAccount != indexed {
             pendingByAccount = indexed
+        }
+        if pendingCountByAccount != counts {
+            pendingCountByAccount = counts
         }
     }
 
@@ -286,6 +297,7 @@ public final class OperationStore {
         var job = initial
         var after = 0
         var step = 0
+        var needsBackoffSleep = !operationLongPoll
         while true {
             try Task.checkCancellation()
             guard epoch == currentEpoch else {
@@ -324,22 +336,55 @@ public final class OperationStore {
                 }
                 onEvent(TestEvent(type: "status", text: statusText))
             }
-            let delayMs = Self.adaptivePollDelaysMs[min(step, Self.adaptivePollDelaysMs.count - 1)]
-            step += 1
-            try await Task.sleep(for: .milliseconds(delayMs))
+            let useLongPoll = operationLongPoll
+            if !useLongPoll || needsBackoffSleep {
+                let delayMs = Self.adaptivePollDelaysMs[min(step, Self.adaptivePollDelaysMs.count - 1)]
+                step += 1
+                try await Task.sleep(for: .milliseconds(delayMs))
+                guard epoch == currentEpoch else {
+                    throw RustBridgeError.connectionChanged
+                }
+            }
+            let suffix: String
+            if onEvent != nil {
+                suffix = useLongPoll ? "?after_event=\(after)&wait_ms=1500" : "?after_event=\(after)"
+            } else {
+                suffix = useLongPoll ? "?wait_ms=1500" : ""
+            }
+            let startedAt = ContinuousClock.now
+            let next: Operation = try await RustBridge.shared.api("GET", "/account-operations/\(job.id)\(suffix)")
+            let elapsed = ContinuousClock.now - startedAt
             guard epoch == currentEpoch else {
                 throw RustBridgeError.connectionChanged
             }
-            let suffix = onEvent != nil ? "?after_event=\(after)" : ""
-            let next: Operation = try await RustBridge.shared.api("GET", "/account-operations/\(job.id)\(suffix)")
-            guard epoch == currentEpoch else {
-                throw RustBridgeError.connectionChanged
+            let progressed = next.status != job.status
+                || next.next_event != job.next_event
+                || !(next.events ?? []).isEmpty
+            if useLongPoll {
+                if progressed {
+                    step = 0
+                    needsBackoffSleep = false
+                } else {
+                    needsBackoffSleep = elapsed < .milliseconds(50)
+                }
             }
             job = next
             if rows.contains(where: { $0.id == job.id }) {
                 setOperations(rows.map { $0.id == job.id ? job : $0 })
             } else {
                 setOperations([job] + rows)
+            }
+        }
+    }
+
+    public func refreshSnapshot() {
+        let currentEpoch = epoch
+        Task { @MainActor [weak self] in
+            do {
+                try await RustBridge.shared.commandVoid("refresh")
+            } catch {
+                guard let self, self.epoch == currentEpoch else { return }
+                self.onError?(error)
             }
         }
     }
@@ -354,7 +399,7 @@ public final class OperationStore {
     ) async throws -> OperationReceipt? {
         let job = try await submitOperation(account: account, action: action, payload: payload, expectedVersion: expectedVersion)
         let result = try await followOperation(initial: job, onUpdate: onUpdate)
-        Task { try? await RustBridge.shared.commandVoid("refresh") }
+        refreshSnapshot()
         return result
     }
 
@@ -395,22 +440,40 @@ public final class OperationStore {
         let currentEpoch = epoch
         var current = initial
         var step = 0
+        var needsBackoffSleep = !operationLongPoll
         onUpdate?(current)
         while !current.items.allSatisfy({ Self.isTerminal($0.status) }) {
-            let delayMs = Self.adaptivePollDelaysMs[min(step, Self.adaptivePollDelaysMs.count - 1)]
-            step += 1
-            try await Task.sleep(for: .milliseconds(delayMs))
+            let useLongPoll = operationLongPoll
+            if !useLongPoll || needsBackoffSleep {
+                let delayMs = Self.adaptivePollDelaysMs[min(step, Self.adaptivePollDelaysMs.count - 1)]
+                step += 1
+                try await Task.sleep(for: .milliseconds(delayMs))
+                guard epoch == currentEpoch else {
+                    throw RustBridgeError.connectionChanged
+                }
+            }
+            let path = useLongPoll
+                ? "/account-operations?batch_id=\(current.batch_id)&wait_ms=1500"
+                : "/account-operations?batch_id=\(current.batch_id)"
+            let startedAt = ContinuousClock.now
+            let reply: OperationListReply = try await RustBridge.shared.api("GET", path)
+            let elapsed = ContinuousClock.now - startedAt
             guard epoch == currentEpoch else {
                 throw RustBridgeError.connectionChanged
             }
-            let reply: OperationListReply = try await RustBridge.shared.api(
-                "GET",
-                "/account-operations?batch_id=\(current.batch_id)"
-            )
-            guard epoch == currentEpoch else {
-                throw RustBridgeError.connectionChanged
+            let nextBatch = OperationBatch(batch_id: current.batch_id, items: reply.items, pending: reply.pending)
+            let progressed = nextBatch.pending != current.pending
+                || nextBatch.items.map(\.status) != current.items.map(\.status)
+                || nextBatch.items.map(\.next_event) != current.items.map(\.next_event)
+            if useLongPoll {
+                if progressed {
+                    step = 0
+                    needsBackoffSleep = false
+                } else {
+                    needsBackoffSleep = elapsed < .milliseconds(50)
+                }
             }
-            current = OperationBatch(batch_id: current.batch_id, items: reply.items, pending: reply.pending)
+            current = nextBatch
             let batchIds = Set(current.items.map(\.id))
             setOperations(current.items + rows.filter { !batchIds.contains($0.id) })
             onUpdate?(current)

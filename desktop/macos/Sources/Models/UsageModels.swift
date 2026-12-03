@@ -25,6 +25,7 @@ public final class NativeUsageReader {
     private var slots: [Int: AccountUsageSlot] = [:]
     private var connectionKey: String = ""
     private var generation: UInt64 = 0
+    public private(set) var revision: UInt64 = 0
     private var activeSlots: Int = 0
     private var priorityQueue: [Int] = []
     private var priorityHead: Int = 0
@@ -114,6 +115,7 @@ public final class NativeUsageReader {
         guard connectionKey != key else { return }
         connectionKey = key
         generation &+= 1
+        revision &+= 1
         for slot in slots.values {
             slot.cachedIdentity = ""
             slot.overrideSummary = nil
@@ -203,6 +205,81 @@ public final class NativeUsageReader {
         pumpQueue()
     }
 
+    public func acceptSummary(
+        account: Account,
+        fallbackAccount: Account? = nil,
+        accountById: [Int: Account] = [:],
+        summary: UsageSummary
+    ) {
+        let identity = usageIdentity(for: account, accountById: accountById)
+        let s = slot(for: account.id)
+        s.lastIdentity = identity
+        s.cachedIdentity = identity
+        s.overrideSummary = summary
+        s.errorIdentity = ""
+        s.errorMessage = nil
+        s.cooldownIdentity = ""
+        s.cooldownUntil = nil
+        if let fallbackAccount {
+            let fallbackIdentity = usageIdentity(for: fallbackAccount, accountById: accountById)
+            if fallbackIdentity != identity {
+                s.lastIdentity = fallbackIdentity
+                s.cachedIdentity = fallbackIdentity
+            }
+        }
+        revision &+= 1
+    }
+
+    public func applyKeyQuota(
+        account: Account,
+        fallbackAccount: Account? = nil,
+        accountById: [Int: Account] = [:],
+        keyQuota: KeyQuota?
+    ) {
+        let base = resolvedUsage(for: fallbackAccount ?? account, accountById: accountById)
+            ?? account.usage
+        let merged = UsageSummary(
+            stats_status: base?.stats_status,
+            key_quota: keyQuota,
+            branch: base?.branch ?? "apikey",
+            native_read: base?.native_read ?? true,
+            status: base?.status,
+            message: base?.message,
+            balances: base?.balances,
+            windows: base?.windows ?? account.usage_windows ?? [],
+            today: base?.today,
+            actions: base?.actions ?? ["query_usage"],
+            reset_credits: base?.reset_credits,
+            prepaid_balance: base?.prepaid_balance,
+            monthly_limit: base?.monthly_limit,
+            monthly_used: base?.monthly_used
+        )
+        acceptSummary(
+            account: account,
+            fallbackAccount: fallbackAccount,
+            accountById: accountById,
+            summary: merged
+        )
+    }
+
+    public func applyQuotaBatch(
+        _ header: QuotaRefreshHeader,
+        accounts: [Account],
+        accountById: [Int: Account] = [:]
+    ) {
+        guard !header.items.isEmpty else { return }
+        let lookup = accountById.isEmpty
+            ? Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            : accountById
+        for entry in header.items {
+            guard let id = entry.account_id,
+                  let summary = entry.usage,
+                  let account = lookup[id]
+            else { continue }
+            acceptSummary(account: account, accountById: lookup, summary: summary)
+        }
+    }
+
     public func refresh(account: Account, accountById: [Int: Account] = [:]) {
         let identity = usageIdentity(for: account, accountById: accountById)
         let s = slot(for: account.id)
@@ -265,6 +342,7 @@ public final class NativeUsageReader {
                             target.errorMessage = nil
                             target.cooldownIdentity = ""
                             target.cooldownUntil = nil
+                            self.revision &+= 1
                         }
                     }
                 } catch {

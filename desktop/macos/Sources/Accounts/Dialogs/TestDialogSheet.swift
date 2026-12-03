@@ -140,71 +140,6 @@ public final class DialogTaskLifecycle {
     }
 }
 
-@MainActor
-@Observable
-public final class TestDialogLifecycle {
-    private let core = DialogTaskLifecycle()
-
-    public var isOpen: Bool { core.isOpen }
-    public var boundConnectionKey: String { core.boundConnectionKey }
-    public var activeJobId: String? { core.activeJobId }
-    public var generation: UInt64 { core.generation }
-    public var dialogSeq: UInt64 { core.dialogSeq }
-    public var modelLoadSeq: UInt64 { core.modelLoadSeq }
-    public var candidateModels: [ModelOption] {
-        get { core.models }
-        set { core.models = newValue }
-    }
-    public var loadingModels: Bool { core.loadingModels }
-    public var modelError: String {
-        get { core.modelError }
-        set { core.modelError = newValue }
-    }
-
-    public init() {}
-
-    public func open(connectionKey: String) { core.open(connectionKey: connectionKey) }
-    public func close() { core.close() }
-
-    public func isDialogActive(dialogSeq capturedSeq: UInt64, connectionKey: String) -> Bool {
-        core.isDialogActive(dialogSeq: capturedSeq, connectionKey: connectionKey)
-    }
-
-    public func loadCandidateModels(
-        accountId: Int,
-        refresh: Bool,
-        online: Bool,
-        connectionKey: String
-    ) async {
-        await core.loadModels(
-            accountId: accountId,
-            refresh: refresh,
-            online: online,
-            connectionKey: connectionKey,
-            errorPrefix: "模型列表读取失败："
-        )
-    }
-
-    public func beginRun(
-        connectionKey: String,
-        operation: @escaping @MainActor (UInt64) async -> Void
-    ) {
-        core.startTask(jobId: nil, connectionKey: connectionKey, operation: operation)
-    }
-
-    public func bindJob(_ id: String?, generation capturedGen: UInt64) {
-        core.bindJob(id, generation: capturedGen)
-    }
-
-    public func canContinue(
-        generation capturedGen: UInt64,
-        connectionKey: String,
-        jobId: String? = nil
-    ) -> Bool {
-        core.canContinue(generation: capturedGen, connectionKey: connectionKey, jobId: jobId)
-    }
-}
-
 /// Matches `desktop/src/TestDialog.tsx` (`react_test_dialog_light.png`) in both visual layout and server JSON contract.
 public struct TestDialogSheet: View {
     public let account: Account
@@ -224,7 +159,7 @@ public struct TestDialogSheet: View {
         "tts": "Hello from Sub2API account connectivity test.",
     ]
 
-    @State var lifecycle = TestDialogLifecycle()
+    @State var lifecycle = DialogTaskLifecycle()
     @State var execution: ExecutionKind = .now
     @State var mode: String
     @State var model: String = ""
@@ -284,7 +219,7 @@ public struct TestDialogSheet: View {
     }
 
     var candidateModels: [ModelOption] {
-        lifecycle.candidateModels
+        lifecycle.models
     }
 
     var loadingModels: Bool {
@@ -680,7 +615,7 @@ public struct TestDialogSheet: View {
             } else {
                 Button {
                     lifecycle.open(connectionKey: store.connectionKey)
-                    lifecycle.beginRun(connectionKey: store.connectionKey) { gen in
+                    lifecycle.startTask(connectionKey: store.connectionKey) { gen in
                         await startRun(capturedGen: gen)
                     }
                 } label: {
@@ -714,8 +649,9 @@ public struct TestDialogSheet: View {
         .task {
             lifecycle.open(connectionKey: store.connectionKey)
             if store.state.online {
-                await store.operations.pollOnce()
-                await loadCandidateModels(refresh: false)
+                async let opsPoll: Void = store.operations.pollOnce()
+                async let modelsLoad: Void = loadCandidateModels(refresh: false)
+                _ = await (opsPoll, modelsLoad)
             }
         }
     }

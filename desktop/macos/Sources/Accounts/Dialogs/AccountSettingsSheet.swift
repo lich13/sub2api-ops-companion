@@ -294,13 +294,6 @@ public struct AccountSettingsSheet: View {
                 .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(!store.state.online || loading || saving || !writable || !isDirty || !validationMessage.isEmpty)
             }
-            .sub2opsDialogFocus(
-                canBackdropDismiss: !saving && !isDirty,
-                onBackdrop: { requestClose(fromEscape: false) }
-            ) {
-                requestClose(fromEscape: true)
-            }
-
             if confirmDiscard {
                 LinearDiscardConfirmOverlay(
                     onKeep: { confirmDiscard = false },
@@ -308,6 +301,11 @@ public struct AccountSettingsSheet: View {
                 )
             }
         }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !saving && !isDirty && !confirmDiscard,
+            onBackdrop: { requestClose(fromEscape: false) },
+            onEscape: { requestClose(fromEscape: true) }
+        )
         .task(id: "\(store.connectionKey):\(account.id)") {
             await load()
         }
@@ -516,18 +514,20 @@ public struct AccountSettingsSheet: View {
     }
 
     private func requestClose(fromEscape: Bool) {
-        guard !saving else { return }
-        if confirmDiscard {
+        switch LinearModalDismissPolicy.resolve(
+            busy: saving,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
+        ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
             confirmDiscard = false
-            return
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
         }
-        if isDirty {
-            if !fromEscape {
-                confirmDiscard = true
-            }
-            return
-        }
-        onClose()
     }
 
     private func load() async {

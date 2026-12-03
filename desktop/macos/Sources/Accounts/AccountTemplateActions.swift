@@ -2,42 +2,108 @@ import SwiftUI
 
 extension AccountTemplatesSheet {
     func reloadAll() async {
-        await loadConfig()
-        await readAccountPreviews()
-    }
-
-    private func loadConfig() async {
         guard store.state.online else { return }
+        let capturedKey = store.connectionKey
+        let targetId = selectedAccountId
+        previewSeq &+= 1
+        let capturedPreviewSeq = previewSeq
         busy = true
         error = ""
-        defer { busy = false }
-        do {
-            let loaded: TemplatesHeader = try await RustBridge.shared.api("GET", "/account-templates")
+        if targetId <= 0 {
+            preview = nil
+            previewError = ""
+        }
+        defer {
+            if store.connectionKey == capturedKey {
+                busy = false
+            }
+        }
+
+        async let templatesFetch: Result<TemplatesHeader, Error> = {
+            do {
+                let loaded: TemplatesHeader = try await RustBridge.shared.api("GET", "/account-templates")
+                return .success(loaded)
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let previewFetch: Result<AccountTemplateTargetPreview, Error>? = targetId > 0 ? {
+            do {
+                let res: AccountTemplateTargetPreview = try await RustBridge.shared.api("GET", "/account-templates?account_id=\(targetId)")
+                return .success(res)
+            } catch {
+                return .failure(error)
+            }
+        }() : nil
+
+        let (tplRes, prevRes) = await (templatesFetch, previewFetch)
+        guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+
+        switch tplRes {
+        case .success(let loaded):
             saved = loaded
             resetDrafts(from: loaded)
-        } catch {
-            self.error = error.localizedDescription
+        case .failure(let err):
+            self.error = err.localizedDescription
+        }
+
+        guard previewSeq == capturedPreviewSeq, selectedAccountId == targetId else { return }
+        if let prevRes {
+            switch prevRes {
+            case .success(let res):
+                if let entry = res.account {
+                    preview = entry
+                    previewError = ""
+                } else {
+                    preview = nil
+                    previewError = "账号配置读取失败"
+                }
+            case .failure(let err):
+                preview = nil
+                previewError = err.localizedDescription
+            }
+        } else {
+            preview = nil
+            previewError = ""
         }
     }
 
-    func readAccountPreviews() async {
+    func readAccountPreview() async {
         guard store.state.online else { return }
-        var nextConfigs: [Int: AccountTemplateTargetPreview.AccountEntry] = [:]
-        var nextErrors: [Int: String] = [:]
-        for id in targetIds {
-            do {
-                let res: AccountTemplateTargetPreview = try await RustBridge.shared.api("GET", "/account-templates?account_id=\(id)")
-                if let entry = res.account {
-                    nextConfigs[id] = entry
-                } else {
-                    nextErrors[id] = "账号配置读取失败"
-                }
-            } catch {
-                nextErrors[id] = error.localizedDescription
-            }
+        let capturedKey = store.connectionKey
+        let targetId = selectedAccountId
+        previewSeq &+= 1
+        let capturedSeq = previewSeq
+        guard targetId > 0 else {
+            preview = nil
+            previewError = ""
+            return
         }
-        accountConfigs = nextConfigs
-        accountErrors = nextErrors
+        preview = nil
+        previewError = ""
+        do {
+            let res: AccountTemplateTargetPreview = try await RustBridge.shared.api("GET", "/account-templates?account_id=\(targetId)")
+            guard !Task.isCancelled,
+                  store.connectionKey == capturedKey,
+                  previewSeq == capturedSeq,
+                  selectedAccountId == targetId
+            else { return }
+            if let entry = res.account {
+                preview = entry
+                previewError = ""
+            } else {
+                preview = nil
+                previewError = "账号配置读取失败"
+            }
+        } catch {
+            guard !Task.isCancelled,
+                  store.connectionKey == capturedKey,
+                  previewSeq == capturedSeq,
+                  selectedAccountId == targetId
+            else { return }
+            preview = nil
+            previewError = error.localizedDescription
+        }
     }
 
     func mutateTemplate(method: String, id: String?) async {
@@ -99,15 +165,15 @@ extension AccountTemplatesSheet {
         defer { busy = false }
 
         let tplVer = saved.template_versions?[selectedTemplateId] ?? saved.version
-        let accountsPayload: [JSONValue] = targetIds.compactMap { id in
-            guard let cfg = accountConfigs[id] else { return nil }
-            return .object([
-                "account_id": .int(Int64(id)),
+        guard selectedAccountId > 0, let cfg = preview, cfg.id == selectedAccountId else { return }
+        let accountsPayload: [JSONValue] = [
+            .object([
+                "account_id": .int(Int64(selectedAccountId)),
                 "expected_version": .string(cfg.version),
-            ])
-        }
+            ]),
+        ]
         let clientClean = store.operations.clientId().replacingOccurrences(of: "-", with: "")
-        let sig = "\(selectedTemplateId):\(tplVer):\(targetKey)"
+        let sig = "\(selectedTemplateId):\(tplVer):\(selectedAccountId)"
         if pendingSignature != sig || pendingRequestId.isEmpty {
             pendingSignature = sig
             pendingRequestId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()

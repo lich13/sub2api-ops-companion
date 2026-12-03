@@ -801,6 +801,12 @@ struct AccountsAndActionsTests {
                 outputURL: baseURL.appendingPathComponent("m2_accounts_\(suffix).png")
             )
             try SnapshotRenderUtility.renderPNG(
+                view: MainShellView(store: store),
+                size: CGSize(width: 960, height: 860),
+                dark: dark,
+                outputURL: baseURL.appendingPathComponent("m2_accounts_narrow_\(suffix).png")
+            )
+            try SnapshotRenderUtility.renderPNG(
                 view: ZStack(alignment: .topLeading) {
                     DS.surface
                     UsageCellView(
@@ -1039,38 +1045,38 @@ struct AccountsAndActionsTests {
         await session.syncQuotaRefresh(online: true, connectionKey: store.connectionKey, store: store, retryDelayMs: 5)
         #expect(session.quotaJob?.id == "qr-2" && session.quotaQueryError.isEmpty)
 
-        // 2. ModelTestLifecycle and TestDialogLifecycle block late replies after close from starting polling
-        let modelLifecycle = ModelTestLifecycle()
+        // 2. DialogTaskLifecycle blocks late replies after close from starting polling and isolates model loads from task generation
+        let modelLifecycle = DialogTaskLifecycle()
         modelLifecycle.open(connectionKey: store.connectionKey)
         let modelGen = modelLifecycle.generation
         modelLifecycle.close()
-        #expect(!modelLifecycle.canAccept(connectionKey: store.connectionKey, capturedGeneration: modelGen))
+        #expect(!modelLifecycle.canContinue(generation: modelGen, connectionKey: store.connectionKey))
         var modelPolled = false
-        modelLifecycle.startPolling(jobId: "mt-late", connectionKey: store.connectionKey) { _ in
+        modelLifecycle.startTask(jobId: "mt-late", connectionKey: store.connectionKey) { _ in
             modelPolled = true
         }
         try await Task.sleep(for: .milliseconds(20))
         #expect(!modelPolled)
 
-        // stopPolling on a closed lifecycle must NOT reopen it, and stopPolling for an old jobId must NOT cancel a newer job
-        modelLifecycle.stopPolling(jobId: "mt-late", connectionKey: store.connectionKey)
+        // stopTask on a closed lifecycle must NOT reopen it, and stopTask for an old jobId must NOT cancel a newer job
+        modelLifecycle.stopTask(jobId: "mt-late", connectionKey: store.connectionKey)
         #expect(!modelLifecycle.isOpen)
         modelLifecycle.open(connectionKey: store.connectionKey)
-        modelLifecycle.startPolling(jobId: "mt-new", connectionKey: store.connectionKey) { _ in
+        modelLifecycle.startTask(jobId: "mt-new", connectionKey: store.connectionKey) { _ in
             try? await Task.sleep(for: .milliseconds(200))
         }
         let activeNewGen = modelLifecycle.generation
-        modelLifecycle.stopPolling(jobId: "mt-old", connectionKey: store.connectionKey)
+        modelLifecycle.stopTask(jobId: "mt-old", connectionKey: store.connectionKey)
         #expect(modelLifecycle.isOpen && modelLifecycle.activeJobId == "mt-new")
-        #expect(modelLifecycle.canPoll(jobId: "mt-new", generation: activeNewGen, connectionKey: store.connectionKey))
-        modelLifecycle.stopPolling(jobId: "mt-new", connectionKey: store.connectionKey)
+        #expect(modelLifecycle.canContinue(generation: activeNewGen, connectionKey: store.connectionKey, jobId: "mt-new"))
+        modelLifecycle.stopTask(jobId: "mt-new", connectionKey: store.connectionKey)
         #expect(modelLifecycle.isOpen && modelLifecycle.activeJobId == nil)
         modelLifecycle.close()
 
-        let testLifecycle = TestDialogLifecycle()
+        let testLifecycle = DialogTaskLifecycle()
         testLifecycle.open(connectionKey: store.connectionKey)
         var testContinuedAfterClose = false
-        testLifecycle.beginRun(connectionKey: store.connectionKey) { gen in
+        testLifecycle.startTask(connectionKey: store.connectionKey) { gen in
             try? await Task.sleep(for: .milliseconds(25))
             if testLifecycle.canContinue(generation: gen, connectionKey: store.connectionKey) {
                 testContinuedAfterClose = true
@@ -1080,7 +1086,7 @@ struct AccountsAndActionsTests {
         try await Task.sleep(for: .milliseconds(40))
         #expect(!testContinuedAfterClose)
 
-        // Starting a test (`beginRun`) while `loadCandidateModels` is in flight must NOT leave `loadingModels` stuck true
+        // Starting a test (`startTask`) while `loadModels` is in flight must NOT leave `loadingModels` stuck true
         let modelsGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
         let initialQuotaGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
         RustBridge.shared.setMockHandler { _, payload in
@@ -1101,11 +1107,12 @@ struct AccountsAndActionsTests {
         }
         testLifecycle.open(connectionKey: store.connectionKey)
         let modelLoadTask = Task {
-            await testLifecycle.loadCandidateModels(
+            await testLifecycle.loadModels(
                 accountId: 101,
                 refresh: true,
                 online: true,
-                connectionKey: store.connectionKey
+                connectionKey: store.connectionKey,
+                errorPrefix: "模型列表读取失败："
             )
         }
         while modelsGate.withLock({ $0 == nil }) && ContinuousClock.now < deadline {
@@ -1115,7 +1122,7 @@ struct AccountsAndActionsTests {
 
         // User clicks Start Test before model list finishes -> increments `testLifecycle.generation`
         var runFinished = false
-        testLifecycle.beginRun(connectionKey: store.connectionKey) { _ in
+        testLifecycle.startTask(connectionKey: store.connectionKey) { _ in
             runFinished = true
         }
         while !runFinished && ContinuousClock.now < deadline {
@@ -1124,12 +1131,12 @@ struct AccountsAndActionsTests {
         modelsGate.withLock { let c = $0; $0 = nil; return c }?.resume(
             returning: #"[{"id":"gpt-6-luna","display_name":"GPT-6 Luna"}]"#
         )
-        await modelLoadTask.value
+        _ = await modelLoadTask.value
         #expect(!testLifecycle.loadingModels)
-        #expect(testLifecycle.candidateModels.map(\.id) == ["gpt-6-luna"])
+        #expect(testLifecycle.models.map(\.id) == ["gpt-6-luna"])
         testLifecycle.close()
 
-        // Starting/stopping polling on ModelTestLifecycle while `loadModels` is in flight must NOT strand `loadingModels`
+        // Starting/stopping polling on DialogTaskLifecycle while `loadModels` is in flight must NOT strand `loadingModels`
         modelLifecycle.open(connectionKey: store.connectionKey)
         let mtModelLoadTask = Task {
             await modelLifecycle.loadModels(
@@ -1143,8 +1150,8 @@ struct AccountsAndActionsTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         #expect(modelLifecycle.loadingModels)
-        modelLifecycle.startPolling(jobId: "mt-live", connectionKey: store.connectionKey) { _ in }
-        modelLifecycle.stopPolling(jobId: "mt-live", connectionKey: store.connectionKey)
+        modelLifecycle.startTask(jobId: "mt-live", connectionKey: store.connectionKey) { _ in }
+        modelLifecycle.stopTask(jobId: "mt-live", connectionKey: store.connectionKey)
         modelsGate.withLock { let c = $0; $0 = nil; return c }?.resume(
             returning: #"[{"id":"gpt-6-sol","display_name":"GPT-6 Sol"}]"#
         )
@@ -1336,6 +1343,406 @@ struct AccountsAndActionsTests {
         // Expired rate limit countdown yields "等待状态刷新"
         let past = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-10))
         #expect(UsageFormatting.countdownString(until: past) == "等待状态刷新")
+    }
+
+    @Test("UsageCellView fast-read /key-quota + fallback, deduplicated /quota-refresh, consolidated refresh, and Escape dirty/running modal guards")
+    @MainActor
+    func fastReadQuotaRefreshDeduplicationAndDialogEscapeGuards() async throws {
+        // 1. Pure ModelTestSheet selectedModel priority: policy.model_id -> latest.requested_model -> models.first
+        let models = [
+            ModelOption(id: "gpt-first", display_name: "GPT First"),
+            ModelOption(id: "gpt-latest", display_name: "GPT Latest"),
+            ModelOption(id: "gpt-policy", display_name: "GPT Policy"),
+        ]
+        #expect(
+            ModelTestSheet.resolveSelectedModel(
+                models: models,
+                policyModelId: "gpt-policy",
+                latestRequestedModel: "gpt-latest"
+            ) == "gpt-policy"
+        )
+        #expect(
+            ModelTestSheet.resolveSelectedModel(
+                models: models,
+                policyModelId: "missing-model",
+                latestRequestedModel: "gpt-latest"
+            ) == "gpt-latest"
+        )
+        #expect(
+            ModelTestSheet.resolveSelectedModel(
+                models: models,
+                policyModelId: nil,
+                latestRequestedModel: "missing-latest"
+            ) == "gpt-first"
+        )
+
+        // 2. UsageCellView.runManualQueryUsage: fast-read `/accounts/{id}/key-quota` without `/usage`,
+        //    automatic fallback to `/usage` on 404, and single consolidated `refresh` command
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let apiKeyAcc = Account(
+            id: 301,
+            name: "Relay-Key",
+            platform: "openai",
+            type: "apikey",
+            version: "v1",
+            operation_versions: ["usage": "u1"],
+            usage: UsageSummary(branch: "apikey", actions: ["query_usage"], native_read: true)
+        )
+        let oauthNativeAcc = Account(
+            id: 302,
+            name: "Claude-OAuth",
+            platform: "anthropic",
+            type: "oauth",
+            recoverable: true,
+            version: "v1",
+            operation_versions: ["usage": "u1", "recover": "r1"],
+            usage: UsageSummary(branch: "native", actions: ["query_usage"], native_read: true),
+            degradation_mark: DegradationMarkRecord(marked: false, marked_at: nil, version: "dm1", error: nil)
+        )
+        store.applyViewState(
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: 10,
+                connected: true,
+                online: true,
+                snapshot: Snapshot(observed_at: "2026-11-30T00:00:00Z", accounts: [apiKeyAcc, oauthNativeAcc]),
+                preferences: Preferences(base_url: "https://fast.example.invalid/sub2ops"),
+                key_quota_fast_read: true,
+                operation_long_poll: true
+            )
+        )
+
+        let keyQuota404 = OSAllocatedUnfairLock(initialState: false)
+        let usageGetIds = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let keyQuotaGetIds = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let refreshCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" {
+                refreshCalls.withLock { $0 += 1 }
+                return "null"
+            }
+            guard let data = payload.data(using: .utf8),
+                  let req = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+                  let path = req["path"]?.stringValue
+            else {
+                return "{}"
+            }
+            let method = req["method"]?.stringValue ?? "GET"
+            if method == "POST" && path.hasSuffix("/operations") {
+                let accId = path.contains("/301/") ? 301 : 302
+                return """
+                {"id":"op-\(accId)","account_id":\(accId),"account_name":"Acc","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok"}}
+                """
+            }
+            if method == "GET" && path == "/accounts/301/key-quota" {
+                keyQuotaGetIds.withLock { $0.append(301) }
+                if keyQuota404.withLock({ $0 }) {
+                    throw RustBridgeError(
+                        failure: BridgeFailure(code: "http_error", status: 404, message: "Not Found [404]", request_id: nil)
+                    )
+                }
+                return """
+                {"account_id":301,"key_quota":{"state":"ok","stale":false,"plans":[{"name":"钱包余额","remaining":88.5,"used":11.5,"total":100.0,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}}
+                """
+            }
+            if method == "GET", path == "/accounts/301/usage" || path == "/accounts/302/usage" {
+                let accId = path.contains("/301/") ? 301 : 302
+                usageGetIds.withLock { $0.append(accId) }
+                return """
+                {"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],"key_quota":{"state":"ok","stale":false,"plans":[{"name":"回退余额","remaining":42.0,"used":8.0,"total":50.0,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}}
+                """
+            }
+            if method == "POST" && path == "/quota-refresh" {
+                return """
+                {"id":"qr-dedup","status":"completed","total":1,"completed":1,"started_at":"2026-11-30T00:00:00Z","completed_at":"2026-11-30T00:00:01Z","items":[{"account_id":302,"account_name":"Claude-OAuth","platform":"anthropic","status":"success","usage":{"branch":"native","native_read":true,"actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":33,"reset_at":null,"status":"known","source":"native"}]}}]}
+                """
+            }
+            return "{}"
+        }
+
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+
+        // 2a. Fast read hits `/accounts/301/key-quota` and does NOT hit `/accounts/301/usage`
+        try await UsageCellView.runManualQueryUsage(account: apiKeyAcc, store: store, nativeUsage: reader)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(keyQuotaGetIds.withLock { $0 } == [301])
+        #expect(usageGetIds.withLock { $0 }.isEmpty)
+        #expect(reader.resolvedUsage(for: apiKeyAcc)?.key_quota?.plans.first?.remaining == 88.5)
+        #expect(refreshCalls.withLock { $0 } == 1)
+
+        // 2b. HTTP 404 on `/accounts/301/key-quota` falls back cleanly to `/accounts/301/usage`
+        keyQuota404.withLock { $0 = true }
+        try await UsageCellView.runManualQueryUsage(account: apiKeyAcc, store: store, nativeUsage: reader)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while reader.isLoading(accountId: 301) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(usageGetIds.withLock { $0 } == [301])
+        #expect(reader.resolvedUsage(for: apiKeyAcc)?.key_quota?.plans.first?.remaining == 42.0)
+
+        // 2c. Single consolidated refresh in recoverAccount & DegradationMarkActions.toggle
+        let beforeRecoverRefreshes = refreshCalls.withLock { $0 }
+        await store.recoverAccount(oauthNativeAcc)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(refreshCalls.withLock { $0 } == beforeRecoverRefreshes + 1)
+
+        let beforeDegradationRefreshes = refreshCalls.withLock { $0 }
+        await DegradationMarkActions.toggle(account: oauthNativeAcc, store: store)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(refreshCalls.withLock { $0 } == beforeDegradationRefreshes + 1)
+
+        // 3. triggerQuotaRefresh only runs supplementary nativeUsage for non-OAuth native_read accounts (301),
+        //    never duplicating `/accounts/302/usage` on OAuth accounts covered by `/quota-refresh`
+        usageGetIds.withLock { $0.removeAll() }
+        let pageSession = AccountsPageSession()
+        await pageSession.triggerQuotaRefresh(store: store, nativeUsage: reader, retryDelayMs: 5)
+        while reader.isLoading(accountId: 301) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(usageGetIds.withLock { $0 } == [301])
+        #expect(reader.resolvedUsage(for: oauthNativeAcc)?.windows.first?.used_percent == 33)
+
+        // 4. Escape dirty-draft confirmation & ModelTestSheet running Escape block in a live AppKit key window
+        #expect(LinearModalDismissPolicy.resolve(busy: true, confirmDiscard: false, isDirty: true) == .ignore)
+        #expect(LinearModalDismissPolicy.resolve(busy: false, confirmDiscard: false, isDirty: true) == .showConfirmOverlay)
+        #expect(LinearModalDismissPolicy.resolve(busy: false, confirmDiscard: true, isDirty: true) == .cancelConfirmOverlay)
+        #expect(LinearModalDismissPolicy.resolve(busy: false, confirmDiscard: false, isDirty: false) == .close)
+
+        final class KeyableTestWindow: NSWindow {
+            override var canBecomeKey: Bool { true }
+        }
+        func hostKeyWindow<V: View>(_ view: V, size: CGSize) async -> NSWindow {
+            SnapshotRenderUtility.ensureAppKit()
+            let win = KeyableTestWindow(
+                contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            win.isReleasedWhenClosed = false
+            let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+            hosting.frame = CGRect(origin: .zero, size: size)
+            win.contentView = hosting
+            win.setFrameOrigin(CGPoint(x: -20000, y: -20000))
+            win.makeKeyAndOrderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            win.displayIfNeeded()
+            try? await Task.sleep(for: .milliseconds(80))
+            hosting.layoutSubtreeIfNeeded()
+            win.displayIfNeeded()
+            return win
+        }
+        func sendEscape(to window: NSWindow) async {
+            if let down = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\u{1b}",
+                charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false,
+                keyCode: 53
+            ) {
+                window.sendEvent(down)
+            } else {
+                window.contentView?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            }
+            try? await Task.sleep(for: .milliseconds(60))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        func containsText(_ needle: String, in node: Any, depth: Int = 0) -> Bool {
+            guard depth < 18 else { return false }
+            if let proto = node as? any NSAccessibilityProtocol {
+                if proto.accessibilityLabel()?.contains(needle) == true
+                    || proto.accessibilityTitle()?.contains(needle) == true
+                    || (proto.accessibilityValue() as? String)?.contains(needle) == true
+                {
+                    return true
+                }
+                for child in proto.accessibilityChildren() ?? [] {
+                    if containsText(needle, in: child, depth: depth + 1) { return true }
+                }
+            }
+            if let v = node as? NSView {
+                if let cell = (v as? NSControl)?.cell, containsText(needle, in: cell, depth: depth + 1) {
+                    return true
+                }
+                for sub in v.subviews where containsText(needle, in: sub, depth: depth + 1) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        // 4a. ModelTestSheet with running latest job: Escape MUST be blocked while `isRunning == true`!
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/accounts/302/models") {
+                return #"[{"id":"claude-4","display_name":"Claude 4"}]"#
+            }
+            if payload.contains("/accounts/302/model-detection") {
+                return #"{"account_id":302,"version":"det-1","enabled":false,"schedule_mode":"smart","interval_minutes":60,"min_interval_minutes":5,"global_model_id":"claude-4","model_id":"claude-4","model_source":"global","status":"disabled"}"#
+            }
+            if payload.contains("/accounts/302/model-tests/latest") {
+                return #"{"id":"0123456789abcdef0123456789abcdef","account_id":302,"status":"running","requested_model":"claude-4","engine":"lm_detector","planned_groups":1,"completed_groups":0,"concurrency":1,"groups":[]}"#
+            }
+            if payload.contains("/model-tests/0123456789abcdef0123456789abcdef") {
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+            return "{}"
+        }
+        var modelTestClosed = false
+        let runningWin = await hostKeyWindow(
+            ModelTestSheet(account: oauthNativeAcc, store: store, onClose: { modelTestClosed = true }),
+            size: CGSize(width: 660, height: 760)
+        )
+        defer {
+            pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(
+                returning: #"{"id":"0123456789abcdef0123456789abcdef","account_id":302,"status":"completed","requested_model":"claude-4","engine":"lm_detector","planned_groups":1,"completed_groups":1,"concurrency":1,"groups":[]}"#
+            )
+            SnapshotRenderUtility.teardownWindow(runningWin)
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        runningWin.contentView?.layoutSubtreeIfNeeded()
+        await sendEscape(to: runningWin)
+        #expect(!modelTestClosed)
+
+        // 4b. Clean ProxyEditorSheet closes on first Escape; dirty ProxyEditorSheet opens confirm overlay on 1st Escape,
+        //     cancels ONLY the confirm overlay on 2nd Escape, and closes on 3rd Escape once clean!
+        let existingProxy = try JSONDecoder().decode(
+            ProxyManagedRow.self,
+            from: Data(#"{"id":5,"name":"HK-01","protocol":"socks5","host":"127.0.0.1","port":1080,"status":"active","username_set":false,"password_set":false,"account_count":0,"created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z"}"#.utf8)
+        )
+        var cleanProxyClosed = false
+        let cleanEditorWin = await hostKeyWindow(
+            ProxyEditorSheet(row: existingProxy, online: true, onSaved: {}, onClose: { cleanProxyClosed = true }),
+            size: CGSize(width: 540, height: 680)
+        )
+        defer { SnapshotRenderUtility.teardownWindow(cleanEditorWin) }
+        cleanEditorWin.makeFirstResponder(nil)
+        await sendEscape(to: cleanEditorWin)
+        #expect(cleanProxyClosed)
+
+        var proxyEditorClosed = false
+        let editorWin = await hostKeyWindow(
+            ProxyEditorSheet(row: existingProxy, online: true, onSaved: {}, onClose: { proxyEditorClosed = true }),
+            size: CGSize(width: 540, height: 680)
+        )
+        defer { SnapshotRenderUtility.teardownWindow(editorWin) }
+        func firstEditableField(in view: NSView) -> NSTextField? {
+            if let tf = view as? NSTextField, tf.isEditable { return tf }
+            for sub in view.subviews {
+                if let found = firstEditableField(in: sub) { return found }
+            }
+            return nil
+        }
+        let nameField = editorWin.contentView.flatMap(firstEditableField(in:))
+        #expect(nameField != nil)
+        if let nameField {
+            editorWin.makeFirstResponder(nameField)
+            if let editor = nameField.currentEditor() as? NSTextView {
+                editor.string = "HK-01-Edited"
+                editor.didChangeText()
+            }
+            editorWin.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(60))
+            editorWin.contentView?.layoutSubtreeIfNeeded()
+        }
+        // 1st Escape while dirty -> opens `confirmDiscard = true` without closing
+        await sendEscape(to: editorWin)
+        #expect(!proxyEditorClosed)
+
+        // Restore clean value while `confirmDiscard` is still true: 2nd Escape must ONLY dismiss confirm overlay!
+        if let nameField {
+            editorWin.makeFirstResponder(nameField)
+            if let editor = nameField.currentEditor() as? NSTextView {
+                editor.string = "HK-01"
+                editor.didChangeText()
+            }
+            editorWin.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(60))
+            editorWin.contentView?.layoutSubtreeIfNeeded()
+        }
+        await sendEscape(to: editorWin)
+        #expect(!proxyEditorClosed)
+
+        // 3rd Escape (now confirmDiscard == false && isDirty == false) -> closes modal!
+        await sendEscape(to: editorWin)
+        #expect(proxyEditorClosed)
+
+        // 5. Narrow window (960x860 -> horizontal scroll active): LazyVStack inside vertical ScrollView must virtualize offscreen rows!
+        let manyAccounts = (1...100).map { idx in
+            Account(
+                id: 5000 + idx,
+                name: String(format: "VirtRow-%03d", idx),
+                priority: idx,
+                platform: "openai",
+                type: "oauth",
+                status: "active",
+                schedulable: true,
+                recoverable: false,
+                concurrency: 2,
+                version: "v-\(idx)",
+                last_called_at: String(format: "2026-11-17T08:%02d:00Z", max(0, 59 - min(59, idx - 1)))
+            )
+        }
+        let virtStore = AppStore()
+        defer { virtStore.stop() }
+        virtStore.ready = true
+        virtStore.page = .accounts
+        virtStore.applyViewState(
+            ViewState(
+                connection_revision: 9,
+                snapshot_revision: 1,
+                connected: true,
+                online: true,
+                snapshot: Snapshot(
+                    observed_at: "2026-11-17T08:59:59Z",
+                    accounts: manyAccounts,
+                    groups: []
+                ),
+                preferences: Preferences(base_url: "https://virt.example.invalid/sub2ops")
+            )
+        )
+        let narrowWin = await hostKeyWindow(
+            MainShellView(store: virtStore),
+            size: CGSize(width: 960, height: 860)
+        )
+        defer { SnapshotRenderUtility.teardownWindow(narrowWin) }
+        try await Task.sleep(for: .milliseconds(100))
+        narrowWin.contentView?.layoutSubtreeIfNeeded()
+        narrowWin.displayIfNeeded()
+
+        func collectScrollViews(_ v: NSView) -> [NSScrollView] {
+            var out: [NSScrollView] = []
+            if let sv = v as? NSScrollView { out.append(sv) }
+            for sub in v.subviews { out.append(contentsOf: collectScrollViews(sub)) }
+            return out
+        }
+        func countTrackingAreas(_ v: NSView) -> Int {
+            v.trackingAreas.count + v.subviews.reduce(0) { $0 + countTrackingAreas($1) }
+        }
+        let scrollViews = narrowWin.contentView.map(collectScrollViews) ?? []
+        let hasFiniteVerticalViewport = scrollViews.contains { sv in
+            let clipH = sv.contentView.bounds.height
+            let docH = sv.documentView?.bounds.height ?? 0
+            return clipH > 120 && clipH < 720 && docH > clipH + 200
+        }
+        #expect(hasFiniteVerticalViewport)
+        // Non-virtualized 100 rows x ~12 hoverable controls would create >1,100 NSTrackingAreas; virtualized stays <250.
+        let totalTrackingAreas = narrowWin.contentView.map(countTrackingAreas) ?? 0
+        #expect(totalTrackingAreas > 0 && totalTrackingAreas < 250)
     }
 }
 }

@@ -205,7 +205,11 @@ public final class AppStore {
         }
     }
 
-    public init() {}
+    public init() {
+        operations.onError = { [weak self] error in
+            self?.report(error)
+        }
+    }
 
     public func notifyDeletedAccounts(_ ids: Set<Int>) {
         guard !ids.isEmpty else { return }
@@ -233,6 +237,7 @@ public final class AppStore {
     }
 
     public private(set) var accounts: [Account] = []
+    public private(set) var accountsRevision: UInt64 = 0
     public private(set) var accountById: [Int: Account] = [:]
     public private(set) var groups: [Group] = []
     public private(set) var activeGroups: [Group] = []
@@ -250,6 +255,7 @@ public final class AppStore {
         let accountsChanged = accounts != nextAccounts
         if accountsChanged {
             accounts = nextAccounts
+            accountsRevision &+= 1
             accountById = Dictionary(nextAccounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         } else if accountById.count != nextAccounts.count {
             accountById = Dictionary(nextAccounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -349,6 +355,8 @@ public final class AppStore {
                 || state.preferences != next.preferences
                 || state.connection_revision != next.connection_revision
                 || state.snapshot_revision != next.snapshot_revision
+                || state.key_quota_fast_read != next.key_quota_fast_read
+                || state.operation_long_poll != next.operation_long_poll
             if headerChanged {
                 var merged = next
                 merged.snapshot = preserved
@@ -361,6 +369,7 @@ public final class AppStore {
 
         let newKey = connectionKey
         operations.bindConnection(newKey)
+        operations.operationLongPoll = state.connected && state.online ? state.operation_long_poll : false
         ModelDirectoryStore.shared.bindConnection(newKey)
         if oldKey != newKey {
             resetConnectionScopedState()
@@ -409,7 +418,6 @@ public final class AppStore {
             if operations.epoch == capturedEpoch {
                 let verified = res?.verified == true
                 showToast(verified ? "\(acc.name)：状态已恢复" : "恢复状态未确认，请刷新")
-                refresh()
             }
         } catch {
             if operations.epoch == capturedEpoch {

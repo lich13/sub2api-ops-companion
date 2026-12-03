@@ -91,15 +91,6 @@ public enum GroupDraftLogic {
         return next
     }
 
-    public static func hasConflict(draft: GroupDraftEntry, accounts: [Account], groups: [Group]) -> Bool {
-        guard let account = accounts.first(where: { $0.id == draft.id }) else { return true }
-        let liveVer = account.operation_versions["groups"] ?? account.version
-        if liveVer != draft.version { return true }
-        return draft.scope.contains { gid in
-            !groups.contains(where: { $0.id == gid && $0.platform == account.platform })
-        }
-    }
-
     public static func hasConflict(
         draft: GroupDraftEntry,
         accountById: [Int: Account],

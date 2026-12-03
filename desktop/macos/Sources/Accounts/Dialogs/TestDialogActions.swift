@@ -23,11 +23,12 @@ extension TestDialogSheet {
     }
 
     func loadCandidateModels(refresh: Bool) async {
-        await lifecycle.loadCandidateModels(
+        _ = await lifecycle.loadModels(
             accountId: account.id,
             refresh: refresh,
             online: store.state.online,
-            connectionKey: store.connectionKey
+            connectionKey: store.connectionKey,
+            errorPrefix: "模型列表读取失败："
         )
     }
 

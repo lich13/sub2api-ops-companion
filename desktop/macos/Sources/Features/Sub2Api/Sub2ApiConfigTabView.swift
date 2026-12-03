@@ -695,15 +695,21 @@ public struct Sub2ApiConfigTabView: View {
             controller.setActive(active)
             guard active else { return }
             let capturedKey = store.connectionKey
-            if online || !controller.statusChecked {
-                await controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
-            }
-            guard !Task.isCancelled,
-                  controller.boundConnectionKey == capturedKey,
-                  store.connectionKey == capturedKey
-            else { return }
             if online && !controller.isOperationRunning {
-                await loadConfig(resetDraft: false, protectDraft: true)
+                async let statusRefresh: Void = controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
+                async let configLoad: Void = loadConfig(resetDraft: false, protectDraft: true)
+                _ = await (statusRefresh, configLoad)
+            } else {
+                if online || !controller.statusChecked {
+                    await controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
+                }
+                guard !Task.isCancelled,
+                      controller.boundConnectionKey == capturedKey,
+                      store.connectionKey == capturedKey
+                else { return }
+                if online && !controller.isOperationRunning {
+                    await loadConfig(resetDraft: false, protectDraft: true)
+                }
             }
         }
         .task(id: "\(connectionKey):\(isOperationRunning)") {
@@ -1363,7 +1369,7 @@ public struct Sub2ApiConfigTabView: View {
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(ctl.mutatingBusy)
         }
-        .sub2opsDialogFocus(onEscape: { if !ctl.mutatingBusy { dismiss() } })
+        .sub2opsDialogFocus(canBackdropDismiss: !ctl.mutatingBusy, onEscape: { if !ctl.mutatingBusy { dismiss() } })
     }
 
     private func scalarString(_ v: JSONValue?) -> String {

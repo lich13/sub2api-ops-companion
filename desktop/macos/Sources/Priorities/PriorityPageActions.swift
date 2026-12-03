@@ -163,7 +163,15 @@ extension PrioritiesPageView {
                 failures = 0
                 self.error = ""
                 if !next.isPending {
-                    let finalTask: PriorityTask = (try? await RustBridge.shared.api("GET", "/account-priority-orders/\(id)?schema=2")) ?? next
+                    let finalTask: PriorityTask
+                    do {
+                        finalTask = try await RustBridge.shared.api("GET", "/account-priority-orders/\(id)?schema=2")
+                    } catch {
+                        if !Task.isCancelled && store.connectionKey == capturedKey {
+                            store.report(error)
+                        }
+                        finalTask = next
+                    }
                     guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
                     await readPriorities()
                     guard !Task.isCancelled, store.connectionKey == capturedKey else { return }

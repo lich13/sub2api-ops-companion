@@ -55,6 +55,7 @@ public final class AccountsPageSession {
         online: Bool,
         connectionKey key: String,
         store: AppStore,
+        nativeUsage: NativeUsageReader? = nil,
         retryDelayMs: Int = 800
     ) async {
         bindConnection(key, liveAccountIds: Set(store.accounts.map(\.id)))
@@ -83,12 +84,14 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = initial
+            nativeUsage?.applyQuotaBatch(initial, accounts: store.accounts, accountById: store.accountById)
             if initial.status == "running" || initial.status == "queued" {
                 startQuotaPolling(
                     capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
+                    nativeUsage: nativeUsage,
                     retryDelayMs: retryDelayMs
                 )
             } else if wasActive {
@@ -123,7 +126,6 @@ public final class AccountsPageSession {
         quotaPollTask = nil
         quotaStarting = true
         quotaQueryError = ""
-        nativeUsage?.refreshAll(accounts: store.accounts, accountById: store.accountById)
         defer {
             if epoch == capturedEpoch && quotaSeq == capturedQuotaSeq {
                 quotaStarting = false
@@ -139,12 +141,21 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = started
+            nativeUsage?.applyQuotaBatch(started, accounts: store.accounts, accountById: store.accountById)
+            let coveredIds = Set(started.items.compactMap(\.account_id))
+            let supplementary = store.accounts.filter {
+                $0.usage?.native_read == true && !coveredIds.contains($0.id) && $0.type != "oauth"
+            }
+            if !supplementary.isEmpty {
+                nativeUsage?.refreshAll(accounts: supplementary, accountById: store.accountById)
+            }
             if started.status == "running" || started.status == "queued" {
                 startQuotaPolling(
                     capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
+                    nativeUsage: nativeUsage,
                     retryDelayMs: retryDelayMs
                 )
             } else {
@@ -163,6 +174,7 @@ public final class AccountsPageSession {
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
+                    nativeUsage: nativeUsage,
                     retryDelayMs: retryDelayMs,
                     initialFailures: 1
                 )
@@ -176,6 +188,7 @@ public final class AccountsPageSession {
         capturedQuotaSeq: UInt64,
         capturedKey: String,
         store: AppStore,
+        nativeUsage: NativeUsageReader? = nil,
         retryDelayMs: Int,
         initialFailures: Int = 0
     ) {
@@ -222,6 +235,7 @@ public final class AccountsPageSession {
                     failures = 0
                     self.quotaQueryError = ""
                     self.quotaJob = polled
+                    nativeUsage?.applyQuotaBatch(polled, accounts: store.accounts, accountById: store.accountById)
                     if polled.status != "running" && polled.status != "queued" {
                         store.refresh()
                         return
@@ -350,6 +364,10 @@ public struct AccountsPageView: View {
     private var filteredSortedAccounts: [Account] {
         filterCache.resolve(
             accounts: store.accounts,
+            connectionKey: store.connectionKey,
+            snapshotRevision: store.state.snapshot_revision ?? 0,
+            accountsRevision: store.accountsRevision,
+            nativeUsageRevision: nativeUsage.revision,
             query: query,
             group: groupFilter,
             platform: platformFilter,
@@ -359,12 +377,21 @@ public struct AccountsPageView: View {
         )
     }
 
+    private var cachedFacets: AccountFilterCache.Facets {
+        filterCache.resolveFacets(
+            accounts: store.accounts,
+            connectionKey: store.connectionKey,
+            snapshotRevision: store.state.snapshot_revision ?? 0,
+            accountsRevision: store.accountsRevision
+        )
+    }
+
     private var availablePlatforms: [String] {
-        PlatformMeta.sortPlatforms(store.accounts.map(\.platform))
+        cachedFacets.platforms
     }
 
     private var availableTypes: [String] {
-        Array(Set(store.accounts.map(\.type))).sorted()
+        cachedFacets.types
     }
 
     public var body: some View {
@@ -422,7 +449,9 @@ public struct AccountsPageView: View {
             QuotaRefreshBarView(job: session.connectionKey == store.connectionKey ? session.quotaJob : nil)
 
             accountsTable(rows: visibleAccounts)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(LinearWidthObserver { if viewportWidth == nil { measuredWidth = $0 } })
         .onChange(of: store.connectionKey) { _, next in
             session.bindConnection(next, liveAccountIds: Set(store.accounts.map(\.id)))
@@ -444,7 +473,8 @@ public struct AccountsPageView: View {
             await session.syncQuotaRefresh(
                 online: store.state.online,
                 connectionKey: store.connectionKey,
-                store: store
+                store: store,
+                nativeUsage: nativeUsage
             )
         }
     }
@@ -463,7 +493,7 @@ public struct AccountsPageView: View {
             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
             .disabled(!store.state.online)
 
-            if store.accounts.contains(where: { $0.type == "apikey" }) {
+            if cachedFacets.hasApiKey {
                 Button {
                     store.accountModal = .keyQuotaSettings(nil)
                 } label: {
@@ -634,11 +664,12 @@ public struct AccountsPageView: View {
     private func accountsTable(rows: [Account]) -> some View {
         let isBound = session.connectionKey == store.connectionKey
         let allSelected = isBound && !rows.isEmpty && rows.allSatisfy { session.selectedIds.contains($0.id) }
-        let pendingByAccount = store.operations.pendingByAccount
+        let pendingCountByAccount = store.operations.pendingCountByAccount
         let metrics = TableColumnMetrics(containerWidth: max(320, availableWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > availableWidth + 0.5
         let online = store.state.online
         let busyScheduleId = store.busyScheduleAccountId
+        let lastRowId = rows.last?.id
 
         let tableContent = VStack(spacing: 0) {
             HStack(spacing: metrics.gap) {
@@ -737,35 +768,42 @@ public struct AccountsPageView: View {
                     icon: "person.2.slash",
                     message: store.accounts.isEmpty ? "当前实例暂无账号" : "无匹配当前筛选条件的账号"
                 )
+                Spacer(minLength: 0)
             } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, account in
-                        AccountTableRowView(
-                            account: account,
-                            checked: isBound && session.selectedIds.contains(account.id),
-                            pendingCount: pendingByAccount[account.id]?.count ?? 0,
-                            online: online,
-                            scheduleBusy: busyScheduleId == account.id,
-                            nameExpanded: nameExpanded,
-                            metrics: metrics,
-                            store: store,
-                            nativeUsage: nativeUsage
-                        ) {
-                            session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
-                            if session.selectedIds.contains(account.id) {
-                                session.selectedIds.remove(account.id)
-                            } else {
-                                session.selectedIds.insert(account.id)
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { account in
+                            AccountTableRowView(
+                                account: account,
+                                checked: isBound && session.selectedIds.contains(account.id),
+                                pendingCount: pendingCountByAccount[account.id] ?? 0,
+                                online: online,
+                                scheduleBusy: busyScheduleId == account.id,
+                                nameExpanded: nameExpanded,
+                                metrics: metrics,
+                                store: store,
+                                nativeUsage: nativeUsage
+                            ) {
+                                session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
+                                if session.selectedIds.contains(account.id) {
+                                    session.selectedIds.remove(account.id)
+                                } else {
+                                    session.selectedIds.insert(account.id)
+                                }
+                            }
+                            if account.id != lastRowId {
+                                Rectangle().fill(DS.hairline).frame(height: 1)
                             }
                         }
-                        if idx < rows.count - 1 {
-                            Rectangle().fill(DS.hairline).frame(height: 1)
-                        }
                     }
+                    .frame(width: metrics.totalWidth, alignment: .topLeading)
                 }
+                .frame(width: metrics.totalWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(width: metrics.totalWidth)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
 
         return SwiftUI.Group {
             if needsHorizontalScroll {
@@ -776,7 +814,7 @@ public struct AccountsPageView: View {
                 tableContent
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .linearSurface(.card, radius: DS.cardRadius, background: DS.surface)
     }
 }
@@ -784,7 +822,16 @@ public struct AccountsPageView: View {
 
 @MainActor
 private final class AccountFilterCache {
-    private var lastAccounts: [Account] = []
+    struct Facets {
+        var platforms: [String] = []
+        var types: [String] = []
+        var hasApiKey: Bool = false
+    }
+
+    private var lastConnectionKey: String = ""
+    private var lastSnapshotRevision: UInt64 = 0
+    private var lastAccountsRevision: UInt64 = .max
+    private var lastNativeUsageRevision: UInt64 = .max
     private var lastQuery: String = ""
     private var lastGroup: String = ""
     private var lastPlatform: String = ""
@@ -793,8 +840,52 @@ private final class AccountFilterCache {
     private var lastSortOption: AccountSortOption?
     private var cachedResult: [Account] = []
 
+    private var facetConnectionKey: String = ""
+    private var facetSnapshotRevision: UInt64 = 0
+    private var facetAccountsRevision: UInt64 = .max
+    private var cachedFacets = Facets()
+
+    func resolveFacets(
+        accounts: [Account],
+        connectionKey: String,
+        snapshotRevision: UInt64,
+        accountsRevision: UInt64
+    ) -> Facets {
+        if facetConnectionKey == connectionKey,
+           facetSnapshotRevision == snapshotRevision,
+           facetAccountsRevision == accountsRevision
+        {
+            return cachedFacets
+        }
+        var platformList: [String] = []
+        platformList.reserveCapacity(accounts.count)
+        var typeSet = Set<String>()
+        var hasApiKey = false
+        for acc in accounts {
+            platformList.append(acc.platform)
+            typeSet.insert(acc.type)
+            if acc.type == "apikey" {
+                hasApiKey = true
+            }
+        }
+        let resolved = Facets(
+            platforms: PlatformMeta.sortPlatforms(platformList),
+            types: typeSet.sorted(),
+            hasApiKey: hasApiKey
+        )
+        facetConnectionKey = connectionKey
+        facetSnapshotRevision = snapshotRevision
+        facetAccountsRevision = accountsRevision
+        cachedFacets = resolved
+        return resolved
+    }
+
     func resolve(
         accounts: [Account],
+        connectionKey: String,
+        snapshotRevision: UInt64,
+        accountsRevision: UInt64,
+        nativeUsageRevision: UInt64,
         query: String,
         group: String,
         platform: String,
@@ -803,13 +894,16 @@ private final class AccountFilterCache {
         sortStore: AccountSortStore
     ) -> [Account] {
         let opt = sortStore.option
-        if lastSortOption == opt,
+        if lastConnectionKey == connectionKey,
+           lastSnapshotRevision == snapshotRevision,
+           lastAccountsRevision == accountsRevision,
+           lastNativeUsageRevision == nativeUsageRevision,
+           lastSortOption == opt,
            lastQuery == query,
            lastGroup == group,
            lastPlatform == platform,
            lastStatus == status,
-           lastType == type,
-           lastAccounts == accounts
+           lastType == type
         {
             return cachedResult
         }
@@ -822,7 +916,10 @@ private final class AccountFilterCache {
             type: type
         )
         let sorted = sortStore.sort(filtered)
-        lastAccounts = accounts
+        lastConnectionKey = connectionKey
+        lastSnapshotRevision = snapshotRevision
+        lastAccountsRevision = accountsRevision
+        lastNativeUsageRevision = nativeUsageRevision
         lastQuery = query
         lastGroup = group
         lastPlatform = platform

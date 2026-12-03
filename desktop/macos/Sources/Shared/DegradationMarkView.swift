@@ -60,7 +60,6 @@ public enum DegradationMarkActions {
             if res?.verified == false {
                 throw RustBridgeError("降智标记保存未确认")
             }
-            store.refresh()
             store.showToast("\(account.name)：\(targetMarked ? "已标记降智" : "已取消降智标记")")
         } catch {
             store.report(error)

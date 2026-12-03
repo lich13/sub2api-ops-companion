@@ -234,7 +234,7 @@ public struct ModelFingerprintResultView: View {
                 }
             }
             if tok?.baseline_drift == true {
-                Text("两次基线输入 Token 不一致，结果仅供参考。")
+                Text("两次基线的输入 Token 用量不一致。")
                     .font(DS.fontResetTime)
                     .foregroundStyle(DS.bad)
             }
