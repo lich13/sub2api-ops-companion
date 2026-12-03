@@ -46,13 +46,13 @@ impl AppUpdateSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AndroidReleaseCandidate {
-    pub version: String,
-    pub tag: String,
-    pub apk_name: String,
-    pub apk_url: String,
-    pub apk_size: u64,
-    pub sha256: Option<String>,
-    pub sums_url: Option<String>,
+    version: String,
+    pub(crate) tag: String,
+    pub(crate) apk_name: String,
+    apk_url: String,
+    apk_size: u64,
+    sha256: Option<String>,
+    sums_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -93,7 +93,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .build()
 }
 
-pub(crate) fn allowed_update_url(url: &url::Url, allow_loopback: bool) -> bool {
+fn allowed_update_url(url: &url::Url, allow_loopback: bool) -> bool {
     if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
         return false;
     }
@@ -117,7 +117,7 @@ pub(crate) fn allowed_update_url(url: &url::Url, allow_loopback: bool) -> bool {
             .ends_with(".githubusercontent.com")
 }
 
-pub(crate) fn build_update_client(allow_loopback: bool) -> Result<reqwest::Client, reqwest::Error> {
+fn build_update_client(allow_loopback: bool) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
@@ -144,7 +144,7 @@ fn valid_sha256_hex(raw: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn parse_sha256_sums(text: &str, apk_name: &str) -> Option<String> {
+fn parse_sha256_sums(text: &str, apk_name: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -259,7 +259,7 @@ pub(crate) fn select_android_release(
     }))
 }
 
-pub(crate) fn verify_apk_file(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
+fn verify_apk_file(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
     use std::io::Read;
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -305,7 +305,7 @@ fn cleanup_updates_dir(updates_dir: &Path, keep_file: Option<&str>, active_seq: 
     }
 }
 
-pub(crate) async fn resolve_candidate_sha256(
+async fn resolve_candidate_sha256(
     client: &reqwest::Client,
     candidate: &AndroidReleaseCandidate,
 ) -> Result<String, String> {
@@ -343,12 +343,12 @@ pub(crate) async fn resolve_candidate_sha256(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DownloadError {
+enum DownloadError {
     Cancelled,
     Failed(String),
 }
 
-pub(crate) async fn ensure_verified_apk<F>(
+async fn ensure_verified_apk<F>(
     client: &reqwest::Client,
     updates_dir: &Path,
     candidate: &AndroidReleaseCandidate,

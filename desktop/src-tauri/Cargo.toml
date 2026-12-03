@@ -52,7 +52,7 @@ strip = "none"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "debuginfo"
+strip = "symbols"
 
 # Keep host proc-macro dylibs loadable with Apple's current linker; stripping
 # their symbols can produce a misaligned LINKEDIT string pool on Apple Silicon.

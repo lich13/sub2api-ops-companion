@@ -128,6 +128,7 @@ pub(crate) enum SnapshotFetch {
     Full {
         data: Value,
         etag: Option<String>,
+        raw_len: usize,
     },
     NotModified {
         etag: Option<String>,
@@ -181,6 +182,37 @@ pub(crate) async fn http_detailed(
     };
     match http_detailed_inner(client, base, key, spec, log).await? {
         SnapshotFetch::Full { data, .. } => Ok(data),
+        SnapshotFetch::NotModified { .. } => Err(HttpFailure::new("http", "请求失败 [304]")),
+    }
+}
+
+pub(crate) async fn http_detailed_raw(
+    client: &reqwest::Client,
+    base: &str,
+    key: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    log: &Path,
+) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
+    let spec = RequestSpec {
+        method,
+        path,
+        body,
+        if_none_match: None,
+    };
+    match http_detailed_inner(client, base, key, spec, log).await? {
+        SnapshotFetch::Full {
+            data, raw_len, ..
+        } => {
+            let mut out = Vec::with_capacity(raw_len.max(64));
+            serde_json::to_writer(&mut out, &data)
+                .map_err(|_| HttpFailure::new("json", "响应序列化失败"))?;
+            let text =
+                String::from_utf8(out).map_err(|_| HttpFailure::new("json", "响应序列化失败"))?;
+            serde_json::value::RawValue::from_string(text)
+                .map_err(|_| HttpFailure::new("json", "响应序列化失败"))
+        }
         SnapshotFetch::NotModified { .. } => Err(HttpFailure::new("http", "请求失败 [304]")),
     }
 }
@@ -376,12 +408,14 @@ async fn http_detailed_inner(
     if kind != "json" {
         return Err(fail("content_type", "服务返回了非 JSON 响应"));
     }
+    let raw_len = bytes.len();
     let data = parsed.map_err(|_| fail("json", "服务 JSON 响应不完整或格式无效"))?;
     let projected = sub2ops_protocol::response::client_response(method, path, data)
         .ok_or_else(|| fail("schema", "服务数据结构不兼容，请检查客户端与服务版本"))?;
     Ok(SnapshotFetch::Full {
         data: projected,
         etag,
+        raw_len,
     })
 }
 

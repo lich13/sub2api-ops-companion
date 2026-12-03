@@ -20,7 +20,7 @@ mod api_http;
 mod credentials;
 #[cfg(any(mobile, test))]
 mod updater;
-use api_http::{http_detailed, http_snapshot, HttpFailure, SnapshotFetch};
+use api_http::{http_detailed, http_detailed_raw, http_snapshot, HttpFailure, SnapshotFetch};
 
 pub(crate) const RELEASES: &str = "https://github.com/lich13/sub2api-ops-companion/releases";
 
@@ -36,7 +36,7 @@ struct SavedConnection {
     base_url: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
     base_url: String,
@@ -48,7 +48,7 @@ struct Preferences {
     model_test_preferences: std::collections::BTreeMap<String, ModelTestPreference>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ModelTestPreference {
     engine: String,
     sample_count: u8,
@@ -76,6 +76,8 @@ struct ViewState {
     snapshot: Option<Arc<Box<serde_json::value::RawValue>>>,
     #[serde(skip)]
     pending_observed_at: Option<String>,
+    #[serde(skip)]
+    snapshot_observed_at: Option<String>,
     preferences: Preferences,
 }
 
@@ -84,11 +86,24 @@ impl ViewState {
         let Some(obs) = self.pending_observed_at.take() else {
             return;
         };
+        self.snapshot_observed_at = Some(obs.clone());
         if let Some(existing) = self.snapshot.as_deref() {
             if let Some(updated) = update_raw_observed_at(existing, &obs) {
                 self.snapshot = Some(updated);
             }
         }
+    }
+
+    #[cfg(any(target_os = "macos", mobile, test))]
+    pub(crate) fn current_observed_at(&self) -> Option<String> {
+        self.pending_observed_at
+            .clone()
+            .or_else(|| self.snapshot_observed_at.clone())
+            .or_else(|| {
+                self.snapshot
+                    .as_deref()
+                    .and_then(|raw| extract_raw_observed_at(raw))
+            })
     }
 }
 
@@ -320,10 +335,23 @@ impl std::io::Write for HashBuffer {
     }
 }
 
-fn encode_snapshot(mut data: Value) -> Option<(u64, Arc<Box<serde_json::value::RawValue>>)> {
+#[cfg(test)]
+fn encode_snapshot(data: Value) -> Option<(u64, Arc<Box<serde_json::value::RawValue>>)> {
+    let (rev, _, raw) = encode_snapshot_with_capacity(data, 1024)?;
+    Some((rev, raw))
+}
+
+fn encode_snapshot_with_capacity(
+    mut data: Value,
+    capacity: usize,
+) -> Option<(u64, Option<String>, Arc<Box<serde_json::value::RawValue>>)> {
     let observed = data.as_object_mut().and_then(|m| m.remove("observed_at"));
-    let obs_str = observed.as_ref().and_then(Value::as_str);
-    let mut buf = Vec::with_capacity(1024);
+    let obs_owned = observed.and_then(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    });
+    let obs_str = obs_owned.as_deref();
+    let mut buf = Vec::with_capacity(capacity.max(256));
     let skip_opening_brace = if let Some(obs) = obs_str {
         buf.extend_from_slice(b"{\"observed_at\":");
         serde_json::to_writer(&mut buf, obs).ok()?;
@@ -352,7 +380,14 @@ fn encode_snapshot(mut data: Value) -> Option<(u64, Arc<Box<serde_json::value::R
     }
     let raw_str = String::from_utf8(writer.buf).ok()?;
     let raw = serde_json::value::RawValue::from_string(raw_str).ok()?;
-    Some((revision, Arc::new(raw)))
+    Some((revision, obs_owned, Arc::new(raw)))
+}
+
+#[cfg(any(target_os = "macos", mobile, test))]
+fn extract_raw_observed_at(raw: &serde_json::value::RawValue) -> Option<String> {
+    let rest = raw.get().strip_prefix("{\"observed_at\":")?;
+    let mut de = serde_json::Deserializer::from_str(rest);
+    String::deserialize(&mut de).ok()
 }
 
 fn update_raw_observed_at(
@@ -386,13 +421,65 @@ fn update_raw_observed_at(
         .map(Arc::new)
 }
 
+#[cfg(any(mobile, test))]
+#[derive(Clone, Debug, PartialEq)]
+struct BroadcastStamp {
+    foreground: bool,
+    initializing: bool,
+    connection_revision: u64,
+    snapshot_revision: u64,
+    connected: bool,
+    online: bool,
+    error: String,
+    upstream_connection: Option<Value>,
+    preferences: Preferences,
+}
+
+#[cfg(any(mobile, test))]
+impl BroadcastStamp {
+    fn from_view(view: &ViewState) -> Self {
+        Self {
+            foreground: view.foreground,
+            initializing: view.initializing,
+            connection_revision: view.connection_revision,
+            snapshot_revision: view.snapshot_revision,
+            connected: view.connected,
+            online: view.online,
+            error: view.error.clone(),
+            upstream_connection: view.upstream_connection.clone(),
+            preferences: view.preferences.clone(),
+        }
+    }
+}
+
+#[cfg(any(mobile, test))]
+fn should_emit_webview_state(last: &mut Option<BroadcastStamp>, view: &ViewState) -> bool {
+    let next = BroadcastStamp::from_view(view);
+    if last.as_ref() == Some(&next) {
+        return false;
+    }
+    *last = Some(next);
+    true
+}
+
+#[cfg(mobile)]
+static LAST_WEBVIEW_STAMP: std::sync::Mutex<Option<BroadcastStamp>> = std::sync::Mutex::new(None);
+
 fn publish(_app: &tauri::AppHandle, value: &mut ViewState) {
     // Android's window visibility getter always returns false. Its suspended /
     // resumed events already control polling and carry foreground in ViewState.
     #[cfg(mobile)]
     {
-        value.flush_observed_at();
-        let _ = _app.emit("ops-state", &*value);
+        let emit_full = {
+            let mut last = LAST_WEBVIEW_STAMP.lock().unwrap_or_else(|e| e.into_inner());
+            should_emit_webview_state(&mut last, value)
+        };
+        if emit_full {
+            value.flush_observed_at();
+            let _ = _app.emit("ops-state", &*value);
+        } else if let Some(obs) = value.current_observed_at() {
+            let _ = _app.emit("ops-observed", obs);
+        }
     }
     #[cfg(target_os = "macos")]
     macos_bridge::publish_state(value);
@@ -405,13 +492,23 @@ fn publish_observed(_app: &tauri::AppHandle, _observed_at: &str) {
     macos_bridge::publish_observed_at(_observed_at);
 }
 
+#[cfg(test)]
 fn apply_refresh(view: &mut ViewState, result: Result<Value, HttpFailure>) {
+    apply_refresh_with_capacity(view, result, 1024);
+}
+
+fn apply_refresh_with_capacity(
+    view: &mut ViewState,
+    result: Result<Value, HttpFailure>,
+    capacity: usize,
+) {
     match result {
         Ok(data) => {
-            if let Some((rev, raw)) = encode_snapshot(data) {
+            if let Some((rev, obs, raw)) = encode_snapshot_with_capacity(data, capacity) {
                 view.snapshot_revision = rev;
                 view.snapshot = Some(raw);
                 view.pending_observed_at = None;
+                view.snapshot_observed_at = obs;
                 view.online = true;
                 view.error.clear();
                 view.upstream_connection = None;
@@ -487,6 +584,7 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             if let Some(obs) = observed_at.as_deref() {
                 if view.snapshot.is_some() {
                     view.pending_observed_at = Some(obs.to_owned());
+                    view.snapshot_observed_at = Some(obs.to_owned());
                 }
             }
             #[cfg(target_os = "macos")]
@@ -502,15 +600,16 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
         Ok(SnapshotFetch::Full {
             data,
             etag: next_etag,
+            raw_len,
         }) => {
             *state.snapshot_etag.lock().await = next_etag;
-            apply_refresh(&mut view, Ok(data));
+            apply_refresh_with_capacity(&mut view, Ok(data), raw_len);
             #[cfg(target_os = "macos")]
             macos_bridge::publish_tooltip(&view);
             publish(app, &mut view);
         }
         Err(error) => {
-            apply_refresh(&mut view, Err(error));
+            apply_refresh_with_capacity(&mut view, Err(error), 0);
             #[cfg(target_os = "macos")]
             macos_bridge::publish_tooltip(&view);
             publish(app, &mut view);
@@ -614,31 +713,51 @@ async fn connect(
             ),
         );
         let data = cap_res?;
-        if should_write {
-            credentials::write(app.clone(), base.clone(), resolved_key.clone()).await?;
-        }
         let mut prefs = state.view.lock().await.preferences.clone();
         prefs.base_url = base.clone();
         upsert_connection(&mut prefs, &base, name.as_deref());
-        save_preferences_async(&state.path, &prefs).await?;
+        if should_write {
+            let cred_app = app.clone();
+            let cred_base = base.clone();
+            let cred_key = resolved_key.clone();
+            tokio::try_join!(
+                async {
+                    credentials::write(cred_app, cred_base, cred_key)
+                        .await
+                        .map_err(HttpFailure::from)
+                },
+                async {
+                    save_preferences_async(&state.path, &prefs)
+                        .await
+                        .map_err(HttpFailure::from)
+                },
+            )?;
+        } else {
+            save_preferences_async(&state.path, &prefs).await?;
+        }
         let mut view = state.view.lock().await;
         view.preferences = prefs;
         view.connection_revision = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         view.connected = true;
         view.snapshot = None;
         view.pending_observed_at = None;
+        view.snapshot_observed_at = None;
         view.snapshot_revision = 0;
         view.error.clear();
         let cap_upstream = data.get("upstream_connection").cloned();
-        let (snap_val, next_etag) = match snap_res {
-            Ok(SnapshotFetch::Full { data, etag }) => (Ok(data), etag),
+        let (snap_val, next_etag, raw_len) = match snap_res {
+            Ok(SnapshotFetch::Full {
+                data,
+                etag,
+                raw_len,
+            }) => (Ok(data), etag, raw_len),
             Ok(SnapshotFetch::NotModified { .. }) => {
-                (Err(HttpFailure::new("http", "快照响应异常")), None)
+                (Err(HttpFailure::new("http", "快照响应异常")), None, 0)
             }
-            Err(err) => (Err(err), None),
+            Err(err) => (Err(err), None, 0),
         };
         *state.snapshot_etag.lock().await = next_etag;
-        apply_refresh(&mut view, snap_val);
+        apply_refresh_with_capacity(&mut view, snap_val, raw_len);
         if !view.online && view.upstream_connection.is_none() {
             view.upstream_connection = cap_upstream;
         }
@@ -770,6 +889,7 @@ async fn disconnect(
     view.online = false;
     view.snapshot = None;
     view.pending_observed_at = None;
+    view.snapshot_observed_at = None;
     view.error.clear();
     view.upstream_connection = None;
     let mut prefs = view.preferences.clone();
@@ -794,7 +914,7 @@ async fn api_request(
     method: String,
     path: String,
     body: Option<Value>,
-) -> Result<Value, HttpFailure> {
+) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
     if sub2ops_protocol::routes::client_endpoint(&method, &path).is_none() {
         return Err("客户端不允许此操作".into());
     }
@@ -824,7 +944,7 @@ async fn api_request(
         )
     };
     let log = state.path.with_file_name("network-diagnostics.log");
-    let request = http_detailed(&state.client, &base, &key, &method, &path, body, &log);
+    let request = http_detailed_raw(&state.client, &base, &key, &method, &path, body, &log);
     #[cfg(target_os = "macos")]
     let result = if record_read {
         state.record_activity.read(request).await
@@ -922,17 +1042,29 @@ async fn open_authorization_url(app: tauri::AppHandle, url: String) -> Result<()
         .map_err(|_| "无法打开系统浏览器".into())
 }
 
-#[cfg_attr(mobile, tauri::command)]
-async fn open_sub2api_release(app: tauri::AppHandle, url: String) -> Result<(), HttpFailure> {
-    let parsed = url::Url::parse(&url).map_err(|_| "发布链接无效")?;
+fn allowed_sub2api_github_url(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.port().is_some()
-        || !(parsed.path() == "/Wei-Shaw/sub2api/releases"
-            || parsed.path().starts_with("/Wei-Shaw/sub2api/releases/"))
+        || parsed.query().is_some()
+        || parsed.path().split('/').any(|seg| seg == "..")
     {
+        return false;
+    }
+    let path = parsed.path();
+    path == "/Wei-Shaw/sub2api/releases"
+        || path.starts_with("/Wei-Shaw/sub2api/releases/")
+        || path.starts_with("/Wei-Shaw/sub2api/blob/")
+}
+
+#[cfg_attr(mobile, tauri::command)]
+async fn open_sub2api_release(app: tauri::AppHandle, url: String) -> Result<(), HttpFailure> {
+    if !allowed_sub2api_github_url(&url) {
         return Err("发布链接无效".into());
     }
     app.opener()
@@ -1267,11 +1399,12 @@ pub fn run() {
             let state = state.inner().clone();
             tauri::async_runtime::spawn(async move {
                 let mut view = state.view.lock().await;
-                view.foreground = state.foreground.load(Ordering::SeqCst);
-                view.online = false;
-                view.error.clear();
+                let current_active = state.foreground.load(Ordering::SeqCst);
+                view.foreground = current_active;
                 publish(&handle, &mut view);
-                state.wake.notify_one();
+                if current_active {
+                    state.wake.notify_one();
+                }
             });
         }
     });
@@ -1765,5 +1898,63 @@ mod tests {
         let on_disk: Preferences =
             serde_json::from_slice(&std::fs::read(&state.path).unwrap()).unwrap();
         assert_eq!(on_disk.connections, remaining.connections);
+    }
+
+    #[test]
+    fn webview_broadcast_skips_identical_state_and_emits_on_meaningful_change() {
+        let mut last = None;
+        let mut view = ViewState {
+            platform: "android",
+            foreground: true,
+            connected: true,
+            online: true,
+            ..Default::default()
+        };
+        apply_refresh(
+            &mut view,
+            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]})),
+        );
+        assert!(should_emit_webview_state(&mut last, &view));
+        // Updating only observed_at keeps snapshot_revision & status identical -> skipped!
+        apply_refresh(
+            &mut view,
+            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:02Z","accounts":[{"id":1}]})),
+        );
+        assert!(!should_emit_webview_state(&mut last, &view));
+        assert_eq!(
+            view.current_observed_at().as_deref(),
+            Some("2026-09-25T10:00:02Z")
+        );
+        // Changing foreground or snapshot content triggers broadcast.
+        view.foreground = false;
+        assert!(should_emit_webview_state(&mut last, &view));
+        assert!(!should_emit_webview_state(&mut last, &view));
+        apply_refresh(
+            &mut view,
+            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:04Z","accounts":[{"id":2}]})),
+        );
+        assert!(should_emit_webview_state(&mut last, &view));
+    }
+
+    #[test]
+    fn sub2api_github_url_allowlist_accepts_releases_and_source_blobs_only() {
+        assert!(allowed_sub2api_github_url(
+            "https://github.com/Wei-Shaw/sub2api/releases"
+        ));
+        assert!(allowed_sub2api_github_url(
+            "https://github.com/Wei-Shaw/sub2api/releases/tag/v1.0.0"
+        ));
+        assert!(allowed_sub2api_github_url(
+            "https://github.com/Wei-Shaw/sub2api/blob/34899726/backend/internal/config/config.go#L759"
+        ));
+        for rejected in [
+            "http://github.com/Wei-Shaw/sub2api/releases",
+            "https://evil.example/Wei-Shaw/sub2api/releases",
+            "https://github.com/other/repo/blob/main/config.go",
+            "https://github.com/Wei-Shaw/sub2api/releases?redirect=evil",
+            "https://user@github.com/Wei-Shaw/sub2api/releases",
+        ] {
+            assert!(!allowed_sub2api_github_url(rejected), "must reject {rejected}");
+        }
     }
 }

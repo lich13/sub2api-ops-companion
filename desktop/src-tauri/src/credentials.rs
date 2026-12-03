@@ -52,7 +52,7 @@ impl CredentialStore {
         Ok(guard.as_mut().expect("credential map initialized"))
     }
 
-    pub fn read_sync(&self, base: &str) -> Result<Option<String>, String> {
+    fn read_sync(&self, base: &str) -> Result<Option<String>, String> {
         if base.is_empty() {
             return Ok(None);
         }
@@ -61,7 +61,7 @@ impl CredentialStore {
         Ok(map.get(base).cloned())
     }
 
-    pub fn write_sync(&self, base: &str, key: &str) -> Result<(), String> {
+    fn write_sync(&self, base: &str, key: &str) -> Result<(), String> {
         if base.is_empty() {
             return Err("服务地址无效".into());
         }
@@ -86,7 +86,7 @@ impl CredentialStore {
         }
     }
 
-    pub fn delete_sync(&self, base: &str) -> Result<(), String> {
+    fn delete_sync(&self, base: &str) -> Result<(), String> {
         if base.is_empty() {
             return Ok(());
         }
