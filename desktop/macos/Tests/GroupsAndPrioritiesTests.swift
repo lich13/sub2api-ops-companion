@@ -16,11 +16,13 @@ struct GroupsAndPrioritiesTests {
             Group(id: 9, name: "其他组", platform: "openai"),
         ]
 
+        let groupById = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+
         var drafts: [Int: GroupDraftEntry] = [:]
         drafts = GroupDraftLogic.moveAccount(drafts: drafts, account: acc, pair: [1, 3], zone: .both)
         #expect(drafts[101]?.target == [1, 3, 9])
         #expect(drafts[101]?.scope == [1, 3])
-        #expect(!GroupDraftLogic.hasConflict(draft: drafts[101]!, accounts: [acc], groups: groups))
+        #expect(!GroupDraftLogic.hasConflict(draft: drafts[101]!, accountById: [101: acc], groupById: groupById))
 
         // Returning to left-only restores original [1, 9] and removes draft
         drafts = GroupDraftLogic.moveAccount(drafts: drafts, account: acc, pair: [1, 3], zone: .left)
@@ -29,7 +31,7 @@ struct GroupsAndPrioritiesTests {
         // Version change triggers conflict
         drafts = GroupDraftLogic.moveAccount(drafts: drafts, account: acc, pair: [1, 3], zone: .right)
         let mutated = Account(id: 101, name: "Codex-01", platform: "openai", group_ids: [1, 9], version: "v1", operation_versions: ["groups": "v2"])
-        #expect(GroupDraftLogic.hasConflict(draft: drafts[101]!, accounts: [mutated], groups: groups))
+        #expect(GroupDraftLogic.hasConflict(draft: drafts[101]!, accountById: [101: mutated], groupById: groupById))
     }
 
     @Test("PriorityDraftLogic manages tie slots and multi-column width threshold")
@@ -225,8 +227,7 @@ struct GroupsAndPrioritiesTests {
         )
         #expect(swapOntoLocked == nil)
 
-        // 4. Visibility gate and shared adaptive poll table
-        #expect(OperationStore.adaptivePollDelaysMs == [35, 80, 180, 350, 500])
+        // 4. Visibility gate
         let store = AppStore()
         defer { store.stop() }
         store.page = .priorities

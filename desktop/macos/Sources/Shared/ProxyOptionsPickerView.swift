@@ -15,6 +15,8 @@ public struct ProxyOptionsPickerView: View {
     public let online: Bool
     public let connectionKey: String
     public var hasSelection: Bool = true
+    public var preloadedProxies: [ProxyOptionItem]? = nil
+    public var preloadedError: String = ""
     public var onSelect: ((Int?) -> Void)? = nil
 
     @State private var proxies: [ProxyOptionItem] = []
@@ -35,13 +37,21 @@ public struct ProxyOptionsPickerView: View {
         online: Bool,
         connectionKey: String,
         hasSelection: Bool = true,
+        preloadedProxies: [ProxyOptionItem]? = nil,
+        preloadedError: String = "",
         onSelect: ((Int?) -> Void)? = nil
     ) {
         self._selectedProxyId = selectedProxyId
         self.online = online
         self.connectionKey = connectionKey
         self.hasSelection = hasSelection
+        self.preloadedProxies = preloadedProxies
+        self.preloadedError = preloadedError
         self.onSelect = onSelect
+        if let preloadedProxies {
+            self._proxies = State(initialValue: preloadedProxies)
+            self._loadError = State(initialValue: preloadedError)
+        }
     }
 
     private var filteredProxies: [ProxyOptionItem] {
@@ -82,16 +92,32 @@ public struct ProxyOptionsPickerView: View {
                 }
             }
         }
+        .onChange(of: preloadedProxies) { _, next in
+            if let next {
+                proxies = next
+            }
+        }
+        .onChange(of: preloadedError) { _, next in
+            if preloadedProxies != nil {
+                loadError = next
+            }
+        }
         .task(id: "\(connectionKey):\(online)") {
             if lastConnectionKey != connectionKey {
                 lastConnectionKey = connectionKey
-                proxies = []
-                loadError = ""
+                proxies = preloadedProxies ?? []
+                loadError = preloadedProxies != nil ? preloadedError : ""
                 testingIds = []
                 qualityIds = []
                 testResults = [:]
                 qualityResults = [:]
                 diagErrors = [:]
+            }
+            if let preloadedProxies {
+                proxies = preloadedProxies
+                loadError = preloadedError
+                loading = false
+                return
             }
             guard online else { return }
             await loadProxies()

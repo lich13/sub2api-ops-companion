@@ -1,83 +1,19 @@
 import SwiftUI
 
-@MainActor
-@Observable
-public final class ModelTestLifecycle {
-    private let core = DialogTaskLifecycle()
-
-    public var isOpen: Bool { core.isOpen }
-    public var boundConnectionKey: String { core.boundConnectionKey }
-    public var activeJobId: String? { core.activeJobId }
-    public var generation: UInt64 { core.generation }
-    public var dialogSeq: UInt64 { core.dialogSeq }
-    public var modelLoadSeq: UInt64 { core.modelLoadSeq }
-    public var models: [ModelOption] {
-        get { core.models }
-        set { core.models = newValue }
-    }
-    public var loadingModels: Bool { core.loadingModels }
-    public var modelError: String {
-        get { core.modelError }
-        set { core.modelError = newValue }
-    }
-
-    public init() {}
-
-    public func open(connectionKey: String) { core.open(connectionKey: connectionKey) }
-    public func close() { core.close() }
-
-    public func isDialogActive(connectionKey: String, capturedDialogSeq: UInt64) -> Bool {
-        core.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: connectionKey)
-    }
-
-    @discardableResult
-    public func loadModels(
-        accountId: Int,
-        refresh: Bool,
-        online: Bool,
-        connectionKey: String
-    ) async -> [ModelOption]? {
-        await core.loadModels(
-            accountId: accountId,
-            refresh: refresh,
-            online: online,
-            connectionKey: connectionKey
-        )
-    }
-
-    public func canAccept(connectionKey: String, capturedGeneration: UInt64) -> Bool {
-        core.canContinue(generation: capturedGeneration, connectionKey: connectionKey)
-    }
-
-    public func startPolling(
-        jobId: String,
-        connectionKey: String,
-        operation: @escaping @MainActor (UInt64) async -> Void
-    ) {
-        core.startTask(jobId: jobId, connectionKey: connectionKey, operation: operation)
-    }
-
-    public func canPoll(jobId: String, generation capturedGen: UInt64, connectionKey: String) -> Bool {
-        core.canContinue(generation: capturedGen, connectionKey: connectionKey, jobId: jobId)
-    }
-
-    public func stopPolling(jobId: String, connectionKey: String) {
-        core.stopTask(jobId: jobId, connectionKey: connectionKey)
-    }
-}
-
 /// Matches `ModelTestDialog` in `desktop/src/ModelTestDialog.tsx` (`react/dialog_test_light.png`).
 public struct ModelTestSheet: View {
     public let account: Account
     @Bindable public var store: AppStore
     public let onClose: () -> Void
 
-    @State private var lifecycle = ModelTestLifecycle()
+    @State private var lifecycle = DialogTaskLifecycle()
     @State private var engine: ModelTestEngine = .modeltrace
     @State private var sampleCount: Int = 1
     @State private var concurrency: Int = 1
     @State private var tokenizerProbe: Bool = false
     @State private var selectedModel: String = ""
+    @State private var userSelectedModel: Bool = false
+    @State private var confirmDiscard: Bool = false
 
     private var models: [ModelOption] { lifecycle.models }
     private var loadingModels: Bool { lifecycle.loadingModels }
@@ -144,18 +80,58 @@ public struct ModelTestSheet: View {
             || (verdictMode == "relaxed" && degradedTarget.trimmingCharacters(in: .whitespacesAndNewlines) != savedDegradedTarget)
     }
 
+    nonisolated public static func resolveSelectedModel(
+        models: [ModelOption],
+        policyModelId: String?,
+        latestRequestedModel: String?,
+        currentSelected: String = "",
+        userSelected: Bool = false
+    ) -> String {
+        if userSelected, !currentSelected.isEmpty, models.contains(where: { $0.id == currentSelected }) {
+            return currentSelected
+        }
+        for candidate in [policyModelId, latestRequestedModel] {
+            if let candidate, !candidate.isEmpty, models.contains(where: { $0.id == candidate }) {
+                return candidate
+            }
+        }
+        if !currentSelected.isEmpty, models.contains(where: { $0.id == currentSelected }) {
+            return currentSelected
+        }
+        return models.first?.id ?? ""
+    }
+
     private func handleClose() {
         lifecycle.close()
         onClose()
     }
 
-    public var body: some View {
-        LinearModalCard(
-            title: "模型测试",
-            subtitle: "\(account.name) #\((account.id))",
-            width: 620,
-            onClose: handleClose
+    private func requestDismiss(blockRunning: Bool) {
+        switch LinearModalDismissPolicy.resolve(
+            busy: policySaving || submitting || (blockRunning && isRunning),
+            confirmDiscard: confirmDiscard,
+            isDirty: policyDirty
         ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            handleClose()
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            LinearModalCard(
+                title: "模型测试",
+                subtitle: "\(account.name) #\((account.id))",
+                width: 620,
+                closeDisabled: policySaving || submitting,
+                onClose: { requestDismiss(blockRunning: false) }
+            ) {
             LinearBoundedScrollView(maxHeight: 460) {
                 VStack(alignment: .leading, spacing: 14) {
                     // Row 1: Model selector + Refresh button
@@ -178,6 +154,7 @@ public struct ModelTestSheet: View {
                                         checked: selectedModel == item.id
                                     ) {
                                         selectedModel = item.id
+                                        userSelectedModel = true
                                     }
                                 }
                             )
@@ -354,7 +331,7 @@ public struct ModelTestSheet: View {
                             Button("重试") {
                                 Task {
                                     if policyVersion.isEmpty {
-                                        await loadDefaultsAndPolicy()
+                                        _ = await loadDetectionPolicy(capturedDialogSeq: lifecycle.dialogSeq)
                                     } else {
                                         await savePolicy(refreshVersion: true)
                                     }
@@ -439,10 +416,19 @@ public struct ModelTestSheet: View {
                     )
                 )
             }
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: handleClose
+                )
+            }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !isRunning && !policySaving && !policyDirty,
-            onEscape: { if !policySaving { handleClose() } }
+            canBackdropDismiss: !isRunning && !policySaving && !policyDirty && !confirmDiscard,
+            onBackdrop: { requestDismiss(blockRunning: true) },
+            onEscape: { requestDismiss(blockRunning: true) }
         )
         .onChange(of: store.connectionKey) { _, next in
             if lifecycle.boundConnectionKey != next {
@@ -456,8 +442,7 @@ public struct ModelTestSheet: View {
         .task {
             lifecycle.open(connectionKey: store.connectionKey)
             initializeFromPreferences()
-            await loadModels(refresh: false)
-            await loadDefaultsAndPolicy()
+            await loadInitialData()
         }
     }
 
@@ -490,38 +475,33 @@ public struct ModelTestSheet: View {
         Task { await store.updatePreferences(modelTestPreferences: map) }
     }
 
-    private func loadModels(refresh: Bool) async {
+    @discardableResult
+    private func loadModels(refresh: Bool) async -> [ModelOption]? {
         guard let list = await lifecycle.loadModels(
             accountId: account.id,
             refresh: refresh,
             online: store.state.online,
             connectionKey: store.connectionKey
-        ) else { return }
-        if selectedModel.isEmpty || !list.contains(where: { $0.id == selectedModel }), let first = list.first {
-            selectedModel = first.id
+        ) else { return nil }
+        if selectedModel.isEmpty || !list.contains(where: { $0.id == selectedModel }) {
+            selectedModel = list.first?.id ?? ""
         }
+        return list
     }
 
-    private func loadDefaultsAndPolicy() async {
-        guard lifecycle.isOpen else { return }
-        let capturedKey = store.connectionKey
-        let capturedDialogSeq = lifecycle.dialogSeq
-        guard store.state.online else {
-            policyLoading = false
-            return
-        }
+    private func loadDetectionPolicy(capturedDialogSeq: UInt64) async -> ModelDetectionReply? {
         policyLoading = true
         policyError = ""
-        do {
-            defer {
-                if lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq) {
-                    policyLoading = false
-                }
+        defer {
+            if lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) {
+                policyLoading = false
             }
+        }
+        do {
             let policy: ModelDetectionReply = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-detection")
             guard !Task.isCancelled,
-                  lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq)
-            else { return }
+                  lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
+            else { return nil }
             policyVersion = policy.version
             let loadedMode = policy.verdict_mode ?? "strict"
             let loadedTarget = policy.degraded_model_id ?? DefaultModelId.legacyDegraded.rawValue
@@ -529,39 +509,69 @@ public struct ModelTestSheet: View {
             degradedTarget = loadedTarget
             savedVerdictMode = loadedMode
             savedDegradedTarget = loadedTarget
-            if let preferred = policy.model_override, !preferred.isEmpty, models.contains(where: { $0.id == preferred }) {
-                selectedModel = preferred
-            }
+            return policy
         } catch {
-            guard !Task.isCancelled,
-                  lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq)
-            else { return }
-            policyError = error.localizedDescription
+            if !Task.isCancelled,
+               lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
+            {
+                policyError = error.localizedDescription
+            }
+            return nil
         }
+    }
+
+    private func loadLatestJob(capturedDialogSeq: UInt64, capturedKey: String) async -> ModelTestJob? {
         do {
             let latest: ModelTestJob? = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-tests/latest")
             guard !Task.isCancelled,
-                  lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq)
-            else { return }
+                  lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
+            else { return nil }
             if let latest {
                 job = latest
-                if let reqModel = latest.requested_model, !reqModel.isEmpty, models.contains(where: { $0.id == reqModel }) {
-                    selectedModel = reqModel
-                }
                 if !latest.isTerminal {
                     startPollingJob(id: latest.id, connectionKey: capturedKey)
                 }
             }
+            return latest
         } catch {
-            guard !Task.isCancelled,
-                  lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq)
-            else { return }
-            self.error = error.localizedDescription
+            if !Task.isCancelled,
+               lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
+            {
+                self.error = error.localizedDescription
+            }
+            return nil
         }
     }
 
+    private func loadInitialData() async {
+        guard lifecycle.isOpen else { return }
+        let capturedKey = store.connectionKey
+        let capturedDialogSeq = lifecycle.dialogSeq
+        guard store.state.online else {
+            policyLoading = false
+            return
+        }
+        async let modelsFetch = loadModels(refresh: false)
+        async let policyFetch = loadDetectionPolicy(capturedDialogSeq: capturedDialogSeq)
+        async let latestFetch = loadLatestJob(capturedDialogSeq: capturedDialogSeq, capturedKey: capturedKey)
+        let (loadedModels, policy, latest) = await (modelsFetch, policyFetch, latestFetch)
+        guard !Task.isCancelled,
+              lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
+        else { return }
+        let list = loadedModels ?? models
+        guard !list.isEmpty else { return }
+        let policyPreferred = (policy?.model_override?.isEmpty == false) ? policy?.model_override : policy?.model_id
+        selectedModel = Self.resolveSelectedModel(
+            models: list,
+            policyModelId: policyPreferred,
+            latestRequestedModel: latest?.requested_model,
+            currentSelected: selectedModel,
+            userSelected: userSelectedModel
+        )
+    }
+
     private func startPollingJob(id: String, connectionKey: String) {
-        lifecycle.startPolling(jobId: id, connectionKey: connectionKey) { capturedGen in
+        lifecycle.startTask(jobId: id, connectionKey: connectionKey) { capturedGen in
             await pollJob(id: id, capturedGen: capturedGen, capturedKey: connectionKey)
         }
     }
@@ -572,14 +582,14 @@ public struct ModelTestSheet: View {
         policySaving = true
         policyError = ""
         defer {
-            if lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq) {
+            if lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) {
                 policySaving = false
             }
         }
         do {
             if refreshVersion || policyVersion.isEmpty {
                 let cur: ModelDetectionReply = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-detection")
-                guard lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq) else { return }
+                guard lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) else { return }
                 policyVersion = cur.version
             }
             let trimmedTarget = degradedTarget.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -595,12 +605,12 @@ public struct ModelTestSheet: View {
                 "/accounts/\(account.id)/model-detection",
                 body: .object(body)
             )
-            guard lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq) else { return }
+            guard lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) else { return }
             policyVersion = updated.version
             savedVerdictMode = updated.verdict_mode ?? verdictMode
             savedDegradedTarget = updated.degraded_model_id ?? trimmedTarget
         } catch {
-            guard lifecycle.isDialogActive(connectionKey: store.connectionKey, capturedDialogSeq: capturedDialogSeq) else { return }
+            guard lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) else { return }
             policyError = error.localizedDescription
         }
     }
@@ -617,7 +627,7 @@ public struct ModelTestSheet: View {
                 "/model-tests/\(id)/retry",
                 body: .object(["request_id": .string(UUID().uuidString.lowercased())])
             )
-            guard lifecycle.canAccept(connectionKey: store.connectionKey, capturedGeneration: capturedGen) else {
+            guard lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey) else {
                 submitting = false
                 return
             }
@@ -630,7 +640,7 @@ public struct ModelTestSheet: View {
             }
         } catch {
             submitting = false
-            if lifecycle.canAccept(connectionKey: store.connectionKey, capturedGeneration: capturedGen) {
+            if lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey) {
                 self.error = error.localizedDescription
             }
         }
@@ -662,7 +672,7 @@ public struct ModelTestSheet: View {
                 "/accounts/\(account.id)/model-tests",
                 body: .object(payload)
             )
-            guard lifecycle.canAccept(connectionKey: store.connectionKey, capturedGeneration: capturedGen) else {
+            guard lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey) else {
                 submitting = false
                 return
             }
@@ -675,7 +685,7 @@ public struct ModelTestSheet: View {
             }
         } catch {
             submitting = false
-            if lifecycle.canAccept(connectionKey: store.connectionKey, capturedGeneration: capturedGen) {
+            if lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey) {
                 self.error = error.localizedDescription
             }
         }
@@ -685,20 +695,20 @@ public struct ModelTestSheet: View {
         var failures = 0
         while !Task.isCancelled
             && store.state.online
-            && lifecycle.canPoll(jobId: id, generation: capturedGen, connectionKey: store.connectionKey)
+            && lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey, jobId: id)
             && capturedKey == store.connectionKey
         {
             let delayMs = min(3000, 700 * max(1, 1 << min(failures, 2)))
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled,
                   store.state.online,
-                  lifecycle.canPoll(jobId: id, generation: capturedGen, connectionKey: store.connectionKey),
+                  lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey, jobId: id),
                   capturedKey == store.connectionKey
             else { return }
             do {
                 let updated: ModelTestJob = try await RustBridge.shared.api("GET", "/model-tests/\(id)")
                 guard !Task.isCancelled,
-                      lifecycle.canPoll(jobId: id, generation: capturedGen, connectionKey: store.connectionKey),
+                      lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey, jobId: id),
                       capturedKey == store.connectionKey
                 else { return }
                 failures = 0
@@ -712,7 +722,7 @@ public struct ModelTestSheet: View {
                 return
             } catch {
                 guard !Task.isCancelled,
-                      lifecycle.canPoll(jobId: id, generation: capturedGen, connectionKey: store.connectionKey),
+                      lifecycle.canContinue(generation: capturedGen, connectionKey: store.connectionKey, jobId: id),
                       capturedKey == store.connectionKey
                 else { return }
                 failures += 1
@@ -731,7 +741,7 @@ public struct ModelTestSheet: View {
                     job = updated
                 }
                 if updated.isTerminal {
-                    lifecycle.stopPolling(jobId: id, connectionKey: capturedKey)
+                    lifecycle.stopTask(jobId: id, connectionKey: capturedKey)
                 }
             }
             store.refresh()

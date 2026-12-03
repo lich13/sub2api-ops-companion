@@ -286,7 +286,7 @@ struct BridgeAndLayoutTests {
         #expect(reader.error(for: child, accountById: lookupV2) == "暂不可用")
     }
 
-    @Test("ViewState reuses cached Snapshot on unchanged revision while updating observed_at and invalidating on change")
+    @Test("ViewState reuses cached Snapshot on snapshot_unchanged and unchanged revision while updating observed_at and invalidating on change")
     func viewStateCachedSnapshotReuse() throws {
         let cachedSnap = Snapshot(
             observed_at: "2026-10-01T08:00:00Z",
@@ -299,7 +299,72 @@ struct BridgeAndLayoutTests {
             snapshot: cachedSnap
         )
 
-        // Same connectionKey + snapshotRevision, updated observed_at, sentinel accounts that would differ if decoded
+        let decoder = JSONDecoder()
+        decoder.userInfo[ViewState.cachedSnapshotUserInfoKey] = context
+
+        // 1. C FFI `snapshot_unchanged: true` with `"snapshot"` omitted reuses cached Snapshot cleanly
+        //    and defaults omitted capability flags (`key_quota_fast_read`, `operation_long_poll`) to false
+        let unchangedOmittedJSON = Data("""
+        {
+          "platform":"macos",
+          "connection_revision":3,
+          "snapshot_revision":9001,
+          "connected":true,
+          "online":true,
+          "error":"",
+          "snapshot_unchanged":true,
+          "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
+        }
+        """.utf8)
+        let reusedOmitted = try decoder.decode(ViewState.self, from: unchangedOmittedJSON)
+        #expect(reusedOmitted.snapshot == cachedSnap)
+        #expect(!reusedOmitted.key_quota_fast_read)
+        #expect(!reusedOmitted.operation_long_poll)
+
+        // 2. C FFI `snapshot_unchanged: true` + `snapshot_observed_at` + capability flags updates observed_at and preserves ViewState Equatable
+        let unchangedObservedJSON = Data("""
+        {
+          "platform":"macos",
+          "foreground":true,
+          "initializing":false,
+          "connection_revision":3,
+          "snapshot_revision":9001,
+          "connected":true,
+          "online":true,
+          "error":"",
+          "key_quota_fast_read":true,
+          "operation_long_poll":true,
+          "snapshot_unchanged":true,
+          "snapshot_observed_at":"2026-10-01T08:00:04Z",
+          "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
+        }
+        """.utf8)
+        let reusedObserved = try decoder.decode(ViewState.self, from: unchangedObservedJSON)
+        #expect(reusedObserved.snapshot?.accounts.map(\.name) == ["Cached-Codex"])
+        #expect(reusedObserved.snapshot?.observed_at == "2026-10-01T08:00:04Z")
+        #expect(reusedObserved.key_quota_fast_read)
+        #expect(reusedObserved.operation_long_poll)
+        let expectedEquivalent = ViewState(
+            platform: "macos",
+            foreground: true,
+            initializing: false,
+            connection_revision: 3,
+            snapshot_revision: 9001,
+            connected: true,
+            online: true,
+            error: "",
+            snapshot: Snapshot(
+                observed_at: "2026-10-01T08:00:04Z",
+                accounts: [Account(id: 7, name: "Cached-Codex")],
+                groups: [Group(id: 1, name: "Main")]
+            ),
+            preferences: Preferences(base_url: "https://prod.example.invalid", connections: []),
+            key_quota_fast_read: true,
+            operation_long_poll: true
+        )
+        #expect(reusedObserved == expectedEquivalent)
+
+        // Same connectionKey + snapshotRevision with inline snapshot also reuses cached accounts while updating observed_at
         let sameRevJSON = Data("""
         {
           "platform":"macos",
@@ -312,13 +377,11 @@ struct BridgeAndLayoutTests {
           "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
         }
         """.utf8)
-        let decoder = JSONDecoder()
-        decoder.userInfo[ViewState.cachedSnapshotUserInfoKey] = context
         let reused = try decoder.decode(ViewState.self, from: sameRevJSON)
         #expect(reused.snapshot?.accounts.map(\.name) == ["Cached-Codex"])
         #expect(reused.snapshot?.observed_at == "2026-10-01T08:00:08Z")
 
-        // Different snapshot_revision decodes fresh payload
+        // 3. Different snapshot_revision decodes fresh payload (and does not reuse stale cache on snapshot_unchanged)
         let freshState = ViewState(
             platform: "macos",
             foreground: true,
@@ -340,7 +403,38 @@ struct BridgeAndLayoutTests {
         let refreshed = try decoder.decode(ViewState.self, from: nextRevJSON)
         #expect(refreshed.snapshot?.accounts.map(\.name) == ["Fresh-Codex"])
 
-        // Null snapshot clears snapshot even if revision header was set
+        // 4. Different connection_revision invalidates cached snapshot even when snapshot_revision matches
+        let nextConnJSON = Data("""
+        {
+          "platform":"macos",
+          "connection_revision":4,
+          "snapshot_revision":9001,
+          "connected":true,
+          "online":true,
+          "error":"",
+          "snapshot":{"observed_at":"2026-10-01T08:00:20Z","accounts":[{"id":9,"name":"Conn4-Codex","priority":1,"platform":"openai","type":"oauth","status":"active","schedulable":true,"available":true,"group_ids":[],"blockers":[],"version":"v1","operation_versions":{}}],"groups":[],"errors":[],"recoveries":[]},
+          "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
+        }
+        """.utf8)
+        let nextConnDecoded = try decoder.decode(ViewState.self, from: nextConnJSON)
+        #expect(nextConnDecoded.snapshot?.accounts.map(\.name) == ["Conn4-Codex"])
+
+        let mismatchedUnchangedJSON = Data("""
+        {
+          "platform":"macos",
+          "connection_revision":4,
+          "snapshot_revision":9001,
+          "connected":true,
+          "online":true,
+          "error":"",
+          "snapshot_unchanged":true,
+          "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
+        }
+        """.utf8)
+        let mismatchedUnchanged = try decoder.decode(ViewState.self, from: mismatchedUnchangedJSON)
+        #expect(mismatchedUnchanged.snapshot == nil)
+
+        // 5. Disconnect `"snapshot": null` strictly clears snapshot even if revision header matches
         let nullSnapJSON = Data("""
         {
           "platform":"macos",
@@ -474,6 +568,117 @@ struct BridgeAndLayoutTests {
         prePublishCont?.resume(returning: staleGlobalRunningJSON)
         await prePublishPoll.value
         #expect(ops.rows.map(\.status) == ["completed"])
+    }
+
+    @Test("OperationStore long-polls with wait_ms=1500 when operation_long_poll is enabled, backs off on fast no-progress replies, and propagates ViewState capability flags")
+    @MainActor
+    func operationStoreLongPollBackoffAndCapabilityPropagation() async throws {
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let snap = Snapshot(observed_at: "2026-11-28T00:00:00Z", accounts: [Account(id: 1, name: "Codex")])
+        store.applyViewState(
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: 500,
+                connected: true,
+                online: true,
+                snapshot: snap,
+                preferences: Preferences(base_url: "https://a.example.invalid/sub2ops"),
+                key_quota_fast_read: false,
+                operation_long_poll: false
+            )
+        )
+        #expect(!store.operations.operationLongPoll)
+
+        // Capability flags update cleanly even when snapshot_revision is unchanged
+        store.applyViewState(
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: 500,
+                connected: true,
+                online: true,
+                snapshot: snap,
+                preferences: Preferences(base_url: "https://a.example.invalid/sub2ops"),
+                key_quota_fast_read: true,
+                operation_long_poll: true
+            )
+        )
+        #expect(store.state.key_quota_fast_read)
+        #expect(store.operations.operationLongPoll)
+
+        // Value-equatable pendingCountByAccount stays stable across non-count event updates
+        store.operations.setOperations([
+            Operation(id: "op-a", account_id: 1, account_name: "Codex", action: "test", status: "running"),
+        ])
+        #expect(store.operations.pendingCountByAccount == [1: 1])
+        store.operations.setOperations([
+            Operation(id: "op-a", account_id: 1, account_name: "Codex", action: "test", status: "checking"),
+        ])
+        #expect(store.operations.pendingCountByAccount == [1: 1])
+
+        // Long-poll followOperation sends ?after_event=...&wait_ms=1500 and applies adaptive backoff if a fast (<50ms) reply makes no progress
+        let seenPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let opPolls = OSAllocatedUnfairLock<Int>(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            if let data = payload.data(using: .utf8),
+               let json = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+               let path = json["path"]?.stringValue
+            {
+                seenPaths.withLock { $0.append(path) }
+                if path.hasPrefix("/account-operations/job-lp") {
+                    let idx = opPolls.withLock { n -> Int in
+                        n += 1
+                        return n
+                    }
+                    if idx == 1 {
+                        // Fast (<50ms) reply with zero status/event progress -> must trigger adaptive backoff before poll #2
+                        return #"{"id":"job-lp","account_id":1,"account_name":"Codex","action":"test","status":"running","next_event":1,"requested":{},"events":[]}"#
+                    }
+                    return #"{"id":"job-lp","account_id":1,"account_name":"Codex","action":"test","status":"completed","next_event":2,"requested":{},"result":{"verified":true},"events":[{"type":"chunk","text":"ok"}]}"#
+                }
+                if path.hasPrefix("/account-operations?batch_id=batch-lp") {
+                    return #"{"pending":0,"items":[{"id":"b-1","account_id":1,"account_name":"Codex","action":"test","status":"completed","requested":{}}]}"#
+                }
+            }
+            return "null"
+        }
+
+        let initialOp = try JSONDecoder().decode(
+            Operation.self,
+            from: Data(#"{"id":"job-lp","account_id":1,"account_name":"Codex","action":"test","status":"running","next_event":1,"requested":{},"events":[{"type":"status","text":"start"}]}"#.utf8)
+        )
+        var events: [String] = []
+        let started = ContinuousClock.now
+        let receipt = try await store.operations.followOperation(
+            initial: initialOp,
+            onEvent: { ev in
+                if let t = ev.text { events.append(t) }
+            }
+        )
+        let elapsed = ContinuousClock.now - started
+        #expect(receipt?.verified == true)
+        #expect(events.contains("ok"))
+        // Poll #1 ran immediately (0ms), returned fast with no progress, so Poll #2 slept ~35ms backoff
+        #expect(elapsed >= .milliseconds(25))
+
+        let initialBatch = OperationBatch(
+            batch_id: "batch-lp",
+            items: [Operation(id: "b-1", account_id: 1, account_name: "Codex", action: "test", status: "running")],
+            pending: 1
+        )
+        let finalBatch = try await store.operations.followBatch(initial: initialBatch)
+        #expect(finalBatch.items.map(\.status) == ["completed"])
+
+        let paths = seenPaths.withLock { $0 }
+        #expect(paths.contains("/account-operations/job-lp?after_event=1&wait_ms=1500"))
+        #expect(paths.contains("/account-operations?batch_id=batch-lp&wait_ms=1500"))
+
+        // Disconnect resets operationLongPoll
+        store.applyViewState(ViewState(connected: false, online: false))
+        #expect(!store.operations.operationLongPoll)
     }
 }
 }

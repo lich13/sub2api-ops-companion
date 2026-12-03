@@ -467,6 +467,27 @@ public struct LinearTextEditor: View {
 
 // MARK: - LinearDiscardConfirmOverlay (Unified Scrim + Elevated Confirmation Card)
 
+public enum ModalDismissResolution: Equatable, Sendable {
+    case ignore
+    case cancelConfirmOverlay
+    case showConfirmOverlay
+    case close
+}
+
+public enum LinearModalDismissPolicy {
+    public static func resolve(
+        busy: Bool,
+        confirmDiscard: Bool,
+        isDirty: Bool
+    ) -> ModalDismissResolution {
+        if confirmDiscard {
+            return busy ? .ignore : .cancelConfirmOverlay
+        }
+        guard !busy else { return .ignore }
+        return isDirty ? .showConfirmOverlay : .close
+    }
+}
+
 public struct LinearDiscardConfirmOverlay: View {
     public let title: String
     public let message: String
@@ -515,7 +536,6 @@ public struct LinearDiscardConfirmOverlay: View {
             .frame(width: 340)
             .linearSurface(.modal, radius: DS.modalRadius, background: DS.surface)
         }
-        .sub2opsDialogFocus(onEscape: onKeep)
     }
 }
 

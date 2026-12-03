@@ -21,6 +21,7 @@ public struct KeepaliveSheet: View {
     @State private var loading: Bool = false
     @State private var saving: Bool = false
     @State private var error: String = ""
+    @State private var confirmDiscard: Bool = false
 
     public init(account: Account, store: AppStore, onClose: @escaping () -> Void) {
         self.account = account
@@ -28,14 +29,37 @@ public struct KeepaliveSheet: View {
         self.onClose = onClose
     }
 
-    public var body: some View {
-        LinearModalCard(
-            title: "账号保活",
-            subtitle: "\(account.name) #\(account.id)",
-            width: 480,
-            closeDisabled: saving,
-            onClose: onClose
+    private var isDirty: Bool {
+        guard let state else { return false }
+        return state.enabled != enabled
+    }
+
+    private func requestDismiss() {
+        switch LinearModalDismissPolicy.resolve(
+            busy: saving,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
         ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            LinearModalCard(
+                title: "账号保活",
+                subtitle: "\(account.name) #\(account.id)",
+                width: 480,
+                closeDisabled: saving,
+                onClose: requestDismiss
+            ) {
             Text("自动恢复临时不可调度与模型级限制；不改调度开关与降智标记。")
                 .font(DS.fontCompact)
                 .foregroundStyle(DS.muted)
@@ -108,7 +132,7 @@ public struct KeepaliveSheet: View {
 
             Spacer()
 
-            Button("关闭", action: onClose)
+            Button("关闭", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(saving)
 
@@ -117,10 +141,20 @@ public struct KeepaliveSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!store.state.online || loading || saving || state == nil)
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
-        .sub2opsDialogFocus(canBackdropDismiss: !saving && (state == nil || state?.enabled == enabled)) {
-            if !saving { onClose() }
-        }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !saving && !isDirty && !confirmDiscard,
+            onBackdrop: requestDismiss,
+            onEscape: requestDismiss
+        )
         .task(id: "\(store.connectionKey):\(account.id):\(store.state.online)") {
             guard store.state.online else { return }
             await load(replaceDraft: true)

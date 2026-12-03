@@ -259,17 +259,13 @@ public struct UsageCellView: View {
         HStack(spacing: 12) {
             if actions.contains("query_usage") {
                 inlineActionButton(title: "查询", icon: "arrow.clockwise", color: DS.usageActionBlue, key: "usage") {
-                    if summary?.native_read == true {
-                        nativeUsage.refresh(account: account, accountById: store.accountById)
-                    } else {
-                        await runUsageOperation(action: "usage", payload: Self.usagePayload("query_usage"))
-                    }
+                    await queryUsage()
                 }
             }
             if actions.contains("query_reset_credits") {
                 let countText = summary?.reset_credits?.available.map { "次数 \($0)" } ?? "次数"
                 inlineActionButton(title: countText, icon: "arrow.clockwise", color: DS.usageActionBlue, key: "credits") {
-                    await runUsageOperation(action: "usage", payload: Self.usagePayload("query_reset_credits"))
+                    await runUsageOperation(action: "usage", busyKey: "credits", payload: Self.usagePayload("query_reset_credits"))
                 }
             }
             if actions.contains("reset_quota") {
@@ -301,7 +297,7 @@ public struct UsageCellView: View {
                     HStack(spacing: 6) {
                         Button("确认探测") {
                             confirmProbe = false
-                            Task { await runUsageOperation(action: "usage", payload: Self.usagePayload("probe_quota", confirmed: true)) }
+                            Task { await runUsageOperation(action: "usage", busyKey: "probe", payload: Self.usagePayload("probe_quota", confirmed: true)) }
                         }
                         .font(DS.fontResetTimeSemibold)
                         .foregroundStyle(DS.usageActionCyan)
@@ -347,9 +343,16 @@ public struct UsageCellView: View {
             Task { await action() }
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(DS.iconFont(9, weight: .semibold))
-                Text(title)
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                        .frame(width: 10, height: 10)
+                } else {
+                    Image(systemName: icon)
+                        .font(DS.iconFont(9, weight: .semibold))
+                }
+                Text(isBusy && key == "usage" ? "查询中…" : title)
                     .font(DS.fontResetTime)
                     .monospacedDigit()
             }
@@ -406,9 +409,70 @@ public struct UsageCellView: View {
         ["action": .string(action), "confirmed": .bool(confirmed)]
     }
 
-    private func runUsageOperation(action: String, payload: [String: JSONValue] = [:]) async {
+    @MainActor
+    public static func runManualQueryUsage(
+        account: Account,
+        store: AppStore,
+        nativeUsage: NativeUsageReader
+    ) async throws {
+        let capturedKey = store.connectionKey
+        let capturedEpoch = store.operations.epoch
+        let receipt = try await store.operations.accountOperation(
+            account: account,
+            action: "usage",
+            payload: usagePayload("query_usage")
+        )
+        guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
+        let effectiveAccount = receipt?.account ?? account
+        if account.type == "apikey" {
+            if store.state.key_quota_fast_read {
+                do {
+                    let reply: AccountKeyQuotaReply = try await RustBridge.shared.api(
+                        "GET",
+                        "/accounts/\(account.id)/key-quota"
+                    )
+                    guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
+                    nativeUsage.applyKeyQuota(
+                        account: effectiveAccount,
+                        fallbackAccount: account,
+                        accountById: store.accountById,
+                        keyQuota: reply.key_quota
+                    )
+                } catch let bridgeErr as RustBridgeError where bridgeErr.failure.status == 404 || bridgeErr.failure.status == 405 {
+                    guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
+                    nativeUsage.refresh(account: effectiveAccount, accountById: store.accountById)
+                }
+            } else {
+                nativeUsage.refresh(account: effectiveAccount, accountById: store.accountById)
+            }
+        } else if let returnedUsage = receipt?.account?.usage, returnedUsage.native_read == true {
+            nativeUsage.acceptSummary(
+                account: effectiveAccount,
+                fallbackAccount: account,
+                accountById: store.accountById,
+                summary: returnedUsage
+            )
+        } else if nativeUsage.resolvedUsage(for: account, accountById: store.accountById)?.native_read == true
+            || account.usage?.native_read == true
+        {
+            nativeUsage.refresh(account: effectiveAccount, accountById: store.accountById)
+        }
+    }
+
+    private func queryUsage() async {
         guard store.state.online, actionBusy.isEmpty else { return }
-        actionBusy = action
+        actionBusy = "usage"
+        defer { actionBusy = "" }
+        do {
+            try await Self.runManualQueryUsage(account: account, store: store, nativeUsage: nativeUsage)
+        } catch {
+            store.report(error)
+        }
+    }
+
+    private func runUsageOperation(action: String, busyKey: String? = nil, payload: [String: JSONValue] = [:]) async {
+        guard store.state.online, actionBusy.isEmpty else { return }
+        actionBusy = busyKey ?? action
         defer { actionBusy = "" }
         do {
             _ = try await store.operations.accountOperation(account: account, action: action, payload: payload)

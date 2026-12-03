@@ -77,6 +77,62 @@ extension EnvironmentValues {
     }
 }
 
+private final class DialogBridgeNSView: NSView {
+    var onEscape: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    static func topmostActive(in root: NSView?) -> DialogBridgeNSView? {
+        guard let root, !root.isHidden, root.alphaValue > 0.001 else { return nil }
+        for sub in root.subviews.reversed() {
+            if let found = topmostActive(in: sub) {
+                return found
+            }
+        }
+        if let bridge = root as? DialogBridgeNSView, bridge.onEscape != nil {
+            return bridge
+        }
+        return nil
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown,
+           event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           let onEscape,
+           let win = window,
+           Self.topmostActive(in: win.contentView) === self,
+           !LinearMenuTracking.isTracking,
+           !ResponderRestorer.shouldSuppressEscape(for: win.firstResponder)
+        {
+            onEscape()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private struct BackdropGuardBindingView: NSViewRepresentable {
+    let backdropGuard: ModalBackdropGuard?
+    let canBackdropDismiss: Bool
+    let onBackdrop: (() -> Void)?
+    let onEscape: (() -> Void)?
+
+    func makeNSView(context: Context) -> DialogBridgeNSView {
+        backdropGuard?.bind(canDismiss: canBackdropDismiss, onBackdrop: onBackdrop)
+        let view = DialogBridgeNSView()
+        view.onEscape = onEscape
+        return view
+    }
+
+    func updateNSView(_ nsView: DialogBridgeNSView, context: Context) {
+        backdropGuard?.bind(canDismiss: canBackdropDismiss, onBackdrop: onBackdrop)
+        nsView.onEscape = onEscape
+    }
+}
+
 private struct DialogFocusModifier: ViewModifier {
     let onEscape: (() -> Void)?
     let canBackdropDismiss: Bool
@@ -86,6 +142,16 @@ private struct DialogFocusModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .background(
+                BackdropGuardBindingView(
+                    backdropGuard: backdropGuard,
+                    canBackdropDismiss: canBackdropDismiss,
+                    onBackdrop: onBackdrop,
+                    onEscape: onEscape
+                )
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+            )
             .onAppear {
                 restorer.capture()
                 backdropGuard?.bind(canDismiss: canBackdropDismiss, onBackdrop: onBackdrop)

@@ -33,6 +33,7 @@ public struct ProxyManagementTabView: View {
 
     @State var pageData: ProxyManagedPage = .empty
     @State var search: String = ""
+    @State var appliedSearch: String = ""
     @State var protocolFilter: String = ""
     @State var statusFilter: String = ""
     @State var sortBy: String = "id"
@@ -106,7 +107,15 @@ public struct ProxyManagementTabView: View {
         .background(DS.surface)
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: "\(connectionKey):\(active):\(online):\(page):\(pageSize):\(search):\(protocolFilter):\(statusFilter):\(sortBy):\(sortOrder)") {
+        .task(id: search) {
+            let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed != appliedSearch else { return }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            page = 1
+            appliedSearch = trimmed
+        }
+        .task(id: "\(connectionKey):\(active):\(online):\(page):\(pageSize):\(appliedSearch):\(protocolFilter):\(statusFilter):\(sortBy):\(sortOrder)") {
             if lastConnectionKey != connectionKey {
                 lastConnectionKey = connectionKey
                 pageData = .empty
@@ -115,13 +124,11 @@ public struct ProxyManagementTabView: View {
                 errorText = ""
                 messageText = ""
                 busyLabel = ""
+                search = ""
+                appliedSearch = ""
                 page = 1
             }
             guard active, online else { return }
-            if !search.isEmpty {
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled else { return }
-            }
             await loadPage()
         }
     }
@@ -134,9 +141,15 @@ public struct ProxyManagementTabView: View {
                     prompt: "搜索名称或地址",
                     height: DS.controlHeightCompact,
                     width: 340,
-                    compactFont: true
+                    compactFont: true,
+                    onSubmit: {
+                        let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed != appliedSearch {
+                            page = 1
+                            appliedSearch = trimmed
+                        }
+                    }
                 )
-                .onChange(of: search) { _, _ in page = 1 }
 
                 LinearSelect(
                     label: protocolFilter.isEmpty ? "全部协议" : protocolFilter.uppercased(),

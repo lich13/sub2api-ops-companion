@@ -151,6 +151,11 @@ public struct AccountCreationSheet: View {
                 )
             }
         }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
+            onBackdrop: { requestClose(fromEscape: false) },
+            onEscape: { requestClose(fromEscape: true) }
+        )
         .onAppear {
             if initialDraft == nil { initialDraft = draft }
         }
@@ -166,18 +171,20 @@ public struct AccountCreationSheet: View {
     }
 
     private func requestClose(fromEscape: Bool) {
-        guard !busy else { return }
-        if confirmDiscard {
+        switch LinearModalDismissPolicy.resolve(
+            busy: busy,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
+        ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
             confirmDiscard = false
-            return
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
         }
-        if isDirty {
-            if !fromEscape {
-                confirmDiscard = true
-            }
-            return
-        }
-        onClose()
     }
 
     private var creationCard: some View {
@@ -317,12 +324,6 @@ public struct AccountCreationSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!store.state.online || busy || reusing || options == nil || blockedDirect || (mixedRisk && !mixedConfirmed))
-        }
-        .sub2opsDialogFocus(
-            canBackdropDismiss: !busy && !isDirty,
-            onBackdrop: { requestClose(fromEscape: false) }
-        ) {
-            requestClose(fromEscape: true)
         }
     }
 

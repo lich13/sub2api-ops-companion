@@ -33,9 +33,10 @@ public struct AccountTemplatesSheet: View {
     @State var creating: TemplateDraft?
     @State var deleteId: String?
     @State var selectedTemplateId: String = ""
-    @State private var selectedAccountId: Int = 0
-    @State var accountConfigs: [Int: AccountTemplateTargetPreview.AccountEntry] = [:]
-    @State var accountErrors: [Int: String] = [:]
+    @State var selectedAccountId: Int = 0
+    @State var preview: AccountTemplateTargetPreview.AccountEntry?
+    @State var previewError: String = ""
+    @State var previewSeq: UInt64 = 0
     @State var batch: OperationBatch?
     @State var batchError: String = ""
     @State var pendingSignature: String = ""
@@ -61,14 +62,6 @@ public struct AccountTemplatesSheet: View {
         store.accounts.filter { $0.platform == "openai" && ["oauth", "apikey"].contains($0.type) }
     }
 
-    var targetIds: [Int] {
-        selectedAccountId > 0 ? [selectedAccountId] : []
-    }
-
-    var targetKey: String {
-        targetIds.map(String.init).joined(separator: ",")
-    }
-
     private func isDirty(_ id: String) -> Bool {
         guard let saved,
               let draft = drafts[id],
@@ -87,12 +80,10 @@ public struct AccountTemplatesSheet: View {
     }
 
     var readyToApply: Bool {
-        !targetIds.isEmpty
-            && targetIds.allSatisfy { accountConfigs[$0] != nil }
-            && targetIds.contains { id in
-                guard let entry = accountConfigs[id] else { return false }
-                return entry.eligible && !entry.passthrough
-            }
+        guard selectedAccountId > 0, let entry = preview, entry.id == selectedAccountId else {
+            return false
+        }
+        return entry.eligible && !entry.passthrough
     }
 
     public var body: some View {
@@ -165,7 +156,7 @@ public struct AccountTemplatesSheet: View {
                     }
                 }
 
-                let alertMsg = !error.isEmpty ? error : (accountErrors.values.first ?? "")
+                let alertMsg = !error.isEmpty ? error : previewError
                 if !alertMsg.isEmpty && saved != nil {
                     HStack(spacing: 8) {
                         Text(alertMsg)
@@ -187,13 +178,6 @@ public struct AccountTemplatesSheet: View {
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(busy)
             }
-            .sub2opsDialogFocus(
-                canBackdropDismiss: !busy && !dirtyAny && deleteId == nil,
-                onBackdrop: { requestClose(fromEscape: false) }
-            ) {
-                requestClose(fromEscape: true)
-            }
-
             if confirmDiscard {
                 LinearDiscardConfirmOverlay(
                     onKeep: { confirmDiscard = false },
@@ -201,13 +185,18 @@ public struct AccountTemplatesSheet: View {
                 )
             }
         }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !busy && !dirtyAny && deleteId == nil && !confirmDiscard,
+            onBackdrop: { requestClose(fromEscape: false) },
+            onEscape: { requestClose(fromEscape: true) }
+        )
         .task(id: "\(store.connectionKey):\(store.state.online)") {
             guard store.state.online else { return }
             await reloadAll()
         }
-        .task(id: targetKey) {
+        .onChange(of: selectedAccountId) { _, _ in
             guard store.state.online else { return }
-            await readAccountPreviews()
+            Task { await readAccountPreview() }
         }
     }
 
@@ -544,9 +533,10 @@ public struct AccountTemplatesSheet: View {
                 )
             }
 
-            ForEach(targetIds, id: \.self) { id in
+            if selectedAccountId > 0 {
+                let id = selectedAccountId
                 let accName = store.accountById[id]?.name ?? targetAccount?.name ?? "账号"
-                let entry = accountConfigs[id]
+                let entry = preview?.id == id ? preview : nil
                 let job = batch?.items.first(where: { $0.account_id == id })
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -575,9 +565,9 @@ public struct AccountTemplatesSheet: View {
                                 .foregroundStyle(DS.bad)
                         }
                     } else {
-                        Text(accountErrors[id] ?? "正在读取当前策略…")
+                        Text(previewError.isEmpty ? "正在读取当前策略…" : previewError)
                             .font(DS.fontResetTime)
-                            .foregroundStyle(accountErrors[id] == nil ? DS.muted : DS.bad)
+                            .foregroundStyle(previewError.isEmpty ? DS.muted : DS.bad)
                     }
                     if let reason = job?.reason, !reason.isEmpty {
                         Text(reason)
@@ -611,7 +601,7 @@ public struct AccountTemplatesSheet: View {
             return
         }
         if dirtyAny {
-            if !fromEscape { confirmDiscard = true }
+            confirmDiscard = true
             return
         }
         onClose()

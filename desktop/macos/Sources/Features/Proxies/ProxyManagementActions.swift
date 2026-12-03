@@ -13,7 +13,7 @@ extension ProxyManagementTabView {
             items.append(URLQueryItem(name: "page", value: "\(page)"))
             items.append(URLQueryItem(name: "page_size", value: "\(pageSize)"))
         }
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = appliedSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty { items.append(URLQueryItem(name: "search", value: q)) }
         if !protocolFilter.isEmpty { items.append(URLQueryItem(name: "protocol", value: protocolFilter)) }
         if !statusFilter.isEmpty { items.append(URLQueryItem(name: "status", value: statusFilter)) }

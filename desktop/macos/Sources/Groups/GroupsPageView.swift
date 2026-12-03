@@ -132,6 +132,54 @@ public struct GroupsPageView: View {
     }
 
     public var body: some View {
+        let isActive = store.page == .groups
+        SwiftUI.Group {
+            if !isActive && draftsByPlatform.isEmpty {
+                Color.clear
+            } else {
+                activeBody
+            }
+        }
+        .onChange(of: totalDraftCount) { _, next in
+            store.groupChangesCount = next
+        }
+        .onChange(of: saving) { _, next in
+            store.groupSavingBusy = next
+        }
+        .onChange(of: store.connectionKey) { _, _ in
+            draftsByPlatform = [:]
+            historyByPlatform = [:]
+            statusMessage = ""
+            expandedDraftList = false
+            leftGroupOverride = nil
+            rightGroupOverride = nil
+        }
+        .onChange(of: store.accounts) { _, live in
+            guard !draftsByPlatform.isEmpty else { return }
+            let liveIds = Set(live.map(\.id))
+            var invalidated = false
+            for platform in Array(draftsByPlatform.keys) {
+                if let map = draftsByPlatform[platform], map.keys.contains(where: { !liveIds.contains($0) }) {
+                    let filtered = map.filter { liveIds.contains($0.key) }
+                    if filtered.isEmpty {
+                        draftsByPlatform.removeValue(forKey: platform)
+                    } else {
+                        draftsByPlatform[platform] = filtered
+                    }
+                    if let stack = historyByPlatform[platform] {
+                        historyByPlatform[platform] = stack.map { snap in snap.filter { liveIds.contains($0.key) } }
+                    }
+                    invalidated = true
+                }
+            }
+            if invalidated {
+                statusMessage = "已删除账号的分组草稿已失效"
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var activeBody: some View {
         let allPlatforms = computePlatforms()
         let activePlatform = allPlatforms.contains(selectedPlatform) ? selectedPlatform : (allPlatforms.first ?? "openai")
         let activeDrafts = platformDrafts(activePlatform)
@@ -145,7 +193,7 @@ public struct GroupsPageView: View {
             drafts: activeDrafts
         )
         let pending = activeDrafts.isEmpty ? [] : sortedPendingDrafts(for: activePlatform)
-        return VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             toolbar(platforms: allPlatforms, activePlatform: activePlatform)
 
             if availableGroups.isEmpty {
@@ -171,41 +219,6 @@ public struct GroupsPageView: View {
                         statusMessage = ""
                     }
                 }
-            }
-        }
-        .onChange(of: totalDraftCount) { _, next in
-            store.groupChangesCount = next
-        }
-        .onChange(of: saving) { _, next in
-            store.groupSavingBusy = next
-        }
-        .onChange(of: store.connectionKey) { _, _ in
-            draftsByPlatform = [:]
-            historyByPlatform = [:]
-            statusMessage = ""
-            expandedDraftList = false
-            leftGroupOverride = nil
-            rightGroupOverride = nil
-        }
-        .onChange(of: store.accounts) { _, live in
-            let liveIds = Set(live.map(\.id))
-            var invalidated = false
-            for platform in Array(draftsByPlatform.keys) {
-                if let map = draftsByPlatform[platform], map.keys.contains(where: { !liveIds.contains($0) }) {
-                    let filtered = map.filter { liveIds.contains($0.key) }
-                    if filtered.isEmpty {
-                        draftsByPlatform.removeValue(forKey: platform)
-                    } else {
-                        draftsByPlatform[platform] = filtered
-                    }
-                    if let stack = historyByPlatform[platform] {
-                        historyByPlatform[platform] = stack.map { snap in snap.filter { liveIds.contains($0.key) } }
-                    }
-                    invalidated = true
-                }
-            }
-            if invalidated {
-                statusMessage = "已删除账号的分组草稿已失效"
             }
         }
     }
@@ -752,8 +765,11 @@ private struct GroupAccountCardView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                GroupMoveHandle(
+                LinearMenuIconTrigger(
                     label: "移动 \(account.name)",
+                    useGripIcon: true,
+                    boxWidth: 20,
+                    boxSize: 26,
                     disabled: !store.state.online || saving || pairEmpty,
                     entries: moveEntries
                 )
@@ -817,56 +833,5 @@ private struct GroupAccountCardView: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .onHover { hovered = $0 }
-    }
-}
-
-private struct GroupMoveHandle: View {
-    let label: String
-    let disabled: Bool
-    let entries: [LinearMenuEntry]
-
-    @State private var open: Bool = false
-    @State private var hovered: Bool = false
-
-    var body: some View {
-        Button {
-            guard !disabled else { return }
-            open.toggle()
-        } label: {
-            SixDotGripIcon(color: hovered && !disabled ? DS.ink : DS.muted)
-                .frame(width: 20, height: 26)
-                .background(hovered && !disabled ? DS.hover : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
-        }
-        .buttonStyle(.linearPlain)
-        .disabled(disabled)
-        .onHover { hovered = $0 }
-        .help("拖拽或点击调整分组")
-        .accessibilityLabel(label)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(entries) { entry in
-                    if entry.isSeparator {
-                        Rectangle().fill(DS.line).frame(height: 1).padding(.vertical, 3)
-                    } else {
-                        Button {
-                            open = false
-                            entry.action()
-                        } label: {
-                            Text(entry.title)
-                                .font(DS.fontCompact)
-                                .foregroundStyle(DS.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .frame(width: 170, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.linearPlain)
-                    }
-                }
-            }
-            .padding(6)
-            .background(DS.surface)
-        }
     }
 }

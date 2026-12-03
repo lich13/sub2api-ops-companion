@@ -16,6 +16,7 @@ public struct ProxyBatchSheet: View {
     @State private var hasChosenTarget: Bool = false
     @State private var selectedProxyId: Int? = nil
     @State private var proxies: [ProxyOptionItem] = []
+    @State private var proxyLoadError: String = ""
     @State private var previews: [Int: AccountProxyPreview] = [:]
     @State private var accountErrors: [Int: String] = [:]
     @State private var batch: OperationBatch? = nil
@@ -23,6 +24,7 @@ public struct ProxyBatchSheet: View {
     @State private var busy: Bool = false
     @State private var error: String = ""
     @State private var refreshNonce: Int = 0
+    @State private var confirmDiscard: Bool = false
 
     public init(accounts: [Account], store: AppStore, onClose: @escaping () -> Void) {
         self.accounts = accounts
@@ -38,6 +40,27 @@ public struct ProxyBatchSheet: View {
         batch?.items.contains { ["queued", "running", "checking"].contains($0.status) } ?? false
     }
 
+    private var isDirty: Bool {
+        hasChosenTarget && batch == nil
+    }
+
+    private func requestDismiss() {
+        switch LinearModalDismissPolicy.resolve(
+            busy: busy || isBatchPending,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
+        ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
+    }
+
     private func proxyLabel(_ id: Int?, chosen: Bool = true) -> String {
         guard chosen else { return "请选择代理" }
         guard let id else { return "不使用代理" }
@@ -48,13 +71,14 @@ public struct ProxyBatchSheet: View {
     }
 
     public var body: some View {
-        LinearModalCard(
-            title: "选择代理",
-            subtitle: "已选择 \(accounts.count) 个账号",
-            width: 540,
-            closeDisabled: busy,
-            onClose: onClose
-        ) {
+        ZStack {
+            LinearModalCard(
+                title: "选择代理",
+                subtitle: "已选择 \(accounts.count) 个账号",
+                width: 540,
+                closeDisabled: busy || isBatchPending,
+                onClose: requestDismiss
+            ) {
             HStack {
                 Text("母账号的代理变更同时影响继承其代理的子账号。")
                     .font(DS.fontCompact)
@@ -83,6 +107,8 @@ public struct ProxyBatchSheet: View {
                     online: store.state.online,
                     connectionKey: "\(store.connectionKey):\(refreshNonce)",
                     hasSelection: hasChosenTarget,
+                    preloadedProxies: proxies,
+                    preloadedError: proxyLoadError,
                     onSelect: { _ in
                         hasChosenTarget = true
                     }
@@ -150,9 +176,9 @@ public struct ProxyBatchSheet: View {
             }
         } footer: {
             Spacer()
-            Button("关闭", action: onClose)
+            Button("关闭", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(busy)
+                .disabled(busy || isBatchPending)
 
             if batch != nil {
                 Button("重新预览") {
@@ -167,10 +193,20 @@ public struct ProxyBatchSheet: View {
                 .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(!store.state.online || busy || loading || !hasChosenTarget || editableAccounts.isEmpty || !accountErrors.isEmpty)
             }
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
-        .sub2opsDialogFocus(canBackdropDismiss: !busy && !isBatchPending && (!hasChosenTarget || batch != nil)) {
-            if !busy { onClose() }
-        }
+        .sub2opsDialogFocus(
+            canBackdropDismiss: !busy && !isBatchPending && !isDirty && !confirmDiscard,
+            onBackdrop: requestDismiss,
+            onEscape: requestDismiss
+        )
         .task(id: "\(store.connectionKey):\(accounts.map(\.id).description)") {
             await readPreviews()
         }
@@ -181,23 +217,53 @@ public struct ProxyBatchSheet: View {
             loading = false
             return
         }
+        let capturedKey = store.connectionKey
+        let targetAccounts = accounts
         loading = true
         error = ""
+        proxyLoadError = ""
         batch = nil
         previews = [:]
         accountErrors = [:]
         hasChosenTarget = false
         selectedProxyId = nil
         refreshNonce &+= 1
-        defer { loading = false }
-
-        do {
-            proxies = try await RustBridge.shared.api("GET", "/proxies")
-        } catch {
-            proxies = []
-            self.error = "代理列表读取失败：\(error.localizedDescription)"
+        let capturedNonce = refreshNonce
+        defer {
+            if store.connectionKey == capturedKey && refreshNonce == capturedNonce {
+                loading = false
+            }
         }
 
+        async let proxiesFetch: Result<[ProxyOptionItem], Error> = {
+            do {
+                let list: [ProxyOptionItem] = try await RustBridge.shared.api("GET", "/proxies")
+                return .success(list)
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let previewsFetch: ([Int: AccountProxyPreview], [Int: String]) = Self.fetchAccountPreviews(accounts: targetAccounts)
+
+        let (proxiesResult, (nextPreviews, nextErrors)) = await (proxiesFetch, previewsFetch)
+        guard !Task.isCancelled, store.connectionKey == capturedKey, refreshNonce == capturedNonce else { return }
+
+        switch proxiesResult {
+        case .success(let list):
+            proxies = list
+            proxyLoadError = ""
+        case .failure(let err):
+            proxies = []
+            proxyLoadError = err.localizedDescription
+            self.error = "代理列表读取失败：\(err.localizedDescription)"
+        }
+        previews = nextPreviews
+        accountErrors = nextErrors
+    }
+
+    private static func fetchAccountPreviews(
+        accounts: [Account]
+    ) async -> ([Int: AccountProxyPreview], [Int: String]) {
         var nextPreviews: [Int: AccountProxyPreview] = [:]
         var nextErrors: [Int: String] = [:]
         let maxConcurrent = 5
@@ -239,8 +305,7 @@ public struct ProxyBatchSheet: View {
                 enqueueNext()
             }
         }
-        previews = nextPreviews
-        accountErrors = nextErrors
+        return (nextPreviews, nextErrors)
     }
 
     private func submit() async {

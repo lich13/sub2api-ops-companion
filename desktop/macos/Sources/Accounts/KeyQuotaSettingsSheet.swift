@@ -17,6 +17,7 @@ public struct KeyQuotaSettingsSheet: View {
     @State private var loading: Bool = false
     @State private var saving: Bool = false
     @State private var error: String = ""
+    @State private var confirmDiscard: Bool = false
 
     public init(store: AppStore, targetAccount: Account?, onClose: @escaping () -> Void) {
         self.store = store
@@ -24,14 +25,32 @@ public struct KeyQuotaSettingsSheet: View {
         self.onClose = onClose
     }
 
-    public var body: some View {
-        LinearModalCard(
-            title: targetAccount == nil ? "余额刷新设置" : "余额查询设置",
-            subtitle: targetAccount.map { "\($0.name) #\($0.id)" },
-            width: 460,
-            closeDisabled: saving,
-            onClose: onClose
+    private func requestDismiss() {
+        switch LinearModalDismissPolicy.resolve(
+            busy: saving,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
         ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
+    }
+
+    public var body: some View {
+        ZStack {
+            LinearModalCard(
+                title: targetAccount == nil ? "余额刷新设置" : "余额查询设置",
+                subtitle: targetAccount.map { "\($0.name) #\($0.id)" },
+                width: 460,
+                closeDisabled: saving,
+                onClose: requestDismiss
+            ) {
             if let account = targetAccount {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -103,7 +122,7 @@ public struct KeyQuotaSettingsSheet: View {
             }
         } footer: {
             Spacer()
-            Button("取消", action: onClose)
+            Button("取消", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(saving)
             Button(saving ? "保存中…" : "保存设置") {
@@ -111,10 +130,19 @@ public struct KeyQuotaSettingsSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!store.state.online || loading || saving || loadedRevision.isEmpty)
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !saving && !isDirty,
-            onEscape: { if !saving { onClose() } }
+            canBackdropDismiss: !saving && !isDirty && !confirmDiscard,
+            onBackdrop: requestDismiss,
+            onEscape: requestDismiss
         )
         .task {
             await loadSettings()

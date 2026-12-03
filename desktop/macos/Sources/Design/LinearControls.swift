@@ -51,7 +51,7 @@ private final class MenuPopupCoordinator: NSObject {
     var lastToken: Int = 0
 
     func present(from anchorView: NSView) {
-        guard !entries.isEmpty else { return }
+        guard let win = anchorView.window, win.isVisible, !entries.isEmpty else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.appearance = anchorView.effectiveAppearance
@@ -286,6 +286,8 @@ public struct LinearMenuIconTrigger: View {
     public let systemName: String
     public let label: String
     public var titleText: String?
+    public var useGripIcon: Bool
+    public var boxWidth: CGFloat?
     public var boxSize: CGFloat
     public var bordered: Bool
     public var disabled: Bool
@@ -298,6 +300,8 @@ public struct LinearMenuIconTrigger: View {
         systemName: String = "ellipsis",
         label: String,
         titleText: String? = nil,
+        useGripIcon: Bool = false,
+        boxWidth: CGFloat? = nil,
         boxSize: CGFloat = 28,
         bordered: Bool = false,
         disabled: Bool = false,
@@ -306,6 +310,8 @@ public struct LinearMenuIconTrigger: View {
         self.systemName = systemName
         self.label = label
         self.titleText = titleText
+        self.useGripIcon = useGripIcon
+        self.boxWidth = boxWidth
         self.boxSize = boxSize
         self.bordered = bordered
         self.disabled = disabled
@@ -313,27 +319,34 @@ public struct LinearMenuIconTrigger: View {
     }
 
     public var body: some View {
+        let cornerRadius: CGFloat = bordered ? DS.cornerRadius : (useGripIcon ? 5 : 6)
         Button {
             guard !disabled, !entries.isEmpty else { return }
             triggerToken &+= 1
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: systemName)
-                    .font(DS.iconFont(12, weight: .medium))
-                if let titleText {
-                    Text(titleText)
-                        .font(DS.fontCompactMedium)
+            SwiftUI.Group {
+                if useGripIcon {
+                    SixDotGripIcon(color: hovered && !disabled ? DS.ink : DS.muted)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: systemName)
+                            .font(DS.iconFont(12, weight: .medium))
+                        if let titleText {
+                            Text(titleText)
+                                .font(DS.fontCompactMedium)
+                        }
+                    }
+                    .foregroundStyle(hovered && !disabled ? DS.ink : (titleText != nil ? DS.ink : DS.muted))
                 }
             }
-            .foregroundStyle(hovered && !disabled ? DS.ink : (titleText != nil ? DS.ink : DS.muted))
             .padding(.horizontal, titleText != nil ? 10 : 0)
-            .frame(width: titleText == nil ? boxSize : nil, height: boxSize)
+            .frame(width: titleText == nil ? (boxWidth ?? boxSize) : nil, height: boxSize)
             .background(bordered ? (hovered && !disabled ? DS.hover : DS.surface) : (hovered && !disabled ? DS.hover : DS.clear))
             .overlay(
-                RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6)
+                RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(bordered ? (hovered && !disabled ? DS.lineStrong : DS.line) : DS.clear, lineWidth: bordered ? 1 : 0)
             )
-            .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .background(MenuAnchorRepresentable(triggerToken: triggerToken, entries: entries))
         }
         .buttonStyle(.linearPlain)

@@ -24,11 +24,33 @@ public struct ReauthorizeAccountSheet: View {
     @State private var submitted: Bool = false
     @State private var error: String = ""
     @State private var copied: Bool = false
+    @State private var confirmDiscard: Bool = false
 
     public init(account: Account, store: AppStore, onClose: @escaping () -> Void) {
         self.account = account
         self.store = store
         self.onClose = onClose
+    }
+
+    private var isDirty: Bool {
+        session != nil || !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func requestDismiss() {
+        switch LinearModalDismissPolicy.resolve(
+            busy: busy,
+            confirmDiscard: confirmDiscard,
+            isDirty: isDirty
+        ) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
+            onClose()
+        }
     }
 
     public static func parseAuthorizationInput(_ raw: String) throws -> (code: String, state: String?) {
@@ -64,13 +86,14 @@ public struct ReauthorizeAccountSheet: View {
     }
 
     public var body: some View {
-        LinearModalCard(
-            title: "重新授权",
-            subtitle: "\(account.name) #\((account.id))",
-            width: 520,
-            closeDisabled: busy,
-            onClose: onClose
-        ) {
+        ZStack {
+            LinearModalCard(
+                title: "重新授权",
+                subtitle: "\(account.name) #\((account.id))",
+                width: 520,
+                closeDisabled: busy,
+                onClose: requestDismiss
+            ) {
             HStack {
                 Text("OpenAI OAuth 授权")
                     .font(DS.fontCompact)
@@ -170,7 +193,7 @@ public struct ReauthorizeAccountSheet: View {
             }
         } footer: {
             Spacer()
-            Button("取消", action: onClose)
+            Button("取消", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(busy)
             Button(busy && submitted ? "正在验证…" : "完成授权") {
@@ -178,12 +201,20 @@ public struct ReauthorizeAccountSheet: View {
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
             .disabled(!store.state.online || busy || submitted || session == nil || parsedCode.isEmpty || !inputError.isEmpty)
+            }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !busy && session == nil && rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ) {
-            if !busy { onClose() }
-        }
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
+            onBackdrop: requestDismiss,
+            onEscape: requestDismiss
+        )
     }
 
     private func generateLink() async {

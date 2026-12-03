@@ -117,10 +117,17 @@ public struct ViewState: Codable, Sendable, Equatable {
     public var upstream_connection: ConnectionReply?
     public var snapshot: Snapshot?
     public var preferences: Preferences
+    public var key_quota_fast_read: Bool
+    public var operation_long_poll: Bool
 
     private enum CodingKeys: String, CodingKey {
         case platform, foreground, initializing, connection_revision, snapshot_revision
         case connected, online, error, upstream_connection, snapshot, preferences
+        case key_quota_fast_read, operation_long_poll
+    }
+
+    private enum WireExtraKeys: String, CodingKey {
+        case snapshot_unchanged, snapshot_observed_at
     }
 
     public init(
@@ -134,7 +141,9 @@ public struct ViewState: Codable, Sendable, Equatable {
         error: String = "",
         upstream_connection: ConnectionReply? = nil,
         snapshot: Snapshot? = nil,
-        preferences: Preferences = Preferences()
+        preferences: Preferences = Preferences(),
+        key_quota_fast_read: Bool = false,
+        operation_long_poll: Bool = false
     ) {
         self.platform = platform
         self.foreground = foreground
@@ -147,10 +156,13 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.upstream_connection = upstream_connection
         self.snapshot = snapshot
         self.preferences = preferences
+        self.key_quota_fast_read = key_quota_fast_read
+        self.operation_long_poll = operation_long_poll
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try decoder.container(keyedBy: WireExtraKeys.self)
         self.platform = try container.decodeIfPresent(String.self, forKey: .platform)
         self.foreground = try container.decodeIfPresent(Bool.self, forKey: .foreground)
         self.initializing = try container.decodeIfPresent(Bool.self, forKey: .initializing)
@@ -162,9 +174,36 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.upstream_connection = try container.decodeIfPresent(ConnectionReply.self, forKey: .upstream_connection)
         let prefs = try container.decode(Preferences.self, forKey: .preferences)
         self.preferences = prefs
+        self.key_quota_fast_read = try container.decodeIfPresent(Bool.self, forKey: .key_quota_fast_read) ?? false
+        self.operation_long_poll = try container.decodeIfPresent(Bool.self, forKey: .operation_long_poll) ?? false
 
+        let snapshot_unchanged = try extra.decodeIfPresent(Bool.self, forKey: .snapshot_unchanged)
+        let snapshot_observed_at = try extra.decodeIfPresent(String.self, forKey: .snapshot_observed_at)
         let connKey = "\(self.connection_revision ?? 0)|\(prefs.base_url)"
-        if let rev = self.snapshot_revision,
+
+        if snapshot_unchanged == true {
+            if let rev = self.snapshot_revision,
+               rev != 0,
+               let cached = decoder.userInfo[Self.cachedSnapshotUserInfoKey] as? CachedSnapshotContext,
+               cached.connectionKey == connKey,
+               cached.snapshotRevision == rev
+            {
+                if let obs = snapshot_observed_at, obs != cached.snapshot.observed_at {
+                    self.snapshot = Snapshot(
+                        observed_at: obs,
+                        accounts: cached.snapshot.accounts,
+                        groups: cached.snapshot.groups,
+                        errors: cached.snapshot.errors,
+                        recoveries: cached.snapshot.recoveries,
+                        schema_version: cached.snapshot.schema_version
+                    )
+                } else {
+                    self.snapshot = cached.snapshot
+                }
+            } else {
+                self.snapshot = try container.decodeIfPresent(Snapshot.self, forKey: .snapshot)
+            }
+        } else if let rev = self.snapshot_revision,
            rev != 0,
            let cached = decoder.userInfo[Self.cachedSnapshotUserInfoKey] as? CachedSnapshotContext,
            cached.connectionKey == connKey,
