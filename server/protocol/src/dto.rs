@@ -92,6 +92,10 @@ pub struct CapabilitiesReply {
     pub implementation: String,
     pub build_revision: String,
     pub upstream_connection: ConnectionReply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_quota_fast_read: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_long_poll: Option<bool>,
 }
 
 #[typeshare]

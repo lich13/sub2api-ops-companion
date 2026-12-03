@@ -1,5 +1,7 @@
 use crate::dto::{Integer, ScheduleMode};
-use crate::snapshot::{AccountRecord, DegradationMarkRecord, TestEventRecord, UsageSummaryRecord};
+use crate::snapshot::{
+    AccountRecord, DegradationMarkRecord, KeyQuotaRecord, TestEventRecord, UsageSummaryRecord,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use typeshare::typeshare;
@@ -19,6 +21,13 @@ pub struct AccountQuotaReply {
     pub account_id: Integer,
     pub has_access_token: bool,
     pub revision: String,
+}
+
+#[typeshare]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountKeyQuotaReply {
+    pub account_id: Integer,
+    pub key_quota: Option<KeyQuotaRecord>,
 }
 
 #[typeshare]

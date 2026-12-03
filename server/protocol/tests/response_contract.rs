@@ -72,13 +72,52 @@ fn native_usage_summary_validates_balances_windows_and_missing_values() {
 #[test]
 fn capabilities_accepts_existing_and_android_clients() {
     for platforms in [json!(["macos"]), json!(["macos", "android"])] {
-        assert!(accepts_reply(
-            "/capabilities",
-            &json!({
-                "api_version":1,"service":"Sub2API Ops Companion","version":"fixture","implementation":"rust","build_revision":"fixture","upstream_connection":{"state":"ok","endpoint":"none","http_status":null,"message":"","retryable":false,"checked_at":null}, "platforms":platforms
-            })
-        ));
+        let base = json!({
+            "api_version":1,"service":"Sub2API Ops Companion","version":"fixture","implementation":"rust","build_revision":"fixture","upstream_connection":{"state":"ok","endpoint":"none","http_status":null,"message":"","retryable":false,"checked_at":null}, "platforms":platforms
+        });
+        assert!(accepts_reply("/capabilities", &base));
+        let mut with_flags = base.clone();
+        with_flags["key_quota_fast_read"] = json!(true);
+        with_flags["operation_long_poll"] = json!(true);
+        assert_eq!(
+            client_response("GET", "/capabilities", with_flags.clone()),
+            Some(with_flags)
+        );
     }
+}
+
+#[test]
+fn account_key_quota_enforces_account_id_and_projects_known_fields() {
+    let path = "/accounts/7/key-quota";
+    let empty = json!({"account_id": 7, "key_quota": null});
+    assert_eq!(client_response("GET", path, empty.clone()), Some(empty));
+    let quota = json!({
+        "account_id": 7,
+        "key_quota": {
+            "state": "ok",
+            "source": "sub2api",
+            "checked_at": 1700000000.0,
+            "success_at": 1700000000.0,
+            "retry_at": null,
+            "next_refresh_at": 1700000300.0,
+            "stale": false,
+            "error": null,
+            "key_status": "active",
+            "plans": [{"name": "每日", "remaining": 80.0, "used": 20.0, "total": 100.0, "unit": "USD", "unlimited": false, "reset_at": null}],
+            "subscriptions": [],
+            "expires_at": null,
+            "expires_at_unix": null,
+            "today": null,
+            "total_usage": null,
+            "version": "a".repeat(64),
+            "error_code": null
+        }
+    });
+    let mut leaked = quota.clone();
+    leaked["access_token"] = json!("secret");
+    leaked["key_quota"]["api_key"] = json!("secret-key");
+    assert_eq!(client_response("GET", path, leaked), Some(quota.clone()));
+    assert!(client_response("GET", "/accounts/8/key-quota", quota).is_none());
 }
 
 #[test]

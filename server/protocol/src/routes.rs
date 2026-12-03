@@ -37,6 +37,7 @@ pub enum Reply {
     UsageRecord,
     UsageOptions,
     Usage,
+    AccountKeyQuota,
     AccountSettings,
     Models,
     Operation,
@@ -150,6 +151,7 @@ routes! {
     UsageRecord(id:N) => ["usage-records", id], Client, [GET None UsageRecord];
     UsageOptions => ["usage-record-options"], Client, [GET None UsageOptions];
     AccountUsage(id:N) => ["accounts", id, "usage"], Client, [GET None Usage];
+    AccountKeyQuota(id:N) => ["accounts", id, "key-quota"], Client, [GET None AccountKeyQuota];
     AccountSettings(id:N) => ["accounts", id, "settings"], Client, [GET None AccountSettings];
     AccountModels(id:N) => ["accounts", id, "models"], Client, [GET None Models];
     SubmitOperation(id:N) => ["accounts", id, "operations"], Client, [POST Operation Operation];

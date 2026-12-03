@@ -15,6 +15,55 @@ export interface AccountIdentity {
   platform: string;
 }
 
+export interface QuotaPlanRecord {
+  name: string;
+  remaining?: number;
+  used?: number;
+  total?: number;
+  unit: string;
+  unlimited: boolean;
+  reset_at?: string;
+}
+
+export interface QuotaSubscriptionRecord {
+  name?: string;
+  status?: string;
+  active?: boolean;
+  expires_at?: string;
+  plans: QuotaPlanRecord[];
+}
+
+export interface KeyQuotaUsageRecord {
+  requests?: number;
+  tokens?: number;
+  cost?: number;
+}
+
+export interface KeyQuotaRecord {
+  state: "idle" | "loading" | "ok" | "error" | "unsupported";
+  source?: "sub2api" | "newapi";
+  checked_at?: number;
+  success_at?: number;
+  retry_at?: number;
+  next_refresh_at?: number;
+  stale: boolean;
+  error?: string;
+  key_status?: string;
+  plans: QuotaPlanRecord[];
+  subscriptions: QuotaSubscriptionRecord[];
+  expires_at?: string;
+  expires_at_unix?: number;
+  today?: KeyQuotaUsageRecord;
+  total_usage?: KeyQuotaUsageRecord;
+  version?: string;
+  error_code?: string;
+}
+
+export interface AccountKeyQuotaReply {
+  account_id: number;
+  key_quota?: KeyQuotaRecord;
+}
+
 export interface AccountQuotaBody {
   expected_revision: string;
   access_token?: string;
@@ -93,50 +142,6 @@ export interface UsageWindowRecord {
   color?: "indigo" | "emerald" | "purple";
   stats?: UsageStatsRecord;
   estimated_total_cost?: number;
-}
-
-export interface QuotaPlanRecord {
-  name: string;
-  remaining?: number;
-  used?: number;
-  total?: number;
-  unit: string;
-  unlimited: boolean;
-  reset_at?: string;
-}
-
-export interface QuotaSubscriptionRecord {
-  name?: string;
-  status?: string;
-  active?: boolean;
-  expires_at?: string;
-  plans: QuotaPlanRecord[];
-}
-
-export interface KeyQuotaUsageRecord {
-  requests?: number;
-  tokens?: number;
-  cost?: number;
-}
-
-export interface KeyQuotaRecord {
-  state: "idle" | "loading" | "ok" | "error" | "unsupported";
-  source?: "sub2api" | "newapi";
-  checked_at?: number;
-  success_at?: number;
-  retry_at?: number;
-  next_refresh_at?: number;
-  stale: boolean;
-  error?: string;
-  key_status?: string;
-  plans: QuotaPlanRecord[];
-  subscriptions: QuotaSubscriptionRecord[];
-  expires_at?: string;
-  expires_at_unix?: number;
-  today?: KeyQuotaUsageRecord;
-  total_usage?: KeyQuotaUsageRecord;
-  version?: string;
-  error_code?: string;
 }
 
 export interface UsageBalanceRecord {
@@ -444,6 +449,8 @@ export interface CapabilitiesReply {
   implementation: string;
   build_revision: string;
   upstream_connection: ConnectionReply;
+  key_quota_fast_read?: boolean;
+  operation_long_poll?: boolean;
 }
 
 export interface ChoiceRecord {

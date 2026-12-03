@@ -57,6 +57,8 @@ impl<'a> Call<'a> {
                 implementation: "rust".into(),
                 build_revision: crate::BUILD_REVISION.into(),
                 upstream_connection: r.upstream.connection(),
+                key_quota_fast_read: Some(true),
+                operation_long_poll: Some(true),
             }),
             Snapshot => Box::pin(async move {
                 match r.snapshot_http(if_none_match, accepts_gzip).await? {
@@ -151,6 +153,7 @@ impl<'a> Call<'a> {
                 q.empty()?;
                 reply!(r.account_usage(id, key, false).await?)
             }
+            AccountKeyQuota(_id) => return Err(Error::new(501, "Not Implemented")),
             AccountSettings(id) => reply!(r.actions.settings_view(id).await?),
             AccountModels(id) => {
                 let test_models = match q.get("purpose") {

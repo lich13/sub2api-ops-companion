@@ -58,6 +58,7 @@ pub fn client_response(method: &str, path: &str, data: Value) -> Option<Value> {
         | Route::Detection(id)
         | Route::Keepalive(id)
         | Route::AccountQuota(id)
+        | Route::AccountKeyQuota(id)
         | Route::AccountToken(id)
         | Route::AccountSettings(id)
         | Route::SubmitOperation(id)
@@ -124,6 +125,7 @@ pub fn client_response(method: &str, path: &str, data: Value) -> Option<Value> {
         }
         Reply::Snapshot => None,
         Reply::Usage => projected::<crate::snapshot::UsageSummaryRecord>(&data),
+        Reply::AccountKeyQuota => projected::<AccountKeyQuotaReply>(&data),
         Reply::Recoveries if !semantics::recoveries_valid(&data["items"]) => None,
         Reply::DetectionLogs => {
             data.get("next_cursor")?;

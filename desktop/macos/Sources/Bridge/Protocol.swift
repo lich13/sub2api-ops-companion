@@ -30,6 +30,104 @@ public struct AccountIdentity: Codable, Sendable, Equatable {
 	}
 }
 
+public struct QuotaPlanRecord: Codable, Sendable, Equatable {
+	public let name: String
+	public let remaining: Double?
+	public let used: Double?
+	public let total: Double?
+	public let unit: String
+	public let unlimited: Bool
+	public let reset_at: String?
+
+	public init(name: String, remaining: Double?, used: Double?, total: Double?, unit: String, unlimited: Bool, reset_at: String?) {
+		self.name = name
+		self.remaining = remaining
+		self.used = used
+		self.total = total
+		self.unit = unit
+		self.unlimited = unlimited
+		self.reset_at = reset_at
+	}
+}
+
+public struct QuotaSubscriptionRecord: Codable, Sendable, Equatable {
+	public let name: String?
+	public let status: String?
+	public let active: Bool?
+	public let expires_at: String?
+	public let plans: [QuotaPlanRecord]
+
+	public init(name: String?, status: String?, active: Bool?, expires_at: String?, plans: [QuotaPlanRecord]) {
+		self.name = name
+		self.status = status
+		self.active = active
+		self.expires_at = expires_at
+		self.plans = plans
+	}
+}
+
+public struct KeyQuotaUsageRecord: Codable, Sendable, Equatable {
+	public let requests: Double?
+	public let tokens: Double?
+	public let cost: Double?
+
+	public init(requests: Double?, tokens: Double?, cost: Double?) {
+		self.requests = requests
+		self.tokens = tokens
+		self.cost = cost
+	}
+}
+
+public struct KeyQuotaRecord: Codable, Sendable, Equatable {
+	public let state: String
+	public let source: String?
+	public let checked_at: Double?
+	public let success_at: Double?
+	public let retry_at: Double?
+	public let next_refresh_at: Double?
+	public let stale: Bool
+	public let error: String?
+	public let key_status: String?
+	public let plans: [QuotaPlanRecord]
+	public let subscriptions: [QuotaSubscriptionRecord]
+	public let expires_at: String?
+	public let expires_at_unix: Double?
+	public let today: KeyQuotaUsageRecord?
+	public let total_usage: KeyQuotaUsageRecord?
+	public let version: String?
+	public let error_code: String?
+
+	public init(state: String, source: String?, checked_at: Double?, success_at: Double?, retry_at: Double?, next_refresh_at: Double?, stale: Bool, error: String?, key_status: String?, plans: [QuotaPlanRecord], subscriptions: [QuotaSubscriptionRecord], expires_at: String?, expires_at_unix: Double?, today: KeyQuotaUsageRecord?, total_usage: KeyQuotaUsageRecord?, version: String?, error_code: String?) {
+		self.state = state
+		self.source = source
+		self.checked_at = checked_at
+		self.success_at = success_at
+		self.retry_at = retry_at
+		self.next_refresh_at = next_refresh_at
+		self.stale = stale
+		self.error = error
+		self.key_status = key_status
+		self.plans = plans
+		self.subscriptions = subscriptions
+		self.expires_at = expires_at
+		self.expires_at_unix = expires_at_unix
+		self.today = today
+		self.total_usage = total_usage
+		self.version = version
+		self.error_code = error_code
+	}
+}
+
+public struct AccountKeyQuotaReply: Codable, Sendable, Equatable {
+	public let account_id: Int
+	public let key_quota: KeyQuotaRecord?
+
+	public init(account_id: Int, key_quota: KeyQuotaRecord?) {
+		self.account_id = account_id
+		self.key_quota = key_quota
+	}
+}
+
 public struct AccountQuotaBody: Codable, Sendable, Equatable {
 	public let expected_revision: String
 	public let access_token: String?
@@ -182,94 +280,6 @@ public struct UsageWindowRecord: Codable, Sendable, Equatable {
 		self.color = color
 		self.stats = stats
 		self.estimated_total_cost = estimated_total_cost
-	}
-}
-
-public struct QuotaPlanRecord: Codable, Sendable, Equatable {
-	public let name: String
-	public let remaining: Double?
-	public let used: Double?
-	public let total: Double?
-	public let unit: String
-	public let unlimited: Bool
-	public let reset_at: String?
-
-	public init(name: String, remaining: Double?, used: Double?, total: Double?, unit: String, unlimited: Bool, reset_at: String?) {
-		self.name = name
-		self.remaining = remaining
-		self.used = used
-		self.total = total
-		self.unit = unit
-		self.unlimited = unlimited
-		self.reset_at = reset_at
-	}
-}
-
-public struct QuotaSubscriptionRecord: Codable, Sendable, Equatable {
-	public let name: String?
-	public let status: String?
-	public let active: Bool?
-	public let expires_at: String?
-	public let plans: [QuotaPlanRecord]
-
-	public init(name: String?, status: String?, active: Bool?, expires_at: String?, plans: [QuotaPlanRecord]) {
-		self.name = name
-		self.status = status
-		self.active = active
-		self.expires_at = expires_at
-		self.plans = plans
-	}
-}
-
-public struct KeyQuotaUsageRecord: Codable, Sendable, Equatable {
-	public let requests: Double?
-	public let tokens: Double?
-	public let cost: Double?
-
-	public init(requests: Double?, tokens: Double?, cost: Double?) {
-		self.requests = requests
-		self.tokens = tokens
-		self.cost = cost
-	}
-}
-
-public struct KeyQuotaRecord: Codable, Sendable, Equatable {
-	public let state: String
-	public let source: String?
-	public let checked_at: Double?
-	public let success_at: Double?
-	public let retry_at: Double?
-	public let next_refresh_at: Double?
-	public let stale: Bool
-	public let error: String?
-	public let key_status: String?
-	public let plans: [QuotaPlanRecord]
-	public let subscriptions: [QuotaSubscriptionRecord]
-	public let expires_at: String?
-	public let expires_at_unix: Double?
-	public let today: KeyQuotaUsageRecord?
-	public let total_usage: KeyQuotaUsageRecord?
-	public let version: String?
-	public let error_code: String?
-
-	public init(state: String, source: String?, checked_at: Double?, success_at: Double?, retry_at: Double?, next_refresh_at: Double?, stale: Bool, error: String?, key_status: String?, plans: [QuotaPlanRecord], subscriptions: [QuotaSubscriptionRecord], expires_at: String?, expires_at_unix: Double?, today: KeyQuotaUsageRecord?, total_usage: KeyQuotaUsageRecord?, version: String?, error_code: String?) {
-		self.state = state
-		self.source = source
-		self.checked_at = checked_at
-		self.success_at = success_at
-		self.retry_at = retry_at
-		self.next_refresh_at = next_refresh_at
-		self.stale = stale
-		self.error = error
-		self.key_status = key_status
-		self.plans = plans
-		self.subscriptions = subscriptions
-		self.expires_at = expires_at
-		self.expires_at_unix = expires_at_unix
-		self.today = today
-		self.total_usage = total_usage
-		self.version = version
-		self.error_code = error_code
 	}
 }
 
@@ -869,8 +879,10 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 	public let implementation: String
 	public let build_revision: String
 	public let upstream_connection: ConnectionReply
+	public let key_quota_fast_read: Bool?
+	public let operation_long_poll: Bool?
 
-	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply) {
+	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?) {
 		self.api_version = api_version
 		self.platforms = platforms
 		self.service = service
@@ -878,6 +890,8 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 		self.implementation = implementation
 		self.build_revision = build_revision
 		self.upstream_connection = upstream_connection
+		self.key_quota_fast_read = key_quota_fast_read
+		self.operation_long_poll = operation_long_poll
 	}
 }
 

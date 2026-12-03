@@ -430,6 +430,8 @@ ROUTE_PROBES = [
     RouteProbe("POST", API + "/account-operations/11111111111111111111111111111111/cancel"),
     RouteProbe("GET", API + "/recoveries"),
     RouteProbe("GET", API + "/accounts/4001/settings"),
+    RouteProbe("GET", API + "/accounts/4001/usage"),
+    RouteProbe("GET", API + "/accounts/4001/key-quota"),
     RouteProbe("GET", API + "/proxies"),
     RouteProbe("POST", API + "/proxies/501/test"),
     RouteProbe("POST", API + "/proxies/501/quality-check"),

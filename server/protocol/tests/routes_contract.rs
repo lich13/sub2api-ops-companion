@@ -233,6 +233,7 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
         ("GET", "/accounts/7/key-quota-settings/access-token"),
         ("GET", "/config/key-quota"),
         ("GET", "/accounts/7/usage"),
+        ("GET", "/accounts/7/key-quota"),
         ("GET", "/usage-records?limit=50&after_id=12"),
         ("GET", "/usage-record-options?kind=api_keys&user_id=7"),
         ("GET", "/usage-records/12"),
@@ -246,9 +247,11 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
     let id = "0123456789abcdef0123456789abcdef";
     for (method, path) in [
         ("GET", format!("/account-operations?batch_id={id}")),
+        ("GET", format!("/account-operations?batch_id={id}&wait_ms=1500")),
         ("POST", format!("/account-operations/batches/{id}/cancel")),
         ("GET", format!("/account-operations/{id}")),
         ("GET", format!("/account-operations/{id}?after_event=100")),
+        ("GET", format!("/account-operations/{id}?after_event=100&wait_ms=1500")),
         ("POST", format!("/account-operations/{id}/cancel")),
         ("POST", format!("/model-tests/{id}/retry")),
     ] {
@@ -316,6 +319,8 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
         ("GET", "/config#fragment"),
         ("GET", "/accounts/0/key-quota-settings/access-token"),
         ("POST", "/accounts/7/key-quota-settings/access-token"),
+        ("GET", "/accounts/0/key-quota"),
+        ("POST", "/accounts/7/key-quota"),
         ("GET", "/usage-records/12/credentials"),
         ("POST", "/accounts/7/recover-state"),
         ("PUT", "/accounts/7/groups"),
