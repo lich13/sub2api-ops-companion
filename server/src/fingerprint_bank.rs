@@ -11,13 +11,29 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::{
-    sync::{Arc, RwLock},
+    sync::{Arc, LazyLock, RwLock},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 
 pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const IDLE_MATRIX_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) fn github_sync_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2)
+            .user_agent(concat!("Sub2Ops/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("github sync HTTP client")
+    });
+    &CLIENT
+}
 #[derive(Clone, Debug)]
 pub struct Failure {
     pub code: &'static str,
@@ -139,7 +155,8 @@ fn bundled_state_meta(manifest: &Value, version: &Value) -> Value {
 }
 fn bundled_state_with_raw(manifest: &Value, version: &Value) -> Value {
     let provenance = bundled_provenance(manifest, version);
-    json!({"version":1,"active":{"raw_bank":include_str!("../resources/modeltrace/unified_bank.json"),"version":provenance},"source":"bundled","checked_at":0,"synced_at":0,"cooldown_until":null,"last_error":null,"result":null})
+    let raw = modeltrace::bundled_raw_bank().expect("bundled modeltrace bank");
+    json!({"version":1,"active":{"raw_bank":raw,"version":provenance},"source":"bundled","checked_at":0,"synced_at":0,"cooldown_until":null,"last_error":null,"result":null})
 }
 fn lazy_bundled_state() -> Value {
     let manifest = modeltrace::manifest();
@@ -162,8 +179,8 @@ fn persist_bank_state(disk: &mut Value, next: Value) -> Result<()> {
         {
             disk["active"]["raw_bank"] = raw;
         } else {
-            let bundled_raw = include_str!("../resources/modeltrace/unified_bank.json");
-            if sha256(bundled_raw) == *expected_sha {
+            let bundled_raw = modeltrace::bundled_raw_bank()?;
+            if sha256(&bundled_raw) == *expected_sha {
                 disk["active"]["raw_bank"] = bundled_raw.into();
             } else {
                 return Err(Error::new(503, "指纹库缓存损坏"));
@@ -174,7 +191,8 @@ fn persist_bank_state(disk: &mut Value, next: Value) -> Result<()> {
 }
 struct Active {
     version: Value,
-    compiled: Arc<modeltrace::CompiledBank>,
+    compiled: Option<Arc<modeltrace::CompiledBank>>,
+    last_used: Option<Instant>,
     state: Value,
     status: String,
 }
@@ -200,15 +218,9 @@ impl FingerprintBank {
         settings: Arc<Settings>,
         clock: crate::compat::WallClock,
     ) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent("sub2ops-modeltrace")
-            .build()?;
         Self::with_transport(
             settings,
-            Arc::new(HttpTransport(client)),
+            Arc::new(HttpTransport(github_sync_client().clone())),
             Arc::new(move || clock().timestamp_millis() as f64 / 1000.0),
         )
     }
@@ -229,14 +241,13 @@ impl FingerprintBank {
         );
         let cached = store.path().exists() || store.path().with_extension("lock").exists();
         let (compiled, version, state) = if !cached {
-            let (bundled_compiled, _) = modeltrace::bundled_compiled()?;
             let mut defaults = bundled_state_meta(&manifest, &bundled_version);
             let v = crate::compat::pick(
                 &defaults["active"]["version"],
                 &["revision", "sha256", "built_at", "analyzer_version"],
             );
             defaults["source"] = "bundled".into();
-            (Arc::new(bundled_compiled), v, defaults)
+            (None, v, defaults)
         } else {
             let state = store.read_shared()?;
             store.evict_cache();
@@ -263,32 +274,40 @@ impl FingerprintBank {
             {
                 return Err(Error::new(503, "指纹库缓存损坏"));
             }
-            let cached_compiled = match modeltrace::CompiledBank::compile_str(raw) {
-                Ok(c) => c,
-                Err(e) => {
-                    // Preserve exact serde_json parse error vs schema validation error semantics.
-                    let bank_val: Value = serde_json::from_str(raw)?;
-                    if bank_val["built_at"] != v["built_at"] {
-                        return Err(Error::new(503, "指纹库缓存不兼容"));
-                    }
-                    return Err(e);
+            let compiled = if v["sha256"] == bundled_version["sha256"] {
+                if v["built_at"] != bundled_version["built_at"] {
+                    return Err(Error::new(503, "指纹库缓存不兼容"));
                 }
-            };
-            if cached_compiled.built_at() != &v["built_at"] {
-                return Err(Error::new(503, "指纹库缓存不兼容"));
-            }
-            // A cache older than the bundled bank is superseded by it. The file is replaced
-            // by `adopt_bundled` once the service starts; validation alone writes nothing.
-            let compiled = if parse_datetime(cached_compiled.built_at())
-                < parse_datetime(&bundled_version["built_at"])
-            {
-                let (bundled_compiled, _) = modeltrace::bundled_compiled()?;
-                state = bundled_state_meta(&manifest, &bundled_version);
-                Arc::new(bundled_compiled)
-            } else {
                 state["source"] = "cache".into();
                 state = strip_raw_bank(state);
-                Arc::new(cached_compiled)
+                None
+            } else {
+                let cached_compiled = match modeltrace::CompiledBank::compile_str(raw) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        // Preserve exact serde_json parse error vs schema validation error semantics.
+                        let bank_val: Value = serde_json::from_str(raw)?;
+                        if bank_val["built_at"] != v["built_at"] {
+                            return Err(Error::new(503, "指纹库缓存不兼容"));
+                        }
+                        return Err(e);
+                    }
+                };
+                if cached_compiled.built_at() != &v["built_at"] {
+                    return Err(Error::new(503, "指纹库缓存不兼容"));
+                }
+                // A cache older than the bundled bank is superseded by it. The file is replaced
+                // by `adopt_bundled` once the service starts; validation alone writes nothing.
+                if parse_datetime(cached_compiled.built_at())
+                    < parse_datetime(&bundled_version["built_at"])
+                {
+                    state = bundled_state_meta(&manifest, &bundled_version);
+                    None
+                } else {
+                    state["source"] = "cache".into();
+                    state = strip_raw_bank(state);
+                    Some(Arc::new(cached_compiled))
+                }
             };
             let v = crate::compat::pick(
                 &state["active"]["version"],
@@ -296,6 +315,7 @@ impl FingerprintBank {
             );
             (compiled, v, state)
         };
+        let last_used = compiled.as_ref().map(|_| Instant::now());
         let code = string(&state["last_error"]["code"]);
         let status = if code.is_empty() {
             "idle"
@@ -310,6 +330,7 @@ impl FingerprintBank {
             active: Arc::new(RwLock::new(Active {
                 version,
                 compiled,
+                last_used,
                 state,
                 status,
             })),
@@ -341,16 +362,60 @@ impl FingerprintBank {
         self.store.evict_cache();
         result
     }
+    pub fn evict_idle(&self, max_age: Duration) {
+        let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
+        if active.compiled.is_some()
+            && active.last_used.is_none_or(|used| used.elapsed() >= max_age)
+        {
+            active.compiled = None;
+            active.last_used = None;
+        }
+    }
     pub fn compiled(&self) -> Arc<modeltrace::CompiledBank> {
-        self.active
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .compiled
-            .clone()
+        self.compiled_version().1
     }
     pub fn compiled_version(&self) -> (Value, Arc<modeltrace::CompiledBank>) {
-        let active = self.active.read().unwrap_or_else(|e| e.into_inner());
-        (active.version.clone(), active.compiled.clone())
+        {
+            let active = self.active.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(compiled) = &active.compiled {
+                if active
+                    .last_used
+                    .is_some_and(|used| used.elapsed() < Duration::from_secs(30))
+                {
+                    return (active.version.clone(), compiled.clone());
+                }
+            }
+        }
+        let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(compiled) = active.compiled.clone() {
+            active.last_used = Some(Instant::now());
+            return (active.version.clone(), compiled);
+        }
+        let bundled_sha = modeltrace::bundled_version()
+            .ok()
+            .and_then(|v| v["sha256"].as_str().map(str::to_owned));
+        let built = if bundled_sha.as_deref() == active.version["sha256"].as_str() {
+            modeltrace::bundled_compiled()
+                .expect("verified bundled modeltrace bank")
+                .0
+        } else {
+            let disk = self
+                .store
+                .read_shared()
+                .expect("validated cached modeltrace state");
+            let raw = disk["active"]["raw_bank"]
+                .as_str()
+                .expect("validated cached modeltrace raw_bank");
+            let compiled =
+                modeltrace::CompiledBank::compile_str(raw).expect("validated cached modeltrace");
+            drop(disk);
+            self.store.evict_cache();
+            compiled
+        };
+        let arc = Arc::new(built);
+        active.compiled = Some(arc.clone());
+        active.last_used = Some(Instant::now());
+        (active.version.clone(), arc)
     }
     pub fn public(&self) -> Value {
         let active = self.active.read().unwrap_or_else(|e| e.into_inner());
@@ -691,10 +756,18 @@ impl FingerprintBank {
                 return;
             }
             active.status = "checking".into();
+            if active.compiled.is_some()
+                && active
+                    .last_used
+                    .is_none_or(|used| used.elapsed() >= IDLE_MATRIX_TTL)
+            {
+                active.compiled = None;
+                active.last_used = None;
+            }
             (
                 active.state.clone(),
                 active.version.clone(),
-                active.compiled.built_at().clone(),
+                active.version["built_at"].clone(),
             )
         };
         let mut rate = None;
@@ -718,7 +791,8 @@ impl FingerprintBank {
                 active.state = next;
                 if let Some((version, compiled)) = compiled_and_version {
                     active.version = version;
-                    active.compiled = compiled;
+                    active.compiled = Some(compiled);
+                    active.last_used = Some(Instant::now());
                 }
                 active.status = "idle".into();
                 audit::write_at(
@@ -797,7 +871,7 @@ mod compile_budget_tests {
         settings.audit_path = dir.path().join("audit.jsonl");
         let settings = Arc::new(settings);
 
-        // Cold startup without cache compiles bundled bank exactly once.
+        // Cold startup without cache is completely lazy (0 matrix compiles until .compiled() is called).
         let before_cold = modeltrace::COMPILE_COUNT.load(Ordering::Relaxed);
         let cold = FingerprintBank::with_transport(
             settings.clone(),
@@ -807,8 +881,21 @@ mod compile_budget_tests {
         .unwrap();
         assert_eq!(
             modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_cold,
+            0
+        );
+        assert_eq!(cold.public()["source"], "bundled");
+        assert_eq!(
+            modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_cold,
+            0
+        );
+        let first_arc = cold.compiled();
+        assert!(Arc::ptr_eq(&first_arc, &cold.compiled()));
+        assert_eq!(
+            modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_cold,
             1
         );
+        cold.evict_idle(Duration::ZERO);
+        drop(first_arc);
         drop(cold);
 
         // Seed up-to-date disk cache using lazy_bundled_state (which uses bundled_version only).
@@ -824,7 +911,8 @@ mod compile_budget_tests {
         )
         .unwrap();
 
-        // Warm startup over up-to-date cache + adopt_bundled compiles only the cache (1 total, not 2).
+        // Warm startup over up-to-date bundled-hash cache + adopt_bundled + public() compiles 0 times,
+        // and compiles once on first .compiled() demand.
         let before_warm = modeltrace::COMPILE_COUNT.load(Ordering::Relaxed);
         let warm = FingerprintBank::with_transport(
             settings,
@@ -833,10 +921,16 @@ mod compile_budget_tests {
         )
         .unwrap();
         warm.adopt_bundled().unwrap();
+        assert_eq!(warm.public()["source"], "cache");
+        assert_eq!(
+            modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_warm,
+            0
+        );
+        let warm_arc = warm.compiled();
+        assert!(Arc::ptr_eq(&warm_arc, &warm.compiled()));
         assert_eq!(
             modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_warm,
             1
         );
-        assert_eq!(warm.public()["source"], "cache");
     }
 }

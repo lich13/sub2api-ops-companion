@@ -72,7 +72,20 @@ pub fn safe_result(action: &str, data: &Value) -> Result<Value> {
     Ok(result)
 }
 type Identity = (String, i64, String);
-type Request = tokio::sync::watch::Receiver<Option<Result<Value>>>;
+type Request = tokio::sync::watch::Receiver<Option<Arc<Result<Value>>>>;
+const MAX_DIAGNOSTIC_ERROR_BYTES: usize = 64 * 1024;
+
+fn bounded_lossy(bytes: &[u8]) -> String {
+    if bytes.len() <= MAX_DIAGNOSTIC_ERROR_BYTES {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let mut text = String::from_utf8_lossy(&bytes[..MAX_DIAGNOSTIC_ERROR_BYTES]).into_owned();
+    while text.ends_with('\u{FFFD}') {
+        text.pop();
+    }
+    text.push_str("\n...[已截断]");
+    text
+}
 #[derive(Clone)]
 pub struct ProxyDiagnostics {
     actions: Actions,
@@ -125,26 +138,17 @@ impl ProxyDiagnostics {
                         if !(200..300).contains(&status) {
                             return Err(Error::new(
                                 502,
-                                format!(
-                                    "代理检测失败 [http_{status}]\n{}",
-                                    String::from_utf8_lossy(&bytes)
-                                ),
+                                format!("代理检测失败 [http_{status}]\n{}", bounded_lossy(&bytes)),
                             ));
                         }
                         let body: Value = serde_json::from_slice(&bytes).map_err(|_| {
                             Error::new(
                                 502,
-                                format!(
-                                    "代理检测响应格式无效\n{}",
-                                    String::from_utf8_lossy(&bytes)
-                                ),
+                                format!("代理检测响应格式无效\n{}", bounded_lossy(&bytes)),
                             )
                         })?;
                         if body["code"].as_i64() != Some(0) {
-                            return Err(Error::new(
-                                502,
-                                String::from_utf8_lossy(&bytes).to_string(),
-                            ));
+                            return Err(Error::new(502, bounded_lossy(&bytes)));
                         }
                         safe_result(&action, &body["data"]).map_err(|e| {
                             Error::new(
@@ -152,7 +156,7 @@ impl ProxyDiagnostics {
                                 format!(
                                     "{}\n{}",
                                     e.detail.as_str().unwrap_or("代理检测响应格式不兼容"),
-                                    String::from_utf8_lossy(&bytes)
+                                    bounded_lossy(&bytes)
                                 ),
                             )
                         })
@@ -173,7 +177,7 @@ impl ProxyDiagnostics {
                                 .remove(&task_identity);
                         }
                     });
-                    let result = future.await;
+                    let result = Arc::new(future.await);
                     let _ = send.send(Some(result));
                 }) {
                     running.remove(&identity);
@@ -184,7 +188,7 @@ impl ProxyDiagnostics {
         };
         loop {
             if let Some(result) = receiver.borrow().clone() {
-                return result;
+                return (*result).clone();
             }
             if receiver.changed().await.is_err() {
                 return Err(Error::new(502, "代理检测已中断，请核对结果；未重放请求"));

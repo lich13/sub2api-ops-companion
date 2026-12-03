@@ -120,7 +120,7 @@ impl Monitor {
     pub async fn inventory(&self, refresh: bool) -> Result<Arc<Vec<Value>>> {
         let mut cache = self.inventory.lock().await;
         if refresh || cache.0.is_none_or(|at| at.elapsed().as_secs() >= 60) {
-            let rows = self
+            let mut rows = self
                 .actions
                 .queries
                 .db
@@ -135,6 +135,19 @@ impl Monitor {
                     &[],
                 )
                 .await?;
+            for row in &mut rows {
+                let fp = oauth_admission::credential_fingerprint(row);
+                let identity = credit::identity(row);
+                let plan = quota::account_plan(row);
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("credential_fingerprint".into(), Value::String(fp));
+                    obj.entry("account_identity").or_insert(identity);
+                    if !truthy(obj.get("quota_plan_type").unwrap_or(&Value::Null)) {
+                        obj.insert("quota_plan_type".into(), Value::String(plan));
+                    }
+                    obj.shift_remove("credentials");
+                }
+            }
             self.config.reconcile(&rows).await?;
             self.initialize_queries(&rows)?;
             self.queries.retain_accounts(&rows);
@@ -201,14 +214,28 @@ impl Monitor {
         if rows.is_empty() {
             return Ok(vec![]);
         }
+        let now = self.now();
+        let needs_live = |task: &Value| -> bool {
+            if !truthy(task) || credit::rules::manual(task) {
+                return false;
+            }
+            match string(&task["stage"]) {
+                "waiting" | "confirming" | "resetting" | "uncertain" | "testing"
+                | "restoring" | "retry" => true,
+                "blocked" | "manual" => {
+                    truthy(&task["owns_pause"])
+                        || truthy(&task["degradation_pending"])
+                        || credit::rules::expired(task, now)
+                        || (!truthy(&task["completed_at"]) && !truthy(&task["credit_gate_skipped"]))
+                }
+                "finished" | "recovered" | "closed" => false,
+                _ => true,
+            }
+        };
         let ids = rows
             .iter()
             .filter_map(|v| integer(&v["id"]))
-            .filter(|id| {
-                let task = &state["scheduler"][id.to_string()]["auto_reset_credit"];
-                truthy(task)
-                    && !matches!(string(&task["stage"]), "finished" | "recovered" | "closed")
-            })
+            .filter(|id| needs_live(&state["scheduler"][id.to_string()]["auto_reset_credit"]))
             .collect::<Vec<_>>();
         if ids.is_empty() {
             return Ok(rows.iter().map(std::borrow::Cow::Borrowed).collect());
@@ -224,9 +251,7 @@ impl Monitor {
         for original in rows {
             let id = integer(&original["id"]).unwrap_or(0);
             let task = &state["scheduler"][id.to_string()]["auto_reset_credit"];
-            if !truthy(task)
-                || matches!(string(&task["stage"]), "finished" | "recovered" | "closed")
-            {
+            if !needs_live(task) {
                 live.push(std::borrow::Cow::Borrowed(original));
                 continue;
             }
@@ -283,15 +308,104 @@ impl Monitor {
             Ok(())
         })
     }
+    pub(crate) fn idle_schedule_delay(
+        &self,
+        default_interval: std::time::Duration,
+        real_wall_clock: bool,
+    ) -> Option<std::time::Duration> {
+        if !real_wall_clock {
+            return Some(default_interval);
+        }
+        if self.workers.try_lock().map_or(true, |w| !w.is_empty())
+            || self.daily.try_lock().map_or(true, |d| d.is_some())
+        {
+            return Some(default_interval);
+        }
+        let Ok(config) = self.config.current_shared() else {
+            return Some(default_interval);
+        };
+        if config["oauth_recovery_monitor_enabled"] == true
+            || config["oauth_early_reset_enabled"] == true
+            || config["oauth_auto_reset_credit_enabled"] == true
+        {
+            return Some(default_interval);
+        }
+        let Ok(state) = self.shared_state() else {
+            return Some(default_interval);
+        };
+        let now = self.now();
+        if state["daily_test"]["batches"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, b)| b["status"] == "queued" || b["status"] == "running")
+        {
+            return Some(default_interval);
+        }
+        let has_active_scheduler = state["scheduler"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(_, meta)| {
+                let intent = &meta["recovery_intent"];
+                let active_intent = intent.is_object()
+                    && !matches!(
+                        string(&intent["status"]),
+                        "" | "recovered" | "blocked" | "auth_failed" | "cancelled" | "retry_exhausted"
+                    );
+                let task = &meta["auto_reset_credit"];
+                let active_credit = truthy(task)
+                    && !credit::rules::manual(task)
+                    && !matches!(
+                        string(&task["stage"]),
+                        "finished" | "recovered" | "closed"
+                    )
+                    && (!matches!(string(&task["stage"]), "blocked" | "manual")
+                        || truthy(&task["owns_pause"])
+                        || truthy(&task["degradation_pending"])
+                        || credit::rules::expired(task, now)
+                        || (!truthy(&task["completed_at"]) && !truthy(&task["credit_gate_skipped"])));
+                active_intent || active_credit
+            });
+        if has_active_scheduler {
+            Some(default_interval)
+        } else {
+            Some(std::time::Duration::from_secs(15))
+        }
+    }
     pub async fn tick(&self) -> Result<()> {
+        self.tick_inner(true).await
+    }
+    pub(crate) async fn tick_background(&self) -> Result<()> {
+        self.tick_inner(false).await
+    }
+    async fn tick_inner(&self, force_schedule: bool) -> Result<()> {
         if self.is_closed() {
             return Ok(());
         }
         let (config, limits) = self.config.current_with_limits()?;
         let now = self.now();
-        // Record the due batch even while another tick owns the execution lock.
-        // It may be dispatched after the due minute ends.
-        self.schedule.tick(&config, now)?;
+        // In background runtime mode, the dedicated `daily` task drives `schedule.tick`
+        // at exact `next_run_at` wakeups; only invoke it here when called directly (tests)
+        // or if a scheduled daily window has already arrived.
+        let should_tick_schedule = force_schedule || {
+            match self.shared_state() {
+                Ok(snap) => {
+                    let daily = &snap["daily_test"];
+                    if !daily.is_object() {
+                        true
+                    } else if daily["enabled"] == false {
+                        false
+                    } else {
+                        parse_datetime(&daily["next_run_at"]).is_none_or(|due| now >= due)
+                    }
+                }
+                Err(_) => true,
+            }
+        };
+        if should_tick_schedule {
+            self.schedule.tick(&config, now)?;
+        }
         let Ok(_cycle) = self.cycle.try_lock() else {
             return Ok(());
         };

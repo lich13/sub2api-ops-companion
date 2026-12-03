@@ -21,30 +21,42 @@ pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../resources/modeltrace/manifest.json"))
         .expect("bundled manifest")
 }
-#[derive(serde::Deserialize)]
-struct RawBankHeader {
-    schema: String,
-    built_at: String,
+
+include!(concat!(env!("OUT_DIR"), "/modeltrace-meta.rs"));
+
+const BUNDLED_BANK_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/modeltrace-unified-bank.json.gz"));
+
+pub(crate) fn gunzip_bytes(compressed: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(compressed);
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|_| Error::new(503, "内嵌指纹库解压失败"))?;
+    Ok(out)
+}
+
+pub(crate) fn bundled_raw_bank() -> Result<String> {
+    let bytes = gunzip_bytes(BUNDLED_BANK_GZ)?;
+    if sha256(&bytes) != BUNDLED_MODELTRACE_SHA256 {
+        return Err(Error::new(503, "模型指纹库校验失败"));
+    }
+    String::from_utf8(bytes).map_err(|_| Error::new(503, "指纹库数据无效"))
 }
 
 static BUNDLED_VERSION: LazyLock<Result<Value>> = LazyLock::new(|| {
     let manifest = manifest();
-    let raw = include_str!("../resources/modeltrace/unified_bank.json");
-    let digest = sha256(raw);
-    if manifest["files"]["bank"]["sha256"] != digest {
+    if manifest["files"]["bank"]["sha256"] != BUNDLED_MODELTRACE_SHA256 {
         return Err(Error::new(503, "模型指纹库校验失败"));
     }
-    let header: RawBankHeader =
-        serde_json::from_str(raw).map_err(|_| Error::new(503, "指纹库数据无效"))?;
-    if header.schema != "robust-number-fingerprint-bank"
-        || chrono::DateTime::parse_from_rfc3339(&header.built_at).is_err()
-    {
+    if chrono::DateTime::parse_from_rfc3339(BUNDLED_MODELTRACE_BUILT_AT).is_err() {
         return Err(Error::new(503, "指纹库数据无效"));
     }
     Ok(json!({
         "revision": manifest["revision"],
-        "sha256": digest,
-        "built_at": header.built_at,
+        "sha256": BUNDLED_MODELTRACE_SHA256,
+        "built_at": BUNDLED_MODELTRACE_BUILT_AT,
         "analyzer_version": manifest.get("analyzerVersion").unwrap_or(&json!(1)),
     }))
 });
@@ -55,8 +67,8 @@ pub fn bundled_version() -> Result<Value> {
 
 pub fn bundled_compiled() -> Result<(CompiledBank, Value)> {
     let version = bundled_version()?;
-    let raw = include_str!("../resources/modeltrace/unified_bank.json");
-    let compiled = CompiledBank::compile_str(raw)?;
+    let raw = bundled_raw_bank()?;
+    let compiled = CompiledBank::compile_str(&raw)?;
     Ok((compiled, version))
 }
 fn choose(n: usize) -> usize {

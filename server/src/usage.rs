@@ -133,7 +133,9 @@ pub fn project(row: &Value, at: DateTime<Utc>, result: &Value) -> Value {
         value["branch"] = "openai_oauth".into();
         value["actions"] = json!(["query_usage", "query_reset_credits"]);
         value["reset_credits"] = reset_credits(extra, at);
-        if !truthy(&row["parent_account_id"]) {
+        if !truthy(&row["parent_account_id"])
+            && crate::compat::effective_parent_id(row).is_none()
+        {
             value["actions"]
                 .as_array_mut()
                 .unwrap()

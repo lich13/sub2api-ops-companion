@@ -616,12 +616,18 @@ impl Actions {
         Ok(filtered)
     }
     pub(crate) async fn candidate_source(&self, row: &Value, key: &str) -> Result<String> {
-        let parent = integer(&row["parent_account_id"])
-            .or_else(|| integer(&row["extra"]["parent_account_id"]))
-            .filter(|id| *id > 0);
+        let parent = crate::compat::effective_parent_id(row);
+        let has_prejoined = row
+            .as_object()
+            .is_some_and(|m| m.contains_key("_candidate_parent_meta"));
         // Parent metadata invalidates inherited credentials; its directory and
         // group allowlist are never used to add candidate models.
-        let mut parent_version = if let Some(parent) = parent {
+        let mut parent_version = if has_prejoined {
+            parent.and_then(|_| {
+                let v = &row["_candidate_parent_meta"];
+                (!v.is_null()).then(|| v.clone())
+            })
+        } else if let Some(parent) = parent {
             self.queries
                 .db
                 .one_with_columns(
@@ -657,7 +663,12 @@ impl Actions {
                 .as_ref()
                 .and_then(|v| integer(&v["proxy_id"]).filter(|id| *id > 0))
         });
-        let proxy_version = if let Some(proxy) = proxy_id {
+        let proxy_version = if has_prejoined {
+            proxy_id.and_then(|_| {
+                let v = &row["_candidate_proxy_meta"];
+                (!v.is_null()).then(|| v.clone())
+            })
+        } else if let Some(proxy) = proxy_id {
             self.queries.db.one("SELECT md5(row(protocol,host,port,username,password)::text) AS version FROM proxies WHERE id=$1 AND deleted_at IS NULL", &[proxy.into()]).await?
         } else {
             None

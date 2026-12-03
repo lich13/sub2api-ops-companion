@@ -224,8 +224,6 @@ def verify_image(image: str) -> str:
     info = json.loads(docker("image", "inspect", image))[0]
     require(info.get("Os") == "linux" and info.get("Architecture") == "amd64", "runtime smoke requires Linux amd64")
     require(info.get("Config", {}).get("User") == "10001:10001", "formal image is not configured as a non-root user")
-    version = docker("run", "--rm", "--entrypoint", "/usr/bin/curl", image, "--version")
-    require(version.startswith("curl "), "formal image does not contain curl")
     return info["Config"]["User"]
 
 

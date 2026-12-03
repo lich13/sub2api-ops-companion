@@ -43,12 +43,7 @@ impl Detection {
             return Some(default_interval);
         };
         let accounts = state["accounts"].as_object();
-        let has_marks = alerts["marks"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(_, mark)| mark["marked"] == true);
-        if accounts.is_none_or(|m| m.is_empty()) && !has_marks {
+        if accounts.is_none_or(|m| m.is_empty()) {
             return None;
         }
         let now = self.now();
@@ -56,14 +51,34 @@ impl Detection {
         let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
         for (key, value) in accounts.into_iter().flatten() {
             let status = string(&value["status"]);
+            let has_unhandled_job =
+                truthy(&value["job_id"]) && value["handled_job"] != value["job_id"];
             if matches!(status, "queued" | "running" | "retrying")
-                || value["hold"] == true
-                || alerts["marks"][key]["marked"] == true
+                || value["disposition"]["status"] == "pending"
+                || has_unhandled_job
             {
                 return Some(default_interval);
             }
             if value["enabled"] != true {
                 continue;
+            }
+            let Some(id) = key.parse::<i64>().ok() else {
+                return Some(default_interval);
+            };
+            let recheck = alerts["marks"][key]["marked"] == true;
+            if value["hold"] == true && !(recheck && degradation_rechecks::owns_pause(value)) {
+                if status == "paused" && value["next_at"].is_null() {
+                    continue;
+                }
+                return Some(default_interval);
+            }
+            if value["candidate_blocked"] == true {
+                match self.candidate_recheck_at(id, value) {
+                    Some(at) if at > now => {
+                        earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+                    }
+                    _ => return Some(default_interval),
+                }
             }
             if let Some(next_at) = parse_datetime(&value["next_at"]) {
                 if next_at <= now {
@@ -72,10 +87,7 @@ impl Detection {
                 earliest = Some(earliest.map_or(next_at, |prev| prev.min(next_at)));
             }
             if crate::detection_schedule::smart(value) {
-                let mem_sample = key
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| sampled.get(&id).copied());
+                let mem_sample = sampled.get(&id).copied();
                 let disk_sample = parse_datetime(&value["frequency_sampled_at"]);
                 let due = match mem_sample.or(disk_sample) {
                     Some(sample) if sample <= now => sample + Duration::minutes(1),
@@ -85,12 +97,9 @@ impl Detection {
                     return Some(default_interval);
                 }
                 earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
-            } else if parse_datetime(&value["next_at"]).is_none() {
+            } else if status != "paused" && parse_datetime(&value["next_at"]).is_none() {
                 return Some(default_interval);
             }
-        }
-        if has_marks {
-            return Some(default_interval);
         }
         earliest.map(|due| {
             (due - now)
@@ -222,7 +231,7 @@ impl Detection {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_none_or(|(prev_ptrs, prev_at)| {
-                    prev_ptrs != ptrs || now >= prev_at + Duration::seconds(10) || now < prev_at
+                    prev_ptrs != ptrs || now >= prev_at + Duration::seconds(30) || now < prev_at
                 });
             if !full_sweep {
                 let mut due_waiting = Vec::new();

@@ -319,6 +319,7 @@ pub struct CapacityAlerts {
     cursor_mem: std::sync::Arc<std::sync::Mutex<Option<CursorMemory>>>,
     slow_cache: std::sync::Arc<std::sync::Mutex<Option<SlowPollCache>>>,
     slow_backoff: std::sync::Arc<SlowBackoff>,
+    idle_streak: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 impl CapacityAlerts {
     pub fn new(db: Database, settings: &crate::settings::Settings) -> Self {
@@ -335,7 +336,59 @@ impl CapacityAlerts {
             cursor_mem: std::sync::Arc::new(std::sync::Mutex::new(None)),
             slow_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
             slow_backoff: std::sync::Arc::new(std::sync::Mutex::new((0, None))),
+            idle_streak: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
         }
+    }
+    pub(crate) fn idle_schedule_delay(
+        &self,
+        default_interval: std::time::Duration,
+        real_wall_clock: bool,
+    ) -> Option<std::time::Duration> {
+        if !real_wall_clock {
+            return Some(default_interval);
+        }
+        let streak = self.idle_streak.load(std::sync::atomic::Ordering::Relaxed);
+        if streak == 0 {
+            return Some(default_interval);
+        }
+        let at = (self.clock)();
+        if self
+            .slow_backoff
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .is_some_and(|(failed_at, retry_at)| at >= failed_at && at < retry_at)
+        {
+            return Some(default_interval);
+        }
+        let Some(cached) = self
+            .slow_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Some(default_interval);
+        };
+        if at < cached.scanned_at || at >= cached.scanned_at + Duration::seconds(300) {
+            return Some(default_interval);
+        }
+        if cached.watermark.0 .0 == 0 {
+            return Some(std::time::Duration::from_secs(15));
+        }
+        if streak < 2 {
+            return Some(default_interval);
+        }
+        let mut delay = std::time::Duration::from_secs(8);
+        if let Some(earliest) = cached.earliest_sample_at {
+            let slide_at = earliest + Duration::hours(24);
+            if slide_at <= at {
+                return Some(default_interval);
+            }
+            if let Ok(until_slide) = (slide_at - at).to_std() {
+                delay = delay.min(until_slide.max(std::time::Duration::from_millis(200)));
+            }
+        }
+        Some(delay)
     }
     fn audit(&self, event: &str, payload: Value) {
         crate::audit::write_at(
@@ -581,12 +634,21 @@ impl CapacityAlerts {
                                 *last = Some(at);
                             }
                             self.clear_slow_backoff();
+                            let prev = self.idle_streak.load(std::sync::atomic::Ordering::Relaxed);
+                            if prev < 1000 {
+                                self.idle_streak.store(
+                                    prev.saturating_add(1),
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                            }
                             return Ok(());
                         }
                     }
                 }
             }
         }
+        self.idle_streak
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         for _ in 0..20 {
             let cursor = self.effective_cursor(at)?;
             let rows = self

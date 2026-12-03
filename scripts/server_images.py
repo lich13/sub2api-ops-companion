@@ -62,9 +62,6 @@ def main():
         info = json.loads(run(["docker", "image", "inspect", args.rust_image], capture_output=True, text=True).stdout)[0]
         require(info["Config"]["Labels"]["org.opencontainers.image.revision"] == args.revision, "image revision label differs")
         require(info["Config"].get("User") == "10001:10001", "runtime image must use the non-root companion user")
-        curl = run(["docker", "run", "--rm", "--entrypoint", "/usr/bin/curl", args.rust_image, "--version"],
-                   capture_output=True, text=True).stdout.strip()
-        require(curl.startswith("curl "), "runtime image curl healthcheck fallback client missing")
         hc_help = run(["docker", "run", "--rm", args.rust_image, "healthcheck", "--help"],
                       capture_output=True, text=True).stdout.strip()
         require("healthcheck" in hc_help, "runtime image built-in healthcheck subcommand missing")

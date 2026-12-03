@@ -59,6 +59,7 @@ fn upstream_events_exists(ue: bool, predicate: &str) -> String {
 struct ErrorSqlVariant {
     local_throttle: String,
     desktop_where: String,
+    lateral_desktop_where: String,
     degradation_where: String,
     other_where: String,
 }
@@ -77,23 +78,29 @@ fn build_error_sql_variant(has_body: bool, has_detail: bool, ue: bool) -> ErrorS
         cap_exprs.extend_from_slice(&extra);
     }
     let event_cap = upstream_events_exists(ue, &join_or(EVENT_TEXT_EXPRS, capacity_message_match));
+    let cap_any = format!("({} OR {event_cap})", join_or(&cap_exprs, capacity_message_match));
     let local_throttle = format!(
-        "(COALESCE((({}) OR {} OR (e.error_owner IN ('client','platform') AND e.error_phase IN ('concurrency','rate_limit','admission') AND ({} OR {}))), FALSE) AND NOT COALESCE(({}) OR {event_cap}, FALSE))",
+        "(COALESCE((({}) OR {} OR (e.error_owner IN ('client','platform') AND e.error_phase IN ('concurrency','rate_limit','admission') AND ({} OR {}))), FALSE) AND NOT COALESCE({cap_any}, FALSE))",
         join_or(&local_exprs, rpm_limit_match),
         upstream_events_exists(ue, &join_or(EVENT_TEXT_EXPRS, rpm_limit_match)),
         join_or(&local_exprs, concurrency_limit_match),
         upstream_events_exists(ue, &join_or(EVENT_TEXT_EXPRS, concurrency_limit_match)),
-        join_or(&local_exprs, capacity_message_match),
     );
     let capacity_evidence = |owner_phase: &str| {
         format!(
-            "(e.account_id IS NOT NULL AND {owner_phase} AND EXISTS (SELECT 1 FROM accounts evidence_account WHERE evidence_account.id=e.account_id AND evidence_account.platform='openai' AND evidence_account.type IN ('oauth','apikey')) AND ({} OR {event_cap}))",
-            join_or(&cap_exprs, capacity_message_match)
+            "(e.account_id IS NOT NULL AND {owner_phase} AND EXISTS (SELECT 1 FROM accounts evidence_account WHERE evidence_account.id=e.account_id AND evidence_account.platform='openai' AND evidence_account.type IN ('oauth','apikey')) AND {cap_any})",
         )
     };
     let desktop_where = format!(
         "((e.account_id IS NOT NULL AND e.error_phase IN ('upstream', 'account_auth') AND e.error_owner='provider') OR {}) AND NOT {local_throttle}",
         capacity_evidence("(e.error_owner='platform' AND e.error_phase='internal' AND e.error_source='gateway')")
+    );
+    // Exact equivalent for `build_account_query` where outer row `a` (`e.account_id = a.id`) is already bound:
+    // cheap scalar exclusion runs first, and `CASE WHEN` prevents TOAST/regex evaluation on excluded rows.
+    let provider_scalar = "(e.error_owner='provider' AND e.error_phase IN ('upstream', 'account_auth'))";
+    let gateway_scalar = "(a.platform='openai' AND a.type IN ('oauth','apikey') AND e.error_owner='platform' AND e.error_phase='internal' AND e.error_source='gateway')";
+    let lateral_desktop_where = format!(
+        "({provider_scalar} OR {gateway_scalar}) AND CASE WHEN {provider_scalar} THEN NOT {local_throttle} WHEN {gateway_scalar} THEN ({cap_any} AND NOT {local_throttle}) ELSE FALSE END"
     );
     let deg_candidate = capacity_evidence(
         "((e.error_owner='platform' AND e.error_phase='internal' AND e.error_source='gateway') OR (e.error_owner='provider' AND e.error_phase='upstream'))",
@@ -105,6 +112,7 @@ fn build_error_sql_variant(has_body: bool, has_detail: bool, ue: bool) -> ErrorS
     ErrorSqlVariant {
         local_throttle,
         desktop_where,
+        lateral_desktop_where,
         degradation_where,
         other_where,
     }
@@ -131,6 +139,7 @@ pub(crate) fn local_throttle_where(cols: OptionalColumns) -> &'static str {
     error_variant(cols).local_throttle.as_str()
 }
 
+#[cfg(test)]
 pub(crate) fn desktop_error_where(cols: OptionalColumns) -> &'static str {
     error_variant(cols).desktop_where.as_str()
 }
@@ -216,7 +225,7 @@ fn build_account_query(
         ("", ACCOUNT_GROUP_LATERAL)
     };
     let (activity_cols, activity_joins) = if with_activity_joins {
-        let err_where = desktop_error_where(cols);
+        let err_where = error_variant(cols).lateral_desktop_where.as_str();
         (
             ", u.created_at AS last_success_at, u.created_at AS last_called_at, e.created_at AS last_error_at, e.id AS last_error_id, \
              e.provider_error_code AS last_error_code, coalesce(e.upstream_status_code,e.status_code) AS last_error_status, \
@@ -271,13 +280,28 @@ pub(crate) fn build_account_metadata_sql(
     private_prefix: &str,
     filter: &str,
 ) -> Cow<'static, str> {
-    Cow::Owned(build_account_query(
-        cols,
-        private_prefix,
-        false,
-        false,
-        filter,
-    ))
+    if private_prefix.is_empty() {
+        return Cow::Owned(build_account_query(cols, private_prefix, false, false, filter));
+    }
+    let p_parent_expr = if cols.account_parent_id {
+        "nullif(p.parent_account_id::text,'')::bigint"
+    } else {
+        "NULL::bigint"
+    };
+    let enriched_prefix = format!(
+        "{private_prefix}\
+         CASE WHEN p.id IS NOT NULL THEN jsonb_build_object('id',p.id,'platform',p.platform,'type',p.type,'proxy_id',p.proxy_id,'parent_account_id',{p_parent_expr},'credential_version',md5(p.credentials::text),'extra',p.extra) ELSE NULL END AS _candidate_parent_meta, \
+         CASE WHEN px.id IS NOT NULL THEN jsonb_build_object('version',md5(row(px.protocol,px.host,px.port,px.username,px.password)::text)) ELSE NULL END AS _candidate_proxy_meta, "
+    );
+    let mut query = build_account_query(cols, &enriched_prefix, true, false, filter);
+    let marker = " WHERE a.deleted_at IS NULL";
+    if let Some(pos) = query.find(marker) {
+        query.insert_str(
+            pos,
+            " LEFT JOIN proxies px ON px.id=coalesce(CASE WHEN nullif(a.proxy_id::text,'')::bigint > 0 THEN nullif(a.proxy_id::text,'')::bigint ELSE NULL END, CASE WHEN p.id IS NOT NULL AND nullif(p.proxy_id::text,'')::bigint > 0 THEN nullif(p.proxy_id::text,'')::bigint ELSE NULL END) AND px.deleted_at IS NULL",
+        );
+    }
+    Cow::Owned(query)
 }
 
 pub(crate) fn build_usage_only_sql(cols: OptionalColumns) -> Cow<'static, str> {
@@ -375,25 +399,6 @@ pub(crate) fn errors_list_sql(
     });
     Some(Cow::Borrowed(sql.as_str()))
 }
-
-pub const DESKTOP_GROUP_SQL: &str = r####"
-SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,
- a.name AS account_name,u.model,u.upstream_model,u.created_at AS called_at
-FROM groups g LEFT JOIN LATERAL (
- SELECT latest.* FROM (
-   SELECT DISTINCT ON (l.account_id) l.id,l.account_id,l.model,l.upstream_model,l.created_at
-   FROM usage_logs l JOIN accounts live ON live.id=l.account_id AND live.deleted_at IS NULL
-   WHERE l.group_id=g.id
-     AND EXISTS (
-       SELECT 1 FROM account_groups current_membership
-       WHERE current_membership.group_id=g.id
-         AND current_membership.account_id=l.account_id
-     )
-   ORDER BY l.account_id,l.created_at DESC,l.id DESC
- ) latest ORDER BY created_at DESC,id DESC LIMIT 3
-) u ON true LEFT JOIN accounts a ON a.id=u.account_id
-WHERE g.deleted_at IS NULL ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
-"####;
 
 pub(crate) const DESKTOP_GROUP_RECENT_SQL: &str = r####"
 SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,

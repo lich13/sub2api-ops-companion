@@ -13,7 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const ENGINE: &str = "lm_detector";
@@ -28,20 +28,21 @@ const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
     (
         "unified_bank.json",
-        include_bytes!(concat!(env!("OUT_DIR"), "/lm-detector-bank.json")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/lm-detector-bank.json.gz")),
         64 * 1024 * 1024,
     ),
     (
         "shared_detector.bin",
-        include_bytes!("../resources/lm-detector/shared_detector.bin"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/shared_detector.bin.gz")),
         32 * 1024 * 1024,
     ),
     (
         "tokenizer_bank.json",
-        include_bytes!("../resources/lm-detector/tokenizer_bank.json"),
+        include_bytes!(concat!(env!("OUT_DIR"), "/tokenizer_bank.json.gz")),
         2 * 1024 * 1024,
     ),
 ];
+include!(concat!(env!("OUT_DIR"), "/lm-detector-meta.rs"));
 include!("lm_compact_bank.rs");
 
 pub fn manifest() -> Value {
@@ -93,6 +94,68 @@ pub struct Snapshot {
     pub version: Value,
 }
 impl Snapshot {
+    fn bundled_version() -> Value {
+        let bundled = manifest();
+        let files: serde_json::Map<String, Value> = FILES
+            .iter()
+            .map(|(name, _, _)| {
+                (
+                    (*name).into(),
+                    bundled["files"][format!("data/{name}")].clone(),
+                )
+            })
+            .collect();
+        let sha = files["shared_detector.bin"]["sha256"].clone();
+        json!({
+            "revision": REVISION,
+            "sha256": sha,
+            "files": Value::Object(files),
+            "built_at": BUNDLED_LM_BUILT_AT,
+            "tokenizer_built_at": BUNDLED_LM_TOKENIZER_BUILT_AT,
+            "analyzer_version": bundled["analyzer_version"],
+        })
+    }
+    fn verify_and_read_version(path: &Path, meta: &Value) -> Result<Value> {
+        #[derive(serde::Deserialize)]
+        struct BuiltAtHeader {
+            built_at: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct GeneratedAtHeader {
+            generated_at: String,
+        }
+        let bank_bytes = std::fs::read(path.join(disk_file_name("unified_bank.json", meta)))
+            .map_err(|_| unavailable())?;
+        let detector_bytes =
+            std::fs::read(path.join("shared_detector.bin")).map_err(|_| unavailable())?;
+        let tokenizer_bytes =
+            std::fs::read(path.join("tokenizer_bank.json")).map_err(|_| unavailable())?;
+        for ((name, _, limit), bytes) in
+            FILES
+                .into_iter()
+                .zip([&bank_bytes[..], &detector_bytes[..], &tokenizer_bytes[..]])
+        {
+            let expected = meta["files"][name]
+                .get("compact_sha256")
+                .unwrap_or(&meta["files"][name]["sha256"]);
+            if bytes.len() > limit || expected.as_str() != Some(sha256(bytes).as_str()) {
+                return Err(unavailable());
+            }
+        }
+        let bank_hdr: BuiltAtHeader =
+            serde_json::from_slice(&bank_bytes).map_err(|_| unavailable())?;
+        let tok_hdr: GeneratedAtHeader =
+            serde_json::from_slice(&tokenizer_bytes).map_err(|_| unavailable())?;
+        let public_files = public_files_metadata(&meta["files"]);
+        Ok(json!({
+            "revision": meta["revision"],
+            "sha256": meta["files"]["shared_detector.bin"]["sha256"],
+            "files": public_files,
+            "built_at": bank_hdr.built_at,
+            "tokenizer_built_at": tok_hdr.generated_at,
+            "analyzer_version": manifest()["analyzer_version"],
+        }))
+    }
     fn bundled() -> Result<Self> {
         let bundled = manifest();
         let files: serde_json::Map<String, Value> = FILES
@@ -109,7 +172,12 @@ impl Snapshot {
         // projection. Reports still identify the unchanged upstream source files.
         meta["files"]["unified_bank.json"]["sha256"] =
             include_str!(concat!(env!("OUT_DIR"), "/lm-detector-bank.sha256")).into();
-        let mut snapshot = Self::load_bytes(FILES[0].1, FILES[1].1, FILES[2].1, &meta)?;
+        let bank_bytes = crate::modeltrace::gunzip_bytes(FILES[0].1).map_err(|_| unavailable())?;
+        let detector_bytes =
+            crate::modeltrace::gunzip_bytes(FILES[1].1).map_err(|_| unavailable())?;
+        let tokenizer_bytes =
+            crate::modeltrace::gunzip_bytes(FILES[2].1).map_err(|_| unavailable())?;
+        let mut snapshot = Self::load_bytes(&bank_bytes, &detector_bytes, &tokenizer_bytes, &meta)?;
         snapshot.version["files"] = Value::Object(files);
         Ok(snapshot)
     }
@@ -188,6 +256,7 @@ impl Snapshot {
 #[derive(Default)]
 struct Snapshots {
     active: Option<Arc<Snapshot>>,
+    last_used: Option<Instant>,
     history: BTreeMap<String, Weak<Snapshot>>,
 }
 #[derive(Clone)]
@@ -231,6 +300,18 @@ impl Bank {
         }
         Ok(revision.into())
     }
+    pub fn evict_idle(&self, max_age: Duration) {
+        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.active.is_some()
+            && cache.last_used.is_none_or(|used| used.elapsed() >= max_age)
+        {
+            cache.active = None;
+            cache.last_used = None;
+        }
+        cache
+            .history
+            .retain(|_, snapshot| snapshot.strong_count() > 0);
+    }
     pub fn snapshot(&self, revision: &str) -> Result<Arc<Snapshot>> {
         if !valid_revision(revision) {
             return Err(unavailable());
@@ -242,6 +323,9 @@ impl Bank {
             .history
             .retain(|_, snapshot| snapshot.strong_count() > 0);
         if let Some(snapshot) = cache.history.get(revision).and_then(Weak::upgrade) {
+            if revision == active {
+                cache.last_used = Some(Instant::now());
+            }
             return Ok(snapshot);
         }
         let path = self.root.join(revision);
@@ -262,8 +346,36 @@ impl Bank {
             .insert(revision.into(), Arc::downgrade(&loaded));
         if revision == active {
             cache.active = Some(loaded.clone());
+            cache.last_used = Some(Instant::now());
         }
         Ok(loaded)
+    }
+    pub async fn version_metadata(&self, revision: String) -> Result<Value> {
+        if !valid_revision(&revision) {
+            return Err(unavailable());
+        }
+        {
+            let cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(snapshot) = cache.history.get(&revision).and_then(Weak::upgrade) {
+                return Ok(snapshot.version.clone());
+            }
+        }
+        let path = self.root.join(&revision);
+        if revision == REVISION && !path.exists() {
+            return Ok(Snapshot::bundled_version());
+        }
+        crate::supervision::join(tokio::task::spawn_blocking(move || {
+            let meta: Value = serde_json::from_slice(
+                &std::fs::read(path.join("manifest.json")).map_err(|_| unavailable())?,
+            )
+            .map_err(|_| unavailable())?;
+            if meta["revision"] != revision {
+                return Err(unavailable());
+            }
+            Snapshot::verify_and_read_version(&path, &meta)
+        }))
+        .await
+        .map_err(|_| unavailable())?
     }
     pub async fn load(&self, revision: String) -> Result<Arc<Snapshot>> {
         let this = self.clone();
@@ -304,13 +416,13 @@ impl Bank {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let snapshot = self.load(string(&state["revision"]).into()).await?;
+        let version = self.version_metadata(string(&state["revision"]).into()).await?;
         let (error, result) = match sync_error {
             Some(err) => (Value::String(err), Value::String("failed".into())),
             None => (state["error"].clone(), state["result"].clone()),
         };
         Ok(
-            json!({"version":snapshot.version,"source":if state["revision"]==REVISION{"bundled"}else{"remote"},"checked_at":state["checked_at"],"synced_at":state["synced_at"],"error":error,"result":result,"status":if self.sync_lock.try_lock().is_err(){"syncing"}else{"idle"}}),
+            json!({"version":version,"source":if state["revision"]==REVISION{"bundled"}else{"remote"},"checked_at":state["checked_at"],"synced_at":state["synced_at"],"error":error,"result":result,"status":if self.sync_lock.try_lock().is_err(){"syncing"}else{"idle"}}),
         )
     }
     pub async fn request_sync(&self) -> Result<Value> {
@@ -319,6 +431,7 @@ impl Bank {
     }
 
     pub fn sync_if_due(&self) -> Result<()> {
+        self.evict_idle(crate::fingerprint_bank::IDLE_MATRIX_TTL);
         self.start_sync(false)
     }
 
@@ -369,15 +482,8 @@ impl Bank {
         self.tasks.close(seconds).await;
     }
     async fn download(&self) -> Result<()> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(90))
-            .user_agent("Sub2Ops-LM-Detector")
-            .build()?;
         self.download_from(
-            &client,
+            crate::fingerprint_bank::github_sync_client(),
             "https://api.github.com/repos/Ikaleio/lm-detector",
             "https://raw.githubusercontent.com/Ikaleio/lm-detector",
             &manifest(),
@@ -446,11 +552,15 @@ impl Bank {
             .iter()
             .map(|(name, _, _)| tree_entry(&data, name, "blob"))
             .collect::<Result<Vec<_>>>()?;
-        if self.load(self.revision()?).await.is_ok_and(|active| {
-            FILES.iter().zip(&blobs).all(|((name, _, _), blob)| {
-                active.version["files"][*name]["git_blob"].as_str() == Some(blob.as_str())
+        if self
+            .version_metadata(self.revision()?)
+            .await
+            .is_ok_and(|active_version| {
+                FILES.iter().zip(&blobs).all(|((name, _, _), blob)| {
+                    active_version["files"][*name]["git_blob"].as_str() == Some(blob.as_str())
+                })
             })
-        }) {
+        {
             return Ok(());
         }
         std::fs::create_dir_all(&self.root)?;
@@ -539,6 +649,7 @@ impl Bank {
                 .history
                 .insert(revision.into(), Arc::downgrade(&snapshot));
             cache.active = Some(snapshot);
+            cache.last_used = Some(Instant::now());
             cache
                 .history
                 .retain(|_, snapshot| snapshot.strong_count() > 0);
@@ -634,7 +745,12 @@ fn tree_entry(tree: &Value, path: &str, kind: &str) -> Result<String> {
         .ok_or_else(unavailable)
 }
 async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
-    let response = client.get(url).send().await.map_err(|e| {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(90))
+        .send()
+        .await
+        .map_err(|e| {
         Error::new(
             502,
             if e.is_timeout() {
@@ -686,9 +802,31 @@ mod tests {
     }
 
     fn full_files() -> [(&'static str, &'static [u8], usize); 3] {
-        let mut files = FILES;
-        files[0].1 = full_bank();
-        files
+        static FULL_DETECTOR: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        static FULL_TOKENIZER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let det = FULL_DETECTOR
+            .get_or_init(|| {
+                std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/resources/lm-detector/shared_detector.bin"
+                ))
+                .expect("read lm-detector shared_detector.bin")
+            })
+            .as_slice();
+        let tok = FULL_TOKENIZER
+            .get_or_init(|| {
+                std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/resources/lm-detector/tokenizer_bank.json"
+                ))
+                .expect("read lm-detector tokenizer_bank.json")
+            })
+            .as_slice();
+        [
+            ("unified_bank.json", full_bank(), FILES[0].2),
+            ("shared_detector.bin", det, FILES[1].2),
+            ("tokenizer_bank.json", tok, FILES[2].2),
+        ]
     }
 
     struct MockUpstream {
@@ -1211,6 +1349,7 @@ mod tests {
         let compact = Snapshot::bundled().unwrap();
         assert_eq!(manifest()["revision"], REVISION);
         assert_eq!(compact.version, snapshot.version);
+        assert_eq!(Snapshot::bundled_version(), compact.version);
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/contracts/lm-detector/analyze.json"
         ))
@@ -1273,7 +1412,7 @@ mod tests {
     #[test]
     fn no_calibration_keeps_ranking_and_null_confidence() {
         let (root, mut meta) = fixture();
-        let bytes = FILES[1].1;
+        let bytes = full_files()[1].1;
         let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[4..4 + n]).unwrap();
         header.as_object_mut().unwrap().remove("calibration");
@@ -1303,7 +1442,7 @@ mod tests {
         let (root, mut meta) = fixture();
         meta["files"]["shared_detector.bin"]["sha256"] = "0".repeat(64).into();
         assert!(Snapshot::load(root.path(), &meta).is_err());
-        meta["files"]["shared_detector.bin"]["sha256"] = sha256(FILES[1].1).into();
+        meta["files"]["shared_detector.bin"]["sha256"] = sha256(full_files()[1].1).into();
         let mut bank: Value = serde_json::from_slice(full_bank()).unwrap();
         bank["models"].as_array_mut().unwrap().swap(0, 1);
         let bytes = serde_json::to_vec(&bank).unwrap();
@@ -1316,7 +1455,7 @@ mod tests {
     fn packed_f32_references_match_inline_f64_across_79_model_bank() {
         let bundled = Snapshot::bundled().unwrap();
         assert_eq!(bundled.detector.models().len(), 79);
-        let bytes = FILES[1].1;
+        let bytes = full_files()[1].1;
         let header_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[4..4 + header_len]).unwrap();
         let start = (4 + header_len).div_ceil(4) * 4;
@@ -1345,7 +1484,8 @@ mod tests {
         inline_bin.extend_from_slice(&inline_header);
         inline_bin.resize(inline_bin.len().div_ceil(4) * 4, 0);
         inline_bin.extend_from_slice(planes);
-        let inline_detector = lmfpd::Detector::load_bytes(FILES[0].1, &inline_bin).unwrap();
+        let compact_bank = crate::modeltrace::gunzip_bytes(FILES[0].1).unwrap();
+        let inline_detector = lmfpd::Detector::load_bytes(&compact_bank, &inline_bin).unwrap();
 
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/contracts/lm-detector/analyze.json"

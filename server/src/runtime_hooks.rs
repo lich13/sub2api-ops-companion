@@ -206,12 +206,17 @@ impl operations::Backend for Hooks {
     }
     fn account_deleted(&self, id: i64) {
         if let Ok(runtime) = self.runtime() {
-            let _ = runtime
+            if let Err(err) = runtime
                 .monitor
                 .credits
-                .account_deleted(id, runtime.monitor.now());
+                .account_deleted(id, runtime.monitor.now())
+            {
+                tracing::warn!(account_id = id, %err, "credit_state_cleanup_failed");
+            }
             runtime.key_quota.forget(id);
-            let _ = runtime.key_quota.remove_account_settings(id);
+            if let Err(err) = runtime.key_quota.remove_account_settings(id) {
+                tracing::warn!(account_id = id, %err, "key_quota_settings_cleanup_failed");
+            }
             runtime.monitor.queries.forget(id);
         }
     }

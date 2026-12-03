@@ -5,7 +5,14 @@ use std::{env, fs, io::Write, path::PathBuf};
 
 include!("src/lm_compact_bank.rs");
 
+fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(raw).expect("gzip write");
+    encoder.finish().expect("gzip finish")
+}
+
 fn main() {
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let root = PathBuf::from("resources/lm-detector");
     println!("cargo:rerun-if-changed=resources/lm-detector/manifest.json");
     println!("cargo:rerun-if-changed=src/lm_compact_bank.rs");
@@ -13,6 +20,8 @@ fn main() {
         serde_json::from_slice(&fs::read(root.join("manifest.json")).expect("LM manifest"))
             .expect("valid LM manifest");
     let mut compact_bank_bytes = Vec::new();
+    let mut lm_built_at = String::new();
+    let mut lm_tokenizer_built_at = String::new();
     for name in [
         "unified_bank.json",
         "shared_detector.bin",
@@ -31,20 +40,89 @@ fn main() {
             Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
             "{name} checksum"
         );
-        if name == "unified_bank.json" {
-            // These are exactly the fields consumed by the offline SDK's Bank/BankModel.
-            // Keep the original file and its hashes as the public source identity.
-            compact_bank_bytes = compact_unified_bank_bytes(&bytes).expect("LM reference bank");
+        match name {
+            "unified_bank.json" => {
+                // These are exactly the fields consumed by the offline SDK's Bank/BankModel.
+                // Keep the original file and its hashes as the public source identity.
+                compact_bank_bytes = compact_unified_bank_bytes(&bytes).expect("LM reference bank");
+                let parsed: Value =
+                    serde_json::from_slice(&compact_bank_bytes).expect("LM compact bank JSON");
+                lm_built_at = parsed["built_at"]
+                    .as_str()
+                    .expect("LM built_at")
+                    .to_owned();
+            }
+            "shared_detector.bin" => {
+                fs::write(output.join("shared_detector.bin.gz"), gzip_bytes(&bytes))
+                    .expect("shared_detector.bin.gz output");
+            }
+            "tokenizer_bank.json" => {
+                let parsed: Value =
+                    serde_json::from_slice(&bytes).expect("LM tokenizer_bank.json");
+                lm_tokenizer_built_at = parsed["generated_at"]
+                    .as_str()
+                    .expect("LM tokenizer generated_at")
+                    .to_owned();
+                fs::write(output.join("tokenizer_bank.json.gz"), gzip_bytes(&bytes))
+                    .expect("tokenizer_bank.json.gz output");
+            }
+            _ => unreachable!(),
         }
     }
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(
         output.join("lm-detector-bank.sha256"),
         format!("{:x}", Sha256::digest(&compact_bank_bytes)),
     )
     .expect("LM metadata checksum");
-    fs::write(output.join("lm-detector-bank.json"), compact_bank_bytes)
-        .expect("LM metadata output");
+    fs::write(
+        output.join("lm-detector-bank.json.gz"),
+        gzip_bytes(&compact_bank_bytes),
+    )
+    .expect("LM metadata gzip output");
+    fs::write(
+        output.join("lm-detector-meta.rs"),
+        format!(
+            "const BUNDLED_LM_BUILT_AT: &str = {lm_built_at:?};\nconst BUNDLED_LM_TOKENIZER_BUILT_AT: &str = {lm_tokenizer_built_at:?};\n"
+        ),
+    )
+    .expect("lm-detector-meta.rs output");
+
+    println!("cargo:rerun-if-changed=resources/modeltrace/manifest.json");
+    println!("cargo:rerun-if-changed=resources/modeltrace/unified_bank.json");
+    let mt_manifest: Value = serde_json::from_slice(
+        &fs::read("resources/modeltrace/manifest.json").expect("ModelTrace manifest"),
+    )
+    .expect("valid ModelTrace manifest");
+    let mt_raw =
+        fs::read("resources/modeltrace/unified_bank.json").expect("ModelTrace unified_bank.json");
+    let mt_sha256 = format!("{:x}", Sha256::digest(&mt_raw));
+    assert_eq!(
+        mt_manifest["files"]["bank"]["sha256"].as_str(),
+        Some(mt_sha256.as_str()),
+        "ModelTrace unified_bank.json checksum"
+    );
+    let mt_parsed: Value =
+        serde_json::from_slice(&mt_raw).expect("valid ModelTrace unified_bank.json");
+    assert_eq!(
+        mt_parsed["schema"].as_str(),
+        Some("robust-number-fingerprint-bank"),
+        "ModelTrace schema"
+    );
+    let mt_built_at = mt_parsed["built_at"]
+        .as_str()
+        .expect("ModelTrace built_at");
+    fs::write(
+        output.join("modeltrace-unified-bank.json.gz"),
+        gzip_bytes(&mt_raw),
+    )
+    .expect("modeltrace-unified-bank.json.gz output");
+    fs::write(
+        output.join("modeltrace-meta.rs"),
+        format!(
+            "const BUNDLED_MODELTRACE_SHA256: &str = {mt_sha256:?};\nconst BUNDLED_MODELTRACE_BUILT_AT: &str = {mt_built_at:?};\n"
+        ),
+    )
+    .expect("modeltrace-meta.rs output");
 
     println!("cargo:rerun-if-changed=resources/sub2api-config.json");
     let config_raw =

@@ -202,6 +202,18 @@ impl Runtime {
                 "templates",
                 settings.data_dir().join("account-templates.json"),
             ),
+            (
+                "key_quota_config",
+                settings.data_dir().join("api-key-quota-config.json"),
+            ),
+            (
+                "model_cache",
+                settings.data_dir().join("account-model-cache.json"),
+            ),
+            (
+                "lm_detector_state",
+                settings.data_dir().join("lm-detector").join("state.json"),
+            ),
         ] {
             crate::store::diagnose_permissions(&path, resource);
         }
@@ -385,6 +397,13 @@ impl Runtime {
                 .priorities
                 .has_pending_work()
                 .then_some(default_interval),
+            "oauth" => self
+                .monitor
+                .idle_schedule_delay(default_interval, self.real_wall_clock),
+            "capacity" => self
+                .detection
+                .capacity
+                .idle_schedule_delay(default_interval, self.real_wall_clock),
             "daily" => {
                 if !self.real_wall_clock {
                     return Some(default_interval);
@@ -401,7 +420,7 @@ impl Runtime {
                         (target - now)
                             .to_std()
                             .unwrap_or(Duration::from_millis(50))
-                            .clamp(Duration::from_millis(50), Duration::from_secs(30)),
+                            .clamp(Duration::from_millis(50), Duration::from_secs(60)),
                     ),
                     None => Some(default_interval),
                 }
@@ -492,7 +511,9 @@ impl Runtime {
                     earliest.map(clamp_due)
                 }
             }
-            "keepalive" => self.keepalive.idle_schedule_delay(default_interval),
+            "keepalive" => self
+                .keepalive
+                .idle_schedule_delay(default_interval, self.real_wall_clock),
             "detection" => self
                 .detection
                 .idle_schedule_delay(default_interval, self.real_wall_clock),
@@ -564,6 +585,18 @@ impl Runtime {
                 );
             }
         }
+        let quota_config_path = self.settings.data_dir().join("api-key-quota-config.json");
+        if let Ok(raw) = std::fs::read(&quota_config_path) {
+            if let Ok(parsed) = serde_json::from_slice::<Value>(&raw) {
+                candidate_ids.extend(
+                    parsed["accounts"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(k, _)| k.parse::<i64>().ok()),
+                );
+            }
+        }
         if candidate_ids.is_empty() {
             return;
         }
@@ -590,12 +623,14 @@ impl Runtime {
                 .as_object()
                 .is_some_and(|m| m.keys().any(|k| deleted.contains(k)))
             {
-                let _ = self.keepalive.store.transaction(|data| {
+                if let Err(err) = self.keepalive.store.transaction(|data| {
                     if let Some(m) = data["accounts"].as_object_mut() {
                         m.retain(|k, _| !deleted.contains(k));
                     }
                     Ok(())
-                });
+                }) {
+                    tracing::warn!(%err, "keepalive_orphan_reconcile_failed");
+                }
             }
         }
         if let Ok(snap) = self.detection.store.read_shared() {
@@ -606,7 +641,7 @@ impl Runtime {
                     .as_object()
                     .is_some_and(|m| m.keys().any(|k| deleted.contains(k)));
             if has_orphan {
-                let _ = self.detection.store.transaction(|data| {
+                if let Err(err) = self.detection.store.transaction(|data| {
                     if let Some(m) = data["accounts"].as_object_mut() {
                         m.retain(|k, v| {
                             !deleted.contains(k) || v["disposition"]["status"] == "pending"
@@ -616,7 +651,9 @@ impl Runtime {
                         m.retain(|k, _| !deleted.contains(k));
                     }
                     Ok(())
-                });
+                }) {
+                    tracing::warn!(%err, "detection_orphan_reconcile_failed");
+                }
                 if let Some(samples) = self
                     .detection
                     .frequency_samples
@@ -636,7 +673,7 @@ impl Runtime {
                     .as_object()
                     .is_some_and(|m| m.keys().any(|k| deleted.contains(k)));
             if has_orphan {
-                let _ = self.detection.capacity.store.transaction(|data| {
+                if let Err(err) = self.detection.capacity.store.transaction(|data| {
                     if let Some(m) = data["marks"].as_object_mut() {
                         m.retain(|k, _| !deleted.contains(k));
                     }
@@ -644,7 +681,15 @@ impl Runtime {
                         m.retain(|k, _| !deleted.contains(k));
                     }
                     Ok(())
-                });
+                }) {
+                    tracing::warn!(%err, "capacity_orphan_reconcile_failed");
+                }
+            }
+        }
+        for id in deleted.iter().filter_map(|s| s.parse::<i64>().ok()) {
+            self.key_quota.forget(id);
+            if let Err(err) = self.key_quota.remove_account_settings(id) {
+                tracing::warn!(account_id = id, %err, "key_quota_orphan_reconcile_failed");
             }
         }
     }
@@ -689,7 +734,7 @@ impl Runtime {
                     let result: Result<()> = match kind {
                         "operations" => runtime.operations.tick().await,
                         "priority_orders" => runtime.priorities.tick().await,
-                        "oauth" => runtime.monitor.tick().await,
+                        "oauth" => runtime.monitor.tick_background().await,
                         "daily" => runtime.config.current_shared().and_then(|config| {
                             runtime
                                 .monitor
@@ -735,6 +780,7 @@ impl Runtime {
                     let primary_wake = match kind {
                         "operations" => Some(runtime.operations.wake.notified()),
                         "priority_orders" => Some(runtime.priorities.wake.notified()),
+                        "oauth" => Some(runtime.monitor.store.0.notified()),
                         "daily" => Some(runtime.config.oauth.notified()),
                         "notifications" | "credit_notifications" => {
                             Some(runtime.monitor.store.0.notified())
@@ -747,6 +793,7 @@ impl Runtime {
                     };
                     let secondary_wake = match kind {
                         "operations" | "daily" => Some(runtime.monitor.store.0.notified()),
+                        "oauth" => Some(runtime.config.oauth.notified()),
                         "detection" => Some(runtime.detection.capacity.store.0.notified()),
                         "notifications"
                         | "credit_notifications"
@@ -764,12 +811,17 @@ impl Runtime {
                     }
                     let scheduled = if failures == 0 {
                         match kind {
-                            "oauth" => Some(
-                                interval
-                                    .saturating_sub(started.elapsed())
-                                    .max(Duration::from_millis(50)),
-                            ),
-                            "capacity" => Some(Duration::from_secs(2)),
+                            "oauth" => runtime
+                                .idle_task_schedule(kind, interval)
+                                .map(|delay| {
+                                    if delay <= interval {
+                                        interval
+                                            .saturating_sub(started.elapsed())
+                                            .max(Duration::from_millis(50))
+                                    } else {
+                                        delay
+                                    }
+                                }),
                             _ => runtime.idle_task_schedule(kind, interval),
                         }
                     } else if kind == "capacity" {

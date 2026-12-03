@@ -98,6 +98,7 @@ pub fn eligible(row: &Value) -> bool {
         && row["platform"] == "openai"
         && matches!(string(&row["type"]), "oauth" | "apikey")
         && !truthy(&row["parent_account_id"])
+        && crate::compat::effective_parent_id(row).is_none()
 }
 pub fn passthrough(row: &Value) -> bool {
     truthy(&row["passthrough"])

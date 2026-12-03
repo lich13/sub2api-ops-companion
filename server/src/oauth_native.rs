@@ -137,7 +137,8 @@ impl TestSseParser {
     }
 }
 
-pub fn parse_test_sse(payload: &str) -> Value {
+#[cfg(test)]
+pub(crate) fn parse_test_sse(payload: &str) -> Value {
     let mut parser = TestSseParser::default();
     for line in payload.lines() {
         if parser.feed_line(line) {

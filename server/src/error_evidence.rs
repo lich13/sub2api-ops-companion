@@ -48,6 +48,14 @@ fn recorded_texts(value: &Value) -> Vec<String> {
         _ => vec![],
     }
 }
+fn field_throttled(value: &Value, local_concurrency: bool) -> bool {
+    recorded_texts(value).into_iter().any(|text| {
+        THROTTLE.is_match(&text)
+            || THROTTLE_EN.is_match(&text)
+            || local_concurrency && CONCURRENCY.is_match(&text)
+    })
+}
+
 pub fn local_throttle(row: &Value) -> bool {
     let local_concurrency = matches!(string(&row["error_owner"]), "client" | "platform")
         && matches!(
@@ -63,12 +71,7 @@ pub fn local_throttle(row: &Value) -> bool {
         "upstream_error_detail",
     ]
     .into_iter()
-    .flat_map(|key| recorded_texts(&row[key]))
-    .any(|text| {
-        THROTTLE.is_match(&text)
-            || THROTTLE_EN.is_match(&text)
-            || local_concurrency && CONCURRENCY.is_match(&text)
-    })
+    .any(|key| field_throttled(&row[key], local_concurrency))
 }
 fn normalized(value: &str) -> String {
     value
@@ -152,8 +155,7 @@ pub fn match_message(row: &Value) -> Option<&'static str> {
         if field_value.is_null() || field_value.as_str().is_some_and(str::is_empty) {
             continue;
         }
-        let candidate = serde_json::json!({field: field_value});
-        if local_throttle(&candidate) {
+        if field_throttled(field_value, false) {
             continue;
         }
         if let Some(message) = recorded_message(field_value, field.ends_with("_message")) {
@@ -307,14 +309,6 @@ pub(crate) fn error_reset_at_with_objects(row: &Value, objects: &[Value]) -> Opt
     None
 }
 
-pub fn non_weekly_429(row: &Value, expected_7d_reset: Option<DateTime<Utc>>) -> bool {
-    if local_throttle(row) {
-        return true;
-    }
-    let objects = error_objects(row);
-    non_weekly_429_with_objects(row, expected_7d_reset, &objects)
-}
-
 pub(crate) fn non_weekly_429_with_objects(
     row: &Value,
     expected_7d_reset: Option<DateTime<Utc>>,
@@ -437,7 +431,7 @@ pub(crate) fn non_weekly_429_with_objects(
             return true;
         }
     }
-    let extracted_reset = error_reset_at(row);
+    let extracted_reset = error_reset_at_with_objects(row, objects);
     if let (Some(er), Some(r7)) = (extracted_reset, expected_7d_reset) {
         if (r7 - er).num_seconds().abs() > 300 {
             return true;

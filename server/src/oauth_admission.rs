@@ -12,6 +12,12 @@ pub const AUTO_QUERY_LIMIT: usize = 6;
 pub const BACKOFF: [i64; 4] = [3600, 10800, 21600, 43200];
 pub const AUTH_ERRORS: [&str; 4] = ["401", "402", "http_401", "http_402"];
 pub fn credential_fingerprint(row: &Value) -> String {
+    if let Some(precomputed) = row["credential_fingerprint"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
+        return precomputed.to_owned();
+    }
     config_revision(&pick(
         &row["credentials"],
         &["access_token", "refresh_token", "id_token"],

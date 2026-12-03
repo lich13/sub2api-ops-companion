@@ -161,7 +161,9 @@ impl Runtime {
             .credits
             .account_deleted(id, self.monitor.now())?;
         self.key_quota.forget(id);
-        let _ = self.key_quota.remove_account_settings(id);
+        if let Err(err) = self.key_quota.remove_account_settings(id) {
+            tracing::warn!(account_id = id, %err, "key_quota_settings_cleanup_failed");
+        }
         self.monitor.queries.forget(id);
         Ok(json!({"account_id":id,"deleted":true,"verified":true}))
     }

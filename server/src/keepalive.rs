@@ -355,16 +355,53 @@ impl Keepalive {
     pub(crate) fn idle_schedule_delay(
         &self,
         default_interval: std::time::Duration,
+        real_wall_clock: bool,
     ) -> Option<std::time::Duration> {
         let Ok(data) = self.store.read_shared() else {
             return Some(default_interval);
         };
-        let has_enabled = data["accounts"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(_, value)| value["enabled"] == true);
-        has_enabled.then_some(default_interval)
+        if !real_wall_clock {
+            let has_enabled = data["accounts"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(_, value)| value["enabled"] == true);
+            return has_enabled.then_some(default_interval);
+        }
+        if !self
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
+            return Some(default_interval);
+        }
+        let now = self.now();
+        let mut earliest: Option<DateTime<Utc>> = None;
+        for (_, value) in data["accounts"].as_object().into_iter().flatten() {
+            if value["enabled"] != true {
+                continue;
+            }
+            let Ok(control) = Control::deserialize(value) else {
+                return Some(default_interval);
+            };
+            if !control.paused_reason.is_empty() {
+                continue;
+            }
+            match control.next_allowed(now) {
+                None => return Some(default_interval),
+                Some(due) => earliest = Some(earliest.map_or(due, |prev| prev.min(due))),
+            }
+        }
+        earliest.map(|due| {
+            (due - now)
+                .to_std()
+                .unwrap_or(std::time::Duration::from_millis(50))
+                .clamp(
+                    std::time::Duration::from_millis(50),
+                    std::time::Duration::from_secs(60),
+                )
+        })
     }
     pub fn control(&self, id: i64) -> Result<Control> {
         match self.store.read_shared()?["accounts"].get(id.to_string()) {
@@ -562,20 +599,20 @@ impl Keepalive {
             return Ok(());
         };
         let data = self.store.read_shared()?;
+        let now = self.now();
         let mut controls = BTreeMap::new();
         for (id, value) in data["accounts"].as_object().into_iter().flatten() {
             if value["enabled"] != true {
                 continue;
             }
             let control: Control = Control::deserialize(value).map_err(|_| state::invalid())?;
-            if !control.waiting(self.now()) {
+            if control.paused_reason.is_empty() && !control.waiting(now) {
                 controls.insert(id.parse::<i64>().map_err(|_| state::invalid())?, control);
             }
         }
         if controls.is_empty() {
             return Ok(());
         }
-        let now = self.now();
         let rows = self
             .detection
             .actions

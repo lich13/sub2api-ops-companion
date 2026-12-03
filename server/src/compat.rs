@@ -106,6 +106,12 @@ pub fn truthy(value: &Value) -> bool {
     }
 }
 
+pub fn effective_parent_id(row: &Value) -> Option<i64> {
+    integer(&row["parent_account_id"])
+        .filter(|id| *id > 0)
+        .or_else(|| integer(&row["extra"]["parent_account_id"]).filter(|id| *id > 0))
+}
+
 struct HashWriter(Sha256);
 
 impl std::io::Write for HashWriter {
