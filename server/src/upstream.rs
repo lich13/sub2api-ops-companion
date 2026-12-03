@@ -61,6 +61,18 @@ impl Probe {
     }
 }
 
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+const FALLBACK_PUBLIC_TTL: Duration = Duration::from_secs(15);
+const VERIFIED_AUTH_TTL: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+pub struct VerifiedAuth {
+    key_sha256: String,
+    connection_stamp: Option<crate::store::FileStamp>,
+    signature: String,
+    verified_at: Instant,
+}
+
 type CandidatePairs = Vec<(String, String)>;
 type CachedCandidates = Option<(Option<crate::store::FileStamp>, CandidatePairs)>;
 
@@ -71,6 +83,7 @@ struct Cache {
     failure: Option<(String, Probe, u32, Instant)>,
     completed_probe: Option<(String, Probe, Instant)>,
     candidates: CachedCandidates,
+    prefer_public: Option<(Option<crate::store::FileStamp>, Instant)>,
 }
 
 impl Cache {
@@ -97,6 +110,7 @@ pub struct Upstream {
     settings: Arc<Settings>,
     cache: Arc<Mutex<Cache>>,
     probe_lock: Arc<tokio::sync::Mutex<()>>,
+    probe_client: reqwest::Client,
     pub client: reqwest::Client,
 }
 
@@ -111,10 +125,17 @@ impl Upstream {
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(5))
             .build()?;
+        let probe_client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .tcp_nodelay(true)
+            .connect_timeout(PROBE_CONNECT_TIMEOUT)
+            .build()?;
         Ok(Self {
             clock: clock.clone(),
             settings,
             client,
+            probe_client,
             probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             cache: Arc::new(Mutex::new(Cache {
                 active: None,
@@ -122,6 +143,7 @@ impl Upstream {
                 failure: None,
                 completed_probe: None,
                 candidates: None,
+                prefer_public: None,
                 status: Probe::new(
                     &clock,
                     "network_unreachable",
@@ -142,13 +164,17 @@ impl Upstream {
         }
     }
 
-    fn candidates(&self) -> Vec<(String, String)> {
+    fn candidates_with_stamp(
+        &self,
+    ) -> (
+        Option<Option<crate::store::FileStamp>>,
+        Vec<(String, String)>,
+    ) {
         let Ok(stamp) = crate::store::blocking_file_io(|| self.connection_stamp()) else {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .candidates = None;
-            return vec![];
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.candidates = None;
+            cache.prefer_public = None;
+            return (None, vec![]);
         };
         if let Some((cached_stamp, pairs)) = &self
             .cache
@@ -157,12 +183,12 @@ impl Upstream {
             .candidates
         {
             if *cached_stamp == stamp {
-                return pairs.clone();
+                return (Some(stamp), pairs.clone());
             }
         }
         let Ok(config) = crate::store::blocking_file_io(|| self.settings.connection_config())
         else {
-            return vec![];
+            return (Some(stamp), vec![]);
         };
         let mut values = Vec::new();
         for (kind, key) in [("verify", "verify_base_url"), ("public", "base_url")] {
@@ -172,12 +198,22 @@ impl Upstream {
             }
         }
         if crate::store::blocking_file_io(|| self.connection_stamp()) == Ok(stamp.clone()) {
-            self.cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .candidates = Some((stamp, values.clone()));
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache
+                .prefer_public
+                .as_ref()
+                .is_some_and(|(prev_stamp, _)| *prev_stamp != stamp)
+            {
+                cache.prefer_public = None;
+            }
+            cache.candidates = Some((stamp.clone(), values.clone()));
+            return (Some(stamp), values);
         }
-        values
+        (None, values)
+    }
+
+    fn candidates(&self) -> Vec<(String, String)> {
+        self.candidates_with_stamp().1
     }
 
     pub fn active_url(&self) -> String {
@@ -204,11 +240,12 @@ impl Upstream {
         cache.failure = None;
         cache.completed_probe = None;
         cache.candidates = None;
+        cache.prefer_public = None;
     }
 
     async fn probe(&self, endpoint: &str, base: &str, key: &str) -> Probe {
         let request = self
-            .client
+            .probe_client
             .get(format!("{base}/api/v1/admin/groups/all"))
             .header("x-api-key", key)
             .header("Accept", "application/json")
@@ -436,8 +473,7 @@ impl Upstream {
         )
     }
 
-    pub async fn authenticate(&self, key: &str, fresh: bool) -> Result<Probe> {
-        let requested = Instant::now();
+    fn validate_key_format(&self, key: &str) -> Result<()> {
         if key.is_empty() || key.chars().count() > 4096 || key.chars().any(|c| (c as u32) < 33) {
             let result = Probe::new(
                 &self.clock,
@@ -451,7 +487,59 @@ impl Upstream {
             // admin session cache or poison global /connection-status.
             return Err(result.error());
         }
-        let candidates = self.candidates();
+        Ok(())
+    }
+
+    pub async fn authenticate(&self, key: &str, fresh: bool) -> Result<Probe> {
+        self.authenticate_with_token(key, fresh)
+            .await
+            .map(|(probe, _)| probe)
+    }
+
+    pub async fn authenticate_verified(
+        &self,
+        key: &str,
+        verified: Option<&VerifiedAuth>,
+    ) -> Result<Probe> {
+        self.validate_key_format(key)?;
+        if let Some(token) = verified {
+            if Instant::now().saturating_duration_since(token.verified_at) <= VERIFIED_AUTH_TTL
+                && token.key_sha256 == sha256(key)
+            {
+                let (stamp_ok, candidates) = self.candidates_with_stamp();
+                if stamp_ok == Some(token.connection_stamp.clone()) {
+                    let signature = sha256(format!(
+                        "{}\0{key}",
+                        candidates
+                            .iter()
+                            .map(|(_, v)| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\0")
+                    ));
+                    if token.signature == signature {
+                        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.status.state == "ok"
+                            && cache.auth.as_ref().is_some_and(|(digest, until)| {
+                                digest == &signature && *until > Instant::now()
+                            })
+                        {
+                            return Ok(cache.status.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.authenticate(key, true).await
+    }
+
+    pub async fn authenticate_with_token(
+        &self,
+        key: &str,
+        fresh: bool,
+    ) -> Result<(Probe, Option<VerifiedAuth>)> {
+        let requested = Instant::now();
+        self.validate_key_format(key)?;
+        let (stamp_ok, candidates) = self.candidates_with_stamp();
         let signature = sha256(format!(
             "{}\0{key}",
             candidates
@@ -468,7 +556,7 @@ impl Upstream {
                 .unwrap_or_else(|e| e.into_inner())
                 .cached(&signature)
             {
-                return result;
+                return result.map(|probe| (probe, None));
             }
         }
         let _guard = self.probe_lock.lock().await;
@@ -479,7 +567,20 @@ impl Upstream {
             if let Some((digest, result, completed)) = &cache.completed_probe {
                 if digest == &signature && *completed >= requested {
                     return if result.state == "ok" {
-                        Ok(result.clone())
+                        let token = if fresh
+                            && Instant::now().saturating_duration_since(*completed)
+                                <= VERIFIED_AUTH_TTL
+                        {
+                            stamp_ok.clone().map(|connection_stamp| VerifiedAuth {
+                                key_sha256: sha256(key),
+                                connection_stamp,
+                                signature: signature.clone(),
+                                verified_at: *completed,
+                            })
+                        } else {
+                            None
+                        };
+                        Ok((result.clone(), token))
                     } else {
                         Err(result.error())
                     };
@@ -487,7 +588,7 @@ impl Upstream {
             }
             if !fresh {
                 if let Some(result) = cache.cached(&signature) {
-                    return result;
+                    return result.map(|probe| (probe, None));
                 }
             }
         }
@@ -503,24 +604,58 @@ impl Upstream {
             self.cache.lock().unwrap_or_else(|e| e.into_inner()).status = result.clone();
             return Err(result.error());
         }
+        let using_prefer_public = candidates.len() == 2
+            && stamp_ok.as_ref().is_some_and(|stamp| {
+                self.cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .prefer_public
+                    .as_ref()
+                    .is_some_and(|(pref_stamp, until)| {
+                        pref_stamp == stamp && *until > Instant::now()
+                    })
+            });
+        let mut ordered = candidates;
+        if using_prefer_public {
+            ordered.reverse();
+        }
         let mut last = Probe::new(
             &self.clock,
             "network_unreachable",
-            &candidates[0].0,
+            &ordered[0].0,
             None,
             "无法连接 Sub2API 上游",
             true,
         );
-        for (endpoint, base) in candidates {
+        for (idx, (endpoint, base)) in ordered.into_iter().enumerate() {
             last = self.probe(&endpoint, &base, key).await;
             if last.state == "ok" {
+                let completed_at = Instant::now();
                 let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.active = Some(base);
                 cache.status = last.clone();
-                cache.auth = Some((signature.clone(), Instant::now() + Duration::from_secs(15)));
-                cache.completed_probe = Some((signature, last.clone(), Instant::now()));
+                cache.auth = Some((signature.clone(), completed_at + Duration::from_secs(15)));
+                cache.completed_probe = Some((signature.clone(), last.clone(), completed_at));
                 cache.failure = None;
-                return Ok(last);
+                if !using_prefer_public && idx == 1 && endpoint == "public" {
+                    if let Some(stamp) = &stamp_ok {
+                        cache.prefer_public =
+                            Some((stamp.clone(), completed_at + FALLBACK_PUBLIC_TTL));
+                    }
+                } else if endpoint == "verify" {
+                    cache.prefer_public = None;
+                }
+                let token = if fresh {
+                    stamp_ok.map(|connection_stamp| VerifiedAuth {
+                        key_sha256: sha256(key),
+                        connection_stamp,
+                        signature,
+                        verified_at: completed_at,
+                    })
+                } else {
+                    None
+                };
+                return Ok((last, token));
             }
             if !matches!(
                 last.state.as_str(),
@@ -538,6 +673,7 @@ impl Upstream {
         if !preserve_valid_admin {
             cache.status = last.clone();
             cache.auth = None;
+            cache.prefer_public = None;
             cache.completed_probe = Some((signature.clone(), last.clone(), Instant::now()));
         }
         cache.failure = if last.retryable {
@@ -592,4 +728,19 @@ pub async fn read_limited(mut response: reqwest::Response, limit: usize) -> Resu
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+impl crate::runtime::Runtime {
+    pub(crate) async fn authenticate_with_token(
+        &self,
+        key: &str,
+        fresh: bool,
+    ) -> Result<Option<VerifiedAuth>> {
+        if self.actions.supervisor.is_stopping() {
+            return Err(Error::new(503, "服务正在停止"));
+        }
+        let (_, token) = self.upstream.authenticate_with_token(key, fresh).await?;
+        self.actions.queries.oauth.save_admin_token(key)?;
+        Ok(token)
+    }
 }

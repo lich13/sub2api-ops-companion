@@ -126,7 +126,6 @@ pub(crate) fn account_dto_with_versions(
         .cloned()
         .unwrap_or_default()
         .into();
-    value["usage_windows"] = Value::Null;
     value["recovery_selectable"] = json!(
         row["platform"] == "openai"
             && row["type"] == "oauth"
