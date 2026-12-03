@@ -1,4 +1,5 @@
 import React, {
+  memo,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -508,16 +509,23 @@ const MobileRecordRow = React.memo(function MobileRecordRow({
   );
 });
 
-export default function UsageRecords({
+export type RecordAccountSummary = Pick<
+  Account,
+  "id" | "name" | "platform" | "status"
+>;
+
+function UsageRecordsImpl({
   online,
   foreground,
-  accounts,
+  accounts = [],
+  accountNameById,
   columns,
   saveColumns,
 }: {
   online: boolean;
   foreground: boolean;
-  accounts: Account[];
+  accounts?: RecordAccountSummary[];
+  accountNameById?: ReadonlyMap<number, string>;
   columns: Preferences["record_columns"];
   saveColumns: (columns: string[]) => Promise<void>;
 }) {
@@ -576,17 +584,23 @@ export default function UsageRecords({
       ),
     [accounts],
   );
-  const accountOptions = useMemo<RecordOption[]>(
-    () =>
-      accounts.map((account) => ({
+  const accountOptions = useMemo<RecordOption[]>(() => {
+    if (accounts.length > 0) {
+      return accounts.map((account) => ({
         id: account.id,
-        name: account.name,
+        name: accountNameById?.get(account.id) ?? account.name,
         status: account.status,
         platform: account.platform,
         deleted: false,
-      })),
-    [accounts],
-  );
+      }));
+    }
+    if (!accountNameById || accountNameById.size === 0) return [];
+    return [...accountNameById.entries()].map(([id, name]) => ({
+      id,
+      name,
+      deleted: false,
+    }));
+  }, [accounts, accountNameById]);
   const accountOptionById = useMemo(
     () => new Map(accountOptions.map((option) => [String(option.id), option])),
     [accountOptions],
@@ -1011,7 +1025,7 @@ export default function UsageRecords({
                         ? [...chosen, key]
                         : chosen.filter((v) => v !== key),
                     )
-                      .catch((e) => setColumnError(String(e)))
+                      .catch((e) => setColumnError(errorMessage(e)))
                       .finally(() => setSavingColumns(false));
                   }}
                 />
@@ -1090,3 +1104,6 @@ export default function UsageRecords({
     </section>
   );
 }
+
+const UsageRecords = memo(UsageRecordsImpl);
+export default UsageRecords;

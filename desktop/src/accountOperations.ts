@@ -1,5 +1,6 @@
 import { BridgeError } from "./bridgeError";
 import { api, command } from "./bridge";
+import { serverCapabilities } from "./capabilities";
 import { nextAdaptiveDelay } from "./pollBackoff";
 import type {
   BatchHeader,
@@ -66,6 +67,7 @@ const listeners = new Set<() => void>();
 let rows: Operation[] = [],
   epoch = 0,
   connection = "",
+  operationsSynced = false,
   memoryClientId = "";
 const clientKey = "sub2ops-operation-client";
 export function clientId() {
@@ -89,7 +91,7 @@ export function clientId() {
   }
   return memoryClientId;
 }
-function sameOperation(a: Operation, b: Operation) {
+function sameOperationSummary(a: Operation, b: Operation) {
   return (
     a === b ||
     (a.id === b.id &&
@@ -107,22 +109,36 @@ function sameOperation(a: Operation, b: Operation) {
       a.repeat_series_id === b.repeat_series_id &&
       a.repeat_state === b.repeat_state &&
       a.repeat_reason === b.repeat_reason &&
-      a.next_operation_id === b.next_operation_id &&
-      a.next_event === b.next_event)
+      a.next_operation_id === b.next_operation_id)
   );
+}
+export function sameOperation(a: Operation, b: Operation) {
+  return sameOperationSummary(a, b) && a.next_event === b.next_event;
 }
 export function bindOperationConnection(key: string) {
   if (connection === key) return;
   connection = key;
   ++epoch;
+  operationsSynced = false;
   setOperations([]);
 }
+export const hasOperationsSynced = () => operationsSynced;
+export function markOperationsSynced() {
+  operationsSynced = true;
+}
+export type OperationBadgeSummary = {
+  readonly hasJobs: boolean;
+  readonly pendingCount: number;
+};
+let badgeSummary: OperationBadgeSummary = { hasJobs: false, pendingCount: 0 };
 const emptyPendingOperations: readonly Operation[] = [];
 let pendingByAccount = new Map<number, Operation[]>();
 function rebuildPendingIndex(items: Operation[]) {
   const nextMap = new Map<number, Operation[]>();
+  let pendingCount = 0;
   for (const job of items) {
     if (!operationPending(job)) continue;
+    pendingCount++;
     const list = nextMap.get(job.account_id);
     if (list) list.push(job);
     else nextMap.set(job.account_id, [job]);
@@ -132,14 +148,22 @@ function rebuildPendingIndex(items: Operation[]) {
     if (
       prevList &&
       prevList.length === nextList.length &&
-      prevList.every((item, idx) => sameOperation(item, nextList[idx]))
+      prevList.every((item, idx) => sameOperationSummary(item, nextList[idx]))
     ) {
       nextMap.set(accountId, prevList);
     }
   }
   pendingByAccount = nextMap;
+  const hasJobs = items.length > 0;
+  if (
+    badgeSummary.hasJobs !== hasJobs ||
+    badgeSummary.pendingCount !== pendingCount
+  ) {
+    badgeSummary = { hasJobs, pendingCount };
+  }
 }
 export const getOperations = () => rows;
+export const getOperationBadgeSummary = () => badgeSummary;
 export const getPendingAccountOperations = (
   accountId: number,
 ): readonly Operation[] =>
@@ -151,6 +175,7 @@ export function subscribeOperations(listener: () => void) {
   };
 }
 export function setOperations(next: Operation[]) {
+  if (next.length === 0) operationsSynced = false;
   if (
     rows.length === next.length &&
     rows.every((item, index) => sameOperation(item, next[index]))
@@ -198,19 +223,37 @@ export async function followAccountBatch(
       void command("refresh");
       return;
     }
-    const baseDelay = nextAdaptiveDelay(step++);
-    const delay = isVisible() ? baseDelay : Math.max(baseDelay, 2000);
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    if (!alive() || current !== epoch) return;
-    if (!isVisible()) continue;
+    const longPoll = isVisible() && serverCapabilities().operation_long_poll;
+    if (!longPoll) {
+      const baseDelay = nextAdaptiveDelay(step++);
+      const delay = isVisible() ? baseDelay : Math.max(baseDelay, 2000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!alive() || current !== epoch) return;
+      if (!isVisible()) continue;
+    }
+    const startedAt = Date.now();
     const next = await api<OperationBatch>(
       "GET",
-      `/account-operations?batch_id=${batch.batch_id}`,
+      `/account-operations?batch_id=${batch.batch_id}${longPoll ? "&wait_ms=1500" : ""}`,
     );
     if (!alive() || current !== epoch) return;
+    const progressed =
+      next.pending !== batch.pending ||
+      next.items.length !== batch.items.length ||
+      next.items.some((item, idx) => !sameOperation(item, batch.items[idx]));
     batch = next;
     const nextIds = new Set(batch.items.map((j) => j.id));
     setOperations([...batch.items, ...rows.filter((r) => !nextIds.has(r.id))]);
+    if (longPoll) {
+      if (progressed) step = 0;
+      else if (
+        !batch.items.every((j) => operationTerminal.has(j.status)) &&
+        Date.now() - startedAt < 50
+      ) {
+        const delay = nextAdaptiveDelay(step++);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
   }
 }
 export async function submitOperation(
@@ -259,7 +302,20 @@ export async function followOperation<T>(
     if (current !== epoch) throw BridgeError.changed();
     if (!keepGoing()) throw BridgeError.changed();
     if (onEvent) {
-      for (const event of job.events ?? []) onEvent(event);
+      let textBatch = "";
+      const flushText = () => {
+        if (!textBatch) return;
+        onEvent({ type: "content", text: textBatch });
+        textBatch = "";
+      };
+      for (const event of job.events ?? []) {
+        if (event.type === "content") textBatch += event.text ?? "";
+        else {
+          flushText();
+          onEvent(event);
+        }
+      }
+      flushText();
       after = job.next_event ?? after;
     }
     onUpdate?.(job);
@@ -294,20 +350,45 @@ export async function followOperation<T>(
             ? "核对结果"
             : "测试中",
     });
-    const delay = nextAdaptiveDelay(step++);
-    await new Promise((resolve) => setTimeout(resolve, delay));
-    if (current !== epoch || !keepGoing()) throw BridgeError.changed();
+    const longPoll = serverCapabilities().operation_long_poll;
+    if (!longPoll) {
+      const delay = nextAdaptiveDelay(step++);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (current !== epoch || !keepGoing()) throw BridgeError.changed();
+    }
+    const params = onEvent
+      ? `?after_event=${after}${longPoll ? "&wait_ms=1500" : ""}`
+      : longPoll
+        ? "?wait_ms=1500"
+        : "";
+    const startedAt = Date.now();
     const next = await api<Operation>(
       "GET",
-      `/account-operations/${job.id}${onEvent ? `?after_event=${after}` : ""}`,
+      `/account-operations/${job.id}${params}`,
     );
     if (current !== epoch || !keepGoing()) throw BridgeError.changed();
+    const progressed =
+      next.status !== job.status ||
+      (next.next_event ?? 0) !== (job.next_event ?? 0) ||
+      (next.events?.length ?? 0) > 0 ||
+      next.started_at !== job.started_at ||
+      next.attempt_count !== job.attempt_count;
     job = next;
     setOperations(
       rows.some((r) => r.id === job.id)
         ? rows.map((r) => (r.id === job.id ? job : r))
         : [job, ...rows],
     );
+    if (longPoll) {
+      if (progressed) step = 0;
+      else if (
+        !operationTerminal.has(job.status) &&
+        Date.now() - startedAt < 50
+      ) {
+        const delay = nextAdaptiveDelay(step++);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
   }
 }
 export async function accountOperation<T>(
@@ -317,9 +398,10 @@ export async function accountOperation<T>(
   expected?: string,
   onUpdate?: (job: Operation) => void,
   keepGoing?: () => boolean,
+  skipRefresh = false,
 ): Promise<T> {
   const job = await submitOperation(account, action, payload, expected);
   const result = await followOperation<T>(job, undefined, onUpdate, keepGoing);
-  void command("refresh");
+  if (!skipRefresh) void command("refresh");
   return result;
 }

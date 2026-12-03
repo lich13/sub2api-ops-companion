@@ -683,10 +683,6 @@ td strong {
   border-radius: 4px;
   font-size: 10px;
 }
-.pill.danger {
-  color: var(--bad);
-  background: var(--bad-bg);
-}
 .primary {
   color: #fff;
   background: var(--primary-bg);
@@ -810,30 +806,18 @@ td strong {
 .connection-name-toggle {
   justify-self: start;
 }
-.connection-icon {
-  background: var(--accent-bg);
-  color: var(--accent);
-  border-radius: 14px;
-  width: 54px;
-  height: 54px;
-  display: grid;
-  place-items: center;
-  margin-bottom: 7px;
-}
 .settings-card .connection-form {
   margin: 0 0 18px;
   max-width: none;
 }
-.settings-card .connection-form-top,
-.settings-card .connection-icon {
-  display: none;
-}
-.settings-card .connection-form > h2 {
-  font-size: 15px;
-  letter-spacing: 0;
+.settings-card .connection-form-top {
   padding-bottom: 14px;
   margin-bottom: 2px;
   border-bottom: 1px solid var(--line);
+}
+.settings-card .connection-form-top h2 {
+  font-size: 15px;
+  letter-spacing: 0;
 }
 .settings-card .connection-form-actions {
   justify-content: flex-start;
@@ -1199,13 +1183,13 @@ td strong {
   border-radius: inherit;
 }
 .usage-track .green {
-  background: #22c55e;
+  background: var(--good);
 }
 .usage-track .amber {
-  background: #f59e0b;
+  background: var(--warn);
 }
 .usage-track .red {
-  background: #ef4444;
+  background: var(--bad);
 }
 .usage-percent {
   width: 32px;
@@ -1571,7 +1555,10 @@ td strong {
 .events-content .page-heading {
   flex-shrink: 0;
 }
-.events-content .page-surface {
+.page-surface[hidden] {
+  display: none;
+}
+.events-content .page-surface:not([hidden]) {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -1928,7 +1915,7 @@ td strong {
 }
 .connection-form-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -2500,10 +2487,11 @@ td strong {
 }
 .records-content,
 .records-content .content-inner,
-.records-content .page-surface,
+.records-content .page-surface:not([hidden]),
 .content[data-subtab="sub2api"],
 .content[data-subtab="sub2api"] .content-inner,
-.content[data-subtab="sub2api"] .page-surface[data-page="features"],
+.content[data-subtab="sub2api"]
+  .page-surface[data-page="features"]:not([hidden]),
 .features-stack[data-subtab="sub2api"],
 #feature-panel-sub2api:not([hidden]) {
   display: flex;
@@ -2542,10 +2530,13 @@ td strong {
 }
 .diagnostic-text > button,
 .mobile .diagnostic-text > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  padding: 4px;
-  min-width: 26px;
-  min-height: 26px;
+  padding: 8px;
+  min-width: 48px;
+  min-height: 48px;
 }
 .diagnostic-text > small {
   flex-basis: 100%;

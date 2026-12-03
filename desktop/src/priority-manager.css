@@ -340,7 +340,7 @@
   background: var(--surface);
   border: 1px solid var(--accent);
   border-radius: 8px;
-  box-shadow: 0 8px 25px #0002;
+  box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
 .priority-account-controls {

@@ -8,7 +8,7 @@ export const datePresets = [
   ["month", "本月"],
   ["lastMonth", "上月"],
 ] as const;
-export type DatePreset = (typeof datePresets)[number][0];
+type DatePreset = (typeof datePresets)[number][0];
 export type RecordDateRange = {
   preset: DatePreset | null;
   start: string;

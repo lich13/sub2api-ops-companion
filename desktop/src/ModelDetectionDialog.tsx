@@ -383,9 +383,6 @@ export default function ModelDetectionDialog({
                         })
                       }
                     />
-                    <span className="muted">
-                      按近一小时调用量在 5–30 分钟内动态调整，无调用时暂停。
-                    </span>
                   </label>
                 ) : (
                   <label className="field">

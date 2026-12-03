@@ -71,7 +71,9 @@ function NumericEditor({
       alive.current = false;
     };
   }, []);
-  useBackAction(true, close);
+  useBackAction(true, () => {
+    if (!busy) close();
+  });
   async function save() {
     if (running.current || !online) return;
     const number = Number(value);
@@ -217,7 +219,7 @@ function NumericEditor({
         )}
         {notice && <p role="status">{notice}</p>}
         <footer>
-          <button type="button" onClick={close}>
+          <button type="button" disabled={busy} onClick={close}>
             取消
           </button>
           <button
@@ -284,7 +286,7 @@ export default function SchedulingParameters({
         <NumericEditor
           account={account}
           online={online}
-          {...editing}
+          field={editing.field}
           close={() => {
             editing.trigger.focus({ preventScroll: true });
             setEditing(null);

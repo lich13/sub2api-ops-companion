@@ -94,6 +94,10 @@ export type KeyQuota = Omit<
   today: WireNull<KeyQuotaUsageRecord, keyof KeyQuotaUsageRecord> | null;
   total_usage: WireNull<KeyQuotaUsageRecord, keyof KeyQuotaUsageRecord> | null;
 };
+export type AccountKeyQuota = {
+  account_id: number;
+  key_quota?: KeyQuota | null;
+};
 export type UsageWindow = WireNull<
   UsageWindowRecord,
   "used_percent" | "reset_at" | "observed_at",
@@ -159,7 +163,7 @@ export type Account = Omit<
     | "recovered_at"
   > | null;
 };
-export type RecentAccount = WireNull<RecentAccountRecord, "called_at">;
+type RecentAccount = WireNull<RecentAccountRecord, "called_at">;
 export type Group = Omit<
   WireNull<GroupRecord, "account_id" | "called_at">,
   "recent_accounts"
@@ -302,6 +306,8 @@ export type ViewState = {
   snapshot_revision?: number;
   connected: boolean;
   online: boolean;
+  key_quota_fast_read?: boolean;
+  operation_long_poll?: boolean;
   error: string;
   upstream_connection?: UpstreamConnection | null;
   snapshot: Snapshot | null;
@@ -391,6 +397,32 @@ export type QuotaBatch = Omit<
     usage?: UsageSummary;
   })[];
 };
+export const ZH_NUMERIC_COLLATOR = new Intl.Collator("zh-Hans-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
+
+type PreparedAccountMeta = {
+  searchText: string;
+  lastCallTs: number;
+};
+const preparedAccountMeta = new WeakMap<Account, PreparedAccountMeta>();
+
+function getAccountMeta(account: Account): PreparedAccountMeta {
+  let cached = preparedAccountMeta.get(account);
+  if (!cached) {
+    const recent = callTime(account.last_called_at ?? null);
+    cached = {
+      searchText: `${account.id} ${account.name}`.toLowerCase(),
+      lastCallTs: Number.isFinite(recent)
+        ? recent
+        : callTime(account.last_success_at),
+    };
+    preparedAccountMeta.set(account, cached);
+  }
+  return cached;
+}
+
 export function filterAccounts(
   accounts: Account[],
   query: string,
@@ -404,7 +436,7 @@ export function filterAccounts(
   return accounts.filter(
     (a) =>
       (!normalizedQuery ||
-        `${a.id} ${a.name}`.toLowerCase().includes(normalizedQuery)) &&
+        getAccountMeta(a).searchText.includes(normalizedQuery)) &&
       (!group || a.group_ids.includes(groupId)) &&
       (!platform || a.platform === platform) &&
       (!type || a.type === type) &&
@@ -422,13 +454,10 @@ export function sortRecentCall(
   ascending = false,
 ): Account[] {
   if (accounts.length <= 1) return [...accounts];
-  const keyed = accounts.map((account) => {
-    const recent = callTime(account.last_called_at ?? null);
-    const ts = Number.isFinite(recent)
-      ? recent
-      : callTime(account.last_success_at);
-    return { account, ts };
-  });
+  const keyed = accounts.map((account) => ({
+    account,
+    ts: getAccountMeta(account).lastCallTs,
+  }));
   return keyed
     .sort((lhs, rhs) => {
       const left = lhs.ts,
@@ -465,6 +494,10 @@ const DEFAULT_PLATFORM_LABELS: Record<string, string> = {
   cline: "Cline",
 };
 
+export const KNOWN_PLATFORMS: readonly string[] = Object.freeze(
+  Object.keys(DEFAULT_PLATFORM_LABELS),
+);
+
 const PRIORITY_PLATFORM_LABELS: Record<string, string> = {
   ...DEFAULT_PLATFORM_LABELS,
   openai: "Codex",
@@ -499,6 +532,21 @@ export function accountTypeLabel(
 ): string {
   const map = style === "full" ? FULL_TYPE_LABELS : COMPACT_TYPE_LABELS;
   return map[type] ?? type;
+}
+
+const ACCOUNT_STATUS_LABELS: Record<string, string> = {
+  active: "正常",
+  error: "异常",
+  disabled: "已停用",
+  inactive: "已停用",
+  paused: "已暂停",
+  expired: "已过期",
+  rate_limited: "限流中",
+};
+
+export function accountStatusLabel(status: string | null | undefined): string {
+  if (!status) return "状态未知";
+  return ACCOUNT_STATUS_LABELS[status] ?? status;
 }
 
 const beijingDateTimeFormatter = new Intl.DateTimeFormat("en-CA", {

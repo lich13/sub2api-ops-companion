@@ -75,23 +75,37 @@ export default function ProxyBatchDialog({
     setBatch(null);
     setBatchError("");
     request.current = null;
-    const results = await Promise.allSettled([
-      api<Proxy[]>("GET", "/proxies"),
-      ...accounts.map((a) =>
-        api<AccountSettings>("GET", `/accounts/${a.id}/settings`),
-      ),
-    ]);
-    if (token !== generation.current || epoch !== operationEpoch()) return;
-    if (results[0].status === "fulfilled")
-      setProxies(results[0].value as Proxy[]);
-    else setError(errorMessage(results[0].reason));
     const next: Record<number, AccountSettings> = {},
       failed: Record<number, string> = {};
-    results.slice(1).forEach((r, i) => {
-      if (r.status === "fulfilled")
-        next[accounts[i].id] = r.value as AccountSettings;
-      else failed[accounts[i].id] = errorMessage(r.reason);
-    });
+    let cursor = 0;
+    const [proxiesResult] = await Promise.allSettled([
+      api<Proxy[]>("GET", "/proxies"),
+      ...Array.from({ length: Math.min(4, accounts.length) }, async () => {
+        while (
+          cursor < accounts.length &&
+          token === generation.current &&
+          epoch === operationEpoch()
+        ) {
+          const account = accounts[cursor++];
+          try {
+            const value = await api<AccountSettings>(
+              "GET",
+              `/accounts/${account.id}/settings`,
+            );
+            if (token === generation.current && epoch === operationEpoch()) {
+              next[account.id] = value;
+            }
+          } catch (reason) {
+            if (token === generation.current && epoch === operationEpoch()) {
+              failed[account.id] = errorMessage(reason);
+            }
+          }
+        }
+      }),
+    ]);
+    if (token !== generation.current || epoch !== operationEpoch()) return;
+    if (proxiesResult.status === "fulfilled") setProxies(proxiesResult.value);
+    else setError(errorMessage(proxiesResult.reason));
     setSettings(next);
     setErrors(failed);
     setLoading(false);

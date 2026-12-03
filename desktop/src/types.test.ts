@@ -1,14 +1,18 @@
 import { describe, it, expect } from "vitest";
+import { errorMessage } from "./bridgeError";
 import {
   fullTime,
   filterAccounts,
+  resolvedUsageWindows,
   sortPriority,
   sortRecentCall,
   currentGroups,
   type Account,
   type Group,
-  type RecentAccount,
+  type UsageWindow,
 } from "./types";
+
+type RecentAccount = Group["recent_accounts"][number];
 
 const recentCall = (
   account_id: number,
@@ -174,5 +178,71 @@ describe("current group activity", () => {
     expect(sorted[0]).not.toBe(groups[2]);
     expect(sorted[0].recent_accounts).not.toBe(groups[2].recent_accounts);
     expect(currentGroups([], [])).toEqual([]);
+  });
+
+  it("extracts readable text from plain BridgeFailure objects instead of [object Object]", () => {
+    expect(
+      errorMessage({
+        kind: "api",
+        status: 502,
+        message: "上游网关异常",
+        code: "bad_gateway",
+      }),
+    ).toBe("上游网关异常");
+    expect(errorMessage(new Error("Error: 连接超时"))).toBe("连接超时");
+    expect(errorMessage("Error: 请求失败")).toBe("请求失败");
+  });
+
+  it("resolves usage windows from usage.windows first, then legacy usage_windows, then []", () => {
+    const nested: UsageWindow[] = [
+      {
+        key: "codex_5h",
+        label: "5h",
+        status: "known",
+        source: "live",
+        used_percent: 42,
+        reset_at: null,
+        observed_at: null,
+      },
+    ];
+    const legacy: UsageWindow[] = [
+      {
+        key: "codex_7d",
+        label: "7d",
+        status: "known",
+        source: "live",
+        used_percent: 18,
+        reset_at: null,
+        observed_at: null,
+      },
+    ];
+    const base = { id: 17 } as Account;
+    expect(
+      resolvedUsageWindows({
+        ...base,
+        usage: {
+          branch: "openai_oauth",
+          today: null,
+          actions: [],
+          windows: nested,
+          reset_credits: null,
+        },
+        usage_windows: legacy,
+      }),
+    ).toEqual(nested);
+    expect(
+      resolvedUsageWindows({
+        ...base,
+        usage: undefined,
+        usage_windows: legacy,
+      }),
+    ).toEqual(legacy);
+    expect(
+      resolvedUsageWindows({
+        ...base,
+        usage: undefined,
+        usage_windows: undefined,
+      }),
+    ).toEqual([]);
   });
 });

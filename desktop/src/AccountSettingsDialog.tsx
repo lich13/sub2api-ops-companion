@@ -290,7 +290,7 @@ export default function AccountSettingsDialog({
               e.preventDefault();
               e.stopPropagation();
               if (confirmDiscard) setConfirmDiscard(false);
-              else if (!dirty) close();
+              else dismiss();
             }
           }}
         >

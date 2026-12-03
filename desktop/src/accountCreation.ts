@@ -1,6 +1,5 @@
 import catalog from "../../server/src/account_creation_fields.json";
 import type { ChoiceRecord, CreationOptionsReply } from "./protocol";
-import { formatDateTimeLocal } from "./types";
 export type { CreatedAccountReply as Created } from "./protocol";
 
 export type RecordValue = Record<string, unknown>;
@@ -40,13 +39,6 @@ export type CreationOptions = Omit<CreationOptionsReply, "groups"> & {
 };
 export const fields = catalog.fields as Field[];
 export const platforms = catalog.platforms;
-export const typeNames: Record<string, string> = {
-  oauth: "OAuth",
-  "setup-token": "Setup Token",
-  apikey: "API Key",
-  bedrock: "Bedrock",
-  service_account: "Vertex",
-};
 export const labels: Record<string, string> = {
   service_account: "Service Account JSON",
   model: "模型",
@@ -878,9 +870,6 @@ export function importParameters(draft: CreationDraft) {
   const value = buildPayload(draft);
   const { platform: _platform, type: _type, credentials, ...rest } = value;
   return { ...rest, credential_extras: credentials };
-}
-export function expiryInput(value: number | null) {
-  return formatDateTimeLocal(value, "local");
 }
 export function parseExpiry(value: string) {
   return value ? Math.floor(new Date(value).getTime() / 1000) : null;

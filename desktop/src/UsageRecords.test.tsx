@@ -347,21 +347,22 @@ describe("record feed lifecycle", () => {
     ).toBe(true);
   });
 
-  it("serializes slow initial, manual, and detail reads without accumulating timer requests", async () => {
+  it("serializes slow initial and manual list reads while allowing detail reads concurrently without accumulating timer requests", async () => {
     const initial = deferred<RecordPage>(),
       refresh = deferred<RecordPage>(),
       detail = deferred<UsageRecord>();
-    let inFlight = 0,
-      maximum = 0,
-      index = 0;
-    const replies = [initial.promise, refresh.promise, detail.promise];
-    serve(async () => {
-      ++inFlight;
-      maximum = Math.max(maximum, inFlight);
+    let listInFlight = 0,
+      maxListInFlight = 0,
+      listIndex = 0;
+    const listReplies = [initial.promise, refresh.promise];
+    serve(async (path) => {
+      if (path === "/usage-records/100") return detail.promise;
+      ++listInFlight;
+      maxListInFlight = Math.max(maxListInFlight, listInFlight);
       try {
-        return await replies[index++];
+        return await listReplies[listIndex++];
       } finally {
-        --inFlight;
+        --listInFlight;
       }
     });
     await renderFeed();
@@ -371,16 +372,16 @@ describe("record feed lifecycle", () => {
       selected = feed.detail(100);
     });
     await advance(60000);
-    expect(api).toHaveBeenCalledTimes(1);
-    await act(async () => initial.resolve(page([record(100)])));
+    // Initial list read + concurrent detail(100) are in flight; manual refresh waits in serial queue.
     expect(api).toHaveBeenCalledTimes(2);
-    await act(async () => refresh.resolve(page([record(101)])));
-    expect(api).toHaveBeenCalledTimes(3);
-    expect(paths()[2]).toBe("/usage-records/100");
+    expect(paths()).toContain("/usage-records/100");
     await act(async () => detail.resolve(record(100)));
-    expect(await manual).toBe(true);
     expect((await selected).id).toBe(100);
-    expect(maximum).toBe(1);
+    await act(async () => initial.resolve(page([record(100)])));
+    expect(api).toHaveBeenCalledTimes(3);
+    await act(async () => refresh.resolve(page([record(101)])));
+    expect(await manual).toBe(true);
+    expect(maxListInFlight).toBe(1);
     expect(feed.items.map((r) => r.id)).toEqual([101]);
   });
 
@@ -416,9 +417,9 @@ describe("record feed lifecycle", () => {
     await act(async () => pending.resolve(page([record(200)])));
     expect(await refresh).toBe(false);
     expect(await detail).toBe("读取已取消");
-    expect(api).toHaveBeenCalledTimes(2);
+    expect(api).toHaveBeenCalledTimes(3);
     await advance(60000);
-    expect(api).toHaveBeenCalledTimes(2);
+    expect(api).toHaveBeenCalledTimes(3);
   });
 
   it("deduplicates pagination and preserves the expanded historical window while counting arrivals", async () => {

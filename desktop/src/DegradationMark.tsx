@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { BellOff, LoaderCircle } from "lucide-react";
-import { command } from "./bridge";
 import { accountOperation } from "./accountOperations";
 import type { Account, DegradationMark } from "./types";
 
@@ -69,7 +68,6 @@ export default function DegradationAction({
       if (!alive.current) return;
       if (!result.verified) throw new Error("降智标记保存未确认");
       setSaved(result.degradation_mark);
-      await command("refresh");
     } catch (error) {
       if (alive.current) report(error);
     } finally {

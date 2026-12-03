@@ -114,7 +114,6 @@ export function useAccountActions(options: Options): AccountActionProvider {
               value: result.degradation_mark,
             },
           }));
-          await command("refresh");
         } else {
           const result = await accountOperation<{ verified: boolean }>(
             account,
@@ -129,15 +128,17 @@ export function useAccountActions(options: Options): AccountActionProvider {
             );
         }
       } catch (error) {
-        if (valid()) current.current.report(error);
+        if (valid()) {
+          current.current.report(error);
+          if (action === "recover")
+            void command("refresh").catch((refreshError) => {
+              if (valid()) current.current.report(refreshError);
+            });
+        }
       } finally {
         running.current.delete(key);
         if (valid()) {
           setRunningSnapshot(new Set(running.current));
-          if (action === "recover")
-            void command("refresh").catch((error) => {
-              if (valid()) current.current.report(error);
-            });
         }
       }
     },

@@ -18,7 +18,7 @@ import type {
   CreationModelsReply,
   TokenAuthorization as Authorization,
 } from "./protocol";
-import type { Account } from "./types";
+import { accountTypeLabel, formatDateTimeLocal, type Account } from "./types";
 import AccountCreationFields from "./AccountCreationFields";
 import {
   authConfig,
@@ -27,7 +27,6 @@ import {
   availableGroups,
   buildPayload,
   customErrorRisks,
-  expiryInput,
   fields,
   fieldVisible,
   groupLongContextBilling,
@@ -40,7 +39,6 @@ import {
   setField,
   tierOptions,
   tokenIdentity,
-  typeNames,
   validateDraft,
   vertexApiKey,
   withProtocolDefaults,
@@ -820,7 +818,7 @@ export default function AccountCreationDialog({
                           <option key={t} value={t}>
                             {draft.platform === "antigravity" && t === "apikey"
                               ? "Upstream"
-                              : typeNames[t]}
+                              : accountTypeLabel(t, "full")}
                           </option>
                         ))}
                     </select>
@@ -966,7 +964,7 @@ export default function AccountCreationDialog({
                     到期时间（本地时区）
                     <input
                       type="datetime-local"
-                      value={expiryInput(draft.expires_at)}
+                      value={formatDateTimeLocal(draft.expires_at, "local")}
                       onChange={(e) =>
                         change("expires_at", parseExpiry(e.target.value))
                       }
@@ -1026,7 +1024,7 @@ export default function AccountCreationDialog({
                     {platforms.find((p) => p.id === draft.platform)?.label} ·{" "}
                     {draft.platform === "antigravity" && draft.type === "apikey"
                       ? "Upstream"
-                      : typeNames[draft.type]}
+                      : accountTypeLabel(draft.type, "full")}
                   </p>
                   {!isOAuth(draft) ? (
                     <div className="creation-grid">

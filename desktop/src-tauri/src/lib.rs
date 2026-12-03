@@ -71,6 +71,8 @@ struct ViewState {
     snapshot_revision: u64,
     connected: bool,
     online: bool,
+    key_quota_fast_read: bool,
+    operation_long_poll: bool,
     error: String,
     upstream_connection: Option<Value>,
     snapshot: Option<Arc<Box<serde_json::value::RawValue>>>,
@@ -78,6 +80,8 @@ struct ViewState {
     pending_observed_at: Option<String>,
     #[serde(skip)]
     snapshot_observed_at: Option<String>,
+    #[serde(skip)]
+    capabilities_loaded: bool,
     preferences: Preferences,
 }
 
@@ -430,6 +434,8 @@ struct BroadcastStamp {
     snapshot_revision: u64,
     connected: bool,
     online: bool,
+    key_quota_fast_read: bool,
+    operation_long_poll: bool,
     error: String,
     upstream_connection: Option<Value>,
     preferences: Preferences,
@@ -445,6 +451,8 @@ impl BroadcastStamp {
             snapshot_revision: view.snapshot_revision,
             connected: view.connected,
             online: view.online,
+            key_quota_fast_read: view.key_quota_fast_read,
+            operation_long_poll: view.operation_long_poll,
             error: view.error.clone(),
             upstream_connection: view.upstream_connection.clone(),
             preferences: view.preferences.clone(),
@@ -525,6 +533,18 @@ fn apply_refresh_with_capacity(
     }
 }
 
+fn apply_capabilities(view: &mut ViewState, data: &Value) {
+    view.key_quota_fast_read = data
+        .get("key_quota_fast_read")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    view.operation_long_poll = data
+        .get("operation_long_poll")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    view.capabilities_loaded = true;
+}
+
 async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
     if !state.foreground.load(Ordering::SeqCst) {
         return;
@@ -532,7 +552,7 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
     let Ok(_gate) = state.snapshot_gate.try_lock() else {
         return;
     };
-    let (base, key, generation, etag) = {
+    let (base, key, generation, etag, need_capabilities) = {
         let _connection = state.network.lock().await;
         let view = state.view.lock().await;
         let cached_etag = if view.snapshot.is_some() {
@@ -545,22 +565,44 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             state.key.lock().await.clone(),
             state.generation.load(Ordering::SeqCst),
             cached_etag,
+            !view.capabilities_loaded,
         )
     };
     if base.is_empty() || key.is_none() {
         return;
     }
-    let result = active_read(
-        state,
-        http_snapshot(
-            &state.client,
-            &base,
-            key.as_deref().unwrap_or(""),
-            etag.as_deref(),
-            &state.path.with_file_name("network-diagnostics.log"),
-        ),
-    )
-    .await;
+    let log_path = state.path.with_file_name("network-diagnostics.log");
+    let key_ref = key.as_deref().unwrap_or("");
+    let (result, cap_result) = if need_capabilities {
+        let (snap_res, cap_res) = tokio::join!(
+            active_read(
+                state,
+                http_snapshot(&state.client, &base, key_ref, etag.as_deref(), &log_path),
+            ),
+            active_read(
+                state,
+                http_detailed(
+                    &state.client,
+                    &base,
+                    key_ref,
+                    "GET",
+                    "/capabilities",
+                    None,
+                    &log_path,
+                ),
+            ),
+        );
+        (snap_res, Some(cap_res))
+    } else {
+        (
+            active_read(
+                state,
+                http_snapshot(&state.client, &base, key_ref, etag.as_deref(), &log_path),
+            )
+            .await,
+            None,
+        )
+    };
     let _connection = state.network.lock().await;
     if generation != state.generation.load(Ordering::SeqCst)
         || !state.foreground.load(Ordering::SeqCst)
@@ -568,6 +610,13 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
         return;
     }
     let mut view = state.view.lock().await;
+    let capabilities_changed = if let Some(Ok(cap_data)) = cap_result.as_ref() {
+        let prev = (view.key_quota_fast_read, view.operation_long_poll);
+        apply_capabilities(&mut view, cap_data);
+        prev != (view.key_quota_fast_read, view.operation_long_poll)
+    } else {
+        false
+    };
     match result {
         Ok(SnapshotFetch::NotModified {
             etag: next_etag,
@@ -589,7 +638,7 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             }
             #[cfg(target_os = "macos")]
             macos_bridge::publish_tooltip(&view);
-            if was_healthy {
+            if was_healthy && !capabilities_changed {
                 if let Some(obs) = observed_at.as_deref() {
                     publish_observed(app, obs);
                 }
@@ -609,6 +658,7 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             publish(app, &mut view);
         }
         Err(error) => {
+            view.capabilities_loaded = false;
             apply_refresh_with_capacity(&mut view, Err(error), 0);
             #[cfg(target_os = "macos")]
             macos_bridge::publish_tooltip(&view);
@@ -739,6 +789,7 @@ async fn connect(
         view.preferences = prefs;
         view.connection_revision = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         view.connected = true;
+        apply_capabilities(&mut view, &data);
         view.snapshot = None;
         view.pending_observed_at = None;
         view.snapshot_observed_at = None;
@@ -887,6 +938,9 @@ async fn disconnect(
     view.snapshot_revision = 0;
     view.connected = false;
     view.online = false;
+    view.key_quota_fast_read = false;
+    view.operation_long_poll = false;
+    view.capabilities_loaded = false;
     view.snapshot = None;
     view.pending_observed_at = None;
     view.snapshot_observed_at = None;

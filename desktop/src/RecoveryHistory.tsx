@@ -1,17 +1,21 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { fullTime, type Account, type Recovery } from "./types";
 import { useCursorFeed } from "./useCursorFeed";
 
-export function RecoveryHistory({
+const EMPTY_ACCOUNTS: Account[] = [];
+
+export const RecoveryHistory = memo(function RecoveryHistory({
   latest,
-  accounts,
+  accounts = EMPTY_ACCOUNTS,
+  accountNameById: externalAccountNameById,
   online,
   active = true,
   connectionKey = "",
   report,
 }: {
   latest: Recovery[];
-  accounts: Account[];
+  accounts?: Account[];
+  accountNameById?: ReadonlyMap<number, string>;
   online: boolean;
   active?: boolean;
   connectionKey?: string;
@@ -27,8 +31,9 @@ export function RecoveryHistory({
     onError: report,
   });
   const accountNameById = useMemo(
-    () => new Map(accounts.map((a) => [a.id, a.name])),
-    [accounts],
+    () =>
+      externalAccountNameById ?? new Map(accounts.map((a) => [a.id, a.name])),
+    [externalAccountNameById, accounts],
   );
   const items = useMemo(
     () =>
@@ -148,6 +153,6 @@ export function RecoveryHistory({
       )}
     </>
   );
-}
+});
 
 export default RecoveryHistory;

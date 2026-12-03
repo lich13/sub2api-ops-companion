@@ -27,6 +27,7 @@ import {
   followOperation,
   subscribeOperations,
   getOperations,
+  hasOperationsSynced,
   setOperations,
   publishOperation,
   repeating,
@@ -183,13 +184,15 @@ export default function TestDialog({
   const loadModels = useEffectEvent(readModels);
   useEffect(() => {
     alive.current = true;
-    void api<{ items: Operation[] }>("GET", "/account-operations")
-      .then((data) => {
-        if (alive.current) setOperations(data.items);
-      })
-      .catch((e) => {
-        if (alive.current) setError(errorMessage(e));
-      });
+    if (!hasOperationsSynced()) {
+      void api<{ items: Operation[] }>("GET", "/account-operations")
+        .then((data) => {
+          if (alive.current) setOperations(data.items);
+        })
+        .catch((e) => {
+          if (alive.current) setError(errorMessage(e));
+        });
+    }
     void loadModels();
     return () => {
       directoryRequest.current = directoryRequest.current + 1;

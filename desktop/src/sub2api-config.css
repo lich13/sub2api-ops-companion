@@ -57,7 +57,8 @@
   flex: 1 1 220px;
   gap: 8px;
   min-width: 0;
-  padding: 0 10px;
+  min-height: 48px;
+  padding: 0 2px 0 10px;
   border: 1px solid var(--line);
   border-radius: 7px;
   transition:
@@ -91,12 +92,15 @@
 }
 .sub2api-config .config-search button,
 .app.mobile .sub2api-config .config-search button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 48px;
+  min-height: 48px;
   border: 0;
   background: transparent;
-  padding: 4px;
+  padding: 6px;
   color: var(--muted);
 }
 .config-filters > select {
@@ -138,21 +142,6 @@
 }
 .config-results > span {
   flex-shrink: 0;
-}
-.config-source-help {
-  max-width: 450px;
-  text-align: right;
-}
-.config-source-help > summary {
-  display: flex;
-  align-items: center;
-  min-height: 48px;
-  cursor: pointer;
-}
-.config-source-help p {
-  padding-top: 6px;
-  text-align: left;
-  line-height: 1.6;
 }
 .config-group-heading {
   display: flex;
@@ -229,18 +218,8 @@
   color: var(--muted);
   font-size: 12px;
 }
-.config-source,
-.config-override {
-  color: var(--warn);
-}
 .config-dirty {
   color: var(--accent);
-}
-.config-override {
-  margin-top: 7px;
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
 }
 .config-input {
   display: flex;
@@ -375,16 +354,20 @@
   gap: 16px;
   margin-top: 10px;
 }
-.config-detail-actions a {
+.config-detail-actions .config-source-link {
   display: inline-flex;
   align-items: center;
   min-height: 48px;
+  border: 0;
+  padding: 0 4px;
+  background: transparent;
   color: var(--accent);
-}
-.config-detail-actions button {
-  min-height: var(--control-h-dense);
   font-size: 12px;
-  padding: 4px 8px;
+}
+.config-detail-actions button:not(.config-source-link) {
+  min-height: 48px;
+  font-size: 12px;
+  padding: 8px 12px;
 }
 .config-child {
   margin: 10px 0;

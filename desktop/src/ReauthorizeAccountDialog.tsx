@@ -272,7 +272,7 @@ export default function ReauthorizeAccountDialog({
               e.preventDefault();
               e.stopPropagation();
               if (confirmDiscard) setConfirmDiscard(false);
-              else if (!busy && !dirty) close();
+              else if (!busy) dismiss();
             }
           }}
         >

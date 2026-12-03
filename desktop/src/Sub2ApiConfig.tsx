@@ -1,8 +1,7 @@
 import { useEffectEvent, useCallback } from "react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Eye, EyeOff, RefreshCw, Search, X } from "lucide-react";
-import { parseDocument, stringify } from "yaml";
-import { api } from "./bridge";
+import { api, command } from "./bridge";
 import { errorMessage as errorText, ignoredFailure } from "./bridgeError";
 import type {
   HostConfigHeader,
@@ -96,26 +95,23 @@ const subsection = (field: ConfigField) =>
   field.path.split(".").length > 2
     ? field.path.split(".").slice(0, 2).join(".")
     : field.group;
-export const structuredText = (value: unknown) =>
-  typeof value === "string" ? value : value == null ? "" : stringify(value);
-export function structuredValue(text: string, type: string) {
-  const document = parseDocument(text, { uniqueKeys: true });
-  if (document.errors.length)
-    return { value: text, error: "YAML 语法无效，请检查缩进和重复字段" };
-  let value: unknown;
-  try {
-    value = document.toJS({ maxAliasCount: 100 });
-  } catch {
-    return { value: text, error: "YAML 别名数量过多" };
-  }
-  const valid =
-    type === "array"
-      ? Array.isArray(value)
-      : !!value && typeof value === "object" && !Array.isArray(value);
-  return {
-    value: valid ? value : text,
-    error: valid ? "" : type === "array" ? "需要 YAML 列表" : "需要 YAML 映射",
-  };
+type StructuredYamlModule = typeof import("./sub2apiStructuredYaml");
+let cachedYamlModule: StructuredYamlModule | null = null;
+let yamlModulePromise: Promise<StructuredYamlModule> | null = null;
+function loadYamlModule(): Promise<StructuredYamlModule> {
+  if (cachedYamlModule) return Promise.resolve(cachedYamlModule);
+  yamlModulePromise ??= import("./sub2apiStructuredYaml").then((mod) => {
+    cachedYamlModule = mod;
+    return mod;
+  });
+  return yamlModulePromise;
+}
+function formatStructuredFallback(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value == null) return "";
+  return cachedYamlModule
+    ? cachedYamlModule.structuredText(value)
+    : JSON.stringify(value, null, 2);
 }
 
 function FieldEditor({
@@ -136,12 +132,15 @@ function FieldEditor({
   const [reveal, setReveal] = useState(false);
   const structured = field.type === "array" || field.type === "object";
   const numeric = field.type === "integer" || field.type === "number";
-  const [yaml, setYaml] = useState(() => structuredText(value));
+  const [yaml, setYaml] = useState(() =>
+    structured ? formatStructuredFallback(value) : "",
+  );
   const [error, setError] = useState(() =>
     structured &&
+    cachedYamlModule &&
     typeof value === "string" &&
     !(unconfigured && value.trim() === "")
-      ? structuredValue(value, field.type).error
+      ? cachedYamlModule.structuredValue(value, field.type).error
       : "",
   );
   const dirty = useRef(
@@ -149,15 +148,44 @@ function FieldEditor({
   );
   const emitted = useRef<unknown>(value);
   useEffect(() => {
-    if (structured && emitted.current !== value) {
-      setYaml(structuredText(value));
+    if (!structured) return;
+    let alive = true;
+    if (!cachedYamlModule) {
+      void loadYamlModule().then((mod) => {
+        if (!alive || dirty.current) return;
+        setYaml(mod.structuredText(emitted.current));
+        if (
+          typeof emitted.current === "string" &&
+          !(unconfigured && emitted.current.trim() === "")
+        ) {
+          setError(mod.structuredValue(emitted.current, field.type).error);
+        }
+      });
+    }
+    if (emitted.current !== value) {
+      setYaml(formatStructuredFallback(value));
       const hasError =
         typeof value === "string" && !(unconfigured && value.trim() === "");
-      setError(hasError ? structuredValue(value, field.type).error : "");
+      if (hasError) {
+        if (cachedYamlModule) {
+          setError(cachedYamlModule.structuredValue(value, field.type).error);
+        } else {
+          void loadYamlModule().then((mod) => {
+            if (alive && emitted.current === value) {
+              setError(mod.structuredValue(value, field.type).error);
+            }
+          });
+        }
+      } else {
+        setError("");
+      }
       dirty.current =
         typeof value === "string" && !(unconfigured && value === "");
       emitted.current = value;
     }
+    return () => {
+      alive = false;
+    };
   }, [value, structured, field.type, unconfigured]);
   const id = `config-${field.path}`;
   const a11y = {
@@ -240,11 +268,15 @@ function FieldEditor({
               change("");
               return;
             }
-            const result = structuredValue(yaml, field.type);
-            setError(result.error);
-            dirty.current = !!result.error;
-            emitted.current = result.value;
-            change(result.value);
+            const applyParsed = (mod: StructuredYamlModule) => {
+              const result = mod.structuredValue(yaml, field.type);
+              setError(result.error);
+              dirty.current = !!result.error;
+              emitted.current = result.value;
+              change(result.value);
+            };
+            if (cachedYamlModule) applyParsed(cachedYamlModule);
+            else void loadYamlModule().then(applyParsed);
           }}
         />
         {error && !invalid && (
@@ -356,24 +388,14 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
     ? change.remove
       ? field.default_value
       : change.value
-    : current?.source === "environment"
-      ? current.effective
-      : current?.configured
-        ? current.yaml
-        : field.default_value;
-  const overridden = current?.source === "environment";
-  const editable = !!current?.editable && field.editable;
-  const source = overridden
-    ? "环境变量 · 只读"
-    : field.status === "reserved"
-      ? "保留字段 · 只读"
-      : !editable
-        ? "只读"
-        : configured
-          ? "YAML"
-          : field.has_default
-            ? "使用默认值"
-            : "未配置";
+    : current?.configured
+      ? current.yaml
+      : field.default_value;
+  const source = configured
+    ? "YAML"
+    : field.has_default
+      ? "使用默认值"
+      : "未配置";
   const id = `config-${field.path}`;
   return (
     <article
@@ -385,36 +407,13 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
         <code className="config-path">{field.path}</code>
         <div className="config-field-tags">
           <span>{field.type_label}</span>
-          <span className={overridden || !editable ? "config-source" : ""}>
-            {source}
-          </span>
+          <span>{source}</span>
           {change && (
             <span className="config-dirty">
               {change.remove ? "待恢复默认" : "已修改"}
             </span>
           )}
         </div>
-        {overridden && (
-          <p className="config-override">
-            由 <code>{current.environment}</code> 覆盖，不能在此修改。
-            <br />
-            YAML：
-            {field.sensitive
-              ? current.configured
-                ? "已遮蔽"
-                : "未配置"
-              : current.configured
-                ? display(current.yaml)
-                : "未配置"}
-          </p>
-        )}
-        {!editable && !overridden && (
-          <p className="config-override">
-            {field.status === "reserved"
-              ? "当前版本保留此字段，不支持编辑。"
-              : "当前版本不支持修改此字段。"}
-          </p>
-        )}
       </div>
       <div className="config-field-control">
         <FieldEditor
@@ -424,7 +423,7 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
           unconfigured={
             !current?.configured && !change?.remove && !field.has_default
           }
-          disabled={blocked || !editable || overridden}
+          disabled={blocked}
           invalid={issues.length > 0}
           change={handleEdit}
         />
@@ -448,9 +447,9 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
             </p>
           ))}
         </div>
-        {(change || (editable && configured)) && (
+        {(change || configured) && (
           <div className="config-field-actions">
-            {editable && configured && (
+            {configured && (
               <button type="button" disabled={blocked} onClick={handleRemove}>
                 恢复默认
               </button>
@@ -487,10 +486,18 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
             </div>
           ))}
           <div className="config-detail-actions">
-            <a href={field.source_url} target="_blank" rel="noreferrer">
+            <button
+              type="button"
+              className="config-source-link"
+              onClick={() =>
+                void command("open_sub2api_release", {
+                  url: field.source_url,
+                }).catch(() => {})
+              }
+            >
               官方源码
-            </a>
-            {editable && !configured && field.has_default && (
+            </button>
+            {!configured && field.has_default && (
               <button
                 type="button"
                 disabled={blocked}
@@ -755,6 +762,7 @@ export default function Sub2ApiConfig({
           delete normalizedDraft[field.path];
           continue;
         }
+        const { structuredValue } = await loadYamlModule();
         const parsed = structuredValue(c.value, field.type);
         if (parsed.error) {
           localIssues.push({
@@ -1197,13 +1205,6 @@ export default function Sub2ApiConfig({
                       ? `${shownCount} 项匹配`
                       : `${shownCount} 个字段`}
                   </span>
-                  <details className="config-source-help">
-                    <summary>配置值来源</summary>
-                    <p>
-                      显示值由
-                      YAML、进程环境变量与版本默认值推导。环境变量覆盖项只读；后台业务设置仍可能覆盖部分参数。
-                    </p>
-                  </details>
                 </div>
                 {!fields.length && (
                   <div className="config-empty">

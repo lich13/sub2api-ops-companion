@@ -3,7 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProxyManagement from "./ProxyManagement";
-import { ProxyEditor, ProxyBatchAdd } from "./ProxyDialogs";
+import { ProxyEditor, ProxyBatchAdd, ProxyQualityReport } from "./ProxyDialogs";
 import { api } from "./bridge";
 import type { ProxyRow } from "./proxyData";
 vi.mock("./bridge", () => ({
@@ -211,4 +211,35 @@ it("closes batch add only after every proxy is confirmed", async () => {
   await click(button("添加 2 个"));
   expect(saved).toHaveBeenCalledOnce();
   expect(api).toHaveBeenCalledTimes(2);
+});
+
+it("maps fail quality item status to bad class instead of unstyled fail", async () => {
+  await act(async () =>
+    root.render(
+      <ProxyQualityReport
+        name="fixture"
+        close={() => {}}
+        result={{
+          score: 0,
+          grade: "F",
+          summary: "fail",
+          exit_ip: "",
+          country: "",
+          base_latency_ms: null,
+          items: [
+            {
+              target: "https://example.invalid",
+              status: "fail",
+              http_status: 403,
+              latency_ms: 12,
+              message: "blocked",
+            },
+          ],
+        }}
+      />,
+    ),
+  );
+  const badge = document.body.querySelector(".proxy-badge");
+  expect(badge?.classList.contains("bad")).toBe(true);
+  expect(badge?.classList.contains("fail")).toBe(false);
 });

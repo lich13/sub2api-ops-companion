@@ -23,7 +23,7 @@ const multiplier = (value: string | null) => {
   return n === "—" ? n : `${n}x`;
 };
 
-export function costDetails(row: UsageRecord): [string, string][] {
+function costDetails(row: UsageRecord): [string, string][] {
   const rows: [string, string][] = [
     ["输入费用", amount(row.input_cost)],
     ["输出费用", amount(row.output_cost)],

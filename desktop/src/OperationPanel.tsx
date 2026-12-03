@@ -11,17 +11,21 @@ import { fullTime, type Account } from "./types";
 import { useBackAction } from "./mobile";
 import { useDocumentVisible } from "./useDocumentVisible";
 import {
+  getOperationBadgeSummary,
   getOperations,
   getPendingAccountOperations,
+  markOperationsSynced,
   subscribeOperations,
   setOperations,
   operationEpoch,
   submitOperation,
   publishOperation,
   repeating,
-  operationPending,
   type Operation,
 } from "./accountOperations";
+
+const emptyOperations: Operation[] = [];
+const getEmptyOperations = () => emptyOperations;
 
 const states: Record<string, string> = {
   queued: "已排队",
@@ -124,9 +128,16 @@ export default function AccountOperations({
   template: (account: Account) => void;
   priorities: () => void;
 }) {
-  const jobs = useSyncExternalStore(subscribeOperations, getOperations);
   const [open, setOpen] = useState(false),
     [error, setError] = useState("");
+  const badge = useSyncExternalStore(
+    subscribeOperations,
+    getOperationBadgeSummary,
+  );
+  const jobs = useSyncExternalStore(
+    subscribeOperations,
+    open ? getOperations : getEmptyOperations,
+  );
   const visible = useDocumentVisible();
   const [batchId, setBatchId] = useState<string | null>(null),
     [batchItems, setBatchItems] = useState<Operation[]>([]),
@@ -165,7 +176,10 @@ export default function AccountOperations({
               ...next.items,
               ...getOperations().filter((item) => !ids.has(item.id)),
             ]);
-          } else setOperations(next.items);
+          } else {
+            setOperations(next.items);
+            markOperationsSynced();
+          }
           setError("");
         }
       } catch (e) {
@@ -190,7 +204,6 @@ export default function AccountOperations({
       clearTimeout(timer);
     };
   }, [online, connectionKey, open, batchId, active, visible]);
-  const pending = jobs.filter((j) => operationPending(j));
   function beginJobAction(id: string): boolean {
     if (inFlight.current.has(id)) return false;
     inFlight.current.add(id);
@@ -266,14 +279,14 @@ export default function AccountOperations({
   }
   return (
     <>
-      {(jobs.length > 0 || error) && (
+      {(badge.hasJobs || error) && (
         <button
           className="icon-button operation-entry"
-          aria-label={`操作待办 ${pending.length}`}
+          aria-label={`操作待办 ${badge.pendingCount}`}
           onClick={() => setOpen(true)}
         >
           <ListChecks size={18} />
-          {pending.length > 0 && <span>{pending.length}</span>}
+          {badge.pendingCount > 0 && <span>{badge.pendingCount}</span>}
         </button>
       )}
       {open && (

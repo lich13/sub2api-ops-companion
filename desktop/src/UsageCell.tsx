@@ -1,6 +1,8 @@
 import { useEffectEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./bridge";
+import { bridgeFailure } from "./bridgeError";
+import { serverCapabilities } from "./capabilities";
 import { accountOperation } from "./accountOperations";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, RotateCw } from "lucide-react";
@@ -19,6 +21,7 @@ import { useBackAction } from "./mobile";
 import {
   fullTime,
   type Account,
+  type AccountKeyQuota,
   type UsageAction,
   type UsageStats,
   type UsageSummary,
@@ -26,6 +29,64 @@ import {
 } from "./types";
 
 export const usageRefreshEvent = "sub2ops-usage-refreshed";
+
+type UsageRefreshSubscriber = (scope: string, value: UsageSummary) => void;
+const usageRefreshSubscribers = new Map<number, Set<UsageRefreshSubscriber>>();
+let usageRefreshListenerAttached = false;
+
+function dispatchSharedUsageRefresh(event: Event) {
+  const detail = (
+    event as CustomEvent<{
+      connectionKey: string;
+      batch: QuotaBatch;
+      usageByAccount?: ReadonlyMap<number, UsageSummary>;
+    }>
+  ).detail;
+  if (!detail) return;
+  const { connectionKey: scope, batch, usageByAccount } = detail;
+  if (usageByAccount) {
+    for (const [accountId, value] of usageByAccount) {
+      const subs = usageRefreshSubscribers.get(accountId);
+      if (subs) for (const fn of subs) fn(scope, value);
+    }
+    return;
+  }
+  for (const item of batch?.items ?? []) {
+    if (!item.usage) continue;
+    const subs = usageRefreshSubscribers.get(item.account_id);
+    if (subs) for (const fn of subs) fn(scope, item.usage);
+  }
+}
+
+function subscribeUsageRefresh(
+  accountId: number,
+  fn: UsageRefreshSubscriber,
+): () => void {
+  if (!usageRefreshListenerAttached) {
+    document.addEventListener(usageRefreshEvent, dispatchSharedUsageRefresh);
+    usageRefreshListenerAttached = true;
+  }
+  let subs = usageRefreshSubscribers.get(accountId);
+  if (!subs) {
+    subs = new Set();
+    usageRefreshSubscribers.set(accountId, subs);
+  }
+  subs.add(fn);
+  return () => {
+    const currentSubs = usageRefreshSubscribers.get(accountId);
+    if (currentSubs) {
+      currentSubs.delete(fn);
+      if (currentSubs.size === 0) usageRefreshSubscribers.delete(accountId);
+    }
+    if (usageRefreshSubscribers.size === 0 && usageRefreshListenerAttached) {
+      document.removeEventListener(
+        usageRefreshEvent,
+        dispatchSharedUsageRefresh,
+      );
+      usageRefreshListenerAttached = false;
+    }
+  };
+}
 
 function compactNumber(value: number): string {
   if (value >= 1e9) return `${(value / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
@@ -61,18 +122,22 @@ const labels: Record<UsageAction, string> = {
 };
 export default function UsageCell({
   account,
+  parentAccount,
   online,
   refresh,
   report,
   active = true,
   connectionKey = "",
+  keyQuotaFastRead,
 }: {
   account: Account;
+  parentAccount?: Account;
   online: boolean;
   refresh: () => Promise<unknown>;
   report: (message: unknown) => void;
   active?: boolean;
   connectionKey?: string;
+  keyQuotaFastRead?: boolean;
 }) {
   const quotaSettings = useKeyQuotaSettings();
   const [quotaDialog, setQuotaDialog] = useState(false),
@@ -92,7 +157,7 @@ export default function UsageCell({
   const request = useRef(0);
   const parent =
     account.type === "apikey" && account.parent_account_id
-      ? quotaSettings.accountById.get(account.parent_account_id)
+      ? parentAccount
       : undefined;
   const identity = `${connectionKey}:${account.id}:${account.operation_versions.usage}:${parent?.operation_versions.usage ?? ""}`;
   const usage =
@@ -145,32 +210,16 @@ export default function UsageCell({
     },
     [identity, online, active],
   );
-  useEffect(() => {
-    const refreshed = (event: Event) => {
-      const {
-        connectionKey: scope,
-        batch,
-        usageByAccount,
-      } = (
-        event as CustomEvent<{
-          connectionKey: string;
-          batch: QuotaBatch;
-          usageByAccount?: ReadonlyMap<number, UsageSummary>;
-        }>
-      ).detail;
-      if (scope !== connectionKey) return;
-      const value = usageByAccount
-        ? usageByAccount.get(account.id)
-        : batch.items.find((item) => item.account_id === account.id)?.usage;
-      if (value) {
+  useEffect(
+    () =>
+      subscribeUsageRefresh(account.id, (scope, value) => {
+        if (scope !== connectionKey) return;
         request.current = request.current + 1;
         lastRead.current = { identity, at: Date.now() };
         applyObservedUsage(value);
-      }
-    };
-    document.addEventListener(usageRefreshEvent, refreshed);
-    return () => document.removeEventListener(usageRefreshEvent, refreshed);
-  }, [identity, connectionKey, account.id]);
+      }),
+    [identity, connectionKey, account.id],
+  );
   useEffect(() => {
     if (
       account.type === "apikey" ||
@@ -332,20 +381,47 @@ export default function UsageCell({
       });
       if (request.current !== token) return;
       if (account.type === "apikey" && action === "query_usage") {
-        const value = await api<UsageSummary>(
-          "GET",
-          `/accounts/${account.id}/usage`,
-        );
-        if (request.current !== token) return;
-        acceptNative(value);
+        const useFastRead =
+          keyQuotaFastRead ?? serverCapabilities().key_quota_fast_read;
+        let usedFast = false;
+        if (useFastRead) {
+          try {
+            const fast = await api<AccountKeyQuota>(
+              "GET",
+              `/accounts/${account.id}/key-quota`,
+            );
+            if (request.current !== token) return;
+            const base = latestUsage.current ?? account.usage;
+            if (base) {
+              acceptNative({
+                ...base,
+                key_quota: fast.key_quota ?? undefined,
+              });
+              usedFast = true;
+            }
+          } catch (fastError) {
+            const status = bridgeFailure(fastError)?.status;
+            if (status !== 404 && status !== 405) {
+              throw fastError;
+            }
+          }
+        }
+        if (!usedFast) {
+          const value = await api<UsageSummary>(
+            "GET",
+            `/accounts/${account.id}/usage`,
+          );
+          if (request.current !== token) return;
+          acceptNative(value);
+        }
       } else if (result.account?.usage?.native_read)
         acceptNative(result.account.usage);
       report(result.message);
     } catch (error) {
       report(error);
-    } finally {
-      // Refresh is read-only, including after an uncertain write. Never retry the action.
+      // Refresh is read-only after an uncertain write; never retry the action.
       await refresh().catch(report);
+    } finally {
       running.current = false;
       setBusy(null);
     }
@@ -355,7 +431,8 @@ export default function UsageCell({
       {account.type === "apikey" && (
         <KeyQuotaView
           quota={usage?.key_quota}
-          busy={quotaBusy || busy !== null}
+          busy={busy !== null}
+          autoBusy={quotaBusy}
           online={online}
           refresh={() => void run("query_usage")}
           settings={() => setQuotaDialog(true)}

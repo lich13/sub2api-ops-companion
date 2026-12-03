@@ -85,12 +85,14 @@ function Plans({ plans }: { plans: QuotaPlan[] }) {
 export default function KeyQuotaView({
   quota,
   busy,
+  autoBusy = false,
   online,
   refresh,
   settings,
 }: {
   quota?: KeyQuota;
   busy: boolean;
+  autoBusy?: boolean;
   online: boolean;
   refresh: () => void;
   settings: () => void;
@@ -105,10 +107,11 @@ export default function KeyQuotaView({
     );
     return () => clearTimeout(timer);
   }, [quota?.retry_at, clock]);
+  const loading = busy || autoBusy;
   const keyOnly =
     quota?.source === "newapi" && quota.plans[0]?.name === "Key 额度";
   const first = quota?.plans[0];
-  const headline = quotaHeadline(quota, busy);
+  const headline = quotaHeadline(quota, loading);
   const subscriptions = quota?.subscriptions ?? [];
   const repeated =
     quota?.source === "sub2api" &&
@@ -143,7 +146,7 @@ export default function KeyQuotaView({
             }
             onClick={refresh}
           >
-            <RefreshCw size={12} className={busy ? "spin" : ""} />
+            <RefreshCw size={12} className={loading ? "spin" : ""} />
           </button>
           <button
             className="usage-action"

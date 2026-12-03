@@ -146,9 +146,13 @@
   background: var(--bad-bg);
 }
 .proxy-auth {
-  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
   border: 0;
-  padding: 4px 7px;
+  padding: 6px 8px;
   background: var(--hover);
   color: var(--muted);
 }
@@ -160,9 +164,12 @@
   min-width: 110px;
 }
 .proxy-quality-link {
-  min-height: 0;
+  display: inline-flex;
+  align-items: center;
+  min-width: 48px;
+  min-height: 48px;
   border: 0;
-  padding: 0;
+  padding: 0 4px;
   font-size: 11px;
   color: var(--muted);
   background: transparent;
@@ -180,9 +187,13 @@
   color: var(--bad);
 }
 .proxy-status {
-  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
   border: 0;
-  padding: 4px 8px;
+  padding: 6px 10px;
   font-size: 12px;
   background: var(--hover);
 }

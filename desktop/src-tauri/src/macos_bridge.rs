@@ -169,6 +169,8 @@ struct LightweightViewState<'a> {
     snapshot_revision: u64,
     connected: bool,
     online: bool,
+    key_quota_fast_read: bool,
+    operation_long_poll: bool,
     error: &'a str,
     upstream_connection: &'a Option<Value>,
     snapshot_unchanged: bool,
@@ -202,6 +204,8 @@ fn serialize_ops_state_event(
             snapshot_revision: value.snapshot_revision,
             connected: value.connected,
             online: value.online,
+            key_quota_fast_read: value.key_quota_fast_read,
+            operation_long_poll: value.operation_long_poll,
             error: &value.error,
             upstream_connection: &value.upstream_connection,
             snapshot_unchanged: true,
@@ -624,12 +628,16 @@ mod tests {
         // 3. Same revision (e.g. visibility toggle or 304 observed_at update) omits snapshot.
         view.pending_observed_at = Some("2026-09-25T10:00:04Z".into());
         view.online = false;
+        view.key_quota_fast_read = true;
+        view.operation_long_poll = true;
         view.error = "网关暂不可用 [502]".into();
         let light: Value =
             serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
                 .unwrap();
         assert_eq!(light["snapshot_unchanged"], true);
         assert_eq!(light["snapshot_observed_at"], "2026-09-25T10:00:04Z");
+        assert_eq!(light["key_quota_fast_read"], true);
+        assert_eq!(light["operation_long_poll"], true);
         assert!(light.get("snapshot").is_none());
         assert_eq!(light["online"], false);
 

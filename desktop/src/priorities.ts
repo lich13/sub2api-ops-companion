@@ -1,4 +1,4 @@
-import { platformLabel } from "./types";
+import { KNOWN_PLATFORMS, platformLabel } from "./types";
 import type {
   PriorityAccountReply as PriorityAccount,
   PriorityItemReply,
@@ -114,21 +114,7 @@ export function movePrioritySlot(
   }
   return next;
 }
-export const preferredPlatforms = [
-  "openai",
-  "grok",
-  "anthropic",
-  "gemini",
-  "antigravity",
-  "deepseek",
-  "kimi",
-  "zhipu",
-  "minimax",
-  "opencode_go",
-  "typesafe",
-  "command_code",
-  "cline",
-];
+export const preferredPlatforms = KNOWN_PLATFORMS;
 export const priorityPlatformName = (platform: string) =>
   platformLabel(platform, "priority");
 export function sortPriorityPlatforms<T extends { platform: string }>(

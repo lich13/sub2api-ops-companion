@@ -301,8 +301,8 @@
   justify-content: space-between;
 }
 .numeric-editor > header .icon-button {
-  min-height: 36px;
-  min-width: 36px;
+  min-height: var(--control-h-touch);
+  min-width: var(--control-h-touch);
   padding: 6px;
 }
 .numeric-input-row {

@@ -11,7 +11,7 @@ import type {
 } from "./protocol";
 import { fullTime } from "./types";
 import "./settings.css";
-export type BankVersion = BankVersionReply<number | string> & {
+type BankVersion = BankVersionReply<number | string> & {
   built_at: string;
 };
 type Bank = Omit<BankStatusReply<number | string>, "version"> & {

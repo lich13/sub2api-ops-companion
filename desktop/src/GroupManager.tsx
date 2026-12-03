@@ -226,6 +226,14 @@ function GroupManagerImpl(props: Props) {
     frame = requestAnimationFrame(scroll);
     return () => cancelAnimationFrame(frame);
   }, [dragging]);
+  const moveFrameRef = useRef<number | null>(null);
+  function cancelMoveFrame() {
+    if (moveFrameRef.current !== null) {
+      cancelAnimationFrame(moveFrameRef.current);
+      moveFrameRef.current = null;
+    }
+  }
+  useEffect(() => () => cancelMoveFrame(), []);
   function updateGhostCoords(x: number, y: number) {
     dragCoordsRef.current = { x, y };
     if (ghostRef.current) {
@@ -252,6 +260,16 @@ function GroupManagerImpl(props: Props) {
         setDrag({ id });
       }, 350);
   }
+  function applyHoveredZone(id: number, x: number, y: number) {
+    const zone = document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>("[data-drop-zone]")?.dataset.dropZone as
+      Zone | undefined;
+    const prev = dragRef.current;
+    if (!prev || prev.id !== id || prev.zone !== zone) {
+      setDrag({ id, zone });
+    }
+  }
   function pointerMove(event: React.PointerEvent) {
     const item = pointer.current;
     if (!item) return;
@@ -260,6 +278,7 @@ function GroupManagerImpl(props: Props) {
       Math.hypot(event.clientX - item.x, event.clientY - item.y) > 9
     ) {
       clearTimeout(item.timer);
+      cancelMoveFrame();
       pointer.current = null;
       return;
     }
@@ -270,18 +289,24 @@ function GroupManagerImpl(props: Props) {
     )
       return;
     updateGhostCoords(event.clientX, event.clientY);
-    const zone = document
-      .elementFromPoint(event.clientX, event.clientY)
-      ?.closest<HTMLElement>("[data-drop-zone]")?.dataset.dropZone as
-      Zone | undefined;
-    const prev = dragRef.current;
-    if (!prev || prev.id !== item.id || prev.zone !== zone) {
-      setDrag({ id: item.id, zone });
+    if (!dragRef.current) {
+      applyHoveredZone(item.id, event.clientX, event.clientY);
+      return;
+    }
+    if (moveFrameRef.current === null) {
+      moveFrameRef.current = requestAnimationFrame(() => {
+        moveFrameRef.current = null;
+        const activeItem = pointer.current;
+        if (!activeItem) return;
+        const { x, y } = dragCoordsRef.current;
+        applyHoveredZone(activeItem.id, x, y);
+      });
     }
   }
   function pointerUp(event: React.PointerEvent) {
     const item = pointer.current;
     clearTimeout(item?.timer);
+    cancelMoveFrame();
     pointer.current = null;
     const current = dragRef.current;
     const zone = document
@@ -525,8 +550,6 @@ function GroupManagerImpl(props: Props) {
             ))}
           </div>
           <div className={`group-map${pair.length === 1 ? " single" : ""}`}>
-            <div className="group-outline outline-left" />
-            {pair.length > 1 && <div className="group-outline outline-right" />}
             {zone(
               "left",
               pair.length > 1 ? `仅 ${groupName(pair[0])}` : groupName(pair[0]),
@@ -661,11 +684,6 @@ function GroupManagerImpl(props: Props) {
 const GroupManager = memo(
   GroupManagerImpl,
   (prev, next) =>
-    !prev.active &&
-    !next.active &&
-    prev.connectionKey === next.connectionKey &&
-    prev.online === next.online &&
-    prev.accounts === next.accounts &&
-    prev.groups === next.groups,
+    !prev.active && !next.active && prev.connectionKey === next.connectionKey,
 );
 export default GroupManager;

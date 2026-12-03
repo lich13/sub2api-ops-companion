@@ -421,6 +421,8 @@ let state: ViewState = {
   foreground: true,
   connected: true,
   online: true,
+  key_quota_fast_read: true,
+  operation_long_poll: true,
   error: "",
   preferences: {
     base_url: previewBaseUrl,
@@ -824,7 +826,14 @@ export async function run(
     return;
   }
   if (name === "disconnect") {
-    state = { ...state, connected: false, online: false, snapshot: null };
+    state = {
+      ...state,
+      connected: false,
+      online: false,
+      key_quota_fast_read: false,
+      operation_long_poll: false,
+      snapshot: null,
+    };
     emit();
     return;
   }
@@ -1153,6 +1162,14 @@ export async function run(
           2,
         ),
         content_limited: true,
+      };
+    }
+    if (/^\/accounts\/\d+\/key-quota$/.test(path)) {
+      const id = Number(path.split("/")[2]);
+      const found = accounts.find((a) => a.id === id);
+      return {
+        account_id: id,
+        key_quota: found?.usage?.key_quota ?? null,
       };
     }
     if (/^\/accounts\/\d+\/usage$/.test(path))
