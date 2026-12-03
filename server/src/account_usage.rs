@@ -504,12 +504,33 @@ impl Runtime {
             .map(|(_, usage)| usage)
     }
 
+    pub async fn account_key_quota(&self, id: i64) -> Result<Value> {
+        let input = self.key_quota_input(id).await?;
+        let view = self.key_quota.cached(&input)?;
+        Ok(json!({
+            "account_id": id,
+            "key_quota": view,
+        }))
+    }
+
     pub(crate) async fn account_usage_from_row(
         &self,
         row: Value,
         key: &str,
         force: bool,
         include_account: bool,
+    ) -> Result<(Value, Value)> {
+        self.account_usage_from_row_opts(row, key, force, include_account, force)
+            .await
+    }
+
+    pub(crate) async fn account_usage_from_row_opts(
+        &self,
+        row: Value,
+        key: &str,
+        force: bool,
+        include_account: bool,
+        invalidate: bool,
     ) -> Result<(Value, Value)> {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
         let kind = provider(&row);
@@ -596,7 +617,7 @@ impl Runtime {
                 ),
             }
         }
-        if force {
+        if invalidate {
             self.invalidate_snapshot();
         }
         Ok((live, usage))

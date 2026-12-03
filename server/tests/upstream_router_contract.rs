@@ -408,3 +408,96 @@ async fn changing_connection_configuration_cannot_reuse_old_authentication() {
     assert!(router.authenticate("fixture-key", false).await.is_err());
     assert_eq!((first.count(), second.count()), (1, 1));
 }
+
+#[tokio::test]
+async fn public_fallback_window_prefers_public_within_ttl_and_recovers_to_verify() {
+    let verify = Server::start(404, json!({"message":"not found"})).await;
+    let public = Server::start(200, json!({"code":0,"data":[]})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let router = router(dir.path(), &verify.url, &public.url);
+
+    router
+        .authenticate("fixture-admin-key", true)
+        .await
+        .unwrap();
+    assert_eq!((verify.count(), public.count()), (1, 1));
+    assert_eq!(router.active_url(), public.url);
+
+    // Within 15s fallback window, a fresh probe tries public first without touching verify.
+    router
+        .authenticate("fixture-admin-key", true)
+        .await
+        .unwrap();
+    assert_eq!((verify.count(), public.count()), (1, 2));
+
+    // If public fails with 404 while verify recovered, falls back to verify and clears prefer_public.
+    public.reply(404, json!({"message":"gone"}));
+    verify.reply(200, json!({"code":0,"data":[]}));
+    router
+        .authenticate("fixture-admin-key", true)
+        .await
+        .unwrap();
+    assert_eq!((verify.count(), public.count()), (2, 3));
+    assert_eq!(router.active_url(), verify.url);
+
+    // Next fresh probe goes back to verify first.
+    router
+        .authenticate("fixture-admin-key", true)
+        .await
+        .unwrap();
+    assert_eq!((verify.count(), public.count()), (3, 3));
+}
+
+#[tokio::test]
+async fn verified_auth_skips_duplicate_probe_within_ttl_and_rechecks_on_change_or_expiry() {
+    let server = Server::start(200, json!({"code":0,"data":[]})).await;
+    let dir = tempfile::tempdir().unwrap();
+    let router = router(dir.path(), &server.url, "");
+
+    let (probe, token) = router
+        .authenticate_with_token("fixture-key", true)
+        .await
+        .unwrap();
+    assert_eq!(probe.state, "ok");
+    assert!(token.is_some());
+    assert_eq!(server.count(), 1);
+
+    // Immediate job dispatch with matching VerifiedAuth skips duplicate /groups/all probe.
+    router
+        .authenticate_verified("fixture-key", token.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(server.count(), 1);
+
+    // Different key must re-verify.
+    router
+        .authenticate_verified("other-key", token.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(server.count(), 2);
+
+    // Changing connection_stamp must re-verify.
+    std::fs::write(
+        dir.path().join("SUB2API_CONFIG_PATH"),
+        serde_json::to_vec(&json!({"base_url":"","verify_base_url":server.url})).unwrap(),
+    )
+    .unwrap();
+    router
+        .authenticate_verified("fixture-key", token.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(server.count(), 3);
+
+    // Expired TTL (> 2s) must re-verify.
+    let (_, fresh_token) = router
+        .authenticate_with_token("fixture-key", true)
+        .await
+        .unwrap();
+    assert_eq!(server.count(), 4);
+    tokio::time::sleep(std::time::Duration::from_millis(2050)).await;
+    router
+        .authenticate_verified("fixture-key", fresh_token.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(server.count(), 5);
+}

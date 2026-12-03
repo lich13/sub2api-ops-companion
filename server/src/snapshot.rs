@@ -595,7 +595,6 @@ impl Runtime {
         for account in &mut accounts {
             let id = integer(&account["id"]).unwrap();
             account["usage"]["stats_status"] = if stats_failed { "error" } else { "ok" }.into();
-            account["usage_windows"] = account["usage"]["windows"].clone();
             if crate::model_target::supported(account) {
                 account["degradation_mark"] = match &marks {
                     Ok(state) => {
@@ -668,7 +667,6 @@ impl Runtime {
             Some(usage) => usage,
             None => self.local_account_usage(row).await?,
         };
-        account["usage_windows"] = account["usage"]["windows"].clone();
         account["auto_reset_credit"] = crate::credit::rules::project(
             &meta["auto_reset_credit"],
             &meta["credit_result_notifications"],

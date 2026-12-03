@@ -1,4 +1,4 @@
-use super::{id, ids, native, native_confirmed, native_reached, Operations};
+use super::{edit_operation_store, id, ids, native, native_confirmed, native_reached, Operations};
 use crate::{
     account_templates,
     compat::{digest, integer, string, truthy},
@@ -185,7 +185,7 @@ impl Operations {
         )
     }
     pub(crate) fn refresh_chunks(&self, bid: &str) -> Result<()> {
-        self.store.transaction(|data| {
+        edit_operation_store(&self.store, false, |data, touched| {
             let jobs = &data["jobs"];
             let updates = data["batches"][bid]
                 .get("chunks")
@@ -219,8 +219,11 @@ impl Operations {
                     }
                 })
                 .collect::<Vec<_>>();
-            for (index, status) in updates {
-                data["batches"][bid]["chunks"][index]["status"] = status.into();
+            if !updates.is_empty() {
+                for (index, status) in updates {
+                    data["batches"][bid]["chunks"][index]["status"] = status.into();
+                }
+                touched.batches.insert(bid.to_owned());
             }
             Ok(())
         })
@@ -283,7 +286,8 @@ impl Operations {
         if candidates.is_empty() {
             return Ok(());
         }
-        let key = self.key(string(&candidates[0]["id"]))?;
+        let first_id = string(&candidates[0]["id"]);
+        let key = self.key(first_id)?;
         if key.is_empty() {
             let missing: Vec<(&str, &str, Value)> = candidates
                 .iter()
@@ -298,7 +302,16 @@ impl Operations {
             self.update_many_matching(&missing)?;
             return Ok(());
         }
-        self.actions.upstream.authenticate(&key, true).await?;
+        let verified = self
+            .verified_auths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(first_id)
+            .cloned();
+        self.actions
+            .upstream
+            .authenticate_verified(&key, verified.as_ref())
+            .await?;
         let mut scopes = BTreeMap::new();
         for chunk in candidates.chunks(100) {
             if self.actions.supervisor.is_stopping() {
@@ -451,10 +464,11 @@ impl Operations {
     fn record_native(&self, bid: &str, jobs: &[Value]) -> Result<Vec<Value>> {
         let cid = id();
         let at = crate::compat::datetime(self.backend.now());
-        self.store.transaction(|data| {
+        edit_operation_store(&self.store, false, |data, touched| {
             let mut selected = vec![];
             for job in jobs {
-                let live = &mut data["jobs"][string(&job["id"])];
+                let jid = string(&job["id"]).to_owned();
+                let live = &mut data["jobs"][&jid];
                 if live["status"] != "queued" {
                     continue;
                 }
@@ -463,6 +477,7 @@ impl Operations {
                         .as_object().unwrap().clone(),
                 );
                 selected.push(live.clone());
+                touched.jobs.insert(jid);
             }
             if !selected.is_empty() {
                 let batch = &mut data["batches"][bid];
@@ -472,6 +487,7 @@ impl Operations {
                 batch["chunks"].as_array_mut().ok_or_else(Error::internal)?.push(
                     json!({"id":cid,"job_ids":selected.iter().map(|j|&j["id"]).collect::<Vec<_>>(),"account_ids":selected.iter().map(|j|&j["account_id"]).collect::<Vec<_>>(),"status":"dispatched","execution_mode":"native","dispatched_at":at}),
                 );
+                touched.batches.insert(bid.to_owned());
             }
             Ok(selected)
         })
@@ -583,13 +599,15 @@ impl Operations {
             ));
         }
         self.update_many(&updates)?;
+        self.backend.invalidate_snapshot();
         for (job, (_, changes)) in selected.iter().zip(&updates) {
             if action == "delete" && changes["status"] == "completed" {
                 self.notify_deleted_job(job);
             }
             self.audit(job, string(&changes["status"]));
         }
-        self.store.transaction(|data| {
+        edit_operation_store(&self.store, false, |data, touched| {
+            let mut changed = false;
             for chunk in data["batches"][bid]["chunks"]
                 .as_array_mut()
                 .into_iter()
@@ -598,7 +616,11 @@ impl Operations {
                 if chunk["id"] == selected[0]["dispatch_id"] {
                     chunk["status"] = "checked".into();
                     chunk["response_valid"] = parsed.is_some().into();
+                    changed = true;
                 }
+            }
+            if changed {
+                touched.batches.insert(bid.to_owned());
             }
             Ok(())
         })?;

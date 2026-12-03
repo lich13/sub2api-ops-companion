@@ -65,24 +65,61 @@ impl Runtime {
         let handle = self.actions.supervisor.spawn("quota_refresh", async move {
             let openai = Arc::new(tokio::sync::Semaphore::new(limit));
             let grok = Arc::new(tokio::sync::Semaphore::new(limit));
+            let last_invalidated = Arc::new(std::sync::Mutex::new(None::<Instant>));
             stream::iter(rows.into_iter().enumerate().map(|(index, row)| {
-                let runtime=runtime.clone();let key=key.clone();let capacity=if row["platform"]=="openai" {openai.clone()}else {grok.clone()};async move {
-                    let _platform=capacity.acquire_owned().await;
-                    let result=runtime.refresh_quota_item(index,&row,&key,requested).await;
-                    runtime.quota_item(index,match result {
-                        Ok(result)=>result,
-                        Err(error)=>json!({"status":"failed","error":crate::security::safe_error(&error.detail,200),"error_code":"quota_query_failed"}),
-                    },true);
-                    runtime.invalidate_snapshot();
+                let runtime = runtime.clone();
+                let key = key.clone();
+                let last_invalidated = last_invalidated.clone();
+                let capacity = if row["platform"] == "openai" {
+                    openai.clone()
+                } else {
+                    grok.clone()
+                };
+                async move {
+                    let _platform = capacity.acquire_owned().await;
+                    let result = runtime
+                        .refresh_quota_item(index, &row, &key, requested)
+                        .await;
+                    runtime.quota_item(
+                        index,
+                        match result {
+                            Ok(result) => result,
+                            Err(error) => json!({
+                                "status": "failed",
+                                "error": crate::security::safe_error(&error.detail, 200),
+                                "error_code": "quota_query_failed"
+                            }),
+                        },
+                        true,
+                    );
+                    let should_invalidate = {
+                        let mut last = last_invalidated.lock().unwrap_or_else(|e| e.into_inner());
+                        match *last {
+                            Some(at) if at.elapsed() < Duration::from_secs(1) => false,
+                            _ => {
+                                *last = Some(Instant::now());
+                                true
+                            }
+                        }
+                    };
+                    if should_invalidate {
+                        runtime.invalidate_snapshot();
+                    }
                 }
-            })).buffer_unordered(limit*2).collect::<Vec<_>>().await;
-            let mut batch = runtime
-                .quota_batch
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            batch["status"] = "completed".into();
-            batch["completed"] = batch["total"].clone();
-            batch["completed_at"] = datetime(runtime.monitor.now()).into();
+            }))
+            .buffer_unordered(limit * 2)
+            .collect::<Vec<_>>()
+            .await;
+            {
+                let mut batch = runtime
+                    .quota_batch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                batch["status"] = "completed".into();
+                batch["completed"] = batch["total"].clone();
+                batch["completed_at"] = datetime(runtime.monitor.now()).into();
+            }
+            runtime.invalidate_snapshot();
         });
         *self.quota_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         Ok(batch)
@@ -111,7 +148,9 @@ impl Runtime {
                 return Err(Error::new(409, "账号类型已变化"));
             }
             self.quota_item(index, json!({"status":"running"}), false);
-            let (_, usage) = self.account_usage_from_row(live, key, true, false).await?;
+            let (_, usage) = self
+                .account_usage_from_row_opts(live, key, true, false, false)
+                .await?;
             let partial = matches!(
                 string(&usage["status"]),
                 "error" | "authorization_required" | "unavailable"
@@ -139,7 +178,7 @@ impl Runtime {
                 Err(error) if error.status.as_u16() == 409 => {
                     drop(budget);
                     self.quota_item(index, json!({"status":"queued"}), false);
-                    let _ = tokio::time::timeout(Duration::from_millis(100), notified).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
                     continue;
                 }
                 Err(error) => return Err(error),

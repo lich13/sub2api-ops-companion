@@ -10,6 +10,7 @@ pub(super) struct Call<'a> {
     pub payload: &'a Value,
     pub accepts_gzip: bool,
     pub if_none_match: Option<&'a str>,
+    pub verified_auth: &'a std::sync::Mutex<Option<crate::upstream::VerifiedAuth>>,
 }
 
 pub(super) enum DispatchReply {
@@ -45,6 +46,7 @@ impl<'a> Call<'a> {
             payload: p,
             accepts_gzip,
             if_none_match,
+            verified_auth,
         } = *self;
         let accepted = StatusCode::ACCEPTED;
         let action: Action<'a> = match route {
@@ -153,7 +155,10 @@ impl<'a> Call<'a> {
                 q.empty()?;
                 reply!(r.account_usage(id, key, false).await?)
             }
-            AccountKeyQuota(_id) => return Err(Error::new(501, "Not Implemented")),
+            AccountKeyQuota(id) => {
+                q.empty()?;
+                reply!(r.account_key_quota(id).await?)
+            }
             AccountSettings(id) => reply!(r.actions.settings_view(id).await?),
             AccountModels(id) => {
                 let test_models = match q.get("purpose") {
@@ -166,10 +171,13 @@ impl<'a> Call<'a> {
             }
             SubmitOperation(id) => {
                 let submission = crate::request_schema::submission(p)?;
-                reply!(
-                    accepted,
-                    r.operations.submit_validated(id, submission, key).await?
-                )
+                reply!(accepted, {
+                    let auth = verified_auth
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    r.operations.submit_http(id, submission, key, auth).await?
+                })
             }
             ApplyCredentials(id) => {
                 q.empty()?;
@@ -195,17 +203,32 @@ impl<'a> Call<'a> {
             ModelTest(id) => reply!(r.tests.get(id)?),
             CancelModelTest(id) => reply!(r.tests.cancel(id).await?),
             RetryModelTest(id) => reply!(r.tests.retry_failed(id, string(&p["request_id"])).await?),
-            Operations => reply!(r.operations.listing(q.get("batch_id"))?),
-            SubmitBatch | ApplyTemplate => reply!(
-                accepted,
+            Operations => {
+                let batch_id = q.get("batch_id");
+                let wait_ms = if batch_id.is_some() {
+                    q.number("wait_ms", 0, 1500)?.unwrap_or(0) as u64
+                } else {
+                    if q.get("wait_ms").is_some() {
+                        return Err(Error::invalid());
+                    }
+                    0
+                };
+                reply!(r.operations.listing_wait(batch_id, wait_ms).await?)
+            }
+            SubmitBatch | ApplyTemplate => reply!(accepted, {
+                let auth = verified_auth
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 r.operations
-                    .submit_batch_validated(p, key, route == ApplyTemplate)
+                    .submit_batch_http(p, key, route == ApplyTemplate, auth)
                     .await?
-            ),
+            }),
             CancelBatch(id) => reply!(r.operations.cancel_batch(id).await?),
             Operation(id) => {
                 let after = q.number("after_event", 0, i64::MAX)?.unwrap_or(0) as usize;
-                reply!(r.operations.get(id, after)?)
+                let wait_ms = q.number("wait_ms", 0, 1500)?.unwrap_or(0) as u64;
+                reply!(r.operations.get_wait(id, after, wait_ms).await?)
             }
             CancelOperation(id) => reply!(r.operations.cancel(id).await?),
             Priorities if method == Method::GET => reply!(r.priorities.view().await?),

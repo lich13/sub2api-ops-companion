@@ -8,9 +8,12 @@ use crate::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, SystemTime},
 };
 use tokio::sync::{watch, Semaphore};
@@ -85,13 +88,29 @@ impl QuotaView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProtocolKind {
+    Sub2Api,
+    NewApi,
+}
+
+struct Flight {
+    claimed_http: Arc<AtomicBool>,
+    has_manual_worker: bool,
+    workers: Arc<AtomicUsize>,
+    tx: Arc<watch::Sender<Option<QuotaView>>>,
+    rx: watch::Receiver<Option<QuotaView>>,
+}
+
 struct Entry {
     view: QuotaView,
-    flight: Option<watch::Receiver<Option<QuotaView>>>,
+    flight: Option<Flight>,
 }
 struct Shared {
     entries: Mutex<HashMap<String, Entry>>,
-    permits: Semaphore,
+    protocols: Mutex<HashMap<(String, bool), ProtocolKind>>,
+    auto_permits: Semaphore,
+    manual_permits: Semaphore,
 }
 #[derive(Clone)]
 pub struct Service {
@@ -101,6 +120,7 @@ pub struct Service {
     client: reqwest::Client,
     tasks: crate::tasks::Tasks,
 }
+#[derive(Clone)]
 pub struct Query {
     clock: crate::compat::WallClock,
     pub id: String,
@@ -109,6 +129,7 @@ pub struct Query {
     pub token: String,
     pub quota_access_token: Option<String>,
     client: reqwest::Client,
+    shared: Arc<Shared>,
 }
 fn seconds(raw: &Value) -> Result<u64> {
     raw["seconds"]
@@ -162,7 +183,9 @@ impl Service {
             clock: Arc::new(chrono::Utc::now),
             shared: Arc::new(Shared {
                 entries: Mutex::new(HashMap::new()),
-                permits: Semaphore::new(3),
+                protocols: Mutex::new(HashMap::new()),
+                auto_permits: Semaphore::new(3),
+                manual_permits: Semaphore::new(6),
             }),
             config: Store::new(path, json!({"seconds":60,"accounts":{}}), valid_object),
             tasks: crate::tasks::Tasks::default(),
@@ -179,10 +202,16 @@ impl Service {
         self.tasks = crate::tasks::Tasks::supervised(supervisor);
     }
     pub async fn close(&self) {
-        self.shared.permits.close();
+        self.shared.auto_permits.close();
+        self.shared.manual_permits.close();
         self.tasks.close(0).await;
         self.shared
             .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.shared
+            .protocols
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -208,6 +237,40 @@ impl Service {
         self.config.transaction(|raw| {
             if let Some(accounts) = raw["accounts"].as_object_mut() {
                 accounts.remove(&key);
+            }
+            Ok(())
+        })
+    }
+    #[allow(dead_code)]
+    pub(crate) fn remove_deleted_accounts(&self, deleted_ids: &BTreeSet<i64>) -> Result<()> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<String> = deleted_ids.iter().map(i64::to_string).collect();
+        {
+            let mut entries = self
+                .shared
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for key in &keys {
+                entries.remove(key);
+            }
+        }
+        let has_saved = self
+            .config
+            .read_shared()?
+            .get("accounts")
+            .and_then(Value::as_object)
+            .is_some_and(|accounts| keys.iter().any(|k| accounts.contains_key(k)));
+        if !has_saved {
+            return Ok(());
+        }
+        self.config.transaction(|raw| {
+            if let Some(accounts) = raw["accounts"].as_object_mut() {
+                for key in &keys {
+                    accounts.remove(key);
+                }
             }
             Ok(())
         })
@@ -283,7 +346,11 @@ impl Service {
         })?;
         if let Some(id) = id {
             if changed {
-                self.shared.entries.lock().unwrap().remove(&id.to_string());
+                self.shared
+                    .entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id.to_string());
             }
             self.account_settings(id)
         } else {
@@ -304,6 +371,7 @@ impl Service {
             token: key,
             quota_access_token: access,
             client: self.client.clone(),
+            shared: self.shared.clone(),
         })
     }
     fn schedule(view: &mut QuotaView, interval: u64) {
@@ -316,13 +384,150 @@ impl Service {
         view.stale =
             view.success_at.is_some() && (view.state == "error" || view.state == "unsupported");
     }
+    pub(crate) fn cached(&self, input: &Query) -> Result<Option<QuotaView>> {
+        let interval = self.settings()?["seconds"].as_u64().unwrap();
+        let mut entries = self
+            .shared
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(e) = entries.get_mut(&input.id) else {
+            return Ok(None);
+        };
+        if e.view.version != input.version {
+            *e = Entry {
+                view: QuotaView::empty(&input.version),
+                flight: None,
+            };
+            return Ok(None);
+        }
+        Self::schedule(&mut e.view, interval);
+        if e.view.checked_at.is_none() && e.view.state == "idle" {
+            return Ok(None);
+        }
+        Ok(Some(e.view.clone()))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_worker(
+        &self,
+        input: Query,
+        previous: QuotaView,
+        interval: u64,
+        manual: bool,
+        claimed_http: Arc<AtomicBool>,
+        workers: Arc<AtomicUsize>,
+        tx: Arc<watch::Sender<Option<QuotaView>>>,
+        flight: watch::Receiver<Option<QuotaView>>,
+    ) -> Result<()> {
+        workers.fetch_add(1, Ordering::AcqRel);
+        let cleanup_workers = workers.clone();
+        let service = self.clone();
+        if let Err(error) = self.tasks.spawn(async move {
+            let shared = service.shared.clone();
+            let id = input.id.clone();
+            let _cleanup = crate::supervision::on_drop(move || {
+                if cleanup_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    if let Some(entry) = shared
+                        .entries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(&id)
+                    {
+                        if entry
+                            .flight
+                            .as_ref()
+                            .is_some_and(|current| current.rx.same_channel(&flight))
+                        {
+                            entry.flight = None;
+                        }
+                    }
+                }
+            });
+            let semaphore = if manual {
+                &service.shared.manual_permits
+            } else {
+                &service.shared.auto_permits
+            };
+            let Ok(_permit) = semaphore.acquire().await else {
+                return;
+            };
+            if service.tasks.is_closed() {
+                return;
+            }
+            if claimed_http
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            let result = if input.token.is_empty() {
+                Err(Failure::new("账号 API Key 未配置"))
+            } else {
+                fetch(&input).await
+            };
+            let mut view = previous;
+            view.checked_at = Some(unix(&service.clock));
+            view.retry_at = None;
+            match result {
+                Ok(Some(data)) => {
+                    view.source = Some(data.source.into());
+                    view.plans = data.plans;
+                    view.subscriptions = data.subscriptions;
+                    view.key_status = data.key_status;
+                    view.expires_at = data.expires_at;
+                    view.expires_at_unix = data.expires_at_unix;
+                    view.today = data.today;
+                    view.total_usage = data.total_usage;
+                    view.state = "ok".into();
+                    view.error = data.warning;
+                    view.retry_at = data.retry_at;
+                    view.success_at = view.checked_at;
+                }
+                Ok(None) => {
+                    view.state = "unsupported".into();
+                    view.error = Some("不可查询：未识别 Sub2API 或 New API 额度接口".into());
+                }
+                Err(error) => {
+                    view.state = "error".into();
+                    view.error = Some(error.message);
+                    view.retry_at = error.retry_at;
+                }
+            }
+            Self::schedule(&mut view, interval);
+            if let Some(e) = service
+                .shared
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&input.id)
+                .filter(|e| {
+                    e.view.version == input.version
+                        && e.flight
+                            .as_ref()
+                            .is_some_and(|current| current.rx.same_channel(&tx.subscribe()))
+                })
+            {
+                e.view = view.clone();
+                e.flight = None;
+            }
+            tx.send_replace(Some(view));
+        }) {
+            workers.fetch_sub(1, Ordering::AcqRel);
+            return Err(error);
+        }
+        Ok(())
+    }
     pub(crate) async fn query(&self, input: Query, force: bool) -> Result<QuotaView> {
         if self.tasks.is_closed() {
             return Err(Error::new(503, "服务正在停止"));
         }
         let interval = self.settings()?["seconds"].as_u64().unwrap();
         let mut rx = {
-            let mut entries = self.shared.entries.lock().unwrap();
+            let mut entries = self
+                .shared
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let e = entries.entry(input.id.clone()).or_insert_with(|| Entry {
                 view: QuotaView::empty(&input.version),
                 flight: None,
@@ -334,8 +539,36 @@ impl Service {
                 };
             }
             Self::schedule(&mut e.view, interval);
-            if let Some(rx) = &e.flight {
-                rx.clone()
+            if let Some(flight) = &mut e.flight {
+                if force
+                    && !flight.has_manual_worker
+                    && !flight.claimed_http.load(Ordering::Acquire)
+                {
+                    let previous = e.view.clone();
+                    let claimed_http = flight.claimed_http.clone();
+                    let workers = flight.workers.clone();
+                    let tx = flight.tx.clone();
+                    let rx = flight.rx.clone();
+                    flight.has_manual_worker = true;
+                    if let Err(error) = self.spawn_worker(
+                        input,
+                        previous,
+                        interval,
+                        true,
+                        claimed_http,
+                        workers,
+                        tx,
+                        rx.clone(),
+                    ) {
+                        if let Some(f) = &mut e.flight {
+                            f.has_manual_worker = false;
+                        }
+                        return Err(error);
+                    }
+                    rx
+                } else {
+                    flight.rx.clone()
+                }
             } else if e.view.retry_at.is_some_and(|at| at > unix(&self.clock))
                 || (!force
                     && (interval == 0
@@ -347,87 +580,26 @@ impl Service {
             } else {
                 let previous = e.view.clone();
                 let (tx, rx) = watch::channel(None);
-                e.flight = Some(rx.clone());
-                let service = self.clone();
-                let flight = rx.clone();
-                if let Err(error) = self.tasks.spawn(async move {
-                    let shared = service.shared.clone();
-                    let id = input.id.clone();
-                    let _cleanup = crate::supervision::on_drop(move || {
-                        if let Some(entry) = shared
-                            .entries
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .get_mut(&id)
-                        {
-                            if entry
-                                .flight
-                                .as_ref()
-                                .is_some_and(|current| current.same_channel(&flight))
-                            {
-                                entry.flight = None;
-                            }
-                        }
-                    });
-                    let Ok(_permit) = service.shared.permits.acquire().await else {
-                        return;
-                    };
-                    if service.tasks.is_closed() {
-                        return;
-                    }
-                    let result = if input.token.is_empty() {
-                        Err(Failure::new("账号 API Key 未配置"))
-                    } else {
-                        fetch(&input).await
-                    };
-                    let mut view = previous;
-                    view.checked_at = Some(unix(&service.clock));
-                    view.retry_at = None;
-                    match result {
-                        Ok(Some(data)) => {
-                            view.source = Some(data.source.into());
-                            view.plans = data.plans;
-                            view.subscriptions = data.subscriptions;
-                            view.key_status = data.key_status;
-                            view.expires_at = data.expires_at;
-                            view.expires_at_unix = data.expires_at_unix;
-                            view.today = data.today;
-                            view.total_usage = data.total_usage;
-                            view.state = "ok".into();
-                            view.error = data.warning;
-                            view.retry_at = data.retry_at;
-                            view.success_at = view.checked_at;
-                        }
-                        Ok(None) => {
-                            view.state = "unsupported".into();
-                            view.error =
-                                Some("不可查询：未识别 Sub2API 或 New API 额度接口".into());
-                        }
-                        Err(error) => {
-                            view.state = "error".into();
-                            view.error = Some(error.message);
-                            view.retry_at = error.retry_at;
-                        }
-                    }
-                    Self::schedule(&mut view, interval);
-                    if let Some(e) = service
-                        .shared
-                        .entries
-                        .lock()
-                        .unwrap()
-                        .get_mut(&input.id)
-                        .filter(|e| {
-                            e.view.version == input.version
-                                && e.flight
-                                    .as_ref()
-                                    .is_some_and(|current| current.same_channel(&tx.subscribe()))
-                        })
-                    {
-                        e.view = view.clone();
-                        e.flight = None;
-                    }
-                    tx.send_replace(Some(view));
-                }) {
+                let tx = Arc::new(tx);
+                let claimed_http = Arc::new(AtomicBool::new(false));
+                let workers = Arc::new(AtomicUsize::new(0));
+                e.flight = Some(Flight {
+                    claimed_http: claimed_http.clone(),
+                    has_manual_worker: force,
+                    workers: workers.clone(),
+                    tx: tx.clone(),
+                    rx: rx.clone(),
+                });
+                if let Err(error) = self.spawn_worker(
+                    input,
+                    previous,
+                    interval,
+                    force,
+                    claimed_http,
+                    workers,
+                    tx,
+                    rx.clone(),
+                ) {
                     e.flight = None;
                     return Err(error);
                 }
@@ -1041,34 +1213,86 @@ async fn fetch(input: &Query) -> std::result::Result<Option<Data>, Failure> {
         }
         return Ok(Some(data));
     }
-    let first = get(input, sub, true).await?;
-    if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
-        if let Some(data) = first.body.as_ref().and_then(sub2) {
-            return Ok(Some(data));
+    let cache_key = (input.base.clone(), false);
+    let remember = |kind: ProtocolKind| {
+        let mut protocols = input
+            .shared
+            .protocols
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if protocols.len() >= 1024 && !protocols.contains_key(&cache_key) {
+            protocols.clear();
         }
-    }
-    let second = get(input, new, true).await?;
-    if (200..300).contains(&second.status) {
-        if let Some(mut data) = second
-            .body
-            .as_ref()
-            .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
-        {
-            match get(input, status, false).await {
-                Ok(response) if response.status == 200 => {
-                    if let Some(body) = response.body {
-                        convert(&mut data, &body);
-                    }
+        protocols.insert(cache_key.clone(), kind);
+    };
+    let resolve_newapi = |mut data: Data, status_url: String| async move {
+        match get(input, status_url, false).await {
+            Ok(response) if response.status == 200 => {
+                if let Some(body) = response.body {
+                    convert(&mut data, &body);
                 }
-                Err(failure) => {
-                    data.warning = Some(format!("额度已更新，单位查询失败：{}", failure.message));
-                    data.retry_at = failure.retry_at;
-                }
-                _ => {}
             }
-            return Ok(Some(data));
+            Err(failure) => {
+                data.warning = Some(format!("额度已更新，单位查询失败：{}", failure.message));
+                data.retry_at = failure.retry_at;
+            }
+            _ => {}
         }
-    }
+        data
+    };
+    let cached_kind = input
+        .shared
+        .protocols
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+        .copied();
+    let (first, second) = if cached_kind == Some(ProtocolKind::NewApi) {
+        let second = get(input, new, true).await?;
+        if (200..300).contains(&second.status) {
+            if let Some(data) = second
+                .body
+                .as_ref()
+                .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
+            {
+                return Ok(Some(resolve_newapi(data, status).await));
+            }
+        }
+        input
+            .shared
+            .protocols
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&cache_key);
+        let first = get(input, sub, true).await?;
+        if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
+            if let Some(data) = first.body.as_ref().and_then(sub2) {
+                remember(ProtocolKind::Sub2Api);
+                return Ok(Some(data));
+            }
+        }
+        (first, second)
+    } else {
+        let first = get(input, sub, true).await?;
+        if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
+            if let Some(data) = first.body.as_ref().and_then(sub2) {
+                remember(ProtocolKind::Sub2Api);
+                return Ok(Some(data));
+            }
+        }
+        let second = get(input, new, true).await?;
+        if (200..300).contains(&second.status) {
+            if let Some(data) = second
+                .body
+                .as_ref()
+                .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
+            {
+                remember(ProtocolKind::NewApi);
+                return Ok(Some(resolve_newapi(data, status).await));
+            }
+        }
+        (first, second)
+    };
     if [first.status, second.status]
         .iter()
         .any(|s| [401, 403].contains(s))

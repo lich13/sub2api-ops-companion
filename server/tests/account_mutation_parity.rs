@@ -7347,3 +7347,259 @@ async fn large_proxy_import_requires_valid_auth_and_accepts_over_2mib_when_authe
     assert_eq!(auth_json["proxy_created"], 1);
     h.finish().await;
 }
+
+#[tokio::test]
+async fn fast_key_quota_read_long_poll_immediate_dispatch_and_snapshot_etag_contract() {
+    let mut harness = Harness::new().await;
+    let base = format!(
+        "{}/fixture-billing/parent/v1",
+        harness
+            .runtime
+            .actions
+            .settings
+            .base_url
+            .trim_end_matches('/')
+    );
+    let apikey_id = harness
+        .insert_account("openai", "apikey", json!({}), json!({}), None, &[])
+        .await;
+    sqlx::query("UPDATE accounts SET credentials=jsonb_build_object('base_url',$1::text,'api_key','fixture-parent') WHERE id=$2")
+        .bind(&base)
+        .bind(apikey_id)
+        .execute(&harness.runtime.db.pool)
+        .await
+        .unwrap();
+    let oauth_id = harness
+        .insert_account("openai", "oauth", json!({}), json!({}), None, &[])
+        .await;
+
+    // 1) Capabilities advertise both new protocol flags.
+    let (cap_status, caps, _) = harness.request(Method::GET, "capabilities", None).await;
+    assert_eq!(cap_status, 200);
+    assert_eq!(caps["key_quota_fast_read"], true);
+    assert_eq!(caps["operation_long_poll"], true);
+
+    // 2) GET /accounts/{id}/key-quota enforces empty query, 404/422, null before sample, and zero persistence.
+    assert_eq!(
+        harness
+            .request(
+                Method::GET,
+                &format!("accounts/{apikey_id}/key-quota?extra=1"),
+                None
+            )
+            .await
+            .0,
+        422
+    );
+    assert_eq!(
+        harness
+            .request(Method::GET, "accounts/999999/key-quota", None)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        harness
+            .request(Method::GET, &format!("accounts/{oauth_id}/key-quota"), None)
+            .await
+            .0,
+        422
+    );
+    let (kq_status, kq_initial, _) = harness
+        .request(
+            Method::GET,
+            &format!("accounts/{apikey_id}/key-quota"),
+            None,
+        )
+        .await;
+    assert_eq!(kq_status, 200);
+    assert_eq!(
+        kq_initial,
+        json!({"account_id": apikey_id, "key_quota": null})
+    );
+
+    // Start live runtime to verify immediate single-account dispatch, VerifiedAuth probe reuse, and wait_ms.
+    harness.runtime.start().await.unwrap();
+    let (_, snap_resp_etag) = {
+        let res = harness
+            .client
+            .get(format!("{}/api/desktop/v1/snapshot", harness.base_url))
+            .header("x-api-key", ADMIN_KEY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        let etag = res.headers()["etag"].to_str().unwrap().to_owned();
+        (res.bytes().await.unwrap(), etag)
+    };
+
+    // Parameter validation on wait_ms.
+    assert_eq!(
+        harness
+            .request(Method::GET, "account-operations?wait_ms=100", None)
+            .await
+            .0,
+        422
+    );
+
+    // Submit connection test on oauth_id: must NOT invalidate snapshot ETag, must dispatch immediately,
+    // and VerifiedAuth must avoid a duplicate /api/v1/admin/groups/all probe!
+    let groups_before = harness
+        .upstream
+        .matching(Method::GET, "/api/v1/admin/groups/all")
+        .len();
+    let oauth_row = harness.account(oauth_id).await;
+    let (sub_status, test_job, _) = harness
+        .request(
+            Method::POST,
+            &format!("accounts/{oauth_id}/operations"),
+            Some(single_operation(
+                "test",
+                json!({"confirmed": true, "mode": "default", "model_id": "fixture-model-a"}),
+                operation_version(&oauth_row, "test"),
+                "fixture-immediate-test-0001",
+            )),
+        )
+        .await;
+    assert_eq!(sub_status, 202);
+    let test_jid = test_job["id"].as_str().unwrap();
+
+    // Snapshot ETag remains 304 Not Modified after read-only test enqueue!
+    let snap_304 = harness
+        .client
+        .get(format!("{}/api/desktop/v1/snapshot", harness.base_url))
+        .header("x-api-key", ADMIN_KEY)
+        .header("if-none-match", &snap_resp_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(snap_304.status().as_u16(), 304);
+
+    assert_eq!(
+        harness
+            .request(
+                Method::GET,
+                &format!("account-operations/{test_jid}?wait_ms=1501"),
+                None
+            )
+            .await
+            .0,
+        422
+    );
+    assert_eq!(
+        harness
+            .request(
+                Method::GET,
+                &format!("account-operations/{test_jid}?wait_ms=-1"),
+                None
+            )
+            .await
+            .0,
+        422
+    );
+
+    // Long-poll wait_ms wakes immediately on completion without fixed backoff sleep.
+    let mut polled = test_job.clone();
+    for _ in 0..5 {
+        let (st, next, _) = harness
+            .request(
+                Method::GET,
+                &format!("account-operations/{test_jid}?after_event=0&wait_ms=1200"),
+                None,
+            )
+            .await;
+        assert_eq!(st, 200);
+        polled = next;
+        if polled["status"] == "completed" {
+            break;
+        }
+    }
+    assert_eq!(polled["status"], "completed");
+    let groups_after = harness
+        .upstream
+        .matching(Method::GET, "/api/v1/admin/groups/all")
+        .len();
+    assert_eq!(
+        groups_after - groups_before,
+        1,
+        "HTTP entry VerifiedAuth must skip duplicate probe inside Operations::run"
+    );
+
+    // Terminal job with wait_ms=1500 returns immediately without sleeping.
+    let t_start = std::time::Instant::now();
+    let (term_st, term_view, _) = harness
+        .request(
+            Method::GET,
+            &format!("account-operations/{test_jid}?wait_ms=1500"),
+            None,
+        )
+        .await;
+    assert_eq!(term_st, 200);
+    assert_eq!(term_view["status"], "completed");
+    assert!(t_start.elapsed() < Duration::from_millis(400));
+
+    // Refresh API key quota via usage operation, then fast-read via GET /accounts/{id}/key-quota.
+    let apikey_row = harness.account(apikey_id).await;
+    let (u_st, u_job, _) = harness
+        .request(
+            Method::POST,
+            &format!("accounts/{apikey_id}/operations"),
+            Some(single_operation(
+                "usage",
+                json!({"action": "query_usage"}),
+                operation_version(&apikey_row, "usage"),
+                "fixture-fast-kq-op-0001",
+            )),
+        )
+        .await;
+    assert_eq!(u_st, 202);
+    let u_done = harness
+        .wait_job(u_job["id"].as_str().unwrap(), &["completed"])
+        .await;
+    assert!(u_done["result"]["account"]["usage"]
+        .get("key_quota")
+        .is_none());
+    assert!(!harness
+        .runtime
+        .operations
+        .store
+        .read_shared()
+        .unwrap()
+        .to_string()
+        .contains("key_quota"));
+
+    let (kq_ok_status, kq_populated, _) = harness
+        .request(
+            Method::GET,
+            &format!("accounts/{apikey_id}/key-quota"),
+            None,
+        )
+        .await;
+    assert_eq!(kq_ok_status, 200);
+    assert_eq!(kq_populated["account_id"], apikey_id);
+    assert_eq!(kq_populated["key_quota"]["plans"][0]["remaining"], 5.0);
+    assert!(sub2ops_protocol::response::client_response(
+        "GET",
+        &format!("/accounts/{apikey_id}/key-quota"),
+        kq_populated
+    )
+    .is_some());
+
+    // Credential change invalidates cached QuotaView version on fast read.
+    sqlx::query("UPDATE accounts SET credentials=jsonb_build_object('base_url',$1::text,'api_key','fixture-rotated') WHERE id=$2")
+        .bind(&base)
+        .bind(apikey_id)
+        .execute(&harness.runtime.db.pool)
+        .await
+        .unwrap();
+    let (_, kq_after_rotate, _) = harness
+        .request(
+            Method::GET,
+            &format!("accounts/{apikey_id}/key-quota"),
+            None,
+        )
+        .await;
+    assert_eq!(kq_after_rotate["key_quota"], Value::Null);
+
+    harness.finish().await;
+}

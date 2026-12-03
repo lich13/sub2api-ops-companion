@@ -186,12 +186,89 @@ pub fn validate_store(data: &Value) -> Result<()> {
     Ok(())
 }
 
-fn validate_store_incremental(before: &Value, after: &Value, pruned: bool) -> Result<()> {
+#[derive(Default)]
+pub(crate) struct TouchedEntries {
+    pub jobs: BTreeSet<String>,
+    pub batches: BTreeSet<String>,
+    pub requests: BTreeSet<String>,
+    pub batch_requests: BTreeSet<String>,
+}
+
+fn validate_store_incremental(
+    before: &Value,
+    after: &Value,
+    pruned: bool,
+    touched: Option<&TouchedEntries>,
+) -> Result<()> {
     let error = || Error::new(503, "操作状态无法读取");
-    if pruned
-        || before["jobs"]
-            .as_object()
-            .is_some_and(|prev| prev.keys().any(|k| after["jobs"].get(k).is_none()))
+    if pruned {
+        return validate_store(after);
+    }
+    if let Some(touched) = touched {
+        validate_store_envelope(after)?;
+        let prev_req = before["requests"].as_object();
+        let after_req = after["requests"].as_object().ok_or_else(error)?;
+        for req in &touched.requests {
+            let Some(id) = after_req.get(req) else {
+                return validate_store(after);
+            };
+            if prev_req.and_then(|m| m.get(req)) != Some(id) && !id.is_string() {
+                return Err(error());
+            }
+        }
+        let prev_jobs = before["jobs"].as_object();
+        let after_jobs = after["jobs"].as_object().ok_or_else(error)?;
+        for jid in &touched.jobs {
+            let Some(job) = after_jobs.get(jid) else {
+                return validate_store(after);
+            };
+            let prev_job = prev_jobs.and_then(|m| m.get(jid));
+            if prev_job != Some(job) {
+                if let Some(old_job) = prev_job {
+                    if old_job["account_id"] != job["account_id"]
+                        || old_job["repeat_series_id"] != job["repeat_series_id"]
+                    {
+                        return validate_store(after);
+                    }
+                    if old_job["batch_id"] != job["batch_id"] {
+                        if let Some((old_bid, batch)) = old_job["batch_id"]
+                            .as_str()
+                            .and_then(|bid| after["batches"].get(bid).map(|b| (bid, b)))
+                        {
+                            validate_batch_entry(after, old_bid, batch)?;
+                        }
+                    }
+                }
+                validate_job(after, job)?;
+            }
+        }
+        let prev_batches = before["batches"].as_object();
+        for bid in &touched.batches {
+            let Some(batch) = after["batches"].get(bid) else {
+                return validate_store(after);
+            };
+            if prev_batches.and_then(|m| m.get(bid)) != Some(batch) {
+                validate_batch_entry(after, bid, batch)?;
+            }
+        }
+        let prev_breq = before["batch_requests"].as_object();
+        for req in &touched.batch_requests {
+            let Some(id) = after["batch_requests"].get(req) else {
+                return validate_store(after);
+            };
+            if prev_breq.and_then(|m| m.get(req)) != Some(id)
+                && id
+                    .as_str()
+                    .is_none_or(|id| after["batches"].get(id).is_none())
+            {
+                return Err(error());
+            }
+        }
+        return Ok(());
+    }
+    if before["jobs"]
+        .as_object()
+        .is_some_and(|prev| prev.keys().any(|k| after["jobs"].get(k).is_none()))
         || before["batches"]
             .as_object()
             .is_some_and(|prev| prev.keys().any(|k| after["batches"].get(k).is_none()))
@@ -246,20 +323,49 @@ fn validate_store_incremental(before: &Value, after: &Value, pruned: bool) -> Re
     Ok(())
 }
 
+pub(crate) fn edit_operation_store<T>(
+    store: &OperationStore,
+    may_add_terminal: bool,
+    f: impl FnOnce(&mut Value, &mut TouchedEntries) -> Result<T>,
+) -> Result<T> {
+    let pruned = std::cell::Cell::new(false);
+    let touched = std::cell::RefCell::new(TouchedEntries::default());
+    store.0.transaction_diff_validated(
+        |data| {
+            OperationStore::normalize(data);
+            let out = f(data, &mut touched.borrow_mut())?;
+            if may_add_terminal {
+                pruned.set(OperationStore::prune_terminal_jobs(data));
+            }
+            Ok(out)
+        },
+        |before, after| {
+            let borrowed = touched.borrow();
+            validate_store_incremental(before, after, pruned.get(), Some(&borrowed))
+        },
+    )
+}
+
 #[derive(Clone)]
-pub struct OperationStore(pub Store);
+pub struct OperationStore(pub Store, Arc<AtomicBool>);
 impl OperationStore {
     pub fn new(path: PathBuf) -> Self {
         let lock = path.with_extension("lock");
         Self::with_lock(path, lock)
     }
     pub fn with_lock(path: PathBuf, lock: PathBuf) -> Self {
-        Self(Store::with_lock(
-            path,
-            lock,
-            json!({"version":1,"jobs":{},"requests":{},"batches":{},"batch_requests":{}}),
-            validate_store,
-        ))
+        Self(
+            Store::with_lock(
+                path,
+                lock,
+                json!({"version":1,"jobs":{},"requests":{},"batches":{},"batch_requests":{}}),
+                validate_store,
+            ),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+    pub(crate) fn is_recovered(&self) -> bool {
+        self.1.load(Ordering::Acquire)
     }
     fn normalize(data: &mut Value) {
         for field in ["batches", "batch_requests"] {
@@ -287,7 +393,7 @@ impl OperationStore {
                 pruned.set(Self::prune_terminal_jobs(data));
                 Ok(out)
             },
-            |before, after| validate_store_incremental(before, after, pruned.get()),
+            |before, after| validate_store_incremental(before, after, pruned.get(), None),
         )
     }
     fn prune_terminal_jobs(data: &mut Value) -> bool {
@@ -416,26 +522,38 @@ impl OperationStore {
                 .flatten()
                 .any(|chunk| chunk["status"] == "dispatched");
         if needs_recovery {
-            self.transaction(|state| {
+            edit_operation_store(self, false, |state, touched| {
                 if let Some(jobs) = state["jobs"].as_object_mut() {
-                    for job in jobs.values_mut().filter(|job| job["status"] == "running") {
+                    for (jid, job) in jobs
+                        .iter_mut()
+                        .filter(|(_, job)| job["status"] == "running")
+                    {
                         job["status"] = "checking".into();
                         job["reason"] = "服务重启，核对已派发请求".into();
+                        touched.jobs.insert(jid.clone());
                     }
                 }
                 if let Some(batches) = state["batches"].as_object_mut() {
-                    for chunk in batches
-                        .values_mut()
-                        .filter_map(|batch| batch["chunks"].as_array_mut())
-                        .flatten()
-                        .filter(|chunk| chunk["status"] == "dispatched")
-                    {
-                        chunk["status"] = "checking".into();
+                    for (bid, batch) in batches.iter_mut() {
+                        let mut changed = false;
+                        for chunk in batch["chunks"]
+                            .as_array_mut()
+                            .into_iter()
+                            .flatten()
+                            .filter(|chunk| chunk["status"] == "dispatched")
+                        {
+                            chunk["status"] = "checking".into();
+                            changed = true;
+                        }
+                        if changed {
+                            touched.batches.insert(bid.clone());
+                        }
                     }
                 }
                 Ok(())
             })?;
         }
+        self.1.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -484,6 +602,31 @@ const MAX_EVENT_BUFFER_ITEMS: usize = 4_096;
 const MAX_EVENT_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MEDIA_EVENT_ITEMS: usize = 8;
 const MAX_MEDIA_EVENT_BYTES: usize = 96 * 1024 * 1024;
+const MAX_TOTAL_EVENT_BUFFER_BYTES: usize = 128 * 1024 * 1024;
+
+fn estimate_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(b) => {
+            if *b {
+                4
+            } else {
+                5
+            }
+        }
+        Value::Number(_) => 16,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items.iter().fold(2usize, |acc, item| {
+            acc.saturating_add(estimate_value_bytes(item))
+                .saturating_add(1)
+        }),
+        Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(4)
+                .saturating_add(estimate_value_bytes(v))
+        }),
+    }
+}
 
 struct EventBuffer {
     items: Vec<Value>,
@@ -494,6 +637,12 @@ struct EventBuffer {
     truncated_media: bool,
     terminal_at: Option<chrono::DateTime<chrono::Utc>>,
     last_push_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl EventBuffer {
+    fn total_bytes(&self) -> usize {
+        self.bytes.saturating_add(self.media_bytes)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -512,10 +661,12 @@ pub struct Operations {
     pub backend: Arc<dyn Backend>,
     pub submit_lock: AsyncMutex<()>,
     pub keys: Mutex<BTreeMap<String, String>>,
+    verified_auths: Mutex<BTreeMap<String, crate::upstream::VerifiedAuth>>,
     events: Mutex<BTreeMap<String, EventBuffer>>,
     tasks: Mutex<BTreeMap<String, JoinHandle<()>>>,
     pub budget: Arc<Semaphore>,
     pub(crate) wake: tokio::sync::Notify,
+    progress_wake: tokio::sync::Notify,
     closing: AtomicBool,
     pub(super) cycle_poll_cache: Mutex<Option<(u64, u64, chrono::DateTime<chrono::Utc>)>>,
     scheduled_results_cache: Mutex<(u64, u64)>,
@@ -549,10 +700,12 @@ impl Operations {
             backend,
             submit_lock: AsyncMutex::new(()),
             keys: Mutex::new(BTreeMap::new()),
+            verified_auths: Mutex::new(BTreeMap::new()),
             events: Mutex::new(BTreeMap::new()),
             tasks: Mutex::new(BTreeMap::new()),
             budget,
             wake: tokio::sync::Notify::new(),
+            progress_wake: tokio::sync::Notify::new(),
             closing: AtomicBool::new(false),
             cycle_poll_cache: Mutex::new(None),
             scheduled_results_cache: Mutex::new((0, 0)),
@@ -637,6 +790,99 @@ impl Operations {
             Ok(Self::model_view(&self.backend.model_get(jid)?))
         }
     }
+    pub async fn get_wait(&self, jid: &str, after: usize, wait_ms: u64) -> Result<Value> {
+        if wait_ms == 0 {
+            return self.get(jid, after);
+        }
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        let mut initial_view: Option<Value> = None;
+        loop {
+            let store_notified = self.store.0.notified();
+            let event_notified = self.progress_wake.notified();
+            tokio::pin!(store_notified);
+            tokio::pin!(event_notified);
+            store_notified.as_mut().enable();
+            event_notified.as_mut().enable();
+
+            let view = self.get(jid, after)?;
+            let status = string(&view["status"]);
+            if !matches!(status, "queued" | "running" | "checking") {
+                return Ok(view);
+            }
+            if view["next_event"]
+                .as_u64()
+                .is_some_and(|next| (next as usize) > after)
+            {
+                return Ok(view);
+            }
+            if let Some(prev) = &initial_view {
+                if prev != &view {
+                    return Ok(view);
+                }
+            } else {
+                initial_view = Some(view.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline
+                || self.closing.load(Ordering::Acquire)
+                || self.actions.supervisor.is_stopping()
+            {
+                return Ok(view);
+            }
+            tokio::select! {
+                _ = store_notified => {}
+                _ = event_notified => {}
+                _ = tokio::time::sleep(deadline - now) => {
+                    return self.get(jid, after);
+                }
+            }
+        }
+    }
+    pub async fn listing_wait(&self, bid: Option<&str>, wait_ms: u64) -> Result<Value> {
+        let Some(bid) = bid.filter(|_| wait_ms > 0) else {
+            return self.listing(bid);
+        };
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
+        let mut initial_view: Option<Value> = None;
+        loop {
+            let store_notified = self.store.0.notified();
+            let event_notified = self.progress_wake.notified();
+            tokio::pin!(store_notified);
+            tokio::pin!(event_notified);
+            store_notified.as_mut().enable();
+            event_notified.as_mut().enable();
+
+            let view = self.listing(Some(bid))?;
+            let has_active =
+                view["items"].as_array().into_iter().flatten().any(|item| {
+                    matches!(string(&item["status"]), "queued" | "running" | "checking")
+                });
+            if !has_active {
+                return Ok(view);
+            }
+            if let Some(prev) = &initial_view {
+                if prev != &view {
+                    return Ok(view);
+                }
+            } else {
+                initial_view = Some(view.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline
+                || self.closing.load(Ordering::Acquire)
+                || self.actions.supervisor.is_stopping()
+            {
+                return Ok(view);
+            }
+            tokio::select! {
+                _ = store_notified => {}
+                _ = event_notified => {}
+                _ = tokio::time::sleep(deadline - now) => {
+                    return self.listing(Some(bid));
+                }
+            }
+        }
+    }
     pub fn listing(&self, bid: Option<&str>) -> Result<Value> {
         let data = self.store.read_shared()?;
         if let Some(bid) = bid {
@@ -718,14 +964,16 @@ impl Operations {
         &self,
         changes: &[(&str, Option<&str>, Value)],
     ) -> Result<(Vec<Value>, BTreeSet<String>)> {
+        let became_terminal = std::cell::Cell::new(false);
         let pruned = std::cell::Cell::new(false);
-        let (updated, applied) = self.store.0.transaction_validated(
+        let touched = std::cell::RefCell::new(TouchedEntries::default());
+        let (updated, applied) = self.store.0.transaction_diff_validated(
             |data| {
                 OperationStore::normalize(data);
                 let at = crate::compat::datetime(self.backend.now());
                 let mut updated = Vec::with_capacity(changes.len());
                 let mut applied = BTreeSet::new();
-                let mut became_terminal = false;
+                let mut touched_ref = touched.borrow_mut();
                 for (jid, expected_status, changes) in changes {
                     let job = data["jobs"]
                         .get_mut(*jid)
@@ -756,43 +1004,36 @@ impl Operations {
                                     .shift_remove(name);
                             }
                         }
+                        touched_ref.jobs.insert((*jid).to_owned());
                         applied.insert((*jid).to_owned());
                     }
                     let is_pending = PENDING.contains(&string(&job["status"])) || repeat_open(job);
                     if was_pending && !is_pending {
-                        became_terminal = true;
+                        became_terminal.set(true);
                     }
                     updated.push(job.clone());
                 }
-                if became_terminal {
+                drop(touched_ref);
+                if became_terminal.get() {
                     pruned.set(OperationStore::prune_terminal_jobs(data));
                 }
                 Ok((updated, applied))
             },
-            |data| {
-                if pruned.get() || changes.iter().any(|(_, _, c)| c.get("batch_id").is_some()) {
-                    validate_store(data)
-                } else {
-                    if data["version"] != 1
-                        || !data["jobs"].is_object()
-                        || !data["requests"].is_object()
-                    {
-                        return Err(Error::new(503, "操作状态无法读取"));
-                    }
-                    for (jid, _, _) in changes {
-                        let job = data["jobs"]
-                            .get(*jid)
-                            .ok_or_else(|| Error::new(503, "操作状态无法读取"))?;
-                        validate_job(data, job)?;
-                    }
-                    Ok(())
-                }
+            |before, after| {
+                let borrowed = touched.borrow();
+                validate_store_incremental(before, after, pruned.get(), Some(&borrowed))
             },
         )?;
         let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+        let mut verified = self
+            .verified_auths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for job in &updated {
             if !Self::needs_key(job) {
-                keys.remove(string(&job["id"]));
+                let id = string(&job["id"]);
+                keys.remove(id);
+                verified.remove(id);
             }
         }
         Ok((updated, applied))
@@ -888,11 +1129,92 @@ impl Operations {
         }
         Ok(())
     }
+    fn try_launch_immediate(self: &Arc<Self>, job: &Value, row: &Value) -> Result<bool> {
+        if job["status"] != "queued"
+            || job["scheduled_at"].is_string()
+            || job.get("repeat").is_some()
+            || job["next_retry_at"].is_string()
+        {
+            return Ok(false);
+        }
+        if short(job) {
+            self.launch(job.clone(), None, None);
+            return Ok(true);
+        }
+        let jid = string(&job["id"]);
+        let lock_set = crate::account_locks::lock_ids(row);
+        {
+            let data = self.store.read_shared()?;
+            let jobs = data["jobs"]
+                .as_object()
+                .ok_or_else(|| Error::new(503, "操作状态无法读取"))?;
+            let running = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if running.contains_key(jid) || running.len() >= 8 {
+                return Ok(false);
+            }
+            let occupied = running
+                .keys()
+                .filter_map(|id| jobs.get(id))
+                .filter(|j| !short(j))
+                .flat_map(|j| {
+                    [
+                        integer(&j["account_id"]).unwrap_or(0),
+                        integer(&j["parent_account_id"]).unwrap_or(0),
+                    ]
+                })
+                .filter(|id| *id > 0)
+                .any(|id| lock_set.contains(&id));
+            if occupied {
+                return Ok(false);
+            }
+        }
+        if self.actions.locks.try_ids(lock_set).is_err() {
+            return Ok(false);
+        }
+        let Ok(permit) = self.budget.clone().try_acquire_owned() else {
+            return Ok(false);
+        };
+        let test_permit = if job["action"] == "test" {
+            match self.backend.test_slots() {
+                Some(slots) => match slots.acquire()? {
+                    Some(tp) => Some(tp),
+                    None => return Ok(false),
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.launch(job.clone(), Some(permit), test_permit);
+        Ok(true)
+    }
     pub async fn submit_validated(
         self: &Arc<Self>,
         aid: i64,
         request: crate::request_schema::Submission<'_>,
         key: &str,
+    ) -> Result<Value> {
+        self.submit_validated_inner(aid, request, key, None, false)
+            .await
+    }
+    pub(crate) async fn submit_http(
+        self: &Arc<Self>,
+        aid: i64,
+        request: crate::request_schema::Submission<'_>,
+        key: &str,
+        verified_auth: Option<crate::upstream::VerifiedAuth>,
+    ) -> Result<Value> {
+        let live = self.store.is_recovered();
+        self.submit_validated_inner(aid, request, key, verified_auth.filter(|_| live), live)
+            .await
+    }
+    async fn submit_validated_inner(
+        self: &Arc<Self>,
+        aid: i64,
+        request: crate::request_schema::Submission<'_>,
+        key: &str,
+        verified_auth: Option<crate::upstream::VerifiedAuth>,
+        immediate_dispatch: bool,
     ) -> Result<Value> {
         if aid < 1 {
             return Err(Error::new(422, "账号编号无效"));
@@ -929,7 +1251,7 @@ impl Operations {
         } else {
             digest(&json!([action, payload, expected]))
         };
-        let _submit = self.submit_lock.lock().await;
+        let submit = self.submit_lock.lock().await;
         let data = self.store.read_shared()?;
         if data["batch_requests"].get(rid).is_some() {
             return Err(idempotency("请求 ID 已用于批量操作"));
@@ -947,12 +1269,18 @@ impl Operations {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(jid.into(), key.into());
+            if let Some(verified) = verified_auth {
+                self.verified_auths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(jid.into(), verified);
+            }
             return Ok(self.public(old, false, 0));
         }
         if scheduled.is_some_and(|at| at <= self.backend.now()) {
             return Err(Error::new(422, "预约时间须晚于当前时间"));
         }
-        let _priority = if action == "priority" {
+        let priority = if action == "priority" {
             Some(self.actions.priorities.enter().await?)
         } else {
             None
@@ -1019,21 +1347,33 @@ impl Operations {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(jid.clone(), key.into());
-            let tx_result = self.store.transaction(|data| {
-                for old in data["jobs"].as_object_mut().unwrap().values_mut() {
-                    if old["account_id"] == aid
-                        && old["client_id"] == client
-                        && old["action"] == action
-                        && matches!(string(&old["status"]), "queued" | "needs_confirmation")
-                        && SUPERSEDE.contains(&action)
-                    {
-                        old["status"] = "superseded".into();
-                        old["reason"] = "已由本客户端的新请求替代".into();
-                        old["updated_at"] = crate::compat::datetime(self.backend.now()).into();
+            if let Some(verified) = verified_auth {
+                self.verified_auths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(jid.clone(), verified);
+            }
+            let may_add_terminal = !PENDING.contains(&string(&job["status"])) && !repeat_open(&job);
+            let tx_result = edit_operation_store(&self.store, may_add_terminal, |data, touched| {
+                if SUPERSEDE.contains(&action) {
+                    let at = crate::compat::datetime(self.backend.now());
+                    for (old_id, old) in data["jobs"].as_object_mut().unwrap().iter_mut() {
+                        if old["account_id"] == aid
+                            && old["client_id"] == client
+                            && old["action"] == action
+                            && matches!(string(&old["status"]), "queued" | "needs_confirmation")
+                        {
+                            old["status"] = "superseded".into();
+                            old["reason"] = "已由本客户端的新请求替代".into();
+                            old["updated_at"] = at.clone().into();
+                            touched.jobs.insert(old_id.clone());
+                        }
                     }
                 }
                 data["jobs"][&jid] = job.clone();
                 data["requests"][rid] = jid.clone().into();
+                touched.jobs.insert(jid.clone());
+                touched.requests.insert(rid.to_owned());
                 Ok(())
             });
             if let Err(err) = tx_result {
@@ -1041,12 +1381,26 @@ impl Operations {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&jid);
+                self.verified_auths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&jid);
                 return Err(err);
             }
         }
         self.audit(&job, "accepted");
+        drop(priority);
+        drop(submit);
         if short(&job) && job["status"] == "queued" {
             self.launch(job.clone(), None, None);
+        } else if immediate_dispatch
+            && scheduled.is_none()
+            && repeat.is_none()
+            && job["status"] == "queued"
+        {
+            if !self.try_launch_immediate(&job, &row)? {
+                self.wake.notify_one();
+            }
         } else {
             self.wake.notify_one();
         }
@@ -1057,6 +1411,27 @@ impl Operations {
         request: &Value,
         key: &str,
         template: bool,
+    ) -> Result<Value> {
+        self.submit_batch_validated_inner(request, key, template, None)
+            .await
+    }
+    pub(crate) async fn submit_batch_http(
+        &self,
+        request: &Value,
+        key: &str,
+        template: bool,
+        verified_auth: Option<crate::upstream::VerifiedAuth>,
+    ) -> Result<Value> {
+        let live = self.store.is_recovered();
+        self.submit_batch_validated_inner(request, key, template, verified_auth.filter(|_| live))
+            .await
+    }
+    async fn submit_batch_validated_inner(
+        &self,
+        request: &Value,
+        key: &str,
+        template: bool,
+        verified_auth: Option<crate::upstream::VerifiedAuth>,
     ) -> Result<Value> {
         let action = if template {
             "account_template"
@@ -1124,10 +1499,17 @@ impl Operations {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+            let mut verified_map = self
+                .verified_auths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for jid in ids {
                 keys.insert(jid.into(), key.into());
+                if let Some(verified) = &verified_auth {
+                    verified_map.insert(jid.into(), verified.clone());
+                }
             }
-            drop(keys);
+            drop((verified_map, keys));
             return self.listing(Some(bid));
         }
         let model = if action == "test" {
@@ -1223,38 +1605,79 @@ impl Operations {
         {
             {
                 let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+                let mut verified_map = self
+                    .verified_auths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 for job in &jobs {
-                    keys.insert(string(&job["id"]).into(), key.into());
+                    let jid = string(&job["id"]);
+                    keys.insert(jid.into(), key.into());
+                    if let Some(verified) = &verified_auth {
+                        verified_map.insert(jid.into(), verified.clone());
+                    }
                 }
             }
-            let tx_result = self.store.transaction(|data| {
+            let has_terminal = jobs
+                .iter()
+                .any(|job| !PENDING.contains(&string(&job["status"])));
+            let tx_result = edit_operation_store(&self.store, has_terminal, |data, touched| {
                 let mut batch = json!({
                     "id":bid, "request_hash":signature, "client_id":client, "request_id":rid, "created_at":created,
                     "job_ids": jobs.iter().map(|job| &job["id"]).collect::<Vec<_>>()
                 });
-                if action == "test" { batch["action"] = "test".into(); }
+                if action == "test" {
+                    batch["action"] = "test".into();
+                }
                 data["batches"][&bid] = batch;
                 data["batch_requests"][rid] = bid.clone().into();
-                for job in &jobs {
-                    if matches!(action, "proxy" | "groups") && job["status"] == "queued" {
-                        for old in data["jobs"].as_object_mut().ok_or_else(Error::internal)?.values_mut() {
-                            if old["account_id"] == job["account_id"] && old["client_id"] == client && old["action"] == action
-                                && matches!(string(&old["status"]), "queued" | "needs_confirmation") {
+                touched.batches.insert(bid.clone());
+                touched.batch_requests.insert(rid.to_owned());
+                if matches!(action, "proxy" | "groups") {
+                    let supersede_aids: BTreeSet<i64> = jobs
+                        .iter()
+                        .filter(|job| job["status"] == "queued")
+                        .filter_map(|job| integer(&job["account_id"]))
+                        .collect();
+                    if !supersede_aids.is_empty() {
+                        for (old_id, old) in data["jobs"]
+                            .as_object_mut()
+                            .ok_or_else(Error::internal)?
+                            .iter_mut()
+                        {
+                            if integer(&old["account_id"])
+                                .is_some_and(|aid| supersede_aids.contains(&aid))
+                                && old["client_id"] == client
+                                && old["action"] == action
+                                && matches!(string(&old["status"]), "queued" | "needs_confirmation")
+                            {
                                 old["status"] = "superseded".into();
                                 old["reason"] = "已由本客户端的新请求替代".into();
                                 old["updated_at"] = created.clone().into();
+                                touched.jobs.insert(old_id.clone());
                             }
                         }
                     }
-                    data["jobs"][string(&job["id"])] = job.clone();
-                    data["requests"][string(&job["request_id"])] = job["id"].clone();
+                }
+                for job in &jobs {
+                    let jid = string(&job["id"]).to_owned();
+                    let jreq = string(&job["request_id"]).to_owned();
+                    data["jobs"][&jid] = job.clone();
+                    data["requests"][&jreq] = job["id"].clone();
+                    touched.jobs.insert(jid);
+                    touched.requests.insert(jreq);
                 }
                 Ok(())
             });
             if let Err(err) = tx_result {
                 let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+                let mut verified_map = self
+                    .verified_auths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 for job in &jobs {
-                    keys.remove(string(&job["id"]));
+                    let jid = string(&job["id"]);
+                    keys.remove(jid);
+                    verified_map.remove(jid);
                 }
                 return Err(err);
             }
@@ -1359,7 +1782,7 @@ impl Operations {
             return Err(Error::new(404, "批量测试不存在"));
         }
         let _submit = self.submit_lock.lock().await;
-        self.store.0.transaction_checked(|data, mutated| {
+        edit_operation_store(&self.store, true, |data, touched| {
             if data["batches"][bid]["action"] != "test" {
                 return Err(Error::new(404, "批量测试不存在"));
             }
@@ -1367,15 +1790,17 @@ impl Operations {
                 .as_array()
                 .ok_or_else(|| Error::new(503, "操作状态无法读取"))?
                 .clone();
+            let at = crate::compat::datetime(self.backend.now());
             for jid in ids {
-                let job = &mut data["jobs"][string(&jid)];
+                let id_str = string(&jid).to_owned();
+                let job = &mut data["jobs"][&id_str];
                 if matches!(string(&job["status"]), "queued" | "needs_confirmation")
                     && !truthy(&job["started_at"])
                 {
                     job["status"] = "cancelled".into();
                     job["reason"] = "已停止，未派发测试".into();
-                    job["updated_at"] = crate::compat::datetime(self.backend.now()).into();
-                    *mutated = true;
+                    job["updated_at"] = at.clone().into();
+                    touched.jobs.insert(id_str);
                 }
             }
             Ok(())
@@ -1562,6 +1987,13 @@ impl Operations {
             if !keys.is_empty() {
                 keys.retain(|id, _| jobs.get(id).is_none_or(Self::needs_key));
             }
+            let mut verified = self
+                .verified_auths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !verified.is_empty() {
+                verified.retain(|id, _| jobs.get(id).is_none_or(Self::needs_key));
+            }
         }
         self.evict_events(Some(jobs));
         self.record_scheduled_results(ops_rev, jobs.values())?;
@@ -1705,13 +2137,13 @@ impl Operations {
         }
         waiting.retain(|id, reason| jobs[*id]["reason"] != *reason);
         if !waiting.is_empty() {
-            self.store.0.transaction_checked(|data, mutated| {
+            edit_operation_store(&self.store, false, |data, touched| {
                 for (id, reason) in &waiting {
                     if data["jobs"][*id]["status"] == "queued"
                         && data["jobs"][*id]["reason"] != *reason
                     {
                         data["jobs"][*id]["reason"] = (*reason).into();
-                        *mutated = true;
+                        touched.jobs.insert((*id).to_owned());
                     }
                 }
                 Ok(())
@@ -1802,6 +2234,7 @@ impl Operations {
                     pending,
                     ..Default::default()
                 })?;
+            self.backend.invalidate_snapshot();
             self.actions.queries.oauth.0.cache_revision()?
         } else {
             oauth_rev
@@ -2003,6 +2436,9 @@ impl Operations {
                 jid,
                 json!({"status":"completed","reason":"","result":result}),
             )?;
+            if job["action"] != "test" {
+                self.backend.invalidate_snapshot();
+            }
             return Ok(());
         }
         if job["status"] == "checking" {
@@ -2023,7 +2459,16 @@ impl Operations {
             self.update(jid,json!({"status":"needs_confirmation","reason":"管理员授权不可用，请重新连接后提交"}))?;
             return Ok(());
         }
-        self.actions.upstream.authenticate(&key, true).await?;
+        let verified = self
+            .verified_auths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(jid)
+            .cloned();
+        self.actions
+            .upstream
+            .authenticate_verified(&key, verified.as_ref())
+            .await?;
         if job["repeat"] == "quota_cycle" {
             let Some(observation) = self.cycle_allowed(&job).await? else {
                 return Ok(());
@@ -2226,65 +2671,8 @@ impl Operations {
                 );
         }
         while let Some(event) = stream.recv().await {
-            if !summary {
-                let at = self.backend.now();
-                let kind = string(&event["type"]);
-                let is_terminal = matches!(kind, "test_complete" | "error");
-                let is_media = matches!(kind, "image" | "audio" | "video");
-                let approx_bytes = serde_json::to_vec(&event).map_or(128, |b| b.len());
-                let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
-                let entry = events
-                    .entry(event_id.clone())
-                    .or_insert_with(|| EventBuffer {
-                        items: vec![],
-                        bytes: 0,
-                        media_items: 0,
-                        media_bytes: 0,
-                        truncated_text: false,
-                        truncated_media: false,
-                        terminal_at: None,
-                        last_push_at: at,
-                    });
-                if is_terminal {
-                    let pushed = if kind == "test_complete" && entry.truncated_media {
-                        json!({
-                            "type": "error",
-                            "error": "测试返回的媒体输出超过缓冲上限，结果已截断",
-                            "duration_ms": event["duration_ms"].clone(),
-                            "completed_at": event["completed_at"].clone(),
-                        })
-                    } else {
-                        event.clone()
-                    };
-                    entry.items.push(pushed);
-                } else if is_media {
-                    if entry.media_items < MAX_MEDIA_EVENT_ITEMS
-                        && entry.media_bytes.saturating_add(approx_bytes) <= MAX_MEDIA_EVENT_BYTES
-                    {
-                        entry.media_items += 1;
-                        entry.media_bytes = entry.media_bytes.saturating_add(approx_bytes);
-                        entry.items.push(event.clone());
-                    } else {
-                        entry.truncated_media = true;
-                        truncated_media = true;
-                    }
-                } else if entry.items.len() < MAX_EVENT_BUFFER_ITEMS
-                    && entry.bytes.saturating_add(approx_bytes) <= MAX_EVENT_BUFFER_BYTES
-                {
-                    entry.bytes = entry.bytes.saturating_add(approx_bytes);
-                    entry.items.push(event.clone());
-                } else if !entry.truncated_text {
-                    entry.truncated_text = true;
-                    entry.items.push(json!({
-                        "type": "content",
-                        "text": "\n\n[输出超过缓冲上限，后续文本已截断]"
-                    }));
-                    entry.items.push(json!({
-                        "type": "status",
-                        "text": "输出超过缓冲上限，部分文本已截断"
-                    }));
-                }
-                entry.last_push_at = at;
+            if !summary && self.push_event(&event_id, &event) {
+                truncated_media = true;
             }
             match string(&event["type"]) {
                 "test_start" if summary && event["model"].is_string() => {
@@ -2336,6 +2724,7 @@ impl Operations {
                 buf.terminal_at = Some(at);
             }
             self.evict_events(None);
+            self.progress_wake.notify_waiters();
         }
         if summary {
             if !terminal {
@@ -2347,6 +2736,108 @@ impl Operations {
             result["completed_at"] = crate::compat::datetime(self.backend.now()).into();
         }
         Ok(result)
+    }
+    fn push_event(&self, event_id: &str, event: &Value) -> bool {
+        let at = self.backend.now();
+        let kind = string(&event["type"]);
+        let is_terminal = matches!(kind, "test_complete" | "error");
+        let is_media = matches!(kind, "image" | "audio" | "video");
+        let approx_bytes = estimate_value_bytes(event);
+        let mut truncated_media = false;
+        {
+            let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+            let mut total_bytes: usize = events.values().map(EventBuffer::total_bytes).sum();
+            if !is_terminal
+                && total_bytes.saturating_add(approx_bytes) > MAX_TOTAL_EVENT_BUFFER_BYTES
+            {
+                let mut lru_terminals: Vec<_> = events
+                    .iter()
+                    .filter(|(jid, buf)| jid.as_str() != event_id && buf.terminal_at.is_some())
+                    .map(|(jid, buf)| {
+                        (
+                            buf.last_push_at,
+                            buf.terminal_at.unwrap(),
+                            jid.clone(),
+                            buf.total_bytes(),
+                        )
+                    })
+                    .collect();
+                lru_terminals.sort();
+                for (_, _, jid, buf_bytes) in lru_terminals {
+                    if total_bytes.saturating_add(approx_bytes) <= MAX_TOTAL_EVENT_BUFFER_BYTES {
+                        break;
+                    }
+                    if events.remove(&jid).is_some() {
+                        total_bytes = total_bytes.saturating_sub(buf_bytes);
+                    }
+                }
+            }
+            let global_fits =
+                total_bytes.saturating_add(approx_bytes) <= MAX_TOTAL_EVENT_BUFFER_BYTES;
+            let entry = events
+                .entry(event_id.to_owned())
+                .or_insert_with(|| EventBuffer {
+                    items: vec![],
+                    bytes: 0,
+                    media_items: 0,
+                    media_bytes: 0,
+                    truncated_text: false,
+                    truncated_media: false,
+                    terminal_at: None,
+                    last_push_at: at,
+                });
+            if is_terminal {
+                let pushed = if kind == "test_complete" && entry.truncated_media {
+                    json!({
+                        "type": "error",
+                        "error": "测试返回的媒体输出超过缓冲上限，结果已截断",
+                        "duration_ms": event["duration_ms"].clone(),
+                        "completed_at": event["completed_at"].clone(),
+                    })
+                } else {
+                    event.clone()
+                };
+                entry.bytes = entry.bytes.saturating_add(estimate_value_bytes(&pushed));
+                entry.items.push(pushed);
+            } else if is_media {
+                if global_fits
+                    && entry.media_items < MAX_MEDIA_EVENT_ITEMS
+                    && entry.media_bytes.saturating_add(approx_bytes) <= MAX_MEDIA_EVENT_BYTES
+                {
+                    entry.media_items += 1;
+                    entry.media_bytes = entry.media_bytes.saturating_add(approx_bytes);
+                    entry.items.push(event.clone());
+                } else {
+                    entry.truncated_media = true;
+                    truncated_media = true;
+                }
+            } else if global_fits
+                && entry.items.len() < MAX_EVENT_BUFFER_ITEMS
+                && entry.bytes.saturating_add(approx_bytes) <= MAX_EVENT_BUFFER_BYTES
+            {
+                entry.bytes = entry.bytes.saturating_add(approx_bytes);
+                entry.items.push(event.clone());
+            } else if !entry.truncated_text {
+                entry.truncated_text = true;
+                let marker1 = json!({
+                    "type": "content",
+                    "text": "\n\n[输出超过缓冲上限，后续文本已截断]"
+                });
+                let marker2 = json!({
+                    "type": "status",
+                    "text": "输出超过缓冲上限，部分文本已截断"
+                });
+                entry.bytes = entry
+                    .bytes
+                    .saturating_add(estimate_value_bytes(&marker1))
+                    .saturating_add(estimate_value_bytes(&marker2));
+                entry.items.push(marker1);
+                entry.items.push(marker2);
+            }
+            entry.last_push_at = at;
+        }
+        self.progress_wake.notify_waiters();
+        truncated_media
     }
     fn evict_events(&self, jobs: Option<&serde_json::Map<String, Value>>) {
         const MAX_TERMINAL_EVENT_BUFFERS: usize = 64;
@@ -2393,6 +2884,7 @@ impl Operations {
     }
     pub async fn close(&self) {
         self.closing.store(true, Ordering::Release);
+        self.progress_wake.notify_waiters();
         let deadline = Instant::now() + Duration::from_secs(55);
         while !self
             .tasks
@@ -2412,10 +2904,15 @@ impl Operations {
         }
         // A forced shutdown leaves running records intact for startup readback.
         self.keys.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.verified_auths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.events
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.progress_wake.notify_waiters();
     }
 
     fn needs_key(job: &Value) -> bool {
@@ -2830,6 +3327,56 @@ mod tests {
             ops.store.read_shared().unwrap()["jobs"][del_jid]["status"],
             "cancelled"
         );
+
+        // Total event buffer cap (128 MiB) evicts LRU terminal buffers first,
+        // and truncates active overflow while preserving terminal completion event and cursor.
+        ops.events.lock().unwrap().insert(
+            "lru-old".into(),
+            EventBuffer {
+                items: vec![json!({"type": "content", "text": "old"})],
+                bytes: 80 * 1024 * 1024,
+                media_items: 0,
+                media_bytes: 0,
+                truncated_text: false,
+                truncated_media: false,
+                terminal_at: Some(t0),
+                last_push_at: t0,
+            },
+        );
+        ops.events.lock().unwrap().insert(
+            "active-heavy".into(),
+            EventBuffer {
+                items: vec![json!({"type": "content", "text": "heavy"})],
+                bytes: 47 * 1024 * 1024,
+                media_items: 0,
+                media_bytes: 0,
+                truncated_text: false,
+                truncated_media: false,
+                terminal_at: None,
+                last_push_at: t0 + chrono::Duration::seconds(1),
+            },
+        );
+        let big_chunk = "x".repeat(2 * 1024 * 1024);
+        assert!(!ops.push_event("stream-1", &json!({"type": "content", "text": big_chunk})));
+        assert!(
+            !ops.events.lock().unwrap().contains_key("lru-old"),
+            "LRU terminal buffer must be evicted to stay within 128 MiB cap"
+        );
+        ops.events
+            .lock()
+            .unwrap()
+            .get_mut("active-heavy")
+            .unwrap()
+            .media_bytes = 82 * 1024 * 1024;
+        assert!(!ops.push_event("stream-1", &json!({"type": "content", "text": big_chunk})));
+        assert!(!ops.push_event(
+            "stream-1",
+            &json!({"type": "test_complete", "success": true, "duration_ms": 12})
+        ));
+        let stream_items = ops.events.lock().unwrap()["stream-1"].items.clone();
+        assert_eq!(stream_items.len(), 4);
+        assert_eq!(stream_items[3]["type"], "test_complete");
+
         db.close().await;
     }
 }

@@ -1171,20 +1171,19 @@ async fn desktop_runtime_snapshot_reuses_shared_stats_without_upstream_io() {
             .find(|account| account["id"] == ACCOUNT_ID)
             .unwrap();
         // Configured quotas are observed at each projection's own wall-clock time.
-        for branch in ["usage_windows", "usage"] {
-            let windows = if branch == "usage" {
-                &mut single[branch]["windows"]
-            } else {
-                &mut single[branch]
-            };
-            for (index, window) in windows.as_array_mut().unwrap().iter_mut().enumerate() {
-                let previous = &full["usage_windows"][index]["observed_at"];
-                assert!(
-                    compat::parse_datetime(&window["observed_at"])
-                        >= compat::parse_datetime(previous)
-                );
-                window["observed_at"] = previous.clone();
-            }
+        assert!(full.get("usage_windows").is_none());
+        assert!(single.get("usage_windows").is_none());
+        for (index, window) in single["usage"]["windows"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let previous = &full["usage"]["windows"][index]["observed_at"];
+            assert!(
+                compat::parse_datetime(&window["observed_at"]) >= compat::parse_datetime(previous)
+            );
+            window["observed_at"] = previous.clone();
         }
         assert_json_numbers_equal(
             &single,

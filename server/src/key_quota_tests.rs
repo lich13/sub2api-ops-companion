@@ -139,7 +139,7 @@ async fn failure_keeps_success_and_manual_queries_honor_retry_after() {
 }
 
 #[tokio::test]
-async fn duplicate_queries_share_a_flight_and_all_accounts_share_three_slots() {
+async fn duplicate_queries_share_a_flight_and_separate_auto_and_manual_slots() {
     let count = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Barrier::new(2));
     let (c, g) = (count.clone(), gate.clone());
@@ -161,11 +161,19 @@ async fn duplicate_queries_share_a_flight_and_all_accounts_share_three_slots() {
     assert!(a.is_ok() && b.is_ok());
     assert_eq!(count.load(Ordering::SeqCst), 1);
     drop(site);
-    let active = Arc::new(AtomicUsize::new(0));
-    let max = Arc::new(AtomicUsize::new(0));
-    let count = Arc::new(AtomicUsize::new(0));
-    let gate = Arc::new(Barrier::new(4));
-    let (a, m, c, g) = (active.clone(), max.clone(), count.clone(), gate.clone());
+
+    // Auto reads (force = false) share 3 slots, and manual refresh (force = true)
+    // upgrades a queued auto-read immediately via manual_permits(6) without waiting!
+    let auto_active = Arc::new(AtomicUsize::new(0));
+    let auto_max = Arc::new(AtomicUsize::new(0));
+    let auto_count = Arc::new(AtomicUsize::new(0));
+    let auto_gate = Arc::new(Barrier::new(4));
+    let (a, m, c, g) = (
+        auto_active.clone(),
+        auto_max.clone(),
+        auto_count.clone(),
+        auto_gate.clone(),
+    );
     let site = self::site(move |_| {
         let (a, m, c, g) = (a.clone(), m.clone(), c.clone(), g.clone());
         async move {
@@ -179,11 +187,75 @@ async fn duplicate_queries_share_a_flight_and_all_accounts_share_three_slots() {
         }
     })
     .await;
-    let queries = (1..=5).map(|id| s.query(input(&s, &site, id), true));
-    let (results, _) = tokio::join!(futures_util::future::join_all(queries), gate.wait());
+    let queries = (1..=5).map(|id| s.query(input(&s, &site, id), false));
+    let (results, _) = tokio::join!(futures_util::future::join_all(queries), auto_gate.wait());
     assert!(results.into_iter().all(|r| r.is_ok()));
-    assert_eq!(count.load(Ordering::SeqCst), 5);
-    assert_eq!(max.load(Ordering::SeqCst), 3);
+    assert_eq!(auto_count.load(Ordering::SeqCst), 5);
+    assert_eq!(auto_max.load(Ordering::SeqCst), 3);
+    drop(site);
+
+    // Hold all 3 auto_permits on accounts 10..=12, queue auto-read on account 13,
+    // then issue manual refresh (force = true) on account 13: must complete immediately!
+    let release_slow = Arc::new(Notify::new());
+    let three_started = Arc::new(Barrier::new(4));
+    let acct13_hits = Arc::new(AtomicUsize::new(0));
+    let (rel, bar, h13) = (
+        release_slow.clone(),
+        three_started.clone(),
+        acct13_hits.clone(),
+    );
+    let site = self::site(move |req| {
+        let (rel, bar, h13) = (rel.clone(), bar.clone(), h13.clone());
+        async move {
+            if req.headers()["authorization"] == "Bearer slow-auto" {
+                bar.wait().await;
+                rel.notified().await;
+                reply(200, json!({"balance":1}))
+            } else {
+                h13.fetch_add(1, Ordering::SeqCst);
+                reply(200, json!({"balance":42}))
+            }
+        }
+    })
+    .await;
+    let (_dir2, s2) = fixture();
+    let mut slow_tasks = Vec::new();
+    for id in 10..=12 {
+        let s_clone = s2.clone();
+        let q = s2
+            .input(
+                id,
+                &json!({"base_url":site.base,"api_key":"slow-auto"}),
+                &json!({"account":id}),
+            )
+            .unwrap();
+        slow_tasks.push(tokio::spawn(async move { s_clone.query(q, false).await }));
+    }
+    three_started.wait().await;
+    let q13_auto = input(&s2, &site, 13);
+    let s2_auto = s2.clone();
+    let auto_13 = tokio::spawn(async move { s2_auto.query(q13_auto, false).await });
+    tokio::task::yield_now().await;
+
+    let manual_res = tokio::time::timeout(
+        Duration::from_secs(1),
+        s2.query(input(&s2, &site, 13), true),
+    )
+    .await
+    .expect("manual refresh must bypass 3 blocked auto_permits")
+    .unwrap();
+    assert_eq!(manual_res.plans[0].remaining, Some(42.));
+    let auto_res = tokio::time::timeout(Duration::from_secs(1), auto_13)
+        .await
+        .expect("upgraded flight resolves queued auto waiter too")
+        .unwrap()
+        .unwrap();
+    assert_eq!(auto_res.plans[0].remaining, Some(42.));
+    assert_eq!(acct13_hits.load(Ordering::SeqCst), 1);
+    release_slow.notify_waiters();
+    for task in slow_tasks {
+        task.await.unwrap().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -391,7 +463,7 @@ async fn shutdown_releases_coalesced_waiters_queued_slots_and_blocks_new_queries
     for id in [1, 1, 2, 3, 4] {
         let q = input(&s, &site, id);
         let service = s.clone();
-        queries.push(tokio::spawn(async move { service.query(q, true).await }));
+        queries.push(tokio::spawn(async move { service.query(q, false).await }));
     }
     tokio::time::timeout(Duration::from_secs(3), async {
         while hits.load(Ordering::SeqCst) < 3 {
@@ -410,7 +482,8 @@ async fn shutdown_releases_coalesced_waiters_queued_slots_and_blocks_new_queries
     }
     assert_eq!(hits.load(Ordering::SeqCst), 3);
     assert!(s.shared.entries.lock().unwrap().is_empty());
-    assert_eq!(s.shared.permits.available_permits(), 3);
+    assert_eq!(s.shared.auto_permits.available_permits(), 3);
+    assert_eq!(s.shared.manual_permits.available_permits(), 6);
     assert!(s.query(input(&s, &site, 5), true).await.is_err());
     assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
@@ -455,7 +528,70 @@ async fn removed_accounts_do_not_repopulate_samples_and_keep_live_cache_and_sett
         live.checked_at
     );
     assert_eq!(s.account_settings(1).unwrap(), settings);
+    s.remove_deleted_accounts(&BTreeSet::from([1, 999]))
+        .unwrap();
+    assert_eq!(s.account_settings(1).unwrap()["has_access_token"], false);
     s.retain_accounts(&[]);
     assert!(s.shared.entries.lock().unwrap().is_empty());
     s.close().await;
+}
+
+#[tokio::test]
+async fn protocol_kind_cache_skips_redundant_sub2_probe_and_falls_back_on_404() {
+    let sub_hits = Arc::new(AtomicUsize::new(0));
+    let new_mode = Arc::new(AtomicUsize::new(0));
+    let (sh, nm) = (sub_hits.clone(), new_mode.clone());
+    let site = site(move |req| {
+        let (sh, nm) = (sh.clone(), nm.clone());
+        async move {
+            match req.uri().path() {
+                "/site/v1/usage" => {
+                    let count = sh.fetch_add(1, Ordering::SeqCst);
+                    if nm.load(Ordering::SeqCst) == 1 && count >= 1 {
+                        reply(200, json!({"balance":99}))
+                    } else {
+                        reply(404, json!({}))
+                    }
+                }
+                "/site/api/usage/token/" => {
+                    if nm.load(Ordering::SeqCst) == 0 {
+                        reply(
+                            200,
+                            json!({"success":true,"data":{"object":"token_usage","total_available":500}}),
+                        )
+                    } else {
+                        reply(404, json!({}))
+                    }
+                }
+                "/site/api/status" => reply(
+                    200,
+                    json!({"data":{"quota_per_unit":100,"quota_display_type":"USD"}}),
+                ),
+                _ => panic!("unexpected route"),
+            }
+        }
+    })
+    .await;
+    let (_dir, s) = fixture();
+    assert!(s.cached(&input(&s, &site, 1)).unwrap().is_none());
+    let v1 = s.query(input(&s, &site, 1), true).await.unwrap();
+    assert_eq!(v1.source.as_deref(), Some("newapi"));
+    assert_eq!(v1.plans[0].remaining, Some(5.));
+    assert_eq!(sub_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        s.cached(&input(&s, &site, 1)).unwrap().unwrap().plans[0].remaining,
+        Some(5.)
+    );
+
+    // Second manual query against same base_url skips /v1/usage probe!
+    let v2 = s.query(input(&s, &site, 2), true).await.unwrap();
+    assert_eq!(v2.source.as_deref(), Some("newapi"));
+    assert_eq!(sub_hits.load(Ordering::SeqCst), 1);
+
+    // If /api/usage/token/ later returns 404, falls back to /v1/usage seamlessly!
+    new_mode.store(1, Ordering::SeqCst);
+    let v3 = s.query(input(&s, &site, 2), true).await.unwrap();
+    assert_eq!(v3.source.as_deref(), Some("sub2api"));
+    assert_eq!(v3.plans[0].remaining, Some(99.));
+    assert_eq!(sub_hits.load(Ordering::SeqCst), 2);
 }

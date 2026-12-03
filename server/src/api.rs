@@ -67,7 +67,16 @@ impl QueryParams {
     }
     fn number(&self, name: &str, min: i64, max: i64) -> Result<Option<i64>> {
         self.get(name)
-            .map(|v| validation::coercible_integer(&json!(v), min, max))
+            .map(|v| {
+                if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                    v.parse::<i64>()
+                        .ok()
+                        .filter(|n| (min..=max).contains(n))
+                        .ok_or_else(Error::invalid)
+                } else {
+                    validation::coercible_integer(&json!(v), min, max)
+                }
+            })
             .transpose()
     }
     fn flag(&self, name: &str) -> Result<bool> {
@@ -314,8 +323,13 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         );
         return Ok(response);
     };
-    let route =
-        route.parse_numbers(|id| validation::coercible_integer(&json!(id), i64::MIN, i64::MAX))?;
+    let route = route.parse_numbers(|id| {
+        if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+            id.parse::<i64>().map_err(|_| Error::invalid())
+        } else {
+            validation::coercible_integer(&json!(id), i64::MIN, i64::MAX)
+        }
+    })?;
     let query = QueryParams::parse(&request, route)?;
     let accepts_gzip = accepts_gzip(request.headers());
     let if_none_match = request
@@ -336,6 +350,8 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         .and_then(|v| v.trim().parse::<usize>().ok());
     let large_route = is_large_body_route(route, &method);
     let fresh_auth = method != Method::GET;
+    let verified_auth: std::sync::Mutex<Option<crate::upstream::VerifiedAuth>> =
+        std::sync::Mutex::new(None);
     let (mut payload, authenticated) = match endpoint.body {
         RequestBody::None => (Value::Null, false),
         RequestBody::CancelOrder => {
@@ -344,7 +360,11 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
                 true,
                 content_length,
                 large_route,
-                || async { runtime.authenticate(&key, fresh_auth).await.map(|_| ()) },
+                || async {
+                    let token = runtime.authenticate_with_token(&key, fresh_auth).await?;
+                    *verified_auth.lock().unwrap_or_else(|e| e.into_inner()) = token;
+                    Ok(())
+                },
             )
             .await?
         }
@@ -354,7 +374,11 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
                 false,
                 content_length,
                 large_route,
-                || async { runtime.authenticate(&key, fresh_auth).await.map(|_| ()) },
+                || async {
+                    let token = runtime.authenticate_with_token(&key, fresh_auth).await?;
+                    *verified_auth.lock().unwrap_or_else(|e| e.into_inner()) = token;
+                    Ok(())
+                },
             )
             .await?
         }
@@ -369,6 +393,7 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         payload: &payload,
         accepts_gzip,
         if_none_match: if_none_match.as_deref(),
+        verified_auth: &verified_auth,
     };
     let action = call.prepare(route)?;
     if route == Route::ConnectionStatus {
@@ -381,7 +406,8 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
     } else if !authenticated
         && !(route == Route::HostOperation && runtime.sub2api_config.owns_operation(&key))
     {
-        runtime.authenticate(&key, fresh_auth).await?;
+        let token = runtime.authenticate_with_token(&key, fresh_auth).await?;
+        *verified_auth.lock().unwrap_or_else(|e| e.into_inner()) = token;
     }
     if method != Method::GET {
         runtime.writable()?;
@@ -396,6 +422,14 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
                 | Route::CreationGroupPreview
                 | Route::BarkTest
                 | Route::ValidateHost
+                | Route::SubmitOperation(_)
+                | Route::SubmitBatch
+                | Route::CancelOperation(_)
+                | Route::CancelBatch(_)
+                | Route::ApplyTemplate
+                | Route::StartModelTest(_)
+                | Route::CancelModelTest(_)
+                | Route::RetryModelTest(_)
         );
     let invalidate_guard = mutates_snapshot.then(|| {
         let rt = runtime.clone();
