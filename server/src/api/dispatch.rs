@@ -387,7 +387,7 @@ async fn account_models(
             )
         }
     } else {
-        json!(runtime.actions.models(account_id, key, false).await?)
+        json!(runtime.actions.models(account_id, key).await?)
     })
 }
 

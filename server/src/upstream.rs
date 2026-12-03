@@ -121,6 +121,7 @@ impl Upstream {
     pub(crate) fn with_clock(settings: Arc<Settings>, clock: WallClock) -> Result<Self> {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(5))

@@ -241,7 +241,6 @@ impl Service {
             Ok(())
         })
     }
-    #[allow(dead_code)]
     pub(crate) fn remove_deleted_accounts(&self, deleted_ids: &BTreeSet<i64>) -> Result<()> {
         if deleted_ids.is_empty() {
             return Ok(());

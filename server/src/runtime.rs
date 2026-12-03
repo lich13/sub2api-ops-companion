@@ -686,11 +686,10 @@ impl Runtime {
                 }
             }
         }
-        for id in deleted.iter().filter_map(|s| s.parse::<i64>().ok()) {
-            self.key_quota.forget(id);
-            if let Err(err) = self.key_quota.remove_account_settings(id) {
-                tracing::warn!(account_id = id, %err, "key_quota_orphan_reconcile_failed");
-            }
+        let deleted_ids: std::collections::BTreeSet<i64> =
+            deleted.iter().filter_map(|s| s.parse::<i64>().ok()).collect();
+        if let Err(err) = self.key_quota.remove_deleted_accounts(&deleted_ids) {
+            tracing::warn!(%err, "key_quota_orphan_reconcile_failed");
         }
     }
 

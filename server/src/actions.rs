@@ -242,13 +242,7 @@ impl Actions {
         templates: Templates,
         settings: Arc<Settings>,
     ) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .retry(reqwest::retry::never())
-            .redirect(reqwest::redirect::Policy::none())
-            .tcp_nodelay(true)
-            .connect_timeout(Duration::from_secs(5))
-            .build()?;
+        let client = upstream.client.clone();
         let supervisor = crate::supervision::Supervisor::default();
         Ok(Self {
             clock: Arc::new(chrono::Utc::now),
@@ -600,11 +594,12 @@ impl Actions {
         }
         Self::json_response(response).await
     }
-    pub async fn models(&self, id: i64, key: &str, model_test: bool) -> Result<Vec<Value>> {
-        if model_test {
-            let row = self.queries.private_account_metadata(id).await?;
-            return self.model_test_candidates(&row, key, false).await;
-        }
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn model_test_models(&self, id: i64, key: &str) -> Result<Vec<Value>> {
+        let row = self.queries.private_account_metadata(id).await?;
+        self.model_test_candidates(&row, key, false).await
+    }
+    pub async fn models(&self, id: i64, key: &str) -> Result<Vec<Value>> {
         let row = self.account_metadata(id, None).await?;
         let allowlists = self.allowlists(&row, false).await?;
         let data = self.admin_models(id, key).await?;

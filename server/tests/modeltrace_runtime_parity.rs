@@ -726,8 +726,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         .unwrap()
         .insert(other, json!({"models":["fixture-other"]}));
     let actions = &harness.runtime.actions;
-    let values = actions
-        .models(child, "fixture-model-admin-key", true)
+    let values = model_test_models(actions, child, "fixture-model-admin-key")
         .await
         .unwrap();
     assert_eq!(
@@ -762,8 +761,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         .await
         .unwrap();
     assert_eq!(
-        actions
-            .models(child, "fixture-model-admin-key", true)
+        model_test_models(actions, child, "fixture-model-admin-key")
             .await
             .unwrap(),
         values,
@@ -784,7 +782,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         vec![child, child]
     );
     assert!(actions
-        .models(child, "fixture-model-admin-key", false)
+        .models(child, "fixture-model-admin-key")
         .await
         .unwrap()
         .is_empty());
@@ -799,8 +797,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
     sqlx::query("UPDATE groups SET model_allowlist=$1 WHERE id IN (SELECT group_id FROM account_groups WHERE account_id=$2)")
         .bind(SqlJson(json!({"enabled":false,"models":["fixture-only-whitelist"]}))).bind(child).execute(&harness.runtime.db.pool).await.unwrap();
     assert_eq!(
-        actions
-            .models(child, "fixture-model-admin-key", true)
+        model_test_models(actions, child, "fixture-model-admin-key")
             .await
             .unwrap(),
         values
@@ -818,8 +815,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         .execute(&harness.runtime.db.pool)
         .await
         .unwrap();
-    let empty = actions
-        .models(child, "fixture-model-admin-key", true)
+    let empty = model_test_models(actions, child, "fixture-model-admin-key")
         .await
         .unwrap();
     assert!(
@@ -852,8 +848,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         .await
         .unwrap();
     assert_eq!(
-        actions
-            .models(child, "fixture-model-admin-key", true)
+        model_test_models(actions, child, "fixture-model-admin-key")
             .await
             .unwrap_err()
             .status
@@ -866,8 +861,7 @@ async fn account_model_candidates_ignore_other_accounts_and_allowlists_but_retai
         .await
         .unwrap();
     assert_eq!(
-        actions
-            .models(child, "fixture-model-admin-key", true)
+        model_test_models(actions, child, "fixture-model-admin-key")
             .await
             .unwrap_err()
             .status
@@ -940,8 +934,7 @@ async fn oauth_parent_directory_uses_inherited_credentials_proxy_and_codex_ident
         .insert(child, json!({"models":[{"slug":"gpt-6-luna"}]}));
 
     let actions = &harness.runtime.actions;
-    let initial = actions
-        .models(child, "fixture-model-admin-key", true)
+    let initial = model_test_models(actions, child, "fixture-model-admin-key")
         .await
         .unwrap();
     assert_eq!(initial[0]["id"], "gpt-6-luna");
@@ -986,8 +979,7 @@ async fn oauth_parent_directory_uses_inherited_credentials_proxy_and_codex_ident
             "0.200.0",
         )
         .await;
-    let refreshed = actions
-        .models(child, "fixture-model-admin-key", true)
+    let refreshed = model_test_models(actions, child, "fixture-model-admin-key")
         .await
         .unwrap();
     assert_eq!(refreshed[0]["id"], "gpt-6-astra");
@@ -1026,10 +1018,7 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
         .lock()
         .unwrap()
         .insert(id, json!({"models":"invalid"}));
-    let error = harness
-        .runtime
-        .actions
-        .models(id, "fixture-model-admin-key", true)
+    let error = model_test_models(&harness.runtime.actions, id, "fixture-model-admin-key")
         .await
         .unwrap_err();
     assert_eq!(error.status.as_u16(), 502);
@@ -1051,12 +1040,13 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
             .lock()
             .unwrap()
             .insert(transient_id, status);
-        let transient = harness
-            .runtime
-            .actions
-            .models(transient_id, "fixture-model-admin-key", true)
-            .await
-            .unwrap_err();
+        let transient = model_test_models(
+            &harness.runtime.actions,
+            transient_id,
+            "fixture-model-admin-key",
+        )
+        .await
+        .unwrap_err();
         let message = format!("上游模型目录请求失败 [http_{status}]");
         if matches!(status, 401 | 403) {
             assert_eq!(transient.detail["code"], "model_directory_revoked");
@@ -1070,8 +1060,9 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
     let gate = Arc::new(Semaphore::new(0));
     *harness.state.directory_gate.lock().unwrap() = Some(gate.clone());
     let actions = harness.runtime.actions.clone();
-    let waiting =
-        tokio::spawn(async move { actions.models(next, "fixture-model-admin-key", true).await });
+    let waiting = tokio::spawn(async move {
+        model_test_models(&actions, next, "fixture-model-admin-key").await
+    });
     tokio::time::timeout(Duration::from_secs(2), async {
         while !harness
             .state
@@ -1107,10 +1098,7 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
         .lock()
         .unwrap()
         .insert(next, json!({"models":models}));
-    let values = harness
-        .runtime
-        .actions
-        .models(next, "fixture-model-admin-key", true)
+    let values = model_test_models(&harness.runtime.actions, next, "fixture-model-admin-key")
         .await
         .unwrap();
     assert_eq!(values.len(), 10_000);
@@ -1125,15 +1113,24 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
         .lock()
         .unwrap()
         .insert(over_limit, json!({"data":too_many}));
-    let error = harness
-        .runtime
-        .actions
-        .models(over_limit, "fixture-model-admin-key", true)
-        .await
-        .unwrap_err();
+    let error = model_test_models(
+        &harness.runtime.actions,
+        over_limit,
+        "fixture-model-admin-key",
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.status.as_u16(), 502);
     assert_eq!(error.detail, "上游模型列表格式无效或超过限制");
     harness.runtime.close().await;
+}
+
+async fn model_test_models(
+    actions: &sub2ops_server::actions::Actions,
+    id: i64,
+    key: &str,
+) -> sub2ops_server::error::Result<Vec<Value>> {
+    actions.model_test_models(id, key).await
 }
 
 struct RuntimeHarness {
