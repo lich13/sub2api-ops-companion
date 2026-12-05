@@ -686,8 +686,10 @@ impl Runtime {
                 }
             }
         }
-        let deleted_ids: std::collections::BTreeSet<i64> =
-            deleted.iter().filter_map(|s| s.parse::<i64>().ok()).collect();
+        let deleted_ids: std::collections::BTreeSet<i64> = deleted
+            .iter()
+            .filter_map(|s| s.parse::<i64>().ok())
+            .collect();
         if let Err(err) = self.key_quota.remove_deleted_accounts(&deleted_ids) {
             tracing::warn!(%err, "key_quota_orphan_reconcile_failed");
         }
@@ -810,17 +812,15 @@ impl Runtime {
                     }
                     let scheduled = if failures == 0 {
                         match kind {
-                            "oauth" => runtime
-                                .idle_task_schedule(kind, interval)
-                                .map(|delay| {
-                                    if delay <= interval {
-                                        interval
-                                            .saturating_sub(started.elapsed())
-                                            .max(Duration::from_millis(50))
-                                    } else {
-                                        delay
-                                    }
-                                }),
+                            "oauth" => runtime.idle_task_schedule(kind, interval).map(|delay| {
+                                if delay <= interval {
+                                    interval
+                                        .saturating_sub(started.elapsed())
+                                        .max(Duration::from_millis(50))
+                                } else {
+                                    delay
+                                }
+                            }),
                             _ => runtime.idle_task_schedule(kind, interval),
                         }
                     } else if kind == "capacity" {

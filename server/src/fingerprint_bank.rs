@@ -365,7 +365,9 @@ impl FingerprintBank {
     pub fn evict_idle(&self, max_age: Duration) {
         let mut active = self.active.write().unwrap_or_else(|e| e.into_inner());
         if active.compiled.is_some()
-            && active.last_used.is_none_or(|used| used.elapsed() >= max_age)
+            && active
+                .last_used
+                .is_none_or(|used| used.elapsed() >= max_age)
         {
             active.compiled = None;
             active.last_used = None;

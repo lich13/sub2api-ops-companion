@@ -1060,9 +1060,10 @@ async fn account_model_candidates_reject_malformed_directories_and_refresh_chang
     let gate = Arc::new(Semaphore::new(0));
     *harness.state.directory_gate.lock().unwrap() = Some(gate.clone());
     let actions = harness.runtime.actions.clone();
-    let waiting = tokio::spawn(async move {
-        model_test_models(&actions, next, "fixture-model-admin-key").await
-    });
+    let waiting =
+        tokio::spawn(
+            async move { model_test_models(&actions, next, "fixture-model-admin-key").await },
+        );
     tokio::time::timeout(Duration::from_secs(2), async {
         while !harness
             .state

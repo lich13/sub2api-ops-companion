@@ -226,7 +226,7 @@ impl<'a> Call<'a> {
             }),
             CancelBatch(id) => reply!(r.operations.cancel_batch(id).await?),
             Operation(id) => {
-                let after = q.number("after_event", 0, i64::MAX)?.unwrap_or(0) as usize;
+                let after = q.number("after_event", 0, i64::MAX)?.map(|v| v as usize);
                 let wait_ms = q.number("wait_ms", 0, 1500)?.unwrap_or(0) as u64;
                 reply!(r.operations.get_wait(id, after, wait_ms).await?)
             }

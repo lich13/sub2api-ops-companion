@@ -808,6 +808,27 @@ struct AccountsAndActionsTests {
             )
             try SnapshotRenderUtility.renderPNG(
                 view: ZStack(alignment: .topLeading) {
+                    DS.canvas
+                    QuotaRefreshBarView(
+                        job: QuotaRefreshHeader(
+                            id: "qr-snap",
+                            status: "completed",
+                            total: 4,
+                            completed: 4,
+                            started_at: "2026-11-17T08:22:05Z",
+                            completed_at: "2026-11-17T08:22:11Z",
+                            items: []
+                        ),
+                        onDismiss: {}
+                    )
+                    .padding(12)
+                },
+                size: CGSize(width: 560, height: 64),
+                dark: dark,
+                outputURL: baseURL.appendingPathComponent("m2_quota_refresh_bar_\(suffix).png")
+            )
+            try SnapshotRenderUtility.renderPNG(
+                view: ZStack(alignment: .topLeading) {
                     DS.surface
                     UsageCellView(
                         account: acc4,
@@ -1743,6 +1764,72 @@ struct AccountsAndActionsTests {
         // Non-virtualized 100 rows x ~12 hoverable controls would create >1,100 NSTrackingAreas; virtualized stays <250.
         let totalTrackingAreas = narrowWin.contentView.map(countTrackingAreas) ?? 0
         #expect(totalTrackingAreas > 0 && totalTrackingAreas < 250)
+
+        // 6. QuotaRefreshBarView & AccountsPageSession: suppress stale finished job on cold sync, auto-dismiss after completion, and support manual dismiss + re-trigger cancellation
+        let barSession = AccountsPageSession()
+        let pollPhase = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/quota-refresh") {
+                if payload.contains("\"method\":\"POST\"") {
+                    let phase = pollPhase.withLock { $0 }
+                    if phase == 1 {
+                        return #"{"id":"qr-run-1","status":"running","total":4,"completed":1,"started_at":"2026-11-20T01:00:00Z","completed_at":null,"items":[]}"#
+                    }
+                    return #"{"id":"qr-run-2","status":"completed","total":4,"completed":4,"started_at":"2026-11-20T01:01:00Z","completed_at":"2026-11-20T01:01:02Z","items":[]}"#
+                }
+                let phase = pollPhase.withLock { $0 }
+                if phase == 0 {
+                    return #"{"id":"qr-stale","status":"completed","total":4,"completed":4,"started_at":"2026-11-20T00:10:00Z","completed_at":"2026-11-20T00:10:03Z","items":[]}"#
+                }
+                return #"{"id":"qr-run-1","status":"completed","total":4,"completed":4,"started_at":"2026-11-20T01:00:00Z","completed_at":"2026-11-20T01:00:03Z","items":[]}"#
+            }
+            return "null"
+        }
+        // Cold sync with an already-completed historical batch keeps `quotaJob` but suppresses `visibleQuotaJob`
+        await barSession.syncQuotaRefresh(
+            online: true,
+            connectionKey: virtStore.connectionKey,
+            store: virtStore,
+            retryDelayMs: 5,
+            autoDismissDelayMs: 40
+        )
+        #expect(barSession.quotaJob?.id == "qr-stale")
+        #expect(barSession.visibleQuotaJob == nil)
+
+        // Active refresh (`running` -> `completed`) displays progress, stays visible right on completion, then auto-dismisses
+        pollPhase.withLock { $0 = 1 }
+        await barSession.triggerQuotaRefresh(store: virtStore, retryDelayMs: 5, autoDismissDelayMs: 60)
+        #expect(barSession.visibleQuotaJob?.id == "qr-run-1" && barSession.visibleQuotaJob?.status == "running")
+        let barDeadline = ContinuousClock.now + .seconds(2)
+        while barSession.quotaJob?.status == "running" && ContinuousClock.now < barDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(barSession.quotaJob?.status == "completed")
+        #expect(barSession.visibleQuotaJob?.id == "qr-run-1")
+        while barSession.visibleQuotaJob != nil && ContinuousClock.now < barDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(barSession.visibleQuotaJob == nil)
+        #expect(barSession.quotaJob?.id == "qr-run-1")
+
+        // Instant-completed refresh stays visible until either manual dismiss or auto-dismiss
+        pollPhase.withLock { $0 = 2 }
+        await barSession.triggerQuotaRefresh(store: virtStore, retryDelayMs: 5, autoDismissDelayMs: 5000)
+        #expect(barSession.visibleQuotaJob?.id == "qr-run-2")
+        var barDismissClicks = 0
+        let barWin = SyntheticClick.host(
+            QuotaRefreshBarView(job: barSession.visibleQuotaJob) {
+                barDismissClicks += 1
+                barSession.dismissQuotaBar()
+            }
+            .frame(width: 520),
+            size: CGSize(width: 520, height: 48)
+        )
+        defer { SyntheticClick.teardown(barWin) }
+        // Click the trailing 24x24 `xmark` button (`width - 12 - 12 = 496`, `y = 20`)
+        SyntheticClick.click(barWin, at: CGPoint(x: 496, y: 20))
+        #expect(barDismissClicks == 1)
+        #expect(barSession.visibleQuotaJob == nil)
     }
 }
 }

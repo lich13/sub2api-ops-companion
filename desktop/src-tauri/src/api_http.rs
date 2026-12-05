@@ -202,9 +202,7 @@ pub(crate) async fn http_detailed_raw(
         if_none_match: None,
     };
     match http_detailed_inner(client, base, key, spec, log).await? {
-        SnapshotFetch::Full {
-            data, raw_len, ..
-        } => {
+        SnapshotFetch::Full { data, raw_len, .. } => {
             let mut out = Vec::with_capacity(raw_len.max(64));
             serde_json::to_writer(&mut out, &data)
                 .map_err(|_| HttpFailure::new("json", "响应序列化失败"))?;

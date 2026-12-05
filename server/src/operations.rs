@@ -790,9 +790,10 @@ impl Operations {
             Ok(Self::model_view(&self.backend.model_get(jid)?))
         }
     }
-    pub async fn get_wait(&self, jid: &str, after: usize, wait_ms: u64) -> Result<Value> {
+    pub async fn get_wait(&self, jid: &str, after: Option<usize>, wait_ms: u64) -> Result<Value> {
+        let cursor = after.unwrap_or(0);
         if wait_ms == 0 {
-            return self.get(jid, after);
+            return self.get(jid, cursor);
         }
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let mut initial_view: Option<Value> = None;
@@ -804,19 +805,26 @@ impl Operations {
             store_notified.as_mut().enable();
             event_notified.as_mut().enable();
 
-            let view = self.get(jid, after)?;
+            let view = self.get(jid, cursor)?;
             let status = string(&view["status"]);
             if !matches!(status, "queued" | "running" | "checking") {
                 return Ok(view);
             }
-            if view["next_event"]
-                .as_u64()
-                .is_some_and(|next| (next as usize) > after)
-            {
-                return Ok(view);
+            if let Some(after_cursor) = after {
+                if view["next_event"]
+                    .as_u64()
+                    .is_some_and(|next| (next as usize) > after_cursor)
+                {
+                    return Ok(view);
+                }
             }
             if let Some(prev) = &initial_view {
-                if prev != &view {
+                let changed = if after.is_some() {
+                    prev != &view
+                } else {
+                    prev["status"] != view["status"] || prev["reason"] != view["reason"]
+                };
+                if changed {
                     return Ok(view);
                 }
             } else {
@@ -833,7 +841,7 @@ impl Operations {
                 _ = store_notified => {}
                 _ = event_notified => {}
                 _ = tokio::time::sleep(deadline - now) => {
-                    return self.get(jid, after);
+                    return self.get(jid, cursor);
                 }
             }
         }

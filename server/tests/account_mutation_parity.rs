@@ -7553,9 +7553,18 @@ async fn fast_key_quota_read_long_poll_immediate_dispatch_and_snapshot_etag_cont
         )
         .await;
     assert_eq!(u_st, 202);
-    let u_done = harness
-        .wait_job(u_job["id"].as_str().unwrap(), &["completed"])
+    let u_jid = u_job["id"].as_str().unwrap();
+    let (u_wait_st, mut u_done, _) = harness
+        .request(
+            Method::GET,
+            &format!("account-operations/{u_jid}?wait_ms=1500"),
+            None,
+        )
         .await;
+    assert_eq!(u_wait_st, 200);
+    if u_done["status"] != "completed" {
+        u_done = harness.wait_job(u_jid, &["completed"]).await;
+    }
     assert!(u_done["result"]["account"]["usage"]
         .get("key_quota")
         .is_none());

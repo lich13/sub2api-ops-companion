@@ -2,6 +2,14 @@
 
 这里记录公开版本的主要变化。每个版本按“新增、改进、修复、兼容”说明实际影响；构建包和校验值以对应 GitHub Release 为准。
 
+## 0.1.111 · 2026-12-06
+
+- 交互延迟根治、额度快刷与跨端能力协商：单账号交互操作改为入口即时派发并传递短效 `VerifiedAuth` 省去重复 `/api/v1/admin/groups/all` 同步探测，探测路径在内网 `verify_base_url` 不可达或 404 时按连接戳短窗口记忆回退 `public`；新增经 `GET /capabilities` 协商的操作长轮询 `wait_ms`（流式与非流式双路径）及轻量内存回读 `GET /accounts/{id}/key-quota`（保持 `account-operations.json` 零 `key_quota` 落盘），拆分自动读取与手动强制刷新并发槽位并支持在途排队提权，移除只读/入队路由多余快照失效并将批量刷额度改为 1 秒合并失效。同负载实测单账号 LLM 连接测试 p50 耗时下降约 38%（`1209 ms → 753 ms`）、`verify_base_url` 回退测试 p50 耗时下降约 71%（`470 ms → 137 ms`）、自动读取争用下手动刷额度 p95 耗时下降约 84%（`705 ms → 110 ms`）、16 次测试期间 PG 元组读取减少约 72%，批量刷额度期间快照 `304` 命中率由 `44.4%` 提升至 `77.8%`。
+- 服务端资源瘦身、深度减法与缺陷修复：LM Detector 与 ModelTrace 内置指纹库改为构建期无损 Gzip 内嵌并按需惰性解码与空闲释放，消除后台循环对 `schedule.tick` 的重复执行及已暂停/远期账号的空转查库，剥离 `Monitor.inventory` 常驻明文凭据，操作存储改为按脏键 `O(K)` 增量校验并增设 128 MiB 事件缓冲总预算与 LRU 回收；补充状态文件权限启动自检与软删账号 `quota_access_token` 孤儿清理，统一 `compat::effective_parent_id` 修复账号模板与用量查询对 `extra.parent_account_id` 的漏判，移除 `/snapshot` 过渡期顶层 `usage_windows` 双写与镜像过渡期 `curl`。同负载实测读取指纹库状态后常驻内存下降约 49%（`57.4 MiB → 29.1 MiB`）、峰值 RSS 下降约 38%（`70.5 MiB → 43.8 MiB`）、稳态空闲 CPU 下降约 45%、服务端 Release 二进制缩减约 9.5%（`24.25 MiB → 21.95 MiB`）。
+- macOS 原生客户端与 Tauri 宿主精简提质：Tauri 桥接在保留 `sub2ops-protocol` 白名单脱敏与 `account_id` 强校验的前提下直传 `RawValue` 免二次 DOM 转换，消除窗口恢复假离线黄条闪烁与重复广播，C FFI 新增 `snapshot_unchanged` 轻量同步并开启原生符号剥离（macOS 主程序体积缩减约 45%，`32.91 MiB → 18.05 MiB`）；修复单账号「查询」未强制刷新的问题，「刷新全部用量」保留服务端批次去重并补查未覆盖原生账号，完成后 2.5 秒自动收起进度条且支持手动关闭与冷启动历史完成条抑制；并行化 6 个弹窗加载瀑布流，移除账号页外层冗余垂直 `ScrollView` 恢复窄窗 `LazyVStack` 虚拟化，补齐 7 个编辑弹窗的 `Escape` / 遮罩脏草稿确认门禁并将分组移动入口统一为原生 `NSMenu`。
+- Web / Android 客户端优化与移动端体验收口：分离首屏自动读取与手动刷新禁用态，接入 `/accounts/{id}/key-quota` 快读与 `wait_ms` 长轮询（连 `0.1.110` 服务端自动回退）；对 `snapshot.accounts` 按 ID 结构共享、下沉 `KeyQuotaSettings` 单行父账号属性、将单行调度开关与代理测速改为行级局部状态，并对 `features` / `settings` 一级切页保活防丢草稿；`Sub2ApiConfig` 按需懒加载 `yaml`（配置主分包缩减约 79%，`119.5 KiB → 24.6 KiB`），Android 移除未使用原生依赖并开启资源压缩，补齐移动端 48dp 触控热区、窄屏批量连接双行卡片与弹窗 `Escape` 门禁，深度清理跨端死代码、冗余刷新及上游依赖更新。
+- 请先升级 Companion 与配置宿主，再更新 macOS 和 Android 客户端；业务数据库结构与服务端 JSON 状态格式保持不变，回退 `0.1.110` 可直接使用 `rollback-0.1.110` 镜像与现有 `/data` 状态目录（详见 `UPGRADING.md`）。
+
 ## 0.1.110 · 2026-12-02
 
 - LM Detector 内置指纹库与分析引擎同步至上游 `6060f691`（`lmfpd-0.2.1`）：内置模型数增至 79 个，引入基于 `lmfpd` 的四通道推理检测与双语 `shared_detector.bin` 资产，支持未命中同款精确匹配前的 `claude-fable-*` 原名判等保护，并维持离线与在线自动同步兼容。

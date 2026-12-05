@@ -78,7 +78,10 @@ fn build_error_sql_variant(has_body: bool, has_detail: bool, ue: bool) -> ErrorS
         cap_exprs.extend_from_slice(&extra);
     }
     let event_cap = upstream_events_exists(ue, &join_or(EVENT_TEXT_EXPRS, capacity_message_match));
-    let cap_any = format!("({} OR {event_cap})", join_or(&cap_exprs, capacity_message_match));
+    let cap_any = format!(
+        "({} OR {event_cap})",
+        join_or(&cap_exprs, capacity_message_match)
+    );
     let local_throttle = format!(
         "(COALESCE((({}) OR {} OR (e.error_owner IN ('client','platform') AND e.error_phase IN ('concurrency','rate_limit','admission') AND ({} OR {}))), FALSE) AND NOT COALESCE({cap_any}, FALSE))",
         join_or(&local_exprs, rpm_limit_match),
@@ -97,7 +100,8 @@ fn build_error_sql_variant(has_body: bool, has_detail: bool, ue: bool) -> ErrorS
     );
     // Exact equivalent for `build_account_query` where outer row `a` (`e.account_id = a.id`) is already bound:
     // cheap scalar exclusion runs first, and `CASE WHEN` prevents TOAST/regex evaluation on excluded rows.
-    let provider_scalar = "(e.error_owner='provider' AND e.error_phase IN ('upstream', 'account_auth'))";
+    let provider_scalar =
+        "(e.error_owner='provider' AND e.error_phase IN ('upstream', 'account_auth'))";
     let gateway_scalar = "(a.platform='openai' AND a.type IN ('oauth','apikey') AND e.error_owner='platform' AND e.error_phase='internal' AND e.error_source='gateway')";
     let lateral_desktop_where = format!(
         "({provider_scalar} OR {gateway_scalar}) AND CASE WHEN {provider_scalar} THEN NOT {local_throttle} WHEN {gateway_scalar} THEN ({cap_any} AND NOT {local_throttle}) ELSE FALSE END"
@@ -281,7 +285,13 @@ pub(crate) fn build_account_metadata_sql(
     filter: &str,
 ) -> Cow<'static, str> {
     if private_prefix.is_empty() {
-        return Cow::Owned(build_account_query(cols, private_prefix, false, false, filter));
+        return Cow::Owned(build_account_query(
+            cols,
+            private_prefix,
+            false,
+            false,
+            filter,
+        ));
     }
     let p_parent_expr = if cols.account_parent_id {
         "nullif(p.parent_account_id::text,'')::bigint"

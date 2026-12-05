@@ -302,9 +302,7 @@ impl Bank {
     }
     pub fn evict_idle(&self, max_age: Duration) {
         let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.active.is_some()
-            && cache.last_used.is_none_or(|used| used.elapsed() >= max_age)
-        {
+        if cache.active.is_some() && cache.last_used.is_none_or(|used| used.elapsed() >= max_age) {
             cache.active = None;
             cache.last_used = None;
         }
@@ -416,7 +414,9 @@ impl Bank {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let version = self.version_metadata(string(&state["revision"]).into()).await?;
+        let version = self
+            .version_metadata(string(&state["revision"]).into())
+            .await?;
         let (error, result) = match sync_error {
             Some(err) => (Value::String(err), Value::String("failed".into())),
             None => (state["error"].clone(), state["result"].clone()),
@@ -751,15 +751,15 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
         .send()
         .await
         .map_err(|e| {
-        Error::new(
-            502,
-            if e.is_timeout() {
-                "检测库下载超时，当前版本已保留"
-            } else {
-                "检测库连接失败，当前版本已保留"
-            },
-        )
-    })?;
+            Error::new(
+                502,
+                if e.is_timeout() {
+                    "检测库下载超时，当前版本已保留"
+                } else {
+                    "检测库连接失败，当前版本已保留"
+                },
+            )
+        })?;
     if !response.status().is_success() {
         return Err(Error::new(
             502,

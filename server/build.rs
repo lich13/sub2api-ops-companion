@@ -47,18 +47,14 @@ fn main() {
                 compact_bank_bytes = compact_unified_bank_bytes(&bytes).expect("LM reference bank");
                 let parsed: Value =
                     serde_json::from_slice(&compact_bank_bytes).expect("LM compact bank JSON");
-                lm_built_at = parsed["built_at"]
-                    .as_str()
-                    .expect("LM built_at")
-                    .to_owned();
+                lm_built_at = parsed["built_at"].as_str().expect("LM built_at").to_owned();
             }
             "shared_detector.bin" => {
                 fs::write(output.join("shared_detector.bin.gz"), gzip_bytes(&bytes))
                     .expect("shared_detector.bin.gz output");
             }
             "tokenizer_bank.json" => {
-                let parsed: Value =
-                    serde_json::from_slice(&bytes).expect("LM tokenizer_bank.json");
+                let parsed: Value = serde_json::from_slice(&bytes).expect("LM tokenizer_bank.json");
                 lm_tokenizer_built_at = parsed["generated_at"]
                     .as_str()
                     .expect("LM tokenizer generated_at")
@@ -108,9 +104,7 @@ fn main() {
         Some("robust-number-fingerprint-bank"),
         "ModelTrace schema"
     );
-    let mt_built_at = mt_parsed["built_at"]
-        .as_str()
-        .expect("ModelTrace built_at");
+    let mt_built_at = mt_parsed["built_at"].as_str().expect("ModelTrace built_at");
     fs::write(
         output.join("modeltrace-unified-bank.json.gz"),
         gzip_bytes(&mt_raw),

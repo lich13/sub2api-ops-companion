@@ -1,5 +1,13 @@
 # 升级与回退
 
+## 0.1.111 全链路操作提速、资源瘦身与深度减法治理
+
+从 0.1.110 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。沿用现有业务数据库结构及服务端 JSON 状态文件格式，无需数据库迁移或调整 Nginx。
+
+- **协议能力协商与 `usage_windows` 过渡收口**：`0.1.111` 新增 `GET /api/desktop/v1/accounts/{id}/key-quota` 内存快读路由与操作查询 `wait_ms` 长轮询参数，均由 `GET /api/desktop/v1/capabilities`（`key_quota_fast_read`、`operation_long_poll`）能力位协商；`0.1.111` 客户端连接 `0.1.110` 服务端时自动回退至既有 `/usage` 读取与自适应退避轮询。`0.1.110` 过渡周期保留的 `/snapshot` 账号顶层 `usage_windows` 双写已收口至 `usage.windows`（`0.1.110` 与 `0.1.111` 客户端均读取 `usage.windows`；若仍有 `0.1.109` 及更早客户端在线，请先升级客户端至 `0.1.110+`）。
+- **容器健康检查收口**：镜像已移除 `0.1.110` 过渡期保留的 `curl`，统一使用内置 `sub2ops-server healthcheck` 子命令；部署前请确认宿主机 `docker-compose.yml` 已同步为 `["CMD", "/usr/local/bin/sub2ops-server", "healthcheck"]`。
+- **回退 `rollback-0.1.110` 说明**：本版未改变任何服务端持久化 JSON 状态文件结构（内置指纹库仅在编译期 Gzip 压缩并在运行期无损还原原始字节与 SHA-256，`api-key-quota-config.json`、`account-operations.json`、`model-test-results.json`、`lm-detector/state.json`、`modeltrace-bank-state.json` 均保持原格式），回退时可直接使用保留的 `rollback-0.1.110` 镜像与现有 `/data` 状态目录启动。
+
 ## 0.1.110 LM Detector 同步（`6060f691` / `lmfpd-0.2.1`）、全栈精简与界面重构
 
 从 0.1.109 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。沿用现有 HTTP 接口、业务数据库结构及核心 JSON 状态格式，无需数据库迁移或调整 Nginx。

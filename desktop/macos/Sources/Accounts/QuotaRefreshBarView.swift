@@ -2,9 +2,11 @@ import SwiftUI
 
 public struct QuotaRefreshBarView: View {
     public let job: QuotaRefreshHeader?
+    public var onDismiss: (() -> Void)?
 
-    public init(job: QuotaRefreshHeader?) {
+    public init(job: QuotaRefreshHeader?, onDismiss: (() -> Void)? = nil) {
         self.job = job
+        self.onDismiss = onDismiss
     }
 
     public var body: some View {
@@ -12,12 +14,13 @@ public struct QuotaRefreshBarView: View {
         let completed = job?.completed ?? 0
         if let job, job.status != "idle", total > 0 {
             let active = job.status == "running" || job.status == "queued"
+            let hasItemFailures = job.items.contains { $0.status == "failed" || $0.status == "partial" }
             let ratio = min(1.0, max(0.0, Double(completed) / Double(max(1, total))))
             HStack(spacing: 10) {
                 if active {
                     ProgressView().controlSize(.small)
                 } else {
-                    StatusDot(job.status == "completed" ? .good : .warning)
+                    StatusDot(job.status == "completed" && !hasItemFailures ? .good : .warning)
                 }
                 Text(active ? "正在刷新全部用量" : "用量刷新已完成")
                     .font(DS.fontCompactMedium)
@@ -43,6 +46,9 @@ public struct QuotaRefreshBarView: View {
                         .font(DS.fontResetTime)
                         .monospacedDigit()
                         .foregroundStyle(DS.muted)
+                }
+                if !active, let onDismiss {
+                    LinearIconButton(systemName: "xmark", label: "收起刷新状态", size: 11, boxSize: 24, action: onDismiss)
                 }
             }
             .padding(.horizontal, 12)

@@ -2008,7 +2008,10 @@ mod tests {
             "https://github.com/Wei-Shaw/sub2api/releases?redirect=evil",
             "https://user@github.com/Wei-Shaw/sub2api/releases",
         ] {
-            assert!(!allowed_sub2api_github_url(rejected), "must reject {rejected}");
+            assert!(
+                !allowed_sub2api_github_url(rejected),
+                "must reject {rejected}"
+            );
         }
     }
 }

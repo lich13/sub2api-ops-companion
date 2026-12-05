@@ -14,13 +14,66 @@ public final class AccountsPageSession {
     public private(set) var quotaQueryError: String = ""
 
     private var syncedQuotaOnlineKey: String? = nil
+    private var dismissedQuotaJobKey: String? = nil
     @ObservationIgnored nonisolated(unsafe) private var quotaPollTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var quotaDismissTask: Task<Void, Never>?
 
     deinit {
         quotaPollTask?.cancel()
+        quotaDismissTask?.cancel()
     }
 
     public init() {}
+
+    private static func quotaJobIdentity(_ job: QuotaRefreshHeader?) -> String? {
+        guard let job, job.status != "idle", (job.total ?? 0) > 0 else { return nil }
+        return "\(job.id ?? "")|\(job.started_at ?? "")|\(job.total ?? 0)"
+    }
+
+    public var visibleQuotaJob: QuotaRefreshHeader? {
+        guard let job = quotaJob,
+              let key = Self.quotaJobIdentity(job),
+              key != dismissedQuotaJobKey
+        else { return nil }
+        return job
+    }
+
+    public func dismissQuotaBar() {
+        quotaDismissTask?.cancel()
+        quotaDismissTask = nil
+        dismissedQuotaJobKey = Self.quotaJobIdentity(quotaJob)
+    }
+
+    private func scheduleQuotaAutoDismissIfFinished(
+        _ job: QuotaRefreshHeader,
+        capturedEpoch: UInt64,
+        capturedQuotaSeq: UInt64,
+        delayMs: Int
+    ) {
+        quotaDismissTask?.cancel()
+        quotaDismissTask = nil
+        let active = job.status == "running" || job.status == "queued"
+        guard !active, let targetKey = Self.quotaJobIdentity(job) else {
+            dismissedQuotaJobKey = nil
+            return
+        }
+        dismissedQuotaJobKey = nil
+        guard delayMs > 0 else {
+            dismissedQuotaJobKey = targetKey
+            return
+        }
+        quotaDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self,
+                  !Task.isCancelled,
+                  self.epoch == capturedEpoch,
+                  self.quotaSeq == capturedQuotaSeq,
+                  Self.quotaJobIdentity(self.quotaJob) == targetKey
+            else { return }
+            self.quotaDismissTask = nil
+            self.dismissedQuotaJobKey = targetKey
+        }
+    }
 
     public var isServerQuotaJobActive: Bool {
         guard let status = quotaJob?.status else { return false }
@@ -35,6 +88,8 @@ public final class AccountsPageSession {
         if connectionKey != key {
             quotaPollTask?.cancel()
             quotaPollTask = nil
+            quotaDismissTask?.cancel()
+            quotaDismissTask = nil
             connectionKey = key
             epoch &+= 1
             quotaSeq &+= 1
@@ -42,6 +97,7 @@ public final class AccountsPageSession {
             connectionBatch = nil
             batchBusy = false
             quotaJob = nil
+            dismissedQuotaJobKey = nil
             quotaStarting = false
             quotaQueryError = ""
             syncedQuotaOnlineKey = nil
@@ -56,13 +112,16 @@ public final class AccountsPageSession {
         connectionKey key: String,
         store: AppStore,
         nativeUsage: NativeUsageReader? = nil,
-        retryDelayMs: Int = 800
+        retryDelayMs: Int = 800,
+        autoDismissDelayMs: Int = 2500
     ) async {
         bindConnection(key, liveAccountIds: Set(store.accounts.map(\.id)))
         guard online else {
             quotaSeq &+= 1
             quotaPollTask?.cancel()
             quotaPollTask = nil
+            quotaDismissTask?.cancel()
+            quotaDismissTask = nil
             quotaStarting = false
             syncedQuotaOnlineKey = nil
             return
@@ -86,16 +145,30 @@ public final class AccountsPageSession {
             quotaJob = initial
             nativeUsage?.applyQuotaBatch(initial, accounts: store.accounts, accountById: store.accountById)
             if initial.status == "running" || initial.status == "queued" {
+                quotaDismissTask?.cancel()
+                quotaDismissTask = nil
+                dismissedQuotaJobKey = nil
                 startQuotaPolling(
                     capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
                     nativeUsage: nativeUsage,
-                    retryDelayMs: retryDelayMs
+                    retryDelayMs: retryDelayMs,
+                    autoDismissDelayMs: autoDismissDelayMs
                 )
             } else if wasActive {
+                scheduleQuotaAutoDismissIfFinished(
+                    initial,
+                    capturedEpoch: capturedEpoch,
+                    capturedQuotaSeq: capturedQuotaSeq,
+                    delayMs: autoDismissDelayMs
+                )
                 store.refresh()
+            } else {
+                quotaDismissTask?.cancel()
+                quotaDismissTask = nil
+                dismissedQuotaJobKey = Self.quotaJobIdentity(initial)
             }
         } catch is CancellationError {
             return
@@ -114,7 +187,8 @@ public final class AccountsPageSession {
     public func triggerQuotaRefresh(
         store: AppStore,
         nativeUsage: NativeUsageReader? = nil,
-        retryDelayMs: Int = 800
+        retryDelayMs: Int = 800,
+        autoDismissDelayMs: Int = 2500
     ) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         guard store.state.online, !quotaStarting else { return }
@@ -124,6 +198,9 @@ public final class AccountsPageSession {
         let capturedKey = store.connectionKey
         quotaPollTask?.cancel()
         quotaPollTask = nil
+        quotaDismissTask?.cancel()
+        quotaDismissTask = nil
+        dismissedQuotaJobKey = nil
         quotaStarting = true
         quotaQueryError = ""
         defer {
@@ -150,15 +227,23 @@ public final class AccountsPageSession {
                 nativeUsage?.refreshAll(accounts: supplementary, accountById: store.accountById)
             }
             if started.status == "running" || started.status == "queued" {
+                dismissedQuotaJobKey = nil
                 startQuotaPolling(
                     capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
                     nativeUsage: nativeUsage,
-                    retryDelayMs: retryDelayMs
+                    retryDelayMs: retryDelayMs,
+                    autoDismissDelayMs: autoDismissDelayMs
                 )
             } else {
+                scheduleQuotaAutoDismissIfFinished(
+                    started,
+                    capturedEpoch: capturedEpoch,
+                    capturedQuotaSeq: capturedQuotaSeq,
+                    delayMs: autoDismissDelayMs
+                )
                 store.refresh()
             }
         } catch {
@@ -176,6 +261,7 @@ public final class AccountsPageSession {
                     store: store,
                     nativeUsage: nativeUsage,
                     retryDelayMs: retryDelayMs,
+                    autoDismissDelayMs: autoDismissDelayMs,
                     initialFailures: 1
                 )
             }
@@ -190,6 +276,7 @@ public final class AccountsPageSession {
         store: AppStore,
         nativeUsage: NativeUsageReader? = nil,
         retryDelayMs: Int,
+        autoDismissDelayMs: Int,
         initialFailures: Int = 0
     ) {
         quotaPollTask?.cancel()
@@ -237,8 +324,16 @@ public final class AccountsPageSession {
                     self.quotaJob = polled
                     nativeUsage?.applyQuotaBatch(polled, accounts: store.accounts, accountById: store.accountById)
                     if polled.status != "running" && polled.status != "queued" {
+                        self.scheduleQuotaAutoDismissIfFinished(
+                            polled,
+                            capturedEpoch: capturedEpoch,
+                            capturedQuotaSeq: capturedQuotaSeq,
+                            delayMs: autoDismissDelayMs
+                        )
                         store.refresh()
                         return
+                    } else {
+                        self.dismissedQuotaJobKey = nil
                     }
                 } catch is CancellationError {
                     return
@@ -446,7 +541,10 @@ public struct AccountsPageView: View {
                 onDismiss: { session.connectionBatch = nil }
             )
 
-            QuotaRefreshBarView(job: session.connectionKey == store.connectionKey ? session.quotaJob : nil)
+            QuotaRefreshBarView(
+                job: session.connectionKey == store.connectionKey ? session.visibleQuotaJob : nil,
+                onDismiss: { session.dismissQuotaBar() }
+            )
 
             accountsTable(rows: visibleAccounts)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

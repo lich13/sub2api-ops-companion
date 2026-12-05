@@ -220,8 +220,8 @@ impl Monitor {
                 return false;
             }
             match string(&task["stage"]) {
-                "waiting" | "confirming" | "resetting" | "uncertain" | "testing"
-                | "restoring" | "retry" => true,
+                "waiting" | "confirming" | "resetting" | "uncertain" | "testing" | "restoring"
+                | "retry" => true,
                 "blocked" | "manual" => {
                     truthy(&task["owns_pause"])
                         || truthy(&task["degradation_pending"])
@@ -342,31 +342,34 @@ impl Monitor {
         {
             return Some(default_interval);
         }
-        let has_active_scheduler = state["scheduler"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(_, meta)| {
-                let intent = &meta["recovery_intent"];
-                let active_intent = intent.is_object()
-                    && !matches!(
-                        string(&intent["status"]),
-                        "" | "recovered" | "blocked" | "auth_failed" | "cancelled" | "retry_exhausted"
-                    );
-                let task = &meta["auto_reset_credit"];
-                let active_credit = truthy(task)
-                    && !credit::rules::manual(task)
-                    && !matches!(
-                        string(&task["stage"]),
-                        "finished" | "recovered" | "closed"
-                    )
-                    && (!matches!(string(&task["stage"]), "blocked" | "manual")
-                        || truthy(&task["owns_pause"])
-                        || truthy(&task["degradation_pending"])
-                        || credit::rules::expired(task, now)
-                        || (!truthy(&task["completed_at"]) && !truthy(&task["credit_gate_skipped"])));
-                active_intent || active_credit
-            });
+        let has_active_scheduler =
+            state["scheduler"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(_, meta)| {
+                    let intent = &meta["recovery_intent"];
+                    let active_intent = intent.is_object()
+                        && !matches!(
+                            string(&intent["status"]),
+                            "" | "recovered"
+                                | "blocked"
+                                | "auth_failed"
+                                | "cancelled"
+                                | "retry_exhausted"
+                        );
+                    let task = &meta["auto_reset_credit"];
+                    let active_credit = truthy(task)
+                        && !credit::rules::manual(task)
+                        && !matches!(string(&task["stage"]), "finished" | "recovered" | "closed")
+                        && (!matches!(string(&task["stage"]), "blocked" | "manual")
+                            || truthy(&task["owns_pause"])
+                            || truthy(&task["degradation_pending"])
+                            || credit::rules::expired(task, now)
+                            || (!truthy(&task["completed_at"])
+                                && !truthy(&task["credit_gate_skipped"])));
+                    active_intent || active_credit
+                });
         if has_active_scheduler {
             Some(default_interval)
         } else {
