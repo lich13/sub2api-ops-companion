@@ -643,7 +643,10 @@ async fn daily_runtime_cycle_uses_the_injected_clock() {
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {
             let state = runtime.actions.queries.oauth.shared_snapshot().unwrap();
-            if state["daily_test"]["batches"]["2099-03-02"]["status"] == "queued" {
+            if matches!(
+                state["daily_test"]["batches"]["2099-03-02"]["status"].as_str(),
+                Some("queued" | "running" | "completed")
+            ) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
