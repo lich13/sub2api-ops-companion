@@ -46,7 +46,7 @@ public struct ProxyBatchSheet: View {
 
     private func requestDismiss() {
         switch LinearModalDismissPolicy.resolve(
-            busy: busy || isBatchPending,
+            busy: busy,
             confirmDiscard: confirmDiscard,
             isDirty: isDirty
         ) {
@@ -76,7 +76,7 @@ public struct ProxyBatchSheet: View {
                 title: "选择代理",
                 subtitle: "已选择 \(accounts.count) 个账号",
                 width: 540,
-                closeDisabled: busy || isBatchPending,
+                closeDisabled: busy,
                 onClose: requestDismiss
             ) {
             HStack {
@@ -178,14 +178,22 @@ public struct ProxyBatchSheet: View {
             Spacer()
             Button("关闭", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(busy || isBatchPending)
+                .disabled(busy)
 
             if batch != nil {
-                Button("重新预览") {
-                    Task { await readPreviews() }
+                if isBatchPending {
+                    Button(busy ? "正在查询…" : "继续查询") {
+                        Task { await resumeBatchFollow() }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .primary))
+                    .disabled(busy || !store.state.online)
+                } else {
+                    Button("重新预览") {
+                        Task { await readPreviews() }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary))
+                    .disabled(busy || !store.state.online)
                 }
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(busy || isBatchPending || !store.state.online)
             } else {
                 Button(busy ? "正在应用…" : "确认应用") {
                     Task { await submit() }
@@ -203,7 +211,7 @@ public struct ProxyBatchSheet: View {
             }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !busy && !isBatchPending && !isDirty && !confirmDiscard,
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
             onBackdrop: requestDismiss,
             onEscape: requestDismiss
         )
@@ -330,6 +338,27 @@ public struct ProxyBatchSheet: View {
             )
             batch = initial
             let final = try await store.operations.followBatch(initial: initial) { updated in
+                batch = updated
+            }
+            let okCount = final.items.filter { $0.status == "completed" }.count
+            store.refresh()
+            if !final.items.isEmpty && final.items.allSatisfy({ $0.status == "completed" }) {
+                store.showToast("已更新 \(okCount) 个账号代理")
+                onClose()
+            }
+        } catch {
+            self.error = error.localizedDescription
+            store.report(error)
+        }
+    }
+
+    private func resumeBatchFollow() async {
+        guard let current = batch, isBatchPending, store.state.online, !busy else { return }
+        busy = true
+        error = ""
+        defer { busy = false }
+        do {
+            let final = try await store.operations.followBatch(initial: current) { updated in
                 batch = updated
             }
             let okCount = final.items.filter { $0.status == "completed" }.count

@@ -680,5 +680,78 @@ struct BridgeAndLayoutTests {
         store.applyViewState(ViewState(connected: false, online: false))
         #expect(!store.operations.operationLongPoll)
     }
+
+    @Test("NativeUsageReader acceptSummary invalidates stale in-flight auto-reads and errors under identical usageIdentity")
+    @MainActor
+    func nativeUsageReaderInvalidatesStaleInFlightRead() async throws {
+        let usageGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let errGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let mode = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/accounts/77/usage") {
+                let phase = mode.withLock { $0 }
+                if phase == 0 {
+                    return await withCheckedContinuation { cont in
+                        usageGate.withLock { $0 = cont }
+                    }
+                }
+                let reply = await withCheckedContinuation { cont in
+                    errGate.withLock { $0 = cont }
+                }
+                if reply == "ERR" {
+                    throw RustBridgeError("旧请求超时")
+                }
+                return reply
+            }
+            return "null"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+
+        let account = Account(
+            id: 77,
+            name: "Key-77",
+            platform: "openai",
+            type: "apikey",
+            operation_versions: ["usage": "ver-1"],
+            usage: UsageSummary(branch: "apikey", windows: [], native_read: true)
+        )
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://a.example.invalid/sub2ops:0")
+
+        // 1. Start slow auto-read, then apply fresh manual result via acceptSummary before slow read resolves
+        reader.enqueueIfNeeded(accounts: [account], online: true)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while usageGate.withLock({ $0 == nil }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(reader.isLoading(accountId: 77))
+
+        let freshSummary = try JSONDecoder().decode(
+            UsageSummary.self,
+            from: Data(#"{"branch":"apikey","native_read":true,"status":"ok","stats_status":"ok","windows":[{"key":"5h","label":"5h","used_percent":15,"reset_at":null,"status":"ok","source":"oauth"}],"actions":[]}"#.utf8)
+        )
+        reader.acceptSummary(account: account, summary: freshSummary)
+        #expect(!reader.isLoading(accountId: 77))
+        #expect(reader.resolvedUsage(for: account)?.windows.first?.used_percent == 15)
+
+        // Stale response with old used_percent=90 arrives late -> must NOT overwrite fresh 15!
+        usageGate.withLock { let c = $0; $0 = nil; return c }?.resume(
+            returning: #"{"branch":"apikey","native_read":true,"status":"ok","stats_status":"ok","windows":[{"key":"5h","label":"5h","used_percent":90,"reset_at":null,"status":"ok","source":"oauth"}],"actions":[]}"#
+        )
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(reader.resolvedUsage(for: account)?.windows.first?.used_percent == 15)
+
+        // 2. Start another in-flight read via refresh(), apply fresh summary, then let stale read throw error -> must NOT set error!
+        mode.withLock { $0 = 1 }
+        reader.refresh(account: account)
+        while errGate.withLock({ $0 == nil }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        reader.acceptSummary(account: account, summary: freshSummary)
+        errGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: "ERR")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(reader.error(for: account) == nil)
+        #expect(reader.resolvedUsage(for: account)?.windows.first?.used_percent == 15)
+    }
 }
 }

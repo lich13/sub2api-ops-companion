@@ -736,6 +736,7 @@ impl FingerprintBank {
         if self.tasks.is_closed() {
             return;
         }
+        self.evict_idle(IDLE_MATRIX_TTL);
         let Ok(_guard) = self.lock.try_lock() else {
             return;
         };
@@ -758,14 +759,6 @@ impl FingerprintBank {
                 return;
             }
             active.status = "checking".into();
-            if active.compiled.is_some()
-                && active
-                    .last_used
-                    .is_none_or(|used| used.elapsed() >= IDLE_MATRIX_TTL)
-            {
-                active.compiled = None;
-                active.last_used = None;
-            }
             (
                 active.state.clone(),
                 active.version.clone(),
@@ -933,6 +926,27 @@ mod compile_budget_tests {
         assert_eq!(
             modeltrace::COMPILE_COUNT.load(Ordering::Relaxed) - before_warm,
             1
+        );
+
+        // Background sync(false) within CHECK_INTERVAL still evicts an idle matrix whose TTL expired.
+        {
+            let mut active = warm.active.write().unwrap_or_else(|e| e.into_inner());
+            active.state["checked_at"] = json!(1_700_000_000.0);
+            active.last_used = Some(Instant::now() - IDLE_MATRIX_TTL - Duration::from_secs(1));
+        }
+        drop(warm_arc);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(warm.sync(false));
+        assert!(
+            warm.active
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .compiled
+                .is_none(),
+            "sync(false) must evict idle compiled matrix before CHECK_INTERVAL early return"
         );
     }
 }

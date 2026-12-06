@@ -15,6 +15,7 @@ public final class AccountUsageSlot {
     @ObservationIgnored fileprivate var lastIdentity: String = ""
     @ObservationIgnored fileprivate var cooldownIdentity: String = ""
     @ObservationIgnored fileprivate var cooldownUntil: Date?
+    @ObservationIgnored fileprivate var requestSeq: UInt64 = 0
 
     public init() {}
 }
@@ -125,6 +126,7 @@ public final class NativeUsageReader {
             slot.lastIdentity = ""
             slot.cooldownIdentity = ""
             slot.cooldownUntil = nil
+            slot.requestSeq &+= 1
         }
         resetQueue()
         activeSlots = 0
@@ -212,7 +214,10 @@ public final class NativeUsageReader {
         summary: UsageSummary
     ) {
         let identity = usageIdentity(for: account, accountById: accountById)
+        queuedIdentities.removeValue(forKey: account.id)
         let s = slot(for: account.id)
+        s.requestSeq &+= 1
+        s.isLoading = false
         s.lastIdentity = identity
         s.cachedIdentity = identity
         s.overrideSummary = summary
@@ -320,6 +325,8 @@ public final class NativeUsageReader {
             let accountId = item.accountId
             let identity = item.identity
             let s = slot(for: accountId)
+            s.requestSeq &+= 1
+            let capturedSeq = s.requestSeq
             activeSlots += 1
             s.isLoading = true
             Task { @MainActor [weak self] in
@@ -327,7 +334,10 @@ public final class NativeUsageReader {
                 defer {
                     if self.generation == capturedGen {
                         self.activeSlots = max(0, self.activeSlots - 1)
-                        self.slot(for: accountId).isLoading = false
+                        let currentSlot = self.slot(for: accountId)
+                        if currentSlot.requestSeq == capturedSeq {
+                            currentSlot.isLoading = false
+                        }
                         self.pumpQueue()
                     }
                 }
@@ -335,7 +345,7 @@ public final class NativeUsageReader {
                     let summary: UsageSummary = try await RustBridge.shared.api("GET", "/accounts/\(accountId)/usage")
                     if self.generation == capturedGen && self.connectionKey == capturedKey {
                         let target = self.slot(for: accountId)
-                        if target.lastIdentity.isEmpty || target.lastIdentity == identity {
+                        if target.requestSeq == capturedSeq && (target.lastIdentity.isEmpty || target.lastIdentity == identity) {
                             target.cachedIdentity = identity
                             target.overrideSummary = summary
                             target.errorIdentity = ""
@@ -348,7 +358,7 @@ public final class NativeUsageReader {
                 } catch {
                     if self.generation == capturedGen && self.connectionKey == capturedKey {
                         let target = self.slot(for: accountId)
-                        if target.lastIdentity.isEmpty || target.lastIdentity == identity {
+                        if target.requestSeq == capturedSeq && (target.lastIdentity.isEmpty || target.lastIdentity == identity) {
                             target.errorIdentity = identity
                             target.errorMessage = error.localizedDescription
                             target.cooldownIdentity = identity
