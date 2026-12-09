@@ -1,5 +1,4 @@
 import {
-  bridgeFailure,
   credentialsRequired,
   errorMessage,
   ignoredFailure,
@@ -14,6 +13,7 @@ import React, {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   Check,
@@ -265,15 +265,143 @@ function SnapshotObservedTime({ fallback }: { fallback?: string | null }) {
   );
   return <Time at={observed || fallback} />;
 }
+type EventTab = ErrorCategory | "recoveries" | "logs";
 export default function App() {
   const [state, setState] = useState<ViewState>(initialState),
     [ready, setReady] = useState(false),
     [page, setPage] = useState<Page>("accounts"),
     [accountSort, setAccountSort] = useState(readAccountSort),
     [toast, showToast] = useState<{ text: string } | null>(null),
-    [pendingScheduleIds, setPendingScheduleIds] = useState<ReadonlySet<number>>(
-      () => new Set(),
-    ),
+    [runtimeVersion, setRuntimeVersion] = useState<string | null>(null),
+    [eventTab, setEventTab] = useState<EventTab>("degradation"),
+    [featureSubtab, setFeatureSubtab] = useState("recovery");
+  // A fresh object each time, so repeating a message restarts its timer.
+  const setToast = useCallback((text: string) => showToast({ text }), []);
+  const report = useCallback(
+    (e: unknown) => {
+      if (!ignoredFailure(e)) setToast(errorMessage(e));
+    },
+    [setToast],
+  );
+  useEffect(() => {
+    let disposed = false;
+    let un: () => void = () => {};
+    let unObserved: () => void = () => {};
+    let sawState = false;
+    const accept = (s: ViewState) => {
+      noteIncomingState(s);
+      setState((prev) => mergeIncomingState(prev, s));
+    };
+    void (async () => {
+      [un, unObserved] = await Promise.all([
+        subscribe((s) => {
+          if (disposed) return;
+          sawState = true;
+          accept(s);
+        }),
+        subscribeObserved((obs) => {
+          if (!disposed) publishObservedAt(obs);
+        }),
+      ]);
+      const s = await command("get_state");
+      if (!disposed) {
+        if (!sawState) accept(s);
+        setReady(true);
+      } else {
+        un();
+        unObserved();
+      }
+    })().catch(report);
+    const online = () => void command("refresh").catch(report);
+    window.addEventListener("online", online);
+    return () => {
+      disposed = true;
+      un();
+      unObserved();
+      window.removeEventListener("online", online);
+    };
+  }, [report]);
+  useEffect(() => {
+    if (toast) {
+      const id = setTimeout(() => showToast(null), 6000);
+      return () => clearTimeout(id);
+    }
+  }, [toast]);
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void getRuntimeVersion()
+      .then(setRuntimeVersion)
+      .catch(() => {});
+  }, []);
+  const connectionKey = connectionIdentity(state);
+  return (
+    <Workspace
+      key={connectionKey}
+      connectionKey={connectionKey}
+      state={state}
+      ready={ready}
+      page={page}
+      setPage={setPage}
+      accountSort={accountSort}
+      setAccountSort={setAccountSort}
+      setToast={setToast}
+      report={report}
+      runtimeVersion={runtimeVersion}
+      eventTab={eventTab}
+      setEventTab={setEventTab}
+      featureSubtab={featureSubtab}
+      setFeatureSubtab={setFeatureSubtab}
+      toast={
+        toast && (
+          <div className="toast" role="status">
+            <span>{toast.text}</span>
+            <button aria-label="关闭提示" onClick={() => showToast(null)}>
+              <X size={14} />
+            </button>
+          </div>
+        )
+      }
+    />
+  );
+}
+// Everything that belongs to one connection. App keys it by the connection, so
+// a switch starts it over instead of resetting each piece of state by hand.
+function Workspace({
+  connectionKey,
+  state,
+  ready,
+  page,
+  setPage,
+  accountSort,
+  setAccountSort,
+  setToast,
+  report,
+  runtimeVersion,
+  eventTab,
+  setEventTab,
+  featureSubtab,
+  setFeatureSubtab,
+  toast,
+}: {
+  connectionKey: string;
+  state: ViewState;
+  ready: boolean;
+  page: Page;
+  setPage: (page: Page) => void;
+  accountSort: ReturnType<typeof readAccountSort>;
+  setAccountSort: (sort: ReturnType<typeof readAccountSort>) => void;
+  setToast: (text: string) => void;
+  report: (e: unknown) => void;
+  runtimeVersion: string | null;
+  eventTab: EventTab;
+  setEventTab: (tab: EventTab) => void;
+  featureSubtab: string;
+  setFeatureSubtab: (tab: string) => void;
+  toast: ReactNode;
+}) {
+  const [pendingScheduleIds, setPendingScheduleIds] = useState<
+      ReadonlySet<number>
+    >(() => new Set()),
     [optimisticSchedulable, setOptimisticSchedulable] = useState<
       ReadonlyMap<number, boolean>
     >(() => new Map()),
@@ -284,10 +412,6 @@ export default function App() {
     [platform, setPlatform] = useState(""),
     [filter, setFilter] = useState(""),
     [type, setType] = useState(""),
-    [runtimeVersion, setRuntimeVersion] = useState<string | null>(null),
-    [eventTab, setEventTab] = useState<ErrorCategory | "recoveries" | "logs">(
-      "degradation",
-    ),
     [selected, setSelected] = useState<Set<number>>(new Set()),
     [removedIds, setRemovedIds] = useState<Set<number>>(new Set()),
     [filtersOpen, setFiltersOpen] = useState(false),
@@ -304,7 +428,6 @@ export default function App() {
       requireKey?: boolean;
     } | null>(null),
     [switcherOpen, setSwitcherOpen] = useState(false),
-    [featureSubtab, setFeatureSubtab] = useState("recovery"),
     groupsSurfaceRef = useRef<HTMLDivElement>(null),
     filtersSheetRef = useRef<HTMLDivElement>(null),
     pendingScheduleRef = useRef(new Set<number>()),
@@ -333,8 +456,6 @@ export default function App() {
         : null),
     [connections, activeUrl],
   );
-  // A fresh object each time, so repeating a message restarts its timer.
-  const setToast = useCallback((text: string) => showToast({ text }), []);
   const sortBy = accountSort.startsWith("recent:") ? "recent" : "priority";
   const ascending = accountSort.endsWith(":asc");
   function updateAccountSort(value: string) {
@@ -405,7 +526,7 @@ export default function App() {
       disposed = true;
       off();
     };
-  }, [page]);
+  }, [page, setPage]);
   const contentRef = useRef<HTMLDivElement>(null);
   const retainedScrollRef = useRef<{
     groups: number;
@@ -454,7 +575,7 @@ export default function App() {
       contentRef.current.scrollLeft = 0;
     }
     previousPage.current = page;
-  }, [page]);
+  }, [page, setAccountSort]);
   useEffect(() => {
     if (!ready || !state.connected || secondaryPrewarmed) return;
     if ("requestIdleCallback" in window) {
@@ -466,15 +587,7 @@ export default function App() {
     const timer = setTimeout(prewarmSecondarySurfaces, 1500);
     return () => clearTimeout(timer);
   }, [ready, state.connected]);
-  const connectionKey = connectionIdentity(state);
-  const [visitedRetained, setVisitedRetained] = useState<{
-    key: string;
-    groups: boolean;
-    priorities: boolean;
-    features: boolean;
-    settings: boolean;
-  }>({
-    key: connectionKey,
+  const [visitedRetained, setVisitedRetained] = useState({
     groups: false,
     priorities: false,
     features: false,
@@ -489,41 +602,24 @@ export default function App() {
         next === "features" ||
         next === "settings"
       ) {
-        setVisitedRetained((prev) => {
-          const sameKey = prev.key === connectionKey;
-          const groups = (sameKey && prev.groups) || next === "groups";
-          const priorities =
-            (sameKey && prev.priorities) || next === "priorities";
-          const features = (sameKey && prev.features) || next === "features";
-          const settings = (sameKey && prev.settings) || next === "settings";
-          if (
-            sameKey &&
-            prev.groups === groups &&
-            prev.priorities === priorities &&
-            prev.features === features &&
-            prev.settings === settings
-          ) {
-            return prev;
-          }
-          return { key: connectionKey, groups, priorities, features, settings };
-        });
+        setVisitedRetained((prev) =>
+          prev[next] ? prev : { ...prev, [next]: true },
+        );
       }
     },
-    [connectionKey],
+    [setPage],
   );
   const {
     config,
     setConfig,
     error: configError,
     retry: retryConfig,
-    reset: resetConfig,
   } = useConfig(
     page === "settings" ||
       page === "features" ||
-      (visitedRetained.key === connectionKey &&
-        (visitedRetained.features || visitedRetained.settings)),
+      visitedRetained.features ||
+      visitedRetained.settings,
     state.online,
-    connectionKey,
   );
   useEffect(() => {
     bindOperationConnection(connectionKey);
@@ -538,43 +634,17 @@ export default function App() {
   });
   useEffect(() => {
     setSelected(new Set());
-  }, [query, group, platform, filter, type, connectionKey]);
+  }, [query, group, platform, filter, type]);
   useEffect(() => {
     closeDetail();
     setSwitcherOpen(false);
-  }, [page, connectionKey, eventTab]);
+  }, [page, eventTab]);
+  // A connection change while "discard drafts?" is still open keeps the drafts.
+  const pendingLeave = useRef(leaveGroups);
   useEffect(() => {
-    retainedScrollRef.current = {
-      groups: 0,
-      priorities: 0,
-      features: 0,
-      settings: 0,
-    };
-    setRemovedIds(new Set());
-    showDialog(closedDialog);
-    closeDetail();
-    setConnectionModal(null);
-    setSwitcherOpen(false);
-    pendingScheduleRef.current.clear();
-    optimisticScheduleRef.current.clear();
-    setPendingScheduleIds(new Set());
-    setOptimisticSchedulable(new Map());
-    setGroupsOpen(false);
-    setFiltersOpen(false);
-    resetConfig();
-    setGroupChanges({ count: 0, busy: false });
-    setPriorityChanges(0);
-    setLeaveGroups((pending: ((proceed: boolean) => void) | null) => {
-      pending?.(false);
-      return null;
-    });
-  }, [connectionKey, resetConfig]);
-  const report = useCallback(
-    (e: unknown) => {
-      if (!ignoredFailure(e)) setToast(errorMessage(e));
-    },
-    [setToast],
-  );
+    pendingLeave.current = leaveGroups;
+  }, [leaveGroups]);
+  useEffect(() => () => pendingLeave.current?.(false), []);
   const accountActions = useAccountActions({
     online: state.online,
     connectionKey,
@@ -597,56 +667,6 @@ export default function App() {
         connection: connectionKey,
       }),
   });
-  useEffect(() => {
-    let disposed = false;
-    let un: () => void = () => {};
-    let unObserved: () => void = () => {};
-    let sawState = false;
-    const accept = (s: ViewState) => {
-      noteIncomingState(s);
-      setState((prev) => mergeIncomingState(prev, s));
-    };
-    void (async () => {
-      [un, unObserved] = await Promise.all([
-        subscribe((s) => {
-          if (disposed) return;
-          sawState = true;
-          accept(s);
-        }),
-        subscribeObserved((obs) => {
-          if (!disposed) publishObservedAt(obs);
-        }),
-      ]);
-      const s = await command("get_state");
-      if (!disposed) {
-        if (!sawState) accept(s);
-        setReady(true);
-      } else {
-        un();
-        unObserved();
-      }
-    })().catch(report);
-    const online = () => void command("refresh").catch(report);
-    window.addEventListener("online", online);
-    return () => {
-      disposed = true;
-      un();
-      unObserved();
-      window.removeEventListener("online", online);
-    };
-  }, [report]);
-  useEffect(() => {
-    if (toast) {
-      const id = setTimeout(() => showToast(null), 6000);
-      return () => clearTimeout(id);
-    }
-  }, [toast]);
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    void getRuntimeVersion()
-      .then(setRuntimeVersion)
-      .catch(() => {});
-  }, []);
   const snap = state.snapshot,
     groups = useMemo(() => snap?.groups ?? [], [snap?.groups]);
   const accounts = useMemo(
@@ -1283,9 +1303,7 @@ export default function App() {
               </div>
             ) : (
               <>
-                {(page === "groups" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.groups)) && (
+                {(page === "groups" || visitedRetained.groups) && (
                   <LazyGroupManager
                     key={connectionKey}
                     connectionKey={connectionKey}
@@ -1302,9 +1320,7 @@ export default function App() {
                     }
                   />
                 )}
-                {(page === "priorities" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.priorities)) && (
+                {(page === "priorities" || visitedRetained.priorities) && (
                   <LazyPriorityManager
                     key={`priorities:${connectionKey}`}
                     connectionKey={connectionKey}
@@ -1316,9 +1332,7 @@ export default function App() {
                     changed={setPriorityChanges}
                   />
                 )}
-                {(page === "features" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.features)) && (
+                {(page === "features" || visitedRetained.features) && (
                   <div
                     key={`surface:features:${connectionKey}`}
                     className="page-surface"
@@ -1365,9 +1379,7 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {(page === "settings" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.settings)) && (
+                {(page === "settings" || visitedRetained.settings) && (
                   <div
                     key={`surface:settings:${connectionKey}`}
                     className="page-surface"
@@ -2268,14 +2280,7 @@ export default function App() {
           close={() => showDialog(closedDialog)}
         />
       )}
-      {toast && (
-        <div className="toast" role="status">
-          <span>{toast.text}</span>
-          <button aria-label="关闭提示" onClick={() => showToast(null)}>
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      {toast}
     </div>
   );
 }

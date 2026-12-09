@@ -984,6 +984,42 @@ it("returns to initial account filters, selection, disclosures and scroll while 
   expect(content.scrollLeft).toBe(0);
 });
 
+it("starts the account filters over when the connection changes", async () => {
+  const initial = state();
+  initial.snapshot!.accounts = [{ ...account(1), group_ids: [7] }, account(2)];
+  initial.snapshot!.groups = [
+    {
+      id: 7,
+      name: "Fixture group",
+      platform: "openai",
+      status: "active",
+    } as never,
+  ];
+  let receive!: (value: ViewState) => void;
+  vi.mocked(subscribe).mockImplementation(async (callback) => {
+    receive = callback;
+    return () => {};
+  });
+  vi.mocked(command).mockImplementation(
+    async (...[name]: Parameters<typeof command>) =>
+      name === "get_state" ? (initial as never) : (undefined as never),
+  );
+  await act(async () => root.render(<App />));
+  const groupFilter = () =>
+    container.querySelector<HTMLSelectElement>(
+      'select[aria-label="分组筛选"]',
+    )!;
+  await act(async () => {
+    groupFilter().value = "7";
+    groupFilter().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelectorAll(".mobile-account")).toHaveLength(1);
+
+  await act(async () => receive({ ...initial, connection_revision: 1 }));
+  expect(groupFilter().value).toBe("");
+  expect(container.querySelectorAll(".mobile-account")).toHaveLength(2);
+});
+
 it("switches saved Sub2API instances, opens prefilled modal when credentials are missing, and guards active instance deletion", async () => {
   const initial = state();
   let publish!: (next: ViewState) => void;
