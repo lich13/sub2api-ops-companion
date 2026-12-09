@@ -7,7 +7,7 @@ import { api, command } from "./bridge";
 import { errorMessage as errorText, ignoredFailure } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { NumberFieldInput } from "./NumberFieldInput";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { activePollDelay } from "./pollBackoff";
 import { engineName } from "./modelTestTypes";
 import {
   isCleanEscape,
@@ -178,13 +178,8 @@ export default function ModelDetectionDialog({
     if (!online || !loaded || !visible || stationary) return;
     let alive = true,
       hadPollError = false,
-      step = 0,
       timer: ReturnType<typeof setTimeout>;
-    const nextDelay = () => {
-      if (activeStatusRef.current) return nextAdaptiveDelay(step++);
-      step = 0;
-      return 2000;
-    };
+    const nextDelay = activePollDelay(() => activeStatusRef.current);
     const poll = async () => {
       const current = generation.current;
       try {

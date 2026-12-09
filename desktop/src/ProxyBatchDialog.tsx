@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { nextAdaptiveDelay, statusActive } from "./pollBackoff";
 import {
   clientId,
   getOperations,
@@ -26,9 +26,7 @@ import ProxyOptions from "./ProxyOptions";
 type Proxy = { id: number; name: string; protocol: string; status: string };
 type Batch = { batch_id: string; items: Operation[]; pending: number };
 const pending = (batch: Batch | null) =>
-  batch?.items.some((j) =>
-    ["queued", "running", "checking"].includes(j.status),
-  ) ?? false;
+  batch?.items.some((j) => statusActive(j.status)) ?? false;
 
 export default function ProxyBatchDialog({
   accounts,

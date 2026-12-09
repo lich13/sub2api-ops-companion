@@ -20,6 +20,7 @@ import {
   operationEpoch,
   submitOperation,
   publishOperation,
+  operationsChangeSoon,
   repeating,
   type Operation,
 } from "./accountOperations";
@@ -188,14 +189,7 @@ export default function AccountOperations({
       if (alive)
         timer = setTimeout(
           () => void read(),
-          open ||
-            getOperations().some(
-              (j) =>
-                ["queued", "running", "checking"].includes(j.status) ||
-                j.repeat_state === "active",
-            )
-            ? 2000
-            : 10000,
+          open || operationsChangeSoon(getOperations()) ? 2000 : 10000,
         );
     };
     void read();

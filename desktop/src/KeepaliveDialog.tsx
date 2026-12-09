@@ -4,7 +4,7 @@ import { LoaderCircle, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage, ignoredFailure } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { activePollDelay } from "./pollBackoff";
 import {
   isCleanEscape,
   useBackdropDismiss,
@@ -128,14 +128,9 @@ export default function KeepaliveDialog({
     if (!online || !loaded || !visible || stationary) return;
     let alive = true,
       hadPollError = false,
-      step = 0,
       timer: ReturnType<typeof setTimeout>;
     const current = epoch.current;
-    const nextDelay = () => {
-      if (activeKeepaliveRef.current) return nextAdaptiveDelay(step++);
-      step = 0;
-      return 2000;
-    };
+    const nextDelay = activePollDelay(() => activeKeepaliveRef.current);
     const poll = async () => {
       const request = revision.current;
       if (!saving.current) {

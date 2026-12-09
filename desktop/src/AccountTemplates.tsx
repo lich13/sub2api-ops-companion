@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { nextAdaptiveDelay, statusActive } from "./pollBackoff";
 import { useDocumentVisible } from "./useDocumentVisible";
 import "./dialogs.css";
 import {
@@ -76,9 +76,7 @@ export const normalizeProfile = (value: Profile): Profile => ({
   })),
 });
 const running = (batch: Batch | null) =>
-  batch?.items.some((item) =>
-    ["queued", "running", "checking"].includes(item.status),
-  ) ?? false;
+  batch?.items.some((item) => statusActive(item.status)) ?? false;
 const statusNames: Record<string, string> = {
   queued: "已排队",
   running: "执行中",
