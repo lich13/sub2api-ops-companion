@@ -1033,11 +1033,19 @@ impl PriorityOrders {
         let _ = self.tasks.spawn(async move {
             let _cleanup = cleanup;
             if let Err(error) = this.run(&id).await {
-                let _ = this.finish(
+                if let Err(write_error) = this.finish(
                     &id,
                     "needs_confirmation",
                     &crate::security::safe_error(&error.detail, 300),
-                );
+                ) {
+                    tracing::warn!(
+                        category = "priority_orders",
+                        job_id = %id,
+                        status = write_error.status.as_u16(),
+                        reason = %crate::security::safe_error(&write_error.detail, 200),
+                        "priority_order_error_persist_failed"
+                    );
+                }
             }
         });
         Ok(())
