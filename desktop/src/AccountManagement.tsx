@@ -11,7 +11,7 @@ import {
 } from "./accountOperations";
 import { isCleanEscape } from "./dialogFocus";
 import { Sheet } from "./Sheet";
-import { resolvedUsageWindows, type Account } from "./types";
+import type { Account } from "./types";
 import { resetCreditEligible } from "./AccountRecoveryButton";
 
 type DeleteResult = {
@@ -344,7 +344,7 @@ export function ResetCreditsDialog({
     if (alive.current) setPhase("done");
   }
   const weekly = (account: Account) =>
-    resolvedUsageWindows(account).find((window) => window.key === "codex_7d")
+    account.usage?.windows.find((window) => window.key === "codex_7d")
       ?.used_percent;
   const count = (status: ResetCreditResult["status"]) =>
     results.filter((result) => result.status === status).length;

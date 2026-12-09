@@ -73,17 +73,23 @@ it("keeps a continuous series pending when it needs confirmation after a complet
   const accounts = [
     account(48, {
       type: "oauth",
-      usage_windows: [
-        {
-          key: "codex_5h",
-          label: "5h",
-          used_percent: 20,
-          reset_at: "2030-01-02T01:31:00Z",
-          status: "known",
-          observed_at: "2030-01-02T01:30:00Z",
-          source: "fixture",
-        },
-      ],
+      usage: {
+        branch: "openai_oauth",
+        today: null,
+        actions: [],
+        reset_credits: null,
+        windows: [
+          {
+            key: "codex_5h",
+            label: "5h",
+            used_percent: 20,
+            reset_at: "2030-01-02T01:31:00Z",
+            status: "known",
+            observed_at: "2030-01-02T01:30:00Z",
+            source: "fixture",
+          },
+        ],
+      },
     }),
   ];
   const body = {

@@ -261,13 +261,8 @@ describe("record request type", () => {
     [{ native_request_type: "live", request_type: "sync" }, "live"],
     [{ native_request_type: "invalid", request_type: "stream" }, "stream"],
     [{ native_request_type: "invalid", request_type: "unknown" }, "unknown"],
-    [{ request_type: "invalid", openai_ws_mode: true }, "ws_v2"],
-    [
-      { request_type: "invalid", openai_ws_mode: false, stream: true },
-      "stream",
-    ],
-    [{ request_type: "invalid", openai_ws_mode: false, stream: false }, "sync"],
-    [{}, "sync"],
+    [{ request_type: "invalid" }, "unknown"],
+    [{}, "unknown"],
   ] as const)("resolves %o to %s", (fields, expected) => {
     expect(kind(fields)).toBe(expected);
   });

@@ -335,7 +335,7 @@ export default function TestDialog({
         ? await api<UsageSummary>("GET", `/accounts/${account.id}/usage`)
         : account.usage;
       if (!alive.current) return;
-      const at = nextCycleAppointment(usage, account.usage_windows ?? []);
+      const at = nextCycleAppointment(usage);
       if (at == null) {
         setError("暂无可用的周期重置时间，请手动设置预约时间。");
         return;

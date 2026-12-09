@@ -34,7 +34,6 @@ const account: Account = {
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 };
 const models = [
   { id: "claude-custom-model", display_name: "Claude custom", type: "model" },

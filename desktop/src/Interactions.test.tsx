@@ -51,7 +51,6 @@ describe("test interaction", () => {
     last_error_status: null,
     error_message: "",
     success_after_error: false,
-    usage_windows: [],
   };
   const id = "c".repeat(32);
   const job = (status: string, events: TestEvent[] = []) => ({

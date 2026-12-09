@@ -40,7 +40,6 @@ const account = (id = 1, lastErrorId: number | null = null): Account => ({
   last_error_status: lastErrorId ? 503 : null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 });
 
 const error = (id: number, name: string): OpsError => ({

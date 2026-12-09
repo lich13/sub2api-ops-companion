@@ -351,7 +351,7 @@ export default function UsageCell({
     quotaSettings.seconds,
     quotaSettings.revision,
   ]);
-  const windows = usage?.windows ?? account.usage_windows ?? [];
+  const windows = usage?.windows ?? [];
   async function run(action: UsageAction, confirmed = false) {
     if (running.current || !online) return;
     if (!confirmed && (action === "reset_quota" || action === "probe_quota")) {

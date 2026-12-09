@@ -140,7 +140,6 @@ export type Account = Omit<
   degradation_mark?: DegradationMark;
   model_detection?: ModelDetectionSummary;
   blockers: AccountBlockerRecord[];
-  usage_windows?: UsageWindow[];
   usage?: UsageSummary;
   recovery_monitor?: WireNull<
     RecoveryMonitorStateRecord,
@@ -466,12 +465,6 @@ export function sortRecentCall(
       );
     })
     .map((entry) => entry.account);
-}
-
-export function resolvedUsageWindows(
-  account: Pick<Account, "usage" | "usage_windows">,
-): UsageWindow[] {
-  return account.usage?.windows ?? account.usage_windows ?? [];
 }
 
 const DEFAULT_PLATFORM_LABELS: Record<string, string> = {

@@ -49,7 +49,6 @@ const account = (id: number, overrides: Partial<Account> = {}): Account => ({
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
   degradation_mark: { marked: false, version: `mark-version-${id}` },
   ...overrides,
 });

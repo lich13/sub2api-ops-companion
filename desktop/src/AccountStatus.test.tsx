@@ -30,7 +30,6 @@ const account = (overrides: Partial<Account> = {}): Account => ({
   last_error_status: 429,
   error_message: "Fixture upstream rate limit",
   success_after_error: false,
-  usage_windows: [],
   ...overrides,
 });
 

@@ -124,14 +124,12 @@ type RequestType = keyof typeof requestTypes;
 export function requestType(record: {
   native_request_type?: string | null;
   request_type?: string | null;
-  openai_ws_mode?: boolean | null;
-  stream?: boolean | null;
 }): RequestType {
   for (const kind of [record.native_request_type, record.request_type]) {
     if (kind && Object.prototype.hasOwnProperty.call(requestTypes, kind))
       return kind as RequestType;
   }
-  return record.openai_ws_mode ? "ws_v2" : record.stream ? "stream" : "sync";
+  return "unknown";
 }
 export function modelRoute(record: UsageRecord) {
   const steps: { model: string; labels: string[] }[] = [];
