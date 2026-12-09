@@ -2,18 +2,10 @@ import Foundation
 
 public typealias UsageStats = UsageStatsRecord
 public typealias QuotaPlan = QuotaPlanRecord
-public typealias QuotaSubscription = QuotaSubscriptionRecord
 public typealias KeyQuotaUsage = KeyQuotaUsageRecord
 public typealias KeyQuota = KeyQuotaRecord
-public typealias ResetCreditsInfo = ResetCreditsInfoRecord
 public typealias UsageWindow = UsageWindowRecord
 public typealias UsageSummary = UsageSummaryRecord
-
-extension ResetCreditsInfoRecord {
-    public init(available: Int?, expires_at: [String]) {
-        self.init(available: available, expires_at: expires_at, observed_at: nil)
-    }
-}
 
 extension UsageWindowRecord {
     public init(

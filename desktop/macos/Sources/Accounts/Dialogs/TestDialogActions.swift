@@ -118,7 +118,6 @@ extension TestDialogSheet {
         attachedDataURL = "data:\(mime);base64,\(data.base64EncodedString())"
     }
 
-    /// Implements exact `TestDialog.tsx` submission + Stage 0 cancel-before-job-id fix & stale operationId reset.
     func startRun(capturedGen: UInt64? = nil) async {
         let capturedKey = store.connectionKey
         let activeGen = capturedGen ?? lifecycle.generation
@@ -231,7 +230,7 @@ extension TestDialogSheet {
                 payload: payload
             )
 
-            // Stage 0 fix: if user clicked Cancel before job.id arrived, immediately cancel active job on server!
+            // Cancel was clicked before job.id arrived: cancel the job on the server now.
             if cancelled {
                 if !["completed", "failed", "cancelled", "needs_confirmation"].contains(job.status) {
                     do {

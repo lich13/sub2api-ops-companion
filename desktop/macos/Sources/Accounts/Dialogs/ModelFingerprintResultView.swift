@@ -165,9 +165,7 @@ public struct ModelFingerprintResultView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(DS.surface)
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.line, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .linearSurface(.flat, radius: DS.badgeRadius, background: DS.surface)
                     }
                 }
             }
@@ -187,9 +185,7 @@ public struct ModelFingerprintResultView: View {
             }
         }
         .padding(12)
-        .background(DS.surfaceSubtle)
-        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+        .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
     }
 
     @ViewBuilder
@@ -255,9 +251,7 @@ public struct ModelFingerprintResultView: View {
             }
         }
         .padding(8)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .linearSurface(.flat, radius: DS.badgeRadius, background: DS.surface)
     }
 
     private func diagnosticsSummary(_ diag: ModelTestGroupDiagnostics) -> String {

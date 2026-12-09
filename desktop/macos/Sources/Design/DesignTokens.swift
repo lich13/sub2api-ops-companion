@@ -62,7 +62,6 @@ public enum DS {
     public static let rowHover = Color(nsColor: dynamicNSColor(lightHex: 0xF7F8FC, darkHex: 0x252933))
     public static let reuseCardBg = Color(nsColor: dynamicNSColor(lightHex: 0xF2F2FC, darkHex: 0x26273B))
     public static let sidebarHover = Color(nsColor: dynamicNSColor(lightHex: 0x202432, darkHex: 0xEBEDF3, alpha: 0.05))
-    public static let darkSpecularTop = Color(nsColor: dynamicNSColor(lightHex: 0xFFFFFF, darkHex: 0xFFFFFF, alpha: 0.06))
 
     public static let good = Color(nsColor: nsGood)
     public static let goodBg = Color(nsColor: nsGoodBg)
@@ -122,15 +121,13 @@ public enum DS {
 
     /// 26pt Page Title
     public static let fontPageTitle = Font.system(size: 26, weight: .semibold)
-    /// 22pt Numeric Summary Counter / Onboarding Heading
-    public static let fontStatValue = Font.system(size: 22, weight: .semibold)
-    public static let fontOnboardingTitle = Font.system(size: 22, weight: .semibold)
-    /// 18pt Brand / Dialog Title
+    /// 18pt Numeric Summary Counter / Onboarding Heading / Brand / Dialog Title
+    public static let fontStatValue = Font.system(size: 18, weight: .semibold)
+    public static let fontOnboardingTitle = Font.system(size: 18, weight: .semibold)
     public static let fontBrand = Font.system(size: 18, weight: .semibold)
-    public static let fontBrandCompact = Font.system(size: 16, weight: .semibold)
-    public static let fontDialogTitle = Font.system(size: 17, weight: .semibold)
-    /// 14–15pt Card / Section Heading
-    public static let fontCardHeading = Font.system(size: 15, weight: .semibold)
+    public static let fontDialogTitle = Font.system(size: 18, weight: .semibold)
+    /// 14pt Card / Section Heading
+    public static let fontCardHeading = Font.system(size: 14, weight: .semibold)
     public static let fontSectionTitle = Font.system(size: 14, weight: .semibold)
     /// 13pt Primary Body & Form Controls
     public static let fontBody = Font.system(size: 13, weight: .regular)
@@ -173,7 +170,11 @@ public enum DS {
     public static let sidebarWidth: CGFloat = 176
     public static let sidebarCompactWidth: CGFloat = 144
     public static let topbarHeight: CGFloat = 50
+    /// Corner radii: badges, nested controls, controls, nested panels, cards, modals.
+    public static let badgeRadius: CGFloat = 4
+    public static let insetRadius: CGFloat = 6
     public static let cornerRadius: CGFloat = 7
+    public static let panelRadius: CGFloat = 8
     public static let cardRadius: CGFloat = 10
     public static let modalRadius: CGFloat = 12
     public static let quickPanelWidth: CGFloat = 420
@@ -184,11 +185,11 @@ public enum DS {
 // MARK: - Surface Elevation & Conditional Compositing Helpers
 
 public enum LinearSurfaceElevation: Sendable {
+    /// Bordered fill without a shadow, for a surface that sits inside another one.
+    case flat
     case card
     case popover
     case modal
-    case drawer
-    case pill
 }
 
 public struct LinearSurfaceModifier: ViewModifier {
@@ -205,10 +206,10 @@ public struct LinearSurfaceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
-        content
+        let surface = content
             .background(background)
             .overlay {
-                if colorScheme == .dark, elevation != .card {
+                if colorScheme == .dark, elevation == .popover || elevation == .modal {
                     shape
                         .strokeBorder(
                             LinearGradient(
@@ -222,47 +223,23 @@ public struct LinearSurfaceModifier: ViewModifier {
                 }
             }
             .overlay {
-                if elevation != .drawer {
-                    shape.strokeBorder(DS.line, lineWidth: elevation == .pill ? 0.5 : 1)
-                }
+                shape.strokeBorder(DS.line, lineWidth: 1)
             }
             .clipShape(shape)
-            .shadow(color: shadowColor, radius: shadowRadius, x: shadowX, y: shadowY)
-    }
-
-    private var shadowColor: Color {
-        switch elevation {
-        case .card:
-            return colorScheme == .dark ? Color.black.opacity(0.22) : DS.shadowColor
-        case .pill:
-            return colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.06)
-        case .popover:
-            return colorScheme == .dark ? Color.black.opacity(0.42) : DS.modalShadowColor
-        case .modal, .drawer:
-            return colorScheme == .dark ? Color.black.opacity(0.46) : DS.modalShadowColor
+        if let shadow {
+            surface.shadow(color: shadow.color, radius: shadow.radius, x: 0, y: shadow.y)
+        } else {
+            surface
         }
     }
 
-    private var shadowRadius: CGFloat {
+    private var shadow: (color: Color, radius: CGFloat, y: CGFloat)? {
+        let dark = colorScheme == .dark
         switch elevation {
-        case .card: return 2
-        case .pill: return 2
-        case .popover: return 16
-        case .modal, .drawer: return 24
-        }
-    }
-
-    private var shadowX: CGFloat {
-        elevation == .drawer ? -8 : 0
-    }
-
-    private var shadowY: CGFloat {
-        switch elevation {
-        case .card: return 1
-        case .pill: return 0.5
-        case .popover: return 8
-        case .modal: return 12
-        case .drawer: return 0
+        case .flat: return nil
+        case .card: return (dark ? Color.black.opacity(0.22) : DS.shadowColor, 2, 1)
+        case .popover: return (dark ? Color.black.opacity(0.42) : DS.modalShadowColor, 16, 8)
+        case .modal: return (dark ? Color.black.opacity(0.46) : DS.modalShadowColor, 24, 12)
         }
     }
 }
@@ -457,10 +434,10 @@ public struct LinearIconButton: View {
                 .frame(width: boxSize, height: boxSize)
                 .background(backgroundFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6)
+                    RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : DS.insetRadius)
                         .strokeBorder(bordered ? (hovered && !disabled ? DS.lineStrong : DS.line) : DS.clear, lineWidth: bordered ? 1 : 0)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6))
+                .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : DS.insetRadius))
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
@@ -590,10 +567,10 @@ public struct LinearInlineCode: View {
             .padding(.vertical, 1.5)
             .background(DS.surfaceSubtle)
             .overlay(
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: DS.badgeRadius)
                     .strokeBorder(DS.hairline, lineWidth: 0.5)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 }
 
@@ -632,7 +609,7 @@ public struct LinearCopyIconButton: View {
                 .foregroundStyle(copied ? DS.good : (hovered ? DS.ink : DS.muted))
                 .frame(width: 24, height: 24)
                 .background(hovered ? DS.hover : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

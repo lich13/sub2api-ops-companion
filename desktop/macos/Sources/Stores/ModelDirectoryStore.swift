@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 extension ModelOption: Identifiable {
     public var titleText: String {
@@ -9,7 +8,6 @@ extension ModelOption: Identifiable {
 }
 
 @MainActor
-@Observable
 public final class ModelDirectoryStore {
     public static let shared = ModelDirectoryStore()
 

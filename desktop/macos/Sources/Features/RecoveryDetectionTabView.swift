@@ -4,17 +4,21 @@ import SwiftUI
 public struct RecoveryDetectionTabView: View {
     @Bindable public var store: AppStore
 
-    @State private var draft: [String: JSONValue] = [:]
+    /// The server's values with local edits applied; empty until the section has been read.
+    @State private var draft: [String: JSONValue]
     @State private var changes: [String: JSONValue] = [:]
     @State private var busy: Bool = false
     @State private var conflict: Bool = false
-    @State private var seededRevision: String = ""
+    @State private var seededRevision: String
 
     public var isActive: Bool
 
     public init(store: AppStore, isActive: Bool = true) {
         self.isActive = isActive
         self.store = store
+        let loaded = store.config?["oauth"]?.objectValue ?? [:]
+        self._draft = State(initialValue: loaded)
+        self._seededRevision = State(initialValue: loaded["revision"]?.stringValue ?? "")
     }
 
     private var serverOAuth: [String: JSONValue] {
@@ -49,71 +53,11 @@ public struct RecoveryDetectionTabView: View {
 
                 Rectangle().fill(DS.line).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    boolRow(key: "oauth_recovery_monitor_enabled", label: "额度恢复监控")
-                    boolRow(key: "oauth_early_reset_enabled", label: "提前重置检测")
-                    intRow(
-                        key: "oauth_early_reset_interval_seconds",
-                        label: "检测间隔（秒）",
-                        min: 2,
-                        disabled: draft["oauth_early_reset_enabled"]?.boolValue != true
-                    )
-                    boolRow(key: "oauth_auto_reset_credit_enabled", label: "7d 100% 且 429 时自动用卡")
-                    boolRow(key: "oauth_daily_test_enabled", label: "每日定时测活")
-                    timeRow(key: "oauth_daily_test_time", label: "测活时间（北京时间）", placeholder: "05:00")
-                    intRow(key: "oauth_usage_refresh_concurrency", label: "额度查询并发", min: 1)
-                    intRow(key: "oauth_recovery_test_concurrency", label: "测活并发", min: 1)
-                    intRow(key: "connection_test_retry_interval_seconds", label: "连接测试重试间隔（秒）", min: 1)
-                    intRow(key: "connection_test_max_retries", label: "连接测试最大重试次数", min: 0)
-
-                    AccountModelFieldView(
-                        label: "测活模型",
-                        value: draft["oauth_recovery_test_model_id"]?.stringValue ?? "",
-                        accounts: store.accounts,
-                        online: store.state.online,
-                        connectionKey: store.connectionKey
-                    ) { v in
-                        setField("oauth_recovery_test_model_id", .string(v))
-                    }
-                    .padding(.vertical, 12)
-
-                    Rectangle().fill(DS.line).frame(height: 1)
-
-                    AccountModelFieldView(
-                        label: "自动检测模型",
-                        value: draft["model_detection_model_id"]?.stringValue ?? "",
-                        accounts: store.accounts,
-                        online: store.state.online,
-                        connectionKey: store.connectionKey
-                    ) { v in
-                        setField("model_detection_model_id", .string(v))
-                    }
-                    .padding(.vertical, 12)
-
-                    Rectangle().fill(DS.line).frame(height: 1)
-
-                    DetectionPlatformSettingsView(
-                        value: draft["model_detection_platforms"],
-                        online: store.state.online && isActive,
-                        connectionKey: store.connectionKey
-                    ) { nextVal in
-                        setField("model_detection_platforms", nextVal)
-                    }
-                    .padding(.vertical, 14)
-
-                    Rectangle().fill(DS.line).frame(height: 1)
-
-                    RecoveryAccountsPickerView(
-                        accounts: store.accounts,
-                        connectionIds: intArray(draft["oauth_recovery_connection_account_ids"]),
-                        modelIds: intArray(draft["oauth_recovery_model_account_ids"])
-                    ) { conn, models in
-                        setField("oauth_recovery_connection_account_ids", .array(conn.map { .int(Int64($0)) }))
-                        setField("oauth_recovery_model_account_ids", .array(models.map { .int(Int64($0)) }))
-                    }
-                    .padding(.top, 14)
+                if draft.isEmpty {
+                    ConfigUnavailableRow(store: store)
+                } else {
+                    settingsForm
                 }
-                .disabled(!store.state.online || busy)
 
                 if conflict {
                     HStack(spacing: 10) {
@@ -147,6 +91,74 @@ public struct RecoveryDetectionTabView: View {
             syncFromServer(force: true)
         }
         .onChange(of: serverRevision) { _, _ in syncFromServer(force: false) }
+    }
+
+    private var settingsForm: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            boolRow(key: "oauth_recovery_monitor_enabled", label: "额度恢复监控")
+            boolRow(key: "oauth_early_reset_enabled", label: "提前重置检测")
+            intRow(
+                key: "oauth_early_reset_interval_seconds",
+                label: "检测间隔（秒）",
+                min: 2,
+                disabled: draft["oauth_early_reset_enabled"]?.boolValue != true
+            )
+            boolRow(key: "oauth_auto_reset_credit_enabled", label: "7d 100% 且 429 时自动用卡")
+            boolRow(key: "oauth_daily_test_enabled", label: "每日定时测活")
+            timeRow(key: "oauth_daily_test_time", label: "测活时间（北京时间）", placeholder: "05:00")
+            intRow(key: "oauth_usage_refresh_concurrency", label: "额度查询并发", min: 1)
+            intRow(key: "oauth_recovery_test_concurrency", label: "测活并发", min: 1)
+            intRow(key: "connection_test_retry_interval_seconds", label: "连接测试重试间隔（秒）", min: 1)
+            intRow(key: "connection_test_max_retries", label: "连接测试最大重试次数", min: 0)
+
+            AccountModelFieldView(
+                label: "测活模型",
+                value: draft["oauth_recovery_test_model_id"]?.stringValue ?? "",
+                accounts: store.accounts,
+                online: store.state.online,
+                connectionKey: store.connectionKey
+            ) { v in
+                setField("oauth_recovery_test_model_id", .string(v))
+            }
+            .padding(.vertical, 12)
+
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            AccountModelFieldView(
+                label: "自动检测模型",
+                value: draft["model_detection_model_id"]?.stringValue ?? "",
+                accounts: store.accounts,
+                online: store.state.online,
+                connectionKey: store.connectionKey
+            ) { v in
+                setField("model_detection_model_id", .string(v))
+            }
+            .padding(.vertical, 12)
+
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            DetectionPlatformSettingsView(
+                value: draft["model_detection_platforms"],
+                online: store.state.online && isActive,
+                connectionKey: store.connectionKey
+            ) { nextVal in
+                setField("model_detection_platforms", nextVal)
+            }
+            .padding(.vertical, 14)
+
+            Rectangle().fill(DS.line).frame(height: 1)
+
+            RecoveryAccountsPickerView(
+                accounts: store.accounts,
+                connectionIds: intArray(draft["oauth_recovery_connection_account_ids"]),
+                modelIds: intArray(draft["oauth_recovery_model_account_ids"])
+            ) { conn, models in
+                setField("oauth_recovery_connection_account_ids", .array(conn.map { .int(Int64($0)) }))
+                setField("oauth_recovery_model_account_ids", .array(models.map { .int(Int64($0)) }))
+            }
+            .padding(.top, 14)
+        }
+        .disabled(!store.state.online || busy)
     }
 
     private func syncFromServer(force: Bool) {
@@ -207,10 +219,7 @@ public struct RecoveryDetectionTabView: View {
             let updated: [String: JSONValue] = try await RustBridge.shared.api(
                 "PUT",
                 "/config/oauth",
-                body: .object([
-                    "expected_revision": .string(rev),
-                    "changes": .object(changes),
-                ])
+                encodable: ConfigUpdateBody(expected_revision: rev, changes: changes)
             )
             draft = updated
             changes = [:]
@@ -255,9 +264,7 @@ private struct RecoveryTimeInput: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 128, height: DS.controlHeight)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+        .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
         .onChange(of: value) { _, next in
             if text != next { text = next }
         }

@@ -1,20 +1,25 @@
 import Foundation
 import SwiftUI
 
-/// Matches `SettingsPage(page: "settings")` in `desktop/src/main.tsx` (`settings_light.png`).
+/// Matches `SettingsPage(page: "settings")` in `desktop/src/main.tsx`.
 public struct SettingsPageView: View {
     @Bindable public var store: AppStore
 
     @State private var removingUrl: String? = nil
-    @State private var barkDraft: [String: JSONValue] = [:]
-    @State private var barkDeviceKey: String = ""
+    /// The server's values with local edits applied; empty until the section has been read.
+    @State private var barkDraft: [String: JSONValue]
+    @State private var barkDeviceKey: String
     @State private var barkChanges: [String: JSONValue] = [:]
     @State private var barkBusy: Bool = false
     @State private var barkConflict: Bool = false
-    @State private var seededBarkRev: String = ""
+    @State private var seededBarkRev: String
 
     public init(store: AppStore) {
         self.store = store
+        let loaded = store.config?["bark"]?.objectValue ?? [:]
+        self._barkDraft = State(initialValue: loaded)
+        self._barkDeviceKey = State(initialValue: loaded["device_key"]?.stringValue ?? "")
+        self._seededBarkRev = State(initialValue: loaded["revision"]?.stringValue ?? "")
     }
 
     private var serverBark: [String: JSONValue] {
@@ -166,10 +171,10 @@ public struct SettingsPageView: View {
                             .padding(.vertical, 12)
                             .background(DS.surface)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8)
+                                RoundedRectangle(cornerRadius: DS.panelRadius)
                                     .strokeBorder(isCurrent ? DS.accent.opacity(0.45) : DS.line, lineWidth: 1)
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
                         }
                     }
                 }
@@ -239,41 +244,11 @@ public struct SettingsPageView: View {
 
                 Rectangle().fill(DS.line).frame(height: 1)
 
-                VStack(alignment: .leading, spacing: 0) {
-                    let isEnabled = barkDraft["enabled"]?.boolValue ?? false
-                    LinearSettingRow("启用推送") {
-                        LinearSwitch(isOn: isEnabled, label: "启用推送") {
-                            setBarkField("enabled", .bool(!isEnabled))
-                        }
-                    }
-
-                    let keySet = serverBark["device_key_set"]?.boolValue == true
-                    LinearSettingRow("Device Key\(keySet ? "（已保存，留空保留）" : "")") {
-                        LinearSecureField(
-                            text: $barkDeviceKey,
-                            prompt: keySet ? "留空保留现有 Device Key" : "输入 Bark Device Key",
-                            height: DS.controlHeight,
-                            disabled: !store.state.online || barkBusy
-                        )
-                        .frame(width: 260)
-                        .onChange(of: barkDeviceKey) { _, next in
-                            if (barkDraft["device_key"]?.stringValue ?? "") != next {
-                                setBarkField("device_key", .string(next))
-                            }
-                        }
-                    }
-
-                    HStack {
-                        Button("发送测试消息") {
-                            Task { await sendBarkTest() }
-                        }
-                        .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                        .disabled(!store.state.online || barkBusy)
-                        Spacer()
-                    }
-                    .padding(.top, 12)
+                if barkDraft.isEmpty {
+                    ConfigUnavailableRow(store: store)
+                } else {
+                    barkForm
                 }
-                .disabled(!store.state.online || barkBusy)
 
                 if barkConflict {
                     HStack {
@@ -297,6 +272,44 @@ public struct SettingsPageView: View {
                 }
             }
         }
+    }
+
+    private var barkForm: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let isEnabled = barkDraft["enabled"]?.boolValue ?? false
+            LinearSettingRow("启用推送") {
+                LinearSwitch(isOn: isEnabled, label: "启用推送") {
+                    setBarkField("enabled", .bool(!isEnabled))
+                }
+            }
+
+            let keySet = serverBark["device_key_set"]?.boolValue == true
+            LinearSettingRow("Device Key\(keySet ? "（已保存，留空保留）" : "")") {
+                LinearSecureField(
+                    text: $barkDeviceKey,
+                    prompt: keySet ? "留空保留现有 Device Key" : "输入 Bark Device Key",
+                    height: DS.controlHeight,
+                    disabled: !store.state.online || barkBusy
+                )
+                .frame(width: 260)
+                .onChange(of: barkDeviceKey) { _, next in
+                    if (barkDraft["device_key"]?.stringValue ?? "") != next {
+                        setBarkField("device_key", .string(next))
+                    }
+                }
+            }
+
+            HStack {
+                Button("发送测试消息") {
+                    Task { await sendBarkTest() }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                .disabled(!store.state.online || barkBusy)
+                Spacer()
+            }
+            .padding(.top, 12)
+        }
+        .disabled(!store.state.online || barkBusy)
     }
 
     private var connectionManagementCard: some View {
@@ -359,10 +372,7 @@ public struct SettingsPageView: View {
             let updated: [String: JSONValue] = try await RustBridge.shared.api(
                 "PUT",
                 "/config/bark",
-                body: .object([
-                    "expected_revision": .string(rev),
-                    "changes": .object(barkChanges),
-                ])
+                encodable: ConfigUpdateBody(expected_revision: rev, changes: barkChanges)
             )
             barkDraft = updated
             barkChanges = [:]

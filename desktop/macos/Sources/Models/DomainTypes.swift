@@ -345,18 +345,4 @@ public enum BeijingTime {
 
 // MARK: - Core Domain DTOs (`Protocol.swift` Single Source of Truth)
 
-public typealias DegradationMark = DegradationMarkRecord
 public typealias AccountKeepalive = KeepaliveReply
-public typealias AccountBlocker = AccountBlockerRecord
-
-extension DegradationMarkRecord {
-    public init(marked: Bool? = nil, marked_at: String? = nil, version: String? = nil) {
-        self.init(marked: marked, marked_at: marked_at, version: version, error: nil)
-    }
-}
-
-extension AccountBlockerRecord {
-    public init(code: String, label: String) {
-        self.init(code: code, label: label, until: nil)
-    }
-}

@@ -119,7 +119,7 @@ public struct MainShellView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: compact ? 8 : 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: DS.panelRadius)
                         .fill(DS.accent)
                         .frame(width: 28, height: 28)
                     Image(systemName: "waveform.path.ecg")
@@ -127,7 +127,7 @@ public struct MainShellView: View {
                         .foregroundStyle(DS.onPrimary)
                 }
                 Text("Sub2Ops")
-                    .font(compact ? DS.fontBrandCompact : DS.fontBrand)
+                    .font(DS.fontBrand)
                     .tracking(-0.3)
                     .foregroundStyle(DS.ink)
                     .lineLimit(1)
@@ -200,6 +200,11 @@ public struct MainShellView: View {
 
             if store.state.connected && !store.state.online {
                 offlineBanner
+                Rectangle().fill(DS.hairline).frame(height: 1)
+            }
+
+            if !store.stateError.isEmpty {
+                stateErrorBanner
                 Rectangle().fill(DS.hairline).frame(height: 1)
             }
 
@@ -315,6 +320,26 @@ public struct MainShellView: View {
         .background(DS.offlineBg)
     }
 
+    private var stateErrorBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(DS.iconFont(12, weight: .medium))
+                .foregroundStyle(DS.bad)
+            Text(store.state.snapshot == nil ? store.stateError : "\(store.stateError)，当前显示上次同步的数据")
+                .font(DS.fontPriorityMeta)
+                .foregroundStyle(DS.bad)
+            Spacer()
+            Button("重试") {
+                store.resyncState()
+            }
+            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+            .disabled(store.stateResyncing)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 5)
+        .background(DS.badBg)
+    }
+
     @ViewBuilder
     private func mainSurface(compact: Bool, mainWidth: CGFloat) -> some View {
         if !store.ready || store.state.initializing == true {
@@ -385,7 +410,7 @@ public struct MainShellView: View {
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
-        .linearSurface(.popover, radius: 9, background: DS.surface)
+        .linearSurface(.popover, radius: DS.cardRadius, background: DS.surface)
     }
 
     private var discardDraftDialog: some View {

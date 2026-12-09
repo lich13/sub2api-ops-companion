@@ -3,10 +3,10 @@ import SwiftUI
 public struct PageContentRouterView: View {
     @Bindable public var store: AppStore
     public var compact: Bool
-    public var mainWidth: CGFloat?
+    public var mainWidth: CGFloat
     @State private var visitedPages: Set<AppPage>
 
-    public init(store: AppStore, compact: Bool = false, mainWidth: CGFloat? = nil) {
+    public init(store: AppStore, compact: Bool = false, mainWidth: CGFloat) {
         self.store = store
         self.compact = compact
         self.mainWidth = mainWidth
@@ -29,7 +29,7 @@ public struct PageContentRouterView: View {
 
     public var body: some View {
         let hPad: CGFloat = compact ? 12 : 20
-        let contentWidth: CGFloat? = mainWidth.map { max(320, $0 - hPad * 2) }
+        let contentWidth = max(320, mainWidth - hPad * 2)
         let retainGroups = store.page == .groups || visitedPages.contains(.groups)
         let retainPriorities = store.page == .priorities || visitedPages.contains(.priorities)
 
@@ -53,6 +53,8 @@ public struct PageContentRouterView: View {
             case .accounts:
                 VStack(alignment: .leading, spacing: 16) {
                     accountsHeading
+                    // The connection-keyed `.id` here and on the two retained slots below is the only
+                    // reset of connection-scoped page state; the pages do not reset themselves.
                     AccountsPageView(store: store, viewportWidth: contentWidth)
                         .id("accounts:\(store.connectionKey)")
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

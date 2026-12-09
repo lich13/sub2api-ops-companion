@@ -81,25 +81,6 @@ extension AccountRecord: Identifiable {
     }
 }
 
-extension RecentAccountRecord {
-    public init(
-        log_id: Int,
-        account_id: Int,
-        account_name: String,
-        model: String = "",
-        called_at: String? = nil
-    ) {
-        self.init(
-            log_id: log_id,
-            account_id: account_id,
-            account_name: account_name,
-            model: model,
-            upstream_model: "",
-            called_at: called_at
-        )
-    }
-}
-
 extension GroupRecord: Identifiable {
     public init(
         id: Int,

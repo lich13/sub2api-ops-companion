@@ -162,9 +162,7 @@ public struct ModelDetectionSheet: View {
                     }
                 }
                 .padding(12)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
 
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -208,12 +206,6 @@ public struct ModelDetectionSheet: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                }
-
-                if isSmartMode {
-                    Text("根据最近一小时调用量在 5–30 分钟内调整，不低于此下限。没有调用时暂停定时检测及降智复查。")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
                 }
 
                 if isKeyAccount {

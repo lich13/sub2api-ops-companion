@@ -162,7 +162,7 @@ public struct PrioritiesPageView: View {
                             .padding(.horizontal, 12)
                             .frame(height: 30)
                             .background(sel ? DS.accentBg : DS.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
                         .buttonStyle(.linearPlain)
                     }
@@ -192,21 +192,9 @@ public struct PrioritiesPageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(LinearWidthObserver { surfaceWidth = $0 })
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
         .onChange(of: totalChangesCount) { _, count in
             store.priorityChangesCount = count
-        }
-        .onChange(of: store.connectionKey) { _, _ in
-            for t in resultTasks.values { t.cancel() }
-            resultTasks = [:]
-            view = nil
-            drafts = [:]
-            history = [:]
-            results = [:]
-            notices = [:]
-            error = ""
-            submittingPlatform = ""
-            settingParallelism = ""
         }
         .onDisappear {
             for t in resultTasks.values { t.cancel() }
@@ -305,9 +293,7 @@ public struct PrioritiesPageView: View {
                         }
                     }
                     .frame(height: 26)
-                    .background(DS.surfaceSubtle)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
                 }
 
                 if !changes.isEmpty {
@@ -506,8 +492,6 @@ public struct PrioritiesPageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
     }
 }

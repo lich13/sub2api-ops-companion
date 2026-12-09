@@ -14,7 +14,7 @@ extension AccountCreationSheet {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(DS.surfaceSubtle)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
         if draft.isOAuthFlow {
             let methods = draft.authMethods
@@ -57,7 +57,7 @@ extension AccountCreationSheet {
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(DS.surface)
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.line, lineWidth: 1))
 
                             HStack(spacing: 8) {
                                 Button {
@@ -89,9 +89,7 @@ extension AccountCreationSheet {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.surfaceSubtle)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
                 }
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -209,7 +207,7 @@ extension AccountCreationSheet {
                         }
                         .padding(10)
                         .background(DS.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                     }
                 }
             }

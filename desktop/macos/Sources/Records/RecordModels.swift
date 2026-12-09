@@ -356,9 +356,7 @@ public enum RecordFormatting {
 
     public static func cacheTokenCount(_ val: Int?) -> String {
         guard let val, val >= 0 else { return "—" }
-        if val >= 1_000_000 { return String(format: "%.1fM", Double(val) / 1_000_000.0) }
-        if val >= 1_000 { return String(format: "%.1fK", Double(val) / 1_000.0) }
-        return tokenCount(val)
+        return UsageFormatting.compactTokens(val)
     }
 
     public static func latency(_ ms: Int?) -> String {

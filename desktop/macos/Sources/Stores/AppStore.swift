@@ -130,16 +130,12 @@ public struct OfflineObservedBannerText: View {
 @MainActor
 @Observable
 public final class AppStore {
-    @ObservationIgnored private var applyingViewState = false
     public let observedClock = ObservedClock()
 
-    public var state: ViewState = ViewState() {
-        didSet {
-            if !applyingViewState {
-                syncDerivedCollections(from: state.snapshot)
-            }
-        }
-    }
+    public private(set) var state: ViewState = ViewState()
+    /// Why `state` could not be brought up to date; empty while it is current.
+    public private(set) var stateError: String = ""
+    public private(set) var stateResyncing: Bool = false
     public var ready: Bool = false
     public var page: AppPage = .accounts {
         didSet {
@@ -184,6 +180,9 @@ public final class AppStore {
     public private(set) var windowModalToken: UInt64 = 0
 
     public var config: [String: JSONValue]?
+    /// Why the last `/config` read failed; empty once one succeeds.
+    public private(set) var configError: String = ""
+    public var configLoading: Bool { configLoadingKey != nil }
     private var configGeneration: UInt64 = 0
     private var configLoadingKey: String?
     public private(set) var deletedAccountToken: UInt64 = 0
@@ -192,6 +191,8 @@ public final class AppStore {
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var initialStateTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var resyncTask: Task<Void, Never>?
+    @ObservationIgnored private var failedResync: ViewState.SnapshotCacheMiss?
     @ObservationIgnored nonisolated(unsafe) private var toastClearTask: Task<Void, Never>?
     public var onReopenMainWindow: (@MainActor () -> Void)?
     public var onShowQuickPanel: (@MainActor () -> Void)?
@@ -199,6 +200,7 @@ public final class AppStore {
 
     deinit {
         initialStateTask?.cancel()
+        resyncTask?.cancel()
         toastClearTask?.cancel()
         if bridgeHandlerToken != 0 {
             RustBridge.shared.clearEventHandler(token: bridgeHandlerToken)
@@ -287,6 +289,11 @@ public final class AppStore {
                 self.applyViewState(next)
             case .opsStateDecodeError(let description):
                 Self.bridgeLogger.error("Failed to decode ops-state event: \(description, privacy: .public)")
+                self.stateError = "云端数据解析失败"
+            case .opsStateResync(let miss):
+                if miss != self.failedResync {
+                    self.resyncState(after: miss)
+                }
             case .updateResult(let message):
                 self.showToast(message)
             case .trayTooltip(let tip):
@@ -317,9 +324,42 @@ public final class AppStore {
         }
     }
 
+    /// Reads the full state again after an event could not be applied. One read runs at a time, and
+    /// a snapshot whose read already failed is not asked for again until a state has been applied.
+    public func resyncState(after miss: ViewState.SnapshotCacheMiss? = nil) {
+        guard !stateResyncing else { return }
+        stateResyncing = true
+        let startSeq = lastOpsStateSeq
+        resyncTask = Task { @MainActor [weak self] in
+            let result: Result<ViewState, Error>
+            do {
+                result = .success(try await RustBridge.shared.command("get_state"))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.stateResyncing = false
+            switch result {
+            case .success(let fresh):
+                // An event applied in the meantime is newer than this reply.
+                if self.lastOpsStateSeq == startSeq {
+                    self.applyViewState(fresh)
+                }
+            case .failure(let error):
+                if let miss {
+                    self.failedResync = miss
+                }
+                self.stateError = error.localizedDescription
+            }
+        }
+    }
+
     public func stop() {
         initialStateTask?.cancel()
         initialStateTask = nil
+        resyncTask?.cancel()
+        resyncTask = nil
+        stateResyncing = false
         operations.stop()
         toastClearTask?.cancel()
         toastClearTask = nil
@@ -331,6 +371,10 @@ public final class AppStore {
     }
 
     public func applyViewState(_ next: ViewState) {
+        failedResync = nil
+        if !stateError.isEmpty {
+            stateError = ""
+        }
         let oldKey = connectionKey
         let nextKey = "\(next.preferences.base_url):\(next.connected):\(next.connection_revision ?? 0)"
         let sameSnapshotContent = oldKey == nextKey
@@ -338,9 +382,6 @@ public final class AppStore {
             && next.snapshot != nil
             && (state.snapshot_revision ?? 0) != 0
             && state.snapshot_revision == next.snapshot_revision
-
-        applyingViewState = true
-        defer { applyingViewState = false }
 
         if sameSnapshotContent, let preserved = state.snapshot {
             let latestObserved = next.snapshot?.observed_at ?? preserved.observed_at
@@ -375,9 +416,6 @@ public final class AppStore {
             resetConnectionScopedState()
         }
         operations.startPollingIfNeeded(online: state.online, active: state.foreground != false)
-        if state.online && (page == .settings || page == .features) && config == nil {
-            Task { await reloadConfig() }
-        }
     }
 
     private func resetConnectionScopedState() {
@@ -393,6 +431,7 @@ public final class AppStore {
         busyScheduleAccountId = nil
         busyRecoverAccountIds.removeAll()
         config = nil
+        configError = ""
         configGeneration &+= 1
         configLoadingKey = nil
         groupChangesCount = 0
@@ -532,6 +571,8 @@ public final class AppStore {
         }
     }
 
+    /// Reads `/config` for the current connection. The Features and Settings pages call this when
+    /// they appear, when the connection changes and when it comes back online; nothing retries it.
     public func reloadConfig(force: Bool = false) async {
         guard state.online else { return }
         let key = connectionKey
@@ -541,6 +582,7 @@ public final class AppStore {
         configGeneration &+= 1
         let gen = configGeneration
         configLoadingKey = key
+        configError = ""
         defer {
             if configGeneration == gen {
                 configLoadingKey = nil
@@ -552,7 +594,10 @@ public final class AppStore {
                 config = loaded
             }
         } catch {
-            if connectionKey == key && configGeneration == gen {
+            guard connectionKey == key, configGeneration == gen, (error as? RustBridgeError)?.ignored != true else { return }
+            configError = error.localizedDescription
+            // With nothing loaded the pages show `configError` in place of the form.
+            if config != nil {
                 report(error)
             }
         }

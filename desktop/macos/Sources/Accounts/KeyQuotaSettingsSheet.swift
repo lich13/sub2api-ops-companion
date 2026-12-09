@@ -197,10 +197,7 @@ public struct KeyQuotaSettingsSheet: View {
             let updated: AccountKeyQuotaSettings = try await RustBridge.shared.api(
                 "PUT",
                 "/accounts/\(accountId)/key-quota-settings",
-                body: .object([
-                    "access_token": .string(token),
-                    "expected_revision": .string(accountRevision),
-                ])
+                encodable: AccountQuotaBody(expected_revision: accountRevision, access_token: token)
             )
             hasToken = updated.has_access_token
             accountRevision = updated.revision
@@ -231,14 +228,13 @@ public struct KeyQuotaSettingsSheet: View {
         do {
             if let acc = targetAccount {
                 let trimmedToken = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                var body: [String: JSONValue] = ["expected_revision": .string(accountRevision)]
-                if !trimmedToken.isEmpty {
-                    body["access_token"] = .string(trimmedToken)
-                }
                 let updatedAcc: AccountKeyQuotaSettings = try await RustBridge.shared.api(
                     "PUT",
                     "/accounts/\(acc.id)/key-quota-settings",
-                    body: .object(body)
+                    encodable: AccountQuotaBody(
+                        expected_revision: accountRevision,
+                        access_token: trimmedToken.isEmpty ? nil : trimmedToken
+                    )
                 )
                 hasToken = updatedAcc.has_access_token
                 accountRevision = updatedAcc.revision
@@ -246,10 +242,7 @@ public struct KeyQuotaSettingsSheet: View {
                 let updatedGlobal: KeyQuotaGlobalConfig = try await RustBridge.shared.api(
                     "PUT",
                     "/config/key-quota",
-                    body: .object([
-                        "seconds": .int(Int64(secs ?? 0)),
-                        "expected_revision": .string(globalRevision),
-                    ])
+                    encodable: GlobalQuotaBody(expected_revision: globalRevision, seconds: secs ?? 0)
                 )
                 globalRevision = updatedGlobal.revision
             }

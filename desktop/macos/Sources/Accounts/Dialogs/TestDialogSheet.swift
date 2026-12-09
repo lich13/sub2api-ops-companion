@@ -140,7 +140,7 @@ public final class DialogTaskLifecycle {
     }
 }
 
-/// Matches `desktop/src/TestDialog.tsx` (`react_test_dialog_light.png`) in both visual layout and server JSON contract.
+/// Matches `desktop/src/TestDialog.tsx` in both visual layout and server JSON contract.
 public struct TestDialogSheet: View {
     public let account: Account
     @Bindable public var store: AppStore
@@ -445,7 +445,7 @@ public struct TestDialogSheet: View {
                         .disabled(running || cycleBusy || !store.state.online)
                     }
                 } else if execution == .cycle {
-                    Text("按最近额度周期重置后 3 秒持续测试，7d 额度满 100% 且上游 429 时停止。可在操作待办停止后续预约。")
+                    Text("7d 额度满 100% 且上游 429 时自动停止。")
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.muted)
                 }
@@ -537,9 +537,7 @@ public struct TestDialogSheet: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(DS.surfaceSubtle)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
                         }
                     }
                 }
@@ -635,14 +633,6 @@ public struct TestDialogSheet: View {
             onBackdrop: { if !running && !cycleBusy { handleClose() } },
             onEscape: handleClose
         )
-        .onChange(of: store.connectionKey) { _, next in
-            if lifecycle.boundConnectionKey != next {
-                lifecycle.close()
-                running = false
-                cycleBusy = false
-                operationId = nil
-            }
-        }
         .onDisappear {
             lifecycle.close()
         }

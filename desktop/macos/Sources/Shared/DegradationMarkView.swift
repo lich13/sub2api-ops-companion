@@ -17,7 +17,7 @@ public struct DegradationBadgeView: View {
                     .foregroundStyle(DS.warn)
                     .frame(width: 16, height: 16)
                     .background(DS.warnBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     .help(tooltipText)
                     .accessibilityLabel("已标记降智")
             } else {
@@ -31,7 +31,7 @@ public struct DegradationBadgeView: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(DS.warnBg)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                 .help(tooltipText)
             }
         }

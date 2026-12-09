@@ -263,7 +263,7 @@ public struct RecordOptionPickerView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(status == "error" ? DS.badBg : DS.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                 }
                 if isSelected {
                     Image(systemName: "checkmark")
@@ -293,7 +293,7 @@ private struct RecordOptionRowButton<Content: View>: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(isSelected ? DS.accentBg : (hovered ? DS.hover : DS.clear))
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

@@ -161,9 +161,7 @@ public struct ProxyBatchSheet: View {
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(DS.surfaceSubtle)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
                         }
                     }
                 }

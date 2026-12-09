@@ -106,7 +106,17 @@ private struct SnapshotObservedHeader: Decodable {
 public struct ViewState: Codable, Sendable, Equatable {
     public static let cachedSnapshotUserInfoKey = CodingUserInfoKey(rawValue: "sub2ops.cachedSnapshot")!
 
-    public var platform: String?
+    /// A `snapshot_unchanged` event named a snapshot the decoder was not given.
+    public struct SnapshotCacheMiss: Error, Sendable, Equatable {
+        public let connectionKey: String
+        public let snapshotRevision: UInt64
+
+        public init(connectionKey: String, snapshotRevision: UInt64) {
+            self.connectionKey = connectionKey
+            self.snapshotRevision = snapshotRevision
+        }
+    }
+
     public var foreground: Bool?
     public var initializing: Bool?
     public var connection_revision: UInt64?
@@ -114,15 +124,14 @@ public struct ViewState: Codable, Sendable, Equatable {
     public var connected: Bool
     public var online: Bool
     public var error: String
-    public var upstream_connection: ConnectionReply?
     public var snapshot: Snapshot?
     public var preferences: Preferences
     public var key_quota_fast_read: Bool
     public var operation_long_poll: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case platform, foreground, initializing, connection_revision, snapshot_revision
-        case connected, online, error, upstream_connection, snapshot, preferences
+        case foreground, initializing, connection_revision, snapshot_revision
+        case connected, online, error, snapshot, preferences
         case key_quota_fast_read, operation_long_poll
     }
 
@@ -131,7 +140,6 @@ public struct ViewState: Codable, Sendable, Equatable {
     }
 
     public init(
-        platform: String? = "macos",
         foreground: Bool? = true,
         initializing: Bool? = false,
         connection_revision: UInt64? = 0,
@@ -139,13 +147,11 @@ public struct ViewState: Codable, Sendable, Equatable {
         connected: Bool = false,
         online: Bool = false,
         error: String = "",
-        upstream_connection: ConnectionReply? = nil,
         snapshot: Snapshot? = nil,
         preferences: Preferences = Preferences(),
         key_quota_fast_read: Bool = false,
         operation_long_poll: Bool = false
     ) {
-        self.platform = platform
         self.foreground = foreground
         self.initializing = initializing
         self.connection_revision = connection_revision
@@ -153,7 +159,6 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.connected = connected
         self.online = online
         self.error = error
-        self.upstream_connection = upstream_connection
         self.snapshot = snapshot
         self.preferences = preferences
         self.key_quota_fast_read = key_quota_fast_read
@@ -163,7 +168,6 @@ public struct ViewState: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let extra = try decoder.container(keyedBy: WireExtraKeys.self)
-        self.platform = try container.decodeIfPresent(String.self, forKey: .platform)
         self.foreground = try container.decodeIfPresent(Bool.self, forKey: .foreground)
         self.initializing = try container.decodeIfPresent(Bool.self, forKey: .initializing)
         self.connection_revision = try container.decodeIfPresent(UInt64.self, forKey: .connection_revision)
@@ -171,7 +175,6 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.connected = try container.decode(Bool.self, forKey: .connected)
         self.online = try container.decode(Bool.self, forKey: .online)
         self.error = try container.decode(String.self, forKey: .error)
-        self.upstream_connection = try container.decodeIfPresent(ConnectionReply.self, forKey: .upstream_connection)
         let prefs = try container.decode(Preferences.self, forKey: .preferences)
         self.preferences = prefs
         self.key_quota_fast_read = try container.decodeIfPresent(Bool.self, forKey: .key_quota_fast_read) ?? false
@@ -201,7 +204,7 @@ public struct ViewState: Codable, Sendable, Equatable {
                     self.snapshot = cached.snapshot
                 }
             } else {
-                self.snapshot = try container.decodeIfPresent(Snapshot.self, forKey: .snapshot)
+                throw SnapshotCacheMiss(connectionKey: connKey, snapshotRevision: self.snapshot_revision ?? 0)
             }
         } else if let rev = self.snapshot_revision,
            rev != 0,

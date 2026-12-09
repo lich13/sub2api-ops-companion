@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Matches `ModelTestDialog` in `desktop/src/ModelTestDialog.tsx` (`react/dialog_test_light.png`).
+/// Matches `ModelTestDialog` in `desktop/src/ModelTestDialog.tsx`.
 public struct ModelTestSheet: View {
     public let account: Account
     @Bindable public var store: AppStore

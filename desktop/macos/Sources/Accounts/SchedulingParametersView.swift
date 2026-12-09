@@ -128,11 +128,11 @@ private struct EditableParameterSlotButton: View {
                 .background(showHover ? DS.hover : DS.clear)
                 .overlay {
                     if showHover {
-                        RoundedRectangle(cornerRadius: 5)
+                        RoundedRectangle(cornerRadius: DS.insetRadius)
                             .strokeBorder(DS.line, lineWidth: 1)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
         }
         .buttonStyle(.linearPlain)
         .disabled(!editable)

@@ -211,7 +211,7 @@ public struct AccountTemplatesSheet: View {
                     font: DS.fontCompactSemibold,
                     horizontalPadding: 8,
                     height: 30,
-                    cornerRadius: 6,
+                    cornerRadius: DS.insetRadius,
                     trimWhitespace: false,
                     disabled: busy || !store.state.online
                 ) { next in
@@ -261,7 +261,7 @@ public struct AccountTemplatesSheet: View {
                 }
                 .padding(8)
                 .background(DS.badBg)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             }
 
             profileFieldsEditor(
@@ -276,8 +276,8 @@ public struct AccountTemplatesSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(DS.surfaceSubtle)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selectedTemplateId == id ? DS.accent : DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: DS.panelRadius).strokeBorder(selectedTemplateId == id ? DS.accent : DS.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
     }
 
     private var creatingCard: some View {
@@ -290,7 +290,7 @@ public struct AccountTemplatesSheet: View {
                     font: DS.fontCompactSemibold,
                     horizontalPadding: 8,
                     height: 30,
-                    cornerRadius: 6,
+                    cornerRadius: DS.insetRadius,
                     borderColor: DS.accent,
                     trimWhitespace: false,
                     disabled: busy || !store.state.online
@@ -335,8 +335,8 @@ public struct AccountTemplatesSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(DS.surfaceSubtle)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.accent, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: DS.panelRadius).strokeBorder(DS.accent, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
     }
 
     private func profileFieldsEditor(
@@ -373,7 +373,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 7,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile
@@ -411,7 +411,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 6,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile
@@ -429,7 +429,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 6,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile
@@ -577,9 +577,7 @@ public struct AccountTemplatesSheet: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
             }
 
             if !batchError.isEmpty {

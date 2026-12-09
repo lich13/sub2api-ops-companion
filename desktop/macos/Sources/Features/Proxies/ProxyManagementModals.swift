@@ -125,7 +125,7 @@ extension ProxyManagementTabView {
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(isPass ? DS.goodBg : (isFail ? DS.badBg : DS.warnBg))
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                                     .frame(width: 54, alignment: .leading)
 
                                 Text(item.http_status.map(String.init) ?? "—")
@@ -158,8 +158,8 @@ extension ProxyManagementTabView {
                             }
                         }
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.line, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
             } footer: {
                 Spacer()
@@ -176,7 +176,7 @@ extension ProxyManagementTabView {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(DS.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             } footer: {
                 Button("复制完整地址") {
                     NSPasteboard.general.clearContents()

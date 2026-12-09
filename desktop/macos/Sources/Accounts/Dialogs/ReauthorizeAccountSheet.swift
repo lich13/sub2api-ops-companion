@@ -126,9 +126,7 @@ public struct ReauthorizeAccountSheet: View {
                             .truncationMode(.middle)
                             .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, minHeight: DS.controlHeightCompact, alignment: .leading)
-                            .background(DS.surface)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .linearSurface(.flat, radius: DS.insetRadius, background: DS.surface)
 
                         Button(copied ? "已复制" : "复制链接") {
                             NSPasteboard.general.clearContents()
@@ -155,9 +153,7 @@ public struct ReauthorizeAccountSheet: View {
                     }
                 }
                 .padding(12)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("授权码或回调地址")

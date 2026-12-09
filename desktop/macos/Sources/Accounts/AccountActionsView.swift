@@ -221,10 +221,10 @@ public struct AccountActionsView: View {
                 .frame(width: width, height: 24, alignment: .leading)
                 .background(isHover ? (item.destructive ? DS.badBg : DS.hover) : DS.surfaceSubtle)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: DS.insetRadius)
                         .strokeBorder(isHover ? (item.destructive ? DS.bad.opacity(0.6) : DS.lineStrong) : DS.clear, lineWidth: 1)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)

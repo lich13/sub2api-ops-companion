@@ -115,8 +115,8 @@ public struct RecordDetailDrawerView: View {
             }
             .padding(12)
             .background(DS.surfaceSubtle)
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.hairline, lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: DS.panelRadius).strokeBorder(DS.hairline, lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
         }
     }
 

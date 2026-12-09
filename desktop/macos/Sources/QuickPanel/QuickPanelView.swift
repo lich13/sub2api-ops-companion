@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Stage M2 full QuickPanel surface matching `main.tsx` Quick mode & `QuickAccountStatus.tsx` + `DESIGN.md` lines 9, 12, 13.
 public struct QuickPanelRootView: View {
     @Bindable var store: AppStore
     let onContentHeightChange: @MainActor (CGFloat) -> Void
@@ -237,7 +236,7 @@ public struct QuickPanelRootView: View {
                                     .frame(minWidth: 34)
                                     .padding(.vertical, 5)
                                     .background(isWarnCode ? DS.warnBg : DS.badBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 4) {
@@ -299,9 +298,7 @@ public struct QuickPanelRootView: View {
                     }
                 }
             }
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .linearSurface(.flat, radius: DS.panelRadius, background: DS.surface)
         }
     }
 
@@ -383,7 +380,7 @@ private struct QuickTabButton: View {
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(selected ? DS.accentBg : (hovered ? DS.hover : DS.clear))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
@@ -415,8 +412,8 @@ private struct QuickInstanceTrigger: View {
             .frame(maxWidth: 124)
             .frame(height: 26)
             .background(hovered ? DS.hover : DS.surfaceSubtle)
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(hovered ? DS.lineStrong : DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(hovered ? DS.lineStrong : DS.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
@@ -445,7 +442,7 @@ struct QuickRecoverIconButton: View {
                 .foregroundStyle(DS.warn)
                 .frame(width: 24, height: height)
                 .background(hovered && !disabled ? DS.warnBg : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

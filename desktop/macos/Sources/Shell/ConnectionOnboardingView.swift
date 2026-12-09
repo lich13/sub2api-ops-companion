@@ -67,7 +67,7 @@ public struct ConnectionOnboardingView: View {
             if !embeddedInSettings {
                 HStack(alignment: .top) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 14)
+                        RoundedRectangle(cornerRadius: DS.modalRadius)
                             .fill(DS.accentBg)
                             .frame(width: compactQuick ? 42 : 52, height: compactQuick ? 42 : 52)
                         Image(systemName: "powerplug")
@@ -82,7 +82,7 @@ public struct ConnectionOnboardingView: View {
             }
 
             Text(headingTitle)
-                .font(embeddedInSettings ? DS.fontCardHeading : (compactQuick ? DS.fontDialogTitle : DS.fontOnboardingTitle))
+                .font(embeddedInSettings ? DS.fontCardHeading : DS.fontOnboardingTitle)
                 .foregroundStyle(DS.ink)
 
             if embeddedInSettings {
@@ -141,9 +141,7 @@ public struct ConnectionOnboardingView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
             }
 
             VStack(alignment: .leading, spacing: 7) {

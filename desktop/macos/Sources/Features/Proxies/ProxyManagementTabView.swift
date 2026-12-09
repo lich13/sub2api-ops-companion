@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Matches `ProxyManagement` in `desktop/src/ProxyManagement.tsx` (`features_ip_light.png`).
+/// Matches `ProxyManagement` in `desktop/src/ProxyManagement.tsx`.
 public struct ProxyManagementTabView: View {
     public let store: AppStore
     public let active: Bool
@@ -96,7 +96,7 @@ public struct ProxyManagementTabView: View {
             Rectangle().fill(DS.line).frame(height: 1)
 
             proxyTableSurface
-                .background(LinearWidthObserver { viewportWidth = $0 })
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
 
             Rectangle().fill(DS.line).frame(height: 1)
 
@@ -104,9 +104,7 @@ public struct ProxyManagementTabView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
         }
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != appliedSearch else { return }
@@ -267,8 +265,11 @@ public struct ProxyManagementTabView: View {
                 HStack(spacing: 0) {
                     leftPinnedHeader(allChecked: allChecked)
                     Rectangle().fill(DS.line).frame(width: 1, height: DS.tableHeaderHeight)
-                    middleHeader
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The header widens with `viewportWidth`, so it must not size this row: laid out
+                    // in-line it would push the measured width past the container on every pass.
+                    DS.clear
+                        .frame(maxWidth: .infinity, minHeight: DS.tableHeaderHeight, maxHeight: DS.tableHeaderHeight)
+                        .overlay(alignment: .leading) { middleHeader }
                         .clipped()
                     Rectangle().fill(DS.line).frame(width: 1, height: DS.tableHeaderHeight)
                     rightPinnedHeader
@@ -438,7 +439,7 @@ public struct ProxyManagementTabView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(DS.accentBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
                 .frame(width: 64, alignment: .leading)
 
@@ -473,7 +474,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(DS.hover)
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
                         .buttonStyle(.linearPlain)
                         .disabled(!online || !busyLabel.isEmpty)
@@ -518,7 +519,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(DS.badBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     } else if let ms = row.latency_ms {
                         Text("\(ms) ms")
                             .font(DS.fontResetTimeSemibold)
@@ -527,7 +528,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(ms <= 1000 ? DS.goodBg : DS.warnBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     } else {
                         Text("未测试")
                             .font(DS.fontCompact)
@@ -579,7 +580,7 @@ public struct ProxyManagementTabView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(row.status == "active" ? DS.goodBg : DS.hover)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
                 .buttonStyle(.linearPlain)
                 .disabled(!online || !busyLabel.isEmpty)
@@ -734,7 +735,7 @@ private struct ProxyActionCellButton: View {
             .foregroundStyle(destructive ? DS.bad : (hovered && !disabled ? DS.ink : DS.muted))
             .frame(width: 33, height: 36)
             .background(hovered && !disabled ? (destructive ? DS.badBg : DS.hover) : DS.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
