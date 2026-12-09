@@ -16,7 +16,6 @@ import {
   type Account,
   type TestEvent,
   type UsageSummary,
-  type UsageWindow,
 } from "./types";
 import {
   submitOperation,
@@ -96,12 +95,11 @@ export function appointmentTimestamp(value: string) {
 }
 export function nextCycleAppointment(
   usage: UsageSummary | undefined,
-  windows: UsageWindow[] = [],
   now = Date.now(),
 ) {
   const quota = usage?.key_quota?.state === "ok" ? usage.key_quota : undefined;
   const resets = [
-    ...(usage?.windows ?? windows)
+    ...(usage?.windows ?? [])
       .filter(
         (window) => window.status !== "error" && window.status !== "unknown",
       )

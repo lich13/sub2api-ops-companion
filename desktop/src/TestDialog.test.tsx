@@ -438,7 +438,10 @@ it("chooses an upcoming API Key plan, ignoring expired, invalid and inactive cyc
   } as UsageSummary;
   expect(nextCycleAppointment(usage)).toBe(Date.parse("2030-01-02T02:01:02Z"));
   expect(
-    nextCycleAppointment(undefined, [windowAt("unknown", null)]),
+    nextCycleAppointment({
+      ...cycleUsage(),
+      windows: [windowAt("unknown", null)],
+    }),
   ).toBeNull();
   expect(
     nextCycleAppointment({
@@ -450,7 +453,10 @@ it("chooses an upcoming API Key plan, ignoring expired, invalid and inactive cyc
     }),
   ).toBeNull();
   expect(
-    nextCycleAppointment(undefined, [windowAt("5h", "2030-01-02T15:59:59Z")]),
+    nextCycleAppointment({
+      ...cycleUsage(),
+      windows: [windowAt("5h", "2030-01-02T15:59:59Z")],
+    }),
   ).toBe(Date.parse("2030-01-02T16:00:02Z"));
 });
 it("retains the edited appointment when cycle time is unavailable or its read fails", async () => {
