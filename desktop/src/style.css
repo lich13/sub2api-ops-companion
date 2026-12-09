@@ -415,7 +415,7 @@ strong {
 .error-list {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
@@ -614,7 +614,7 @@ td strong {
 .account-status-reason {
   margin: 6px 0 0;
   padding: 6px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--warn-bg);
   color: var(--warn);
   font-size: 11px;
@@ -1029,7 +1029,7 @@ td strong {
   border: 1px solid var(--line);
   background: var(--surface-elevated);
   box-shadow: var(--shadow);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1226,7 +1226,7 @@ td strong {
   min-width: 0;
   border: 1px solid var(--line);
   background: var(--surface-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 3px 9px;
   display: inline-flex;
   align-items: center;
@@ -1681,7 +1681,7 @@ td strong {
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   padding: 20px;
 }
 .operation-dialog > header {
@@ -1789,7 +1789,7 @@ td strong {
   width: min(300px, calc(100vw - 24px));
   padding: 8px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface-elevated);
   box-shadow: var(--shadow);
   display: grid;
@@ -2304,7 +2304,7 @@ td strong {
   min-height: 54px;
   padding: 4px 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   font-size: 11px;

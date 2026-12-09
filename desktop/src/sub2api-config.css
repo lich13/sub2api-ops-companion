@@ -6,7 +6,7 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
 }
@@ -257,7 +257,7 @@
   color: var(--ink);
   background: var(--canvas);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font:
     12px/1.6 ui-monospace,
     monospace;
@@ -336,7 +336,7 @@
 .config-detail-body {
   margin: 8px 0 2px;
   padding: 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--canvas);
 }
 .config-detail-body p {
@@ -488,7 +488,7 @@
   min-width: 0;
   padding: 10px;
   background: var(--canvas);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .config-diff dt {
   color: var(--muted);

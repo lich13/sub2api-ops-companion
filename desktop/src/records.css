@@ -17,7 +17,7 @@
   align-items: stretch;
   padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
   margin: 0;
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   border: 1px solid var(--line);
   background: var(--surface);
   gap: 12px;
@@ -45,7 +45,7 @@
   font-size: 16px;
   line-height: 24px;
   font-weight: 400;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--ink);
   background-color: var(--surface);
   border: 1px solid var(--line);
@@ -247,7 +247,7 @@
   list-style: none;
   cursor: pointer;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 8px 10px;
   background: var(--surface);
 }
@@ -511,7 +511,7 @@
 .records-error {
   padding: 8px 10px;
   margin-bottom: 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--bad);
   background: var(--bad-bg);
   overflow-wrap: anywhere;
@@ -642,7 +642,7 @@
   overflow: auto;
   padding: 12px 14px;
   border: 1px solid var(--tooltip-border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--tooltip-bg);
   color: var(--tooltip-ink);
   box-shadow: var(--shadow);
@@ -791,7 +791,7 @@
   padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
   z-index: 75;
   border: 1px solid var(--line);
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   box-shadow: var(--shadow);
   background: var(--surface);
 }
@@ -834,7 +834,7 @@
   color: var(--ink);
   background: var(--canvas);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .records-date-popover footer {
   display: flex;

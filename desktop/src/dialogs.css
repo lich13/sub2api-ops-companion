@@ -64,7 +64,7 @@
   padding: 9px;
   min-height: 75px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   resize: vertical;
   background: var(--canvas);
   color: var(--ink);
@@ -103,7 +103,7 @@
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .test-media audio {
   width: 100%;
@@ -518,7 +518,7 @@
   overflow: auto;
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow);
 }
@@ -546,7 +546,7 @@
   min-width: 0;
   padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--canvas);
 }
 .account-template-card > header,
