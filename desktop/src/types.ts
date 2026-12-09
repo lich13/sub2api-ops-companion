@@ -299,6 +299,8 @@ export type UpstreamConnection = WireNull<
   "http_status" | "checked_at"
 >;
 export type ViewState = {
+  // Not read by the app; scripts/responsive_check.cjs requires it on the preview state.
+  platform?: "macos" | "android";
   foreground?: boolean;
   initializing?: boolean;
   connection_revision?: number;
