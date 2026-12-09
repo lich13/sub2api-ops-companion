@@ -8,7 +8,7 @@ public struct AccountCreationFieldsView: View {
     public var aiStudioEnabled: Bool
     public var groupLongContext: Bool
 
-    @State private var expandedGroups: Set<String>
+    @State private var expandedGroups: Set<String> = ["连接", "调度"]
     @FocusState var focusedHeaderValueId: UUID?
 
     public init(
@@ -17,12 +17,8 @@ public struct AccountCreationFieldsView: View {
         quotaNotifyEnabled: Bool = false,
         webSearchEnabled: Bool = false,
         aiStudioEnabled: Bool = false,
-        groupLongContext: Bool = false,
-        expandAll: Bool = false
+        groupLongContext: Bool = false
     ) {
-        self._expandedGroups = State(
-            initialValue: expandAll ? Set(AccountCreationCatalog.shared.fields.map(\.group)) : ["连接", "调度"]
-        )
         self._draft = draft
         self.tlsProfiles = tlsProfiles
         self.quotaNotifyEnabled = quotaNotifyEnabled

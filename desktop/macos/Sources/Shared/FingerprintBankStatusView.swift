@@ -6,23 +6,26 @@ public struct FingerprintBankStatusView: View {
     public let connectionKey: String
     public var engines: [ModelTestEngine]
     public var taskVersion: FingerprintBankVersion?
+    public var pollInterval: Duration
 
     public init(
         online: Bool,
         connectionKey: String,
         engines: [ModelTestEngine] = ModelTestEngine.allCases,
-        taskVersion: FingerprintBankVersion? = nil
+        taskVersion: FingerprintBankVersion? = nil,
+        pollInterval: Duration = .seconds(1)
     ) {
         self.online = online
         self.connectionKey = connectionKey
         self.engines = engines
         self.taskVersion = taskVersion
+        self.pollInterval = pollInterval
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(engines, id: \.rawValue) { engine in
-                FingerprintBankRow(engine: engine, online: online, taskVersion: taskVersion)
+                FingerprintBankRow(engine: engine, online: online, taskVersion: taskVersion, pollInterval: pollInterval)
                     .id("\(connectionKey):\(engine.rawValue):\(online)")
             }
         }
@@ -33,6 +36,7 @@ private struct FingerprintBankRow: View {
     let engine: ModelTestEngine
     let online: Bool
     let taskVersion: FingerprintBankVersion?
+    let pollInterval: Duration
     @State private var info: FingerprintBankStatusInfo?
     @State private var busy = false
     @State private var isOpen = false
@@ -181,7 +185,7 @@ private struct FingerprintBankRow: View {
                 info = current
                 guard followStart || ["checking", "syncing"].contains(current.status ?? "") else { return }
                 followStart = false
-                try await Task.sleep(for: .seconds(1))
+                try await Task.sleep(for: pollInterval)
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }

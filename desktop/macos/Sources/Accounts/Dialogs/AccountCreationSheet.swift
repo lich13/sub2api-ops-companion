@@ -57,12 +57,10 @@ public struct AccountCreationSheet: View {
     public init(
         store: AppStore,
         draft: AccountCreationFormDraft = AccountCreationFormDraft(),
-        initialStep: Int = 1,
         onClose: @escaping () -> Void
     ) {
         self.store = store
         self._draft = State(initialValue: draft)
-        self._step = State(initialValue: initialStep)
         self.onClose = onClose
     }
 
