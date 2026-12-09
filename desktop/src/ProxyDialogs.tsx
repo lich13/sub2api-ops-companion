@@ -98,7 +98,7 @@ export function ProxyEditor({
     username: "",
     password: "",
     status: row?.status === "active" ? "active" : "inactive",
-    expiry: formatDateTimeLocal(row?.expires_at, "local"),
+    expiry: formatDateTimeLocal(row?.expires_at),
     fallback: row?.fallback_mode ?? "none",
     backup: row?.backup_proxy_id ? String(row.backup_proxy_id) : "",
     warning: String(row?.expiry_warn_days ?? 7),

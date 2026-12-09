@@ -934,7 +934,7 @@ export default function AccountCreationDialog({
                   到期时间（本地时区）
                   <input
                     type="datetime-local"
-                    value={formatDateTimeLocal(draft.expires_at, "local")}
+                    value={formatDateTimeLocal(draft.expires_at)}
                     onChange={(e) =>
                       change("expires_at", parseExpiry(e.target.value))
                     }

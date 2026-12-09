@@ -538,36 +538,14 @@ export function accountStatusLabel(status: string | null | undefined): string {
   return ACCOUNT_STATUS_LABELS[status] ?? status;
 }
 
-const beijingDateTimeFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Shanghai",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-/**
- * Formats an ISO timestamp or epoch seconds into `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`.
- * Explicit timezone parameter preserves local-browser vs Beijing (+08:00) semantics across callers.
- */
+/** Formats an ISO timestamp or epoch seconds in local time as `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`. */
 export function formatDateTimeLocal(
   value: string | number | null | undefined,
-  timeZone: "local" | "beijing" = "local",
 ): string {
   if (value === null || value === undefined || value === "") return "";
   const date =
     typeof value === "number" ? new Date(value * 1000) : new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
-  if (timeZone === "beijing") {
-    const parts = Object.fromEntries(
-      beijingDateTimeFormatter
-        .formatToParts(date)
-        .map(({ type, value: v }) => [type, v]),
-    );
-    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
-  }
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

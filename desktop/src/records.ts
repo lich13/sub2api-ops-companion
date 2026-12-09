@@ -181,7 +181,8 @@ export function tokenCount(value: number | null | undefined) {
 }
 export function cacheTokenCount(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value) || value < 0) return "—";
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  // From 999,950 the K form would round up to "1000.0K".
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
   return tokenCount(value);
 }

@@ -1218,6 +1218,7 @@ function Workspace({
             <button
               className="icon-button"
               title="立即刷新"
+              aria-label="立即刷新"
               onClick={() => void command("refresh").catch(report)}
             >
               <RefreshCw size={15} />

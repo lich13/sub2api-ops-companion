@@ -504,7 +504,12 @@ export default function TestDialog({
           <h2>测试连接</h2>
           <strong title={account.name}>{account.name}</strong>
         </div>
-        <button className="icon-button" title="关闭测试" onClick={dismiss}>
+        <button
+          className="icon-button"
+          title="关闭测试"
+          aria-label="关闭测试"
+          onClick={dismiss}
+        >
           <X size={18} />
         </button>
       </header>
@@ -553,11 +558,6 @@ export default function TestDialog({
               最近周期 +3 秒
             </button>
           </div>
-        )}
-        {continuous && (
-          <p className="muted">
-            按最近周期重置后 3 秒持续测试，7d 满额且 429 时停止。
-          </p>
         )}
         <label>
           模式
