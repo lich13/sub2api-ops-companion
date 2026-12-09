@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { nextAdaptiveDelay, statusActive } from "./pollBackoff";
+import { statusActive } from "./pollBackoff";
+import { useBatchFollow } from "./useBatchFollow";
 import { useDocumentVisible } from "./useDocumentVisible";
 import "./dialogs.css";
 import {
@@ -521,18 +522,12 @@ export default function AccountTemplates({
         setBatchError(errorMessage(e) || "批次读取失败");
     }
   }
-  const pollBatch = useEffectEvent(readBatch);
-  const pollStep = useRef(0);
-  useEffect(() => {
-    pollStep.current = 0;
-  }, [batch?.batch_id]);
-  useEffect(() => {
-    if (!online || !pageVisible || !batch || !running(batch) || batchError)
-      return;
-    const delay = nextAdaptiveDelay(pollStep.current++);
-    const timer = setTimeout(() => void pollBatch(batch.batch_id), delay);
-    return () => clearTimeout(timer);
-  }, [online, pageVisible, batch, batchError]);
+  useBatchFollow(
+    batch,
+    online && pageVisible && !batchError,
+    acceptBatch,
+    (e) => setBatchError(errorMessage(e) || "批次读取失败"),
+  );
   async function apply() {
     if (
       !saved ||

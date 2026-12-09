@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProxyBatchDialog from "./ProxyBatchDialog";
 import { api, command } from "./bridge";
 import { bindOperationConnection, type Operation } from "./accountOperations";
+import { syncServerCapabilities } from "./capabilities";
 import type { Account } from "./types";
 
 vi.mock("./bridge", () => ({ api: vi.fn(), command: vi.fn() }));
@@ -537,6 +538,78 @@ describe("proxy batch dialog", () => {
       "/account-operations?batch_id=batch-follow",
     );
     expect(container.textContent).toContain("已确认生效");
+  });
+
+  it("stops following after a failed read until retried and long-polls when negotiated", async () => {
+    vi.useFakeTimers();
+    const queued: Operation = {
+      id: "job-retry",
+      batch_id: "batch-retry",
+      account_id: 1,
+      account_name: "账号 1",
+      action: "proxy",
+      requested: { proxy_id: 4 },
+      status: "queued",
+      reason: "等待账号空闲",
+    };
+    const completed: Operation = {
+      ...queued,
+      status: "completed",
+      reason: "",
+      result: { verified: true },
+    };
+    let followed = 0;
+    vi.mocked(api).mockImplementation(async (method, path) => {
+      if (method === "GET" && path === "/proxies")
+        return structuredClone(proxies) as never;
+      if (method === "GET" && path === "/accounts/1/settings")
+        return settings(1) as never;
+      if (method === "POST" && path === "/account-operations/batch")
+        return batch("batch-retry", [queued], 1) as never;
+      if (
+        method === "GET" &&
+        path === "/account-operations?batch_id=batch-retry&wait_ms=1500"
+      ) {
+        if (followed++ === 0) throw new Error("批次读取中断");
+        return batch("batch-retry", [completed], 0) as never;
+      }
+      if (
+        method === "GET" &&
+        path === "/account-operations?batch_id=batch-retry"
+      )
+        return batch("batch-retry", [queued], 1) as never;
+      throw new Error(`Unexpected fixture request: ${method} ${path}`);
+    });
+    await renderDialog();
+    syncServerCapabilities("proxy-connection-1", true, false, true);
+    try {
+      await click(
+        [
+          ...container.querySelectorAll<HTMLInputElement>(
+            'input[type="radio"]',
+          ),
+        ].find((node) =>
+          node.parentElement?.textContent?.includes("香港代理"),
+        )!,
+      );
+      await click(button("确认应用"));
+      await flush();
+      expect(container.textContent).toContain("批次读取中断");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(followed).toBe(1);
+      expect(close).not.toHaveBeenCalled();
+
+      await click(button("重试读取"));
+      await flush();
+      expect(followed).toBe(2);
+      expect(container.textContent).not.toContain("批次读取中断");
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      syncServerCapabilities("", false);
+    }
   });
 
   it("drops a late batch response after the operation connection changes", async () => {

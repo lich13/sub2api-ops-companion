@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { nextAdaptiveDelay, statusActive } from "./pollBackoff";
+import { statusActive } from "./pollBackoff";
+import { useBatchFollow } from "./useBatchFollow";
 import {
   clientId,
   getOperations,
@@ -148,18 +149,9 @@ export default function ProxyBatchDialog({
         setBatchError(errorMessage(e));
     }
   }
-  const pollBatch = useEffectEvent(readBatch);
-  const pollStep = useRef(0);
-  useEffect(() => {
-    pollStep.current = 0;
-  }, [batch?.batch_id]);
-  useEffect(() => {
-    if (!online || !pageVisible || !batch || !pending(batch) || batchError)
-      return;
-    const delay = nextAdaptiveDelay(pollStep.current++);
-    const timer = setTimeout(() => void pollBatch(batch.batch_id), delay);
-    return () => clearTimeout(timer);
-  }, [batch, batchError, online, pageVisible]);
+  useBatchFollow(batch, online && pageVisible && !batchError, accept, (e) =>
+    setBatchError(errorMessage(e)),
+  );
   const proxyById = useMemo(
     () => new Map(proxies.map((p) => [p.id, p])),
     [proxies],
