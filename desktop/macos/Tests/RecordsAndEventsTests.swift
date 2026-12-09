@@ -124,6 +124,45 @@ struct RecordsAndEventsTests {
         #expect(await waitFor { feed.items.map(\.id) == [11] && feed.newCount == 0 })
     }
 
+    @Test("Event feeds page by cursor, merge by their own rule, and empty on a connection switch")
+    @MainActor
+    func cursorFeedsMergePagesAndResetPerConnection() async {
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/errors?category=other&before_id=7") {
+                return #"{"items":[{"id":5},{"id":7,"model":"later"}],"next_cursor":null}"#
+            }
+            if payload.contains("/errors?category=other") {
+                return #"{"items":[{"id":7},{"id":9}],"next_cursor":7}"#
+            }
+            if payload.contains("/recoveries?before_id=3") {
+                return #"{"items":[{"id":3},{"id":2}],"next_cursor":null}"#
+            }
+            if payload.contains("/recoveries") {
+                return #"{"items":[{"id":4},{"id":3}],"next_cursor":3}"#
+            }
+            return "null"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+
+        let errors = ErrorFeedStore(category: .other)
+        errors.bind(connectionKey: "a")
+        await errors.load(replace: true, online: true)
+        #expect(errors.cursor == 7)
+        await errors.load(replace: false, online: true)
+        #expect(errors.items.map(\.recordId) == [9, 7, 5])
+        #expect(errors.items[1].model == "later")
+        #expect(errors.cursor == nil && errors.error.isEmpty)
+
+        let recoveries = RecoveryFeedStore()
+        recoveries.bind(connectionKey: "a")
+        await recoveries.load(replace: true, online: true)
+        await recoveries.load(replace: false, online: true)
+        #expect(recoveries.items.map(\.recordId) == [4, 3, 2])
+
+        recoveries.bind(connectionKey: "b")
+        #expect(recoveries.items.isEmpty && recoveries.cursor == nil)
+    }
+
     @Test("Render native short and scrollable record dropdowns when snapshot output is enabled")
     @MainActor
     func renderRecordPopovers() async throws {

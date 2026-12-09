@@ -1,17 +1,31 @@
 import SwiftUI
 
+public typealias RecoveryFeedStore = CursorFeedStore<Recovery, Int>
+
+public extension CursorFeedStore where Item == Recovery, Cursor == Int {
+    /// Recoveries in server order; older pages append the rows not shown yet.
+    convenience init() {
+        self.init(
+            fetch: { before in
+                let suffix = before.map { "?before_id=\($0)" } ?? ""
+                let res: CursorPage<Recovery, Int> = try await RustBridge.shared.api("GET", "/recoveries\(suffix)")
+                return (res.items, res.next_cursor)
+            },
+            merge: { shown, page in
+                let existing = Set(shown.compactMap(\.id))
+                return shown + page.filter { $0.id.map { !existing.contains($0) } ?? true }
+            }
+        )
+    }
+}
+
 public struct RecoveryHistoryView: View {
     public let online: Bool
     public let connectionKey: String
     public var initialItems: [Recovery]
 
-    @State private var items: [Recovery] = []
-    @State private var nextCursor: Int?
-    @State private var loading: Bool = false
-    @State private var error: String = ""
+    @State private var feed = RecoveryFeedStore()
     @State private var viewportWidth: CGFloat = 1100
-    @State private var lastConnectionKey: String = ""
-    @State private var loadGeneration: UInt64 = 0
 
     public init(online: Bool, connectionKey: String, initialItems: [Recovery] = []) {
         self.online = online
@@ -20,7 +34,7 @@ public struct RecoveryHistoryView: View {
     }
 
     private var displayItems: [Recovery] {
-        items.isEmpty ? initialItems : items
+        feed.items.isEmpty ? initialItems : feed.items
     }
 
     public var body: some View {
@@ -32,29 +46,29 @@ public struct RecoveryHistoryView: View {
                     .foregroundStyle(DS.muted)
                 Spacer()
                 Button("刷新记录") {
-                    Task { await load(replace: true) }
+                    Task { await feed.load(replace: true, online: online) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!online || loading)
+                .disabled(!online || feed.loading)
             }
 
-            if !error.isEmpty {
+            if !feed.error.isEmpty {
                 HStack(spacing: 8) {
-                    Text(error)
+                    Text(feed.error)
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.bad)
                     Button("重试") {
-                        Task { await load(replace: true) }
+                        Task { await feed.load(replace: true, online: online) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!online || loading)
+                    .disabled(!online || feed.loading)
                 }
             }
 
             if displayItems.isEmpty {
                 LinearEmptyState(
                     icon: "clock.arrow.circlepath",
-                    message: loading ? "正在读取恢复记录…" : "暂无自动恢复记录"
+                    message: feed.loading ? "正在读取恢复记录…" : "暂无自动恢复记录"
                 )
                 .background(DS.surface)
                 .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
@@ -80,25 +94,17 @@ public struct RecoveryHistoryView: View {
                 .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
             }
 
-            if nextCursor != nil {
-                Button(loading ? "加载中…" : "加载更早记录") {
-                    Task { await load(replace: false) }
+            if feed.cursor != nil {
+                Button(feed.loading ? "加载中…" : "加载更早记录") {
+                    Task { await feed.load(replace: false, online: online) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!online || loading)
+                .disabled(!online || feed.loading)
             }
         }
         .task(id: "\(connectionKey):\(online)") {
-            if lastConnectionKey != connectionKey {
-                lastConnectionKey = connectionKey
-                loadGeneration &+= 1
-                items = []
-                nextCursor = nil
-                error = ""
-                loading = false
-            }
-            guard online else { return }
-            await load(replace: true)
+            feed.bind(connectionKey: connectionKey)
+            await feed.load(replace: true, online: online)
         }
     }
 
@@ -127,37 +133,6 @@ public struct RecoveryHistoryView: View {
         .padding(.horizontal, 14)
         .frame(height: DS.tableHeaderHeight)
         .background(DS.surfaceSubtle)
-    }
-
-    private func load(replace: Bool) async {
-        guard online else { return }
-        if !replace && nextCursor == nil { return }
-        loadGeneration &+= 1
-        let capturedGen = loadGeneration
-        let capturedKey = connectionKey
-        loading = true
-        defer {
-            if loadGeneration == capturedGen && connectionKey == capturedKey {
-                loading = false
-            }
-        }
-        let suffix = (!replace && nextCursor != nil) ? "?before_id=\(nextCursor!)" : ""
-        do {
-            let env: CursorPage<Recovery, Int> = try await RustBridge.shared.api("GET", "/recoveries\(suffix)")
-            guard !Task.isCancelled, loadGeneration == capturedGen, connectionKey == capturedKey else { return }
-            if replace {
-                items = env.items
-            } else {
-                let existing = Set(items.compactMap(\.id))
-                items.append(contentsOf: env.items.filter { $0.id.map { !existing.contains($0) } ?? true })
-            }
-            nextCursor = env.next_cursor
-            error = ""
-        } catch {
-            if !Task.isCancelled && loadGeneration == capturedGen && connectionKey == capturedKey {
-                self.error = error.localizedDescription
-            }
-        }
     }
 }
 
