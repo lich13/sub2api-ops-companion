@@ -353,6 +353,27 @@ describe("main page surface ownership", () => {
   });
 });
 
+it("keeps a state event that arrived before an older get_state reply", async () => {
+  const stale = deferred<ViewState>();
+  let receive!: (value: ViewState) => void;
+  vi.mocked(subscribe).mockImplementation(async (callback) => {
+    receive = callback;
+    return () => {};
+  });
+  vi.mocked(command).mockImplementation(
+    async (...[name]: Parameters<typeof command>) =>
+      name === "get_state" ? (stale.promise as never) : (undefined as never),
+  );
+  await act(async () => root.render(<App />));
+  await act(async () => receive(state()));
+  await act(async () =>
+    stale.resolve({ ...state(), initializing: true, snapshot: null }),
+  );
+  expect(container.querySelector(".mobile-account")?.textContent).toContain(
+    "账号 1",
+  );
+});
+
 describe("categorized event history", () => {
   it("switches all four tabs and paginates each error category without duplicate IDs or snapshot rows", async () => {
     const initial = state();

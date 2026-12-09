@@ -41,7 +41,14 @@ import {
   X,
 } from "lucide-react";
 import { api, command, preview, subscribe } from "./bridge";
-import { bindServerCapabilities, syncServerCapabilities } from "./capabilities";
+import { bindServerCapabilities } from "./capabilities";
+import {
+  getObservedSnapshot,
+  mergeIncomingState,
+  noteIncomingState,
+  publishObservedAt,
+  subscribeObservedStore,
+} from "./viewState";
 import { subscribeObserved } from "./tauriEvents";
 import { isAccountSort, readAccountSort, saveAccountSort } from "./accountSort";
 import {
@@ -201,248 +208,6 @@ function prewarmSecondarySurfaces() {
 
 if (typeof window !== "undefined" && import.meta.env.MODE === "test") {
   prewarmSecondarySurfaces();
-}
-
-let latestObservedAt = "";
-const observedSubscribers = new Set<() => void>();
-function publishObservedAt(next: string | null | undefined) {
-  const value = next ?? "";
-  if (value !== latestObservedAt) {
-    latestObservedAt = value;
-    for (const cb of observedSubscribers) cb();
-  }
-}
-function subscribeObservedStore(cb: () => void) {
-  observedSubscribers.add(cb);
-  return () => {
-    observedSubscribers.delete(cb);
-  };
-}
-function getObservedSnapshot() {
-  return latestObservedAt;
-}
-
-function sameStringArray(
-  a: readonly string[] | null | undefined,
-  b: readonly string[] | null | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function sameConnections(
-  a: readonly SavedConnection[] | undefined,
-  b: readonly SavedConnection[] | undefined,
-): boolean {
-  if (a === b) return true;
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i++) {
-    if (
-      left[i].name !== right[i].name ||
-      left[i].base_url !== right[i].base_url
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function samePreferences(a: Preferences, b: Preferences): boolean {
-  if (a === b) return true;
-  if (
-    a.base_url !== b.base_url ||
-    (a.model_test_concurrency ?? null) !== (b.model_test_concurrency ?? null) ||
-    !sameStringArray(a.record_columns ?? null, b.record_columns ?? null) ||
-    !sameConnections(a.connections, b.connections)
-  ) {
-    return false;
-  }
-  const mpA = a.model_test_preferences;
-  const mpB = b.model_test_preferences;
-  if (mpA === mpB) return true;
-  const keysA = mpA ? Object.keys(mpA) : [];
-  const keysB = mpB ? Object.keys(mpB) : [];
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    const va = mpA![key];
-    const vb = mpB?.[key];
-    if (!vb || va.engine !== vb.engine || va.sample_count !== vb.sample_count) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameUpstreamConnection(
-  a: ViewState["upstream_connection"],
-  b: ViewState["upstream_connection"],
-): boolean {
-  const left = a ?? null;
-  const right = b ?? null;
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.state === right.state &&
-    left.endpoint === right.endpoint &&
-    left.http_status === right.http_status &&
-    left.message === right.message &&
-    left.retryable === right.retryable &&
-    left.checked_at === right.checked_at
-  );
-}
-
-function deepSameJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a == null || b == null) return false;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-      return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!deepSameJson(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i++) {
-    const key = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
-    if (!deepSameJson(objA[key], objB[key])) return false;
-  }
-  return true;
-}
-
-function sameAccountRecord(a: Account, b: Account): boolean {
-  if (a === b) return true;
-  if (
-    a.id !== b.id ||
-    a.version !== b.version ||
-    a.schedulable !== b.schedulable ||
-    a.available !== b.available ||
-    a.status !== b.status ||
-    a.priority !== b.priority ||
-    a.concurrency !== b.concurrency ||
-    a.load_factor !== b.load_factor ||
-    a.parent_account_id !== b.parent_account_id ||
-    a.name !== b.name ||
-    a.platform !== b.platform ||
-    a.type !== b.type ||
-    a.recoverable !== b.recoverable ||
-    a.recovery_selectable !== b.recovery_selectable ||
-    a.last_success_at !== b.last_success_at ||
-    a.last_called_at !== b.last_called_at ||
-    a.last_error_at !== b.last_error_at ||
-    a.last_error_id !== b.last_error_id ||
-    a.last_error_code !== b.last_error_code ||
-    a.last_error_status !== b.last_error_status ||
-    a.error_message !== b.error_message ||
-    a.success_after_error !== b.success_after_error ||
-    a.group_ids.length !== b.group_ids.length ||
-    a.blockers.length !== b.blockers.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.group_ids.length; i++) {
-    if (a.group_ids[i] !== b.group_ids[i]) return false;
-  }
-  return (
-    deepSameJson(a.blockers, b.blockers) &&
-    deepSameJson(a.operation_versions, b.operation_versions) &&
-    deepSameJson(a.settings_capabilities, b.settings_capabilities) &&
-    deepSameJson(a.degradation_mark, b.degradation_mark) &&
-    deepSameJson(a.model_detection, b.model_detection) &&
-    deepSameJson(a.recovery_monitor, b.recovery_monitor) &&
-    deepSameJson(a.auto_reset_credit, b.auto_reset_credit) &&
-    deepSameJson(a.usage_windows, b.usage_windows) &&
-    deepSameJson(a.usage, b.usage)
-  );
-}
-
-function shareSnapshotAccounts(
-  prevAccounts: Account[],
-  nextAccounts: Account[],
-): Account[] {
-  if (prevAccounts === nextAccounts || !prevAccounts.length)
-    return nextAccounts;
-  const prevById = new Map<number, Account>();
-  for (let i = 0; i < prevAccounts.length; i++) {
-    const item = prevAccounts[i];
-    prevById.set(item.id, item);
-  }
-  let allSameOrderAndRef = prevAccounts.length === nextAccounts.length;
-  const shared = new Array<Account>(nextAccounts.length);
-  for (let i = 0; i < nextAccounts.length; i++) {
-    const nextItem = nextAccounts[i];
-    const prevItem = prevById.get(nextItem.id);
-    if (prevItem && sameAccountRecord(prevItem, nextItem)) {
-      shared[i] = prevItem;
-      if (allSameOrderAndRef && prevAccounts[i] !== prevItem) {
-        allSameOrderAndRef = false;
-      }
-    } else {
-      shared[i] = nextItem;
-      allSameOrderAndRef = false;
-    }
-  }
-  return allSameOrderAndRef ? prevAccounts : shared;
-}
-
-function mergeIncomingState(prev: ViewState, next: ViewState): ViewState {
-  publishObservedAt(next.snapshot?.observed_at);
-  const prevKey = `${prev.preferences.base_url}:${prev.connected}:${prev.connection_revision ?? 0}`;
-  const nextKey = `${next.preferences.base_url}:${next.connected}:${next.connection_revision ?? 0}`;
-  syncServerCapabilities(
-    nextKey,
-    next.connected,
-    next.key_quota_fast_read,
-    next.operation_long_poll,
-  );
-  if (
-    prevKey === nextKey &&
-    prev.snapshot &&
-    next.snapshot &&
-    prev.snapshot_revision &&
-    prev.snapshot_revision === next.snapshot_revision
-  ) {
-    if (
-      prev.online === next.online &&
-      prev.error === next.error &&
-      prev.foreground === next.foreground &&
-      prev.initializing === next.initializing &&
-      (prev.key_quota_fast_read ?? false) ===
-        (next.key_quota_fast_read ?? false) &&
-      (prev.operation_long_poll ?? false) ===
-        (next.operation_long_poll ?? false) &&
-      samePreferences(prev.preferences, next.preferences) &&
-      sameUpstreamConnection(prev.upstream_connection, next.upstream_connection)
-    ) {
-      return prev;
-    }
-    return { ...next, snapshot: prev.snapshot };
-  }
-  if (prevKey === nextKey && prev.snapshot && next.snapshot) {
-    const sharedAccounts = shareSnapshotAccounts(
-      prev.snapshot.accounts,
-      next.snapshot.accounts,
-    );
-    if (sharedAccounts !== next.snapshot.accounts) {
-      return {
-        ...next,
-        snapshot: { ...next.snapshot, accounts: sharedAccounts },
-      };
-    }
-  }
-  return next;
 }
 
 function LazyAccountCreationButton({
@@ -767,19 +532,6 @@ export default function App() {
     bindOperationConnection(connectionKey);
     bindServerCapabilities(connectionKey);
   }, [connectionKey]);
-  useEffect(() => {
-    syncServerCapabilities(
-      connectionKey,
-      state.connected,
-      state.key_quota_fast_read,
-      state.operation_long_poll,
-    );
-  }, [
-    connectionKey,
-    state.connected,
-    state.key_quota_fast_read,
-    state.operation_long_poll,
-  ]);
   useEffect(() => bindAccountModelsConnection(connectionKey), [connectionKey]);
   const connectionBatch = useConnectionBatch({
     connectionKey,
@@ -849,10 +601,17 @@ export default function App() {
     let disposed = false;
     let un: () => void = () => {};
     let unObserved: () => void = () => {};
+    let sawState = false;
+    const accept = (s: ViewState) => {
+      noteIncomingState(s);
+      setState((prev) => mergeIncomingState(prev, s));
+    };
     void (async () => {
       [un, unObserved] = await Promise.all([
         subscribe((s) => {
-          if (!disposed) setState((prev) => mergeIncomingState(prev, s));
+          if (disposed) return;
+          sawState = true;
+          accept(s);
         }),
         subscribeObserved((obs) => {
           if (!disposed) publishObservedAt(obs);
@@ -860,7 +619,7 @@ export default function App() {
       ]);
       const s = await command("get_state");
       if (!disposed) {
-        setState((prev) => mergeIncomingState(prev, s));
+        if (!sawState) accept(s);
         setReady(true);
       } else {
         un();
