@@ -62,7 +62,6 @@ const error = (id: number, name: string): OpsError => ({
 });
 
 const state = (): ViewState => ({
-  platform: "android",
   foreground: true,
   connected: true,
   online: true,
@@ -590,7 +589,6 @@ describe("categorized event history", () => {
 describe("account sorting and Android connection settings", () => {
   it("defaults Android accounts to recent calls and keeps priority sorting", async () => {
     const initial = state();
-    initial.platform = "android";
     localStorage.setItem("sub2ops-account-sort", "invalid-sort");
     initial.snapshot!.accounts = [
       Object.assign(account(1), {
@@ -714,7 +712,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("falls back to recent descending when localStorage cannot be read", async () => {
     const initial = state();
-    initial.platform = "android";
     vi.mocked(command).mockImplementation(
       async (...[name]: Parameters<typeof command>) =>
         name === "get_state" ? (initial as never) : (undefined as never),
@@ -735,7 +732,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("updates the selected sort even when localStorage rejects the write", async () => {
     const initial = state();
-    initial.platform = "android";
     vi.mocked(command).mockImplementation(
       async (...[name]: Parameters<typeof command>) =>
         name === "get_state" ? (initial as never) : (undefined as never),
@@ -766,7 +762,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("shows Android in-app update card and distinct upstream diagnostics with manual retry", async () => {
     const initial = state();
-    initial.platform = "android";
     const diagnostics = [
       {
         state: "network_unreachable",

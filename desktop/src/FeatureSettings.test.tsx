@@ -56,7 +56,6 @@ beforeEach(() => {
   initial = {
     connected: true,
     online: true,
-    platform: "android",
     foreground: true,
     error: "",
     preferences: {
@@ -148,7 +147,6 @@ const writes = () =>
 describe("feature settings drafts", () => {
   it("keeps early reset independent, validates its interval and retains a failed save", async () => {
     config.oauth.oauth_recovery_monitor_enabled = false;
-    initial.platform = "android";
     await openFeatures();
     const target = form("恢复、测活与模型检测");
     const toggle = target.querySelector<HTMLButtonElement>(

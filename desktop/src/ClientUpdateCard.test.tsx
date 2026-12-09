@@ -276,7 +276,6 @@ describe("ClientUpdateCard", () => {
 
   it("renders ClientUpdateCard on unconnected and offline-snapshot screens for self-recovery", async () => {
     let view: ViewState = {
-      platform: "android",
       foreground: true,
       connected: false,
       online: false,

@@ -417,7 +417,6 @@ for (const account of accounts.filter((a) => a.type === "apikey")) {
 }
 const previewBaseUrl = "https://demo.example/sub2ops";
 let state: ViewState = {
-  platform: "android",
   foreground: true,
   connected: true,
   online: true,

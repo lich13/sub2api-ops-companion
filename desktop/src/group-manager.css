@@ -399,8 +399,3 @@
   margin-top: 4px;
   font-size: 11px;
 }
-@media (prefers-reduced-motion: reduce) {
-  .membership-zone {
-    transition: none;
-  }
-}

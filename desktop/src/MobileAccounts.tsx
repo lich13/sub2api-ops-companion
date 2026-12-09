@@ -37,7 +37,6 @@ type Props = {
   accountById?: ReadonlyMap<number, Account>;
   online: boolean;
   selected: Set<number>;
-  busyAccountId?: number | null;
   pendingScheduleIds?: ReadonlySet<number>;
   optimisticSchedulable?: ReadonlyMap<number, boolean>;
   active?: boolean;
@@ -204,11 +203,7 @@ export default function MobileAccounts(props: Props) {
             }
             online={props.online}
             isSelected={props.selected.has(a.id)}
-            isSchedulingBusy={
-              props.pendingScheduleIds
-                ? props.pendingScheduleIds.has(a.id)
-                : props.busyAccountId === a.id
-            }
+            isSchedulingBusy={props.pendingScheduleIds?.has(a.id) ?? false}
             effectiveSchedulable={
               props.optimisticSchedulable?.get(a.id) ?? a.schedulable
             }

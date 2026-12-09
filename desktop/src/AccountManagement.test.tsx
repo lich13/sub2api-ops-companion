@@ -94,7 +94,6 @@ async function openAutoResetSettings(
   const state: ViewState = {
     connected: true,
     online: true,
-    platform: "android",
     foreground: true,
     error: "",
     preferences: {
@@ -511,7 +510,6 @@ it("selects current filters, preserves live selections on polling and clears on 
 it("keeps batch actions adjacent and requires confirmation before deleting selected accounts", async () => {
   let receive: (state: ViewState) => void = () => {};
   const state: ViewState = {
-    platform: "android",
     connected: true,
     online: true,
     error: "",
@@ -756,7 +754,6 @@ it("ignores late recovery results after changing connections", async () => {
 
 it("offers batch reset cards only for a selection holding one and spends nothing before confirmation", async () => {
   const state: ViewState = {
-    platform: "android",
     connected: true,
     online: true,
     error: "",

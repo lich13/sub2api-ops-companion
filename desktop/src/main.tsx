@@ -464,15 +464,13 @@ function LazyAccountCreationButton({
         添加账号
       </button>
       {opened === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyAccountCreationDialog
-            key={connectionKey}
-            accounts={accounts}
-            online={online}
-            close={() => setOpened(null)}
-            report={report}
-          />
-        </Suspense>
+        <LazyAccountCreationDialog
+          key={connectionKey}
+          accounts={accounts}
+          online={online}
+          close={() => setOpened(null)}
+          report={report}
+        />
       )}
     </>
   );
@@ -1620,7 +1618,7 @@ export default function App() {
                         switchingUrl={switchingUrl}
                       />
                     ) : (
-                      <Empty text="正在读取设置" />
+                      <Empty icon="loading" text="正在读取设置" />
                     )}
                   </div>
                 )}
@@ -1703,19 +1701,17 @@ export default function App() {
                       )}
                     </div>
                     {page === "records" && (
-                      <Suspense fallback={null}>
-                        <LazyUsageRecords
-                          key={connectionKey}
-                          online={state.online}
-                          foreground={state.foreground !== false}
-                          accounts={stableRecordAccounts}
-                          accountNameById={stableAccountNameById}
-                          columns={state.preferences.record_columns}
-                          saveColumns={(columns) =>
-                            savePrefs({ record_columns: columns })
-                          }
-                        />
-                      </Suspense>
+                      <LazyUsageRecords
+                        key={connectionKey}
+                        online={state.online}
+                        foreground={state.foreground !== false}
+                        accounts={stableRecordAccounts}
+                        accountNameById={stableAccountNameById}
+                        columns={state.preferences.record_columns}
+                        saveColumns={(columns) =>
+                          savePrefs({ record_columns: columns })
+                        }
+                      />
                     )}
                     {page === "accounts" && (
                       <KeyQuotaProvider
@@ -2007,7 +2003,7 @@ export default function App() {
                           />
                         </div>
                         {!filteredAccounts.length && (
-                          <Empty text="没有符合条件的账号" />
+                          <Empty icon="search" text="没有符合条件的账号" />
                         )}
                       </KeyQuotaProvider>
                     )}
@@ -2071,13 +2067,17 @@ export default function App() {
                                 )}
                                 {!eventRows.length && (
                                   <Empty
-                                    text={
-                                      eventFeed.loading
-                                        ? "正在读取"
-                                        : eventFeed.error
-                                          ? "记录暂不可用"
-                                          : "暂无错误记录"
-                                    }
+                                    {...(eventFeed.loading
+                                      ? { icon: "loading", text: "正在读取" }
+                                      : eventFeed.error
+                                        ? {
+                                            icon: "alert",
+                                            text: "记录暂不可用",
+                                          }
+                                        : {
+                                            icon: "check",
+                                            text: "暂无错误记录",
+                                          })}
                                   />
                                 )}
                               </div>
@@ -2100,16 +2100,14 @@ export default function App() {
                             hidden={eventTab !== "logs"}
                           >
                             {eventTab === "logs" && (
-                              <Suspense fallback={null}>
-                                <LazyDetectionLogs
-                                  key={connectionKey}
-                                  active={
-                                    page === "events" && eventTab === "logs"
-                                  }
-                                  online={state.online}
-                                  connectionKey={connectionKey}
-                                />
-                              </Suspense>
+                              <LazyDetectionLogs
+                                key={connectionKey}
+                                active={
+                                  page === "events" && eventTab === "logs"
+                                }
+                                online={state.online}
+                                connectionKey={connectionKey}
+                              />
                             )}
                           </section>
                           <section
@@ -2120,17 +2118,15 @@ export default function App() {
                             hidden={eventTab !== "recoveries"}
                           >
                             {eventTab === "recoveries" && (
-                              <Suspense fallback={null}>
-                                <LazyRecoveryHistory
-                                  key={connectionKey}
-                                  latest={snap.recoveries ?? []}
-                                  accountNameById={stableAccountNameById}
-                                  online={state.online}
-                                  active={eventTab === "recoveries"}
-                                  connectionKey={connectionKey}
-                                  report={report}
-                                />
-                              </Suspense>
+                              <LazyRecoveryHistory
+                                key={connectionKey}
+                                latest={snap.recoveries ?? []}
+                                accountNameById={stableAccountNameById}
+                                online={state.online}
+                                active={eventTab === "recoveries"}
+                                connectionKey={connectionKey}
+                                report={report}
+                              />
                             )}
                           </section>
                         </div>
@@ -2277,50 +2273,42 @@ export default function App() {
           </header>
           <div className="mobile-activity-groups">
             {visibleGroups.map((g) => groupRow(g))}
-            {!groups.length && <Empty text="没有分组记录" />}
+            {!groups.length && <Empty icon="search" text="没有分组记录" />}
           </div>
         </div>
       )}
       {resetAccounts && (
-        <Suspense fallback={null}>
-          <LazyResetCreditsDialog
-            accounts={resetAccounts}
-            online={state.online}
-            report={report}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyResetCreditsDialog
+          accounts={resetAccounts}
+          online={state.online}
+          report={report}
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {deleteAccounts && (
-        <Suspense fallback={null}>
-          <LazyDeleteAccountsDialog
-            accounts={deleteAccounts}
-            allAccounts={accounts}
-            online={state.online}
-            removed={(id) => {
-              setRemovedIds((old) =>
-                old.has(id) ? old : new Set([...old, id]),
-              );
-              setSelected((old) =>
-                !old.has(id)
-                  ? old
-                  : new Set([...old].filter((value) => value !== id)),
-              );
-            }}
-            finished={(results) =>
-              setSelected(
-                new Set(
-                  results
-                    .filter(
-                      (r) => r.status === "failed" && accountById.has(r.id),
-                    )
-                    .map((r) => r.id),
-                ),
-              )
-            }
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyDeleteAccountsDialog
+          accounts={deleteAccounts}
+          allAccounts={accounts}
+          online={state.online}
+          removed={(id) => {
+            setRemovedIds((old) => (old.has(id) ? old : new Set([...old, id])));
+            setSelected((old) =>
+              !old.has(id)
+                ? old
+                : new Set([...old].filter((value) => value !== id)),
+            );
+          }}
+          finished={(results) =>
+            setSelected(
+              new Set(
+                results
+                  .filter((r) => r.status === "failed" && accountById.has(r.id))
+                  .map((r) => r.id),
+              ),
+            )
+          }
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {(detail || detailBusy) && (
         <div className="drawer-backdrop" {...detailBackdrop}>
@@ -2460,118 +2448,101 @@ export default function App() {
       )}
 
       {testAccount && (
-        <Suspense fallback={null}>
-          <LazyTestDialog
-            key={`${connectionKey}:${testAccount.id}`}
-            account={accountById.get(testAccount.id) ?? testAccount}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyTestDialog
+          key={`${connectionKey}:${testAccount.id}`}
+          account={accountById.get(testAccount.id) ?? testAccount}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {modelTestAccount && (
-        <Suspense fallback={null}>
-          <LazyModelTestDialog
-            key={`${connectionKey}:${modelTestAccount.id}`}
-            account={accountById.get(modelTestAccount.id) ?? modelTestAccount}
-            online={state.online}
-            report={report}
-            close={() => showDialog(closedDialog)}
-            preference={
-              state.preferences.model_test_preferences?.[
-                `${state.preferences.base_url}:${modelTestAccount.id}`
-              ]
-            }
-            savePreference={(value) =>
-              void prefs({
-                model_test_preferences: {
-                  ...state.preferences.model_test_preferences,
-                  [`${state.preferences.base_url}:${modelTestAccount.id}`]:
-                    value,
-                },
-              })
-            }
-            concurrency={state.preferences.model_test_concurrency ?? 1}
-            saveConcurrency={(value) =>
-              void prefs({ model_test_concurrency: value })
-            }
-          />
-        </Suspense>
+        <LazyModelTestDialog
+          key={`${connectionKey}:${modelTestAccount.id}`}
+          account={accountById.get(modelTestAccount.id) ?? modelTestAccount}
+          online={state.online}
+          report={report}
+          close={() => showDialog(closedDialog)}
+          preference={
+            state.preferences.model_test_preferences?.[
+              `${state.preferences.base_url}:${modelTestAccount.id}`
+            ]
+          }
+          savePreference={(value) =>
+            void prefs({
+              model_test_preferences: {
+                ...state.preferences.model_test_preferences,
+                [`${state.preferences.base_url}:${modelTestAccount.id}`]: value,
+              },
+            })
+          }
+          concurrency={state.preferences.model_test_concurrency ?? 1}
+          saveConcurrency={(value) =>
+            void prefs({ model_test_concurrency: value })
+          }
+        />
       )}
       {dialog.kind === "templates" && (
-        <Suspense fallback={null}>
-          <LazyAccountTemplates
-            key={connectionKey}
-            accounts={accounts}
-            online={state.online}
-            initialAccount={dialog.account}
-            initialAccounts={dialog.accounts}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyAccountTemplates
+          key={connectionKey}
+          accounts={accounts}
+          online={state.online}
+          initialAccount={dialog.account}
+          initialAccounts={dialog.accounts}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {proxyAccounts && (
-        <Suspense fallback={null}>
-          <LazyProxyBatchDialog
-            key={connectionKey}
-            accounts={proxyAccounts}
-            online={state.online}
-            connectionKey={connectionKey}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyProxyBatchDialog
+          key={connectionKey}
+          accounts={proxyAccounts}
+          online={state.online}
+          connectionKey={connectionKey}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {modelDetectionAccount && (
-        <Suspense fallback={null}>
-          <LazyModelDetectionDialog
-            key={`${connectionKey}:${modelDetectionAccount.id}`}
-            account={
-              accountById.get(modelDetectionAccount.id) ?? modelDetectionAccount
-            }
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-            showResult={() => {
-              showDialog({ kind: "modelTest", account: modelDetectionAccount });
-            }}
-            report={report}
-          />
-        </Suspense>
+        <LazyModelDetectionDialog
+          key={`${connectionKey}:${modelDetectionAccount.id}`}
+          account={
+            accountById.get(modelDetectionAccount.id) ?? modelDetectionAccount
+          }
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+          showResult={() => {
+            showDialog({ kind: "modelTest", account: modelDetectionAccount });
+          }}
+          report={report}
+        />
       )}
       {keepaliveAccount && (
-        <Suspense fallback={null}>
-          <LazyKeepaliveDialog
-            key={`${connectionKey}:${keepaliveAccount.id}`}
-            account={keepaliveAccount}
-            online={state.online}
-            connectionKey={connectionKey}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyKeepaliveDialog
+          key={`${connectionKey}:${keepaliveAccount.id}`}
+          account={keepaliveAccount}
+          online={state.online}
+          connectionKey={connectionKey}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {reauthorizeAccount?.connection === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyReauthorizeAccountDialog
-            key={`${connectionKey}:${reauthorizeAccount.account.id}`}
-            account={reauthorizeAccount.account}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyReauthorizeAccountDialog
+          key={`${connectionKey}:${reauthorizeAccount.account.id}`}
+          account={reauthorizeAccount.account}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {settingsAccount?.connection === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyAccountSettingsDialog
-            key={`${connectionKey}:${settingsAccount.account.id}:${settingsAccount.section}`}
-            account={settingsAccount.account}
-            initialSection={settingsAccount.section}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyAccountSettingsDialog
+          key={`${connectionKey}:${settingsAccount.account.id}:${settingsAccount.section}`}
+          account={settingsAccount.account}
+          initialSection={settingsAccount.section}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {toast && (
         <div className="toast" role="status">
@@ -2584,19 +2555,24 @@ export default function App() {
     </div>
   );
 }
-function Empty({ text }: { text: string }) {
-  const icon = text.startsWith("正在") ? (
-    <LoaderCircle size={22} className="spin" />
-  ) : text.includes("暂不可用") ? (
-    <CircleAlert size={22} />
-  ) : text.startsWith("没有") ? (
-    <Search size={22} />
-  ) : (
-    <Check size={23} />
-  );
+function Empty({
+  icon,
+  text,
+}: {
+  icon: "loading" | "alert" | "search" | "check";
+  text: string;
+}) {
   return (
     <div className="empty">
-      {icon}
+      {icon === "loading" ? (
+        <LoaderCircle size={22} className="spin" />
+      ) : icon === "alert" ? (
+        <CircleAlert size={22} />
+      ) : icon === "search" ? (
+        <Search size={22} />
+      ) : (
+        <Check size={23} />
+      )}
       <p>{text}</p>
     </div>
   );

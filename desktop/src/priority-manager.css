@@ -383,6 +383,5 @@
   .priority-manager *,
   .priority-drag-ghost {
     scroll-behavior: auto;
-    transition: none;
   }
 }

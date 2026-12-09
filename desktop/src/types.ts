@@ -299,7 +299,6 @@ export type UpstreamConnection = WireNull<
   "http_status" | "checked_at"
 >;
 export type ViewState = {
-  platform?: "macos" | "android";
   foreground?: boolean;
   initializing?: boolean;
   connection_revision?: number;
@@ -397,11 +396,6 @@ export type QuotaBatch = Omit<
     usage?: UsageSummary;
   })[];
 };
-export const ZH_NUMERIC_COLLATOR = new Intl.Collator("zh-Hans-CN", {
-  numeric: true,
-  sensitivity: "base",
-});
-
 type PreparedAccountMeta = {
   searchText: string;
   lastCallTs: number;

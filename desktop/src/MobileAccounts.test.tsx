@@ -202,7 +202,9 @@ describe("mobile accounts", () => {
 
     function Harness() {
       const [selected, setSelected] = useState(() => new Set<number>());
-      const [busyId, setBusyId] = useState<number | null>(null);
+      const [busyIds, setBusyIds] = useState<ReadonlySet<number>>(
+        () => new Set(),
+      );
       const select = useCallback((id: number, checked: boolean) => {
         setSelected((prev) => {
           const next = new Set(prev);
@@ -218,7 +220,7 @@ describe("mobile accounts", () => {
             <button
               aria-label={`切换 ${a.name}`}
               disabled={isBusy}
-              onClick={() => setBusyId(a.id)}
+              onClick={() => setBusyIds(new Set([a.id]))}
             />
           );
         },
@@ -239,7 +241,7 @@ describe("mobile accounts", () => {
           accounts={rows}
           online={true}
           selected={selected}
-          busyAccountId={busyId}
+          pendingScheduleIds={busyIds}
           select={select}
           schedule={schedule}
           error={noop}

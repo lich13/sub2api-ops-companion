@@ -61,7 +61,6 @@ const group = (id: number, name: string, platform = "openai"): Group => ({
 });
 
 const state = (accounts: Account[] = [account(1)]): ViewState => ({
-  platform: "android",
   foreground: true,
   connected: true,
   online: true,
@@ -442,7 +441,7 @@ describe("shared account actions", () => {
   );
 
   it("provides the complete group menu on Android and gives it first ownership of Back", async () => {
-    await render({ ...state(), platform: "android" });
+    await render(state());
     await act(async () => button("分组管理").click());
     await openGroupMenu();
     expect(labels(menu()!)).toEqual(openAILabels);
