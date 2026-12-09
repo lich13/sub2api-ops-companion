@@ -30,8 +30,9 @@ export default defineConfig({
               priority: 10,
             },
             {
+              // The entry imports this chunk before its own body runs, so nothing here may import from the entry.
               name: "app-shared",
-              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities|Sheet|mobile)\./,
+              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities|types|Sheet|mobile)\./,
               includeDependenciesRecursively: false,
               priority: 5,
             },
