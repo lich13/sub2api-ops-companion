@@ -28,11 +28,11 @@ export type Operation = Omit<
   repeat_state?: "active" | "continued" | "stopped" | "needs_confirmation";
   requested: Omit<OperationRequestFields, "proxy_id"> & {
     proxy_id?: number | null;
-  } & Record<string, unknown>;
-  current?: OperationCurrentFields & Record<string, unknown>;
+  };
+  current?: OperationCurrentFields;
   result?: Omit<OperationReceipt, "degradation_mark"> & {
     degradation_mark?: DegradationMark;
-  } & Record<string, unknown>;
+  };
   events?: TestEvent[];
 };
 export type OperationBatch = Omit<BatchHeader, "items"> & {

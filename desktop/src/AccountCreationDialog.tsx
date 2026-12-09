@@ -33,7 +33,6 @@ import {
   reuseDraft,
   setField,
   tierOptions,
-  tokenIdentity,
   validateDraft,
   vertexApiKey,
   withProtocolDefaults,
@@ -42,6 +41,7 @@ import {
   type CreationOptions,
   type RecordValue,
 } from "./accountCreation";
+import { tokenIdentity } from "./tokenIdentity";
 import "./account-settings.css";
 import "./account-creation.css";
 

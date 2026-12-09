@@ -51,7 +51,8 @@ const labels: Record<string, string> = {
   model_test: "模型测试",
   account_template: "应用模板",
 };
-function describe(value: Record<string, unknown>) {
+function describe(fields: object) {
+  const value = fields as Record<string, unknown>;
   const names: Record<string, string> = {
     priority: "优先级",
     group_ids: "目标分组",
