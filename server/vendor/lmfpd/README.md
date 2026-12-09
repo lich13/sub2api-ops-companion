@@ -1,8 +1,8 @@
 # lmfpd (offline Rust subset)
 
-Pinned to `Ikaleio/lm-detector@6060f691bd8190b71dbf5300bb80d6233fa82fca`, SDK 0.2.1, under the MIT license. Source checksums are recorded in the server resource manifest.
+Pinned to `Ikaleio/dubias@c111a9137e411293d4e1e34f75f2a73fb5c61896` (formerly `Ikaleio/lm-detector`), SDK 0.2.2, under the MIT license. Source checksums are recorded in the server resource manifest.
 
-This vendored subset retains upstream scoring, challenge generation, number parsing and paired-data validation. At `6060f691bd8190b71dbf5300bb80d6233fa82fca`, `features.rs` and `analysis.rs` truncate parsed sequences to `requested_numbers` inside `score_parsed` before sequence gating and ranking (matching enrollment truncation in both strict and relaxed modes), while packed `$f32` reference rows are stored contiguously as `f32` and promoted to `f64` per multiply for bit-identical scoring with lower resident memory. Local formatting is applied after recording the upstream raw blob checksum in the resource manifest.
+This vendored subset retains upstream scoring, challenge generation, number parsing and paired-data validation. At `c111a9137e411293d4e1e34f75f2a73fb5c61896`, `features.rs` and `analysis.rs` truncate parsed sequences to `requested_numbers` inside `score_parsed` before sequence gating and ranking (matching enrollment truncation in both strict and relaxed modes), while packed `$f32` reference rows are stored contiguously as `f32` and promoted to `f64` per multiply for bit-identical scoring with lower resident memory. Local formatting is applied after recording the upstream raw blob checksum in the resource manifest.
 
 Sub2Ops owns all networking, cancellation, request limits, verified downloads and resource activation. The SDK's network loaders and live sampling modules are deliberately omitted.
 

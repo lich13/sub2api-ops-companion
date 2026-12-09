@@ -17,12 +17,13 @@ use std::{
 };
 
 pub const ENGINE: &str = "lm_detector";
-const REVISION: &str = "6060f691bd8190b71dbf5300bb80d6233fa82fca";
+const REVISION: &str = "c111a9137e411293d4e1e34f75f2a73fb5c61896";
 const PREVIOUS_BUNDLED_REVISIONS: &[&str] = &[
     "fd9b4caf6feafbec64d45a1552432515bf4efa39",
     "7663b6580cb6c9123da72e9218e700537544f1db",
     "f920cfe2ff0bab94989ce01ac061e21425b6e321",
     "33fb43f26670be0ed7817ab13e5c4c4731ccb76a",
+    "6060f691bd8190b71dbf5300bb80d6233fa82fca",
 ];
 const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
@@ -1499,9 +1500,9 @@ mod tests {
     }
 
     #[test]
-    fn packed_f32_references_match_inline_f64_across_79_model_bank() {
+    fn packed_f32_references_match_inline_f64_across_83_model_bank() {
         let bundled = Snapshot::bundled().unwrap();
-        assert_eq!(bundled.detector.models().len(), 79);
+        assert_eq!(bundled.detector.models().len(), 83);
         let bytes = full_files()[1].1;
         let header_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[4..4 + header_len]).unwrap();

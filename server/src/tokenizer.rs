@@ -1,4 +1,5 @@
-//! Tokenizer posterior and adaptive probe selection, ported from Ikaleio/lm-detector (MIT).
+//! Tokenizer posterior and adaptive probe selection, ported from Ikaleio/dubias
+//! (formerly Ikaleio/lm-detector; MIT).
 //! The source revision and hashes are recorded in resources/lm-detector/manifest.json.
 use crate::error::{Error, Result};
 use fancy_regex::Regex;
