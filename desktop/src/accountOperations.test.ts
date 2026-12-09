@@ -5,6 +5,7 @@ import {
   followAccountBatch,
   followOperation,
   getOperations,
+  operationsChangeSoon,
   setOperations,
   submitAccountBatch,
   submitOperation,
@@ -37,7 +38,6 @@ const account: Account = {
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 };
 const job: Operation = {
   id: "a".repeat(32),
@@ -283,5 +283,41 @@ describe("durable operations", () => {
     const reloaded = await readAccountModels(421, false);
     expect(reloaded[0].id).toBe("gpt-5.4-mini");
     cleanup();
+  });
+});
+
+describe("operationsChangeSoon", () => {
+  const now = Date.parse("2026-10-01T00:00:00Z");
+  const at = (seconds: number) => new Date(now + seconds * 1000).toISOString();
+  it.each<[string, Partial<Operation>, boolean]>([
+    ["running work", { status: "running" }, true],
+    ["checking work", { status: "checking" }, true],
+    ["queued work with no due time", { status: "queued" }, true],
+    ["a reservation due in 15 seconds", { scheduled_at: at(15) }, true],
+    [
+      "an overdue retry of a later reservation",
+      { scheduled_at: at(600), next_retry_at: at(-1) },
+      true,
+    ],
+    [
+      "a cycle preparing its next run",
+      { status: "completed", repeat: "quota_cycle", repeat_state: "active" },
+      true,
+    ],
+    ["a reservation due in 16 seconds", { scheduled_at: at(16) }, false],
+    [
+      "a cycle waiting for a far-off run",
+      { scheduled_at: at(3600), repeat: "quota_cycle", repeat_state: "active" },
+      false,
+    ],
+    [
+      "a retry scheduled two minutes out",
+      { scheduled_at: at(-60), next_retry_at: at(120) },
+      false,
+    ],
+    ["work awaiting confirmation", { status: "needs_confirmation" }, false],
+    ["finished work", { status: "completed" }, false],
+  ])("%s", (_label, fields, expected) => {
+    expect(operationsChangeSoon([{ ...job, ...fields }], now)).toBe(expected);
   });
 });

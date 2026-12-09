@@ -2,13 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ListChecks, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { fullTime, type Account } from "./types";
-import { useBackAction } from "./mobile";
 import { useDocumentVisible } from "./useDocumentVisible";
 import {
   getOperationBadgeSummary,
@@ -20,6 +15,7 @@ import {
   operationEpoch,
   submitOperation,
   publishOperation,
+  operationsChangeSoon,
   repeating,
   type Operation,
 } from "./accountOperations";
@@ -55,7 +51,8 @@ const labels: Record<string, string> = {
   model_test: "模型测试",
   account_template: "应用模板",
 };
-function describe(value: Record<string, unknown>) {
+function describe(fields: object) {
+  const value = fields as Record<string, unknown>;
   const names: Record<string, string> = {
     priority: "优先级",
     group_ids: "目标分组",
@@ -143,10 +140,7 @@ export default function AccountOperations({
     [batchItems, setBatchItems] = useState<Operation[]>([]),
     [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const inFlight = useRef(new Set<string>());
-  const dialogRef = useRef<HTMLElement>(null);
-  useDialogFocus(dialogRef, open);
-  const backdrop = useBackdropDismiss(() => setOpen(false));
-  useBackAction(open, () => (batchId ? setBatchId(null) : setOpen(false)));
+  const back = () => (batchId ? setBatchId(null) : setOpen(false));
   useEffect(() => {
     setOpen(false);
     setError("");
@@ -188,14 +182,7 @@ export default function AccountOperations({
       if (alive)
         timer = setTimeout(
           () => void read(),
-          open ||
-            getOperations().some(
-              (j) =>
-                ["queued", "running", "checking"].includes(j.status) ||
-                j.repeat_state === "active",
-            )
-            ? 2000
-            : 10000,
+          open || operationsChangeSoon(getOperations()) ? 2000 : 10000,
         );
     };
     void read();
@@ -290,155 +277,142 @@ export default function AccountOperations({
         </button>
       )}
       {open && (
-        <div className="modal-backdrop" {...backdrop}>
-          <section
-            ref={dialogRef}
-            className="operation-dialog"
-            role="dialog"
-            aria-label="操作待办"
-            aria-modal="true"
-            tabIndex={-1}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (isCleanEscape(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                if (batchId) setBatchId(null);
-                else setOpen(false);
-              }
-            }}
-          >
-            <header>
-              <h2>操作待办</h2>
-              <button
-                className="icon-button"
-                aria-label="关闭待办"
-                onClick={() => setOpen(false)}
-              >
-                <X size={18} />
-              </button>
-            </header>
-            {batchId && (
-              <button onClick={() => setBatchId(null)}>返回全部待办</button>
-            )}
-            {error && (
-              <p className="bad-text" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="operation-list">
-              {(batchId ? batchItems : jobs).map((job) => (
-                <article key={job.id}>
-                  <div>
-                    <strong>
-                      {job.account_name} <span>#{job.account_id}</span>
-                    </strong>
-                    <span>
-                      {job.repeat
-                        ? "持续预约测试"
-                        : labels[job.action] || job.action}{" "}
-                      ·{" "}
-                      {job.repeat_state === "needs_confirmation"
-                        ? "需确认"
-                        : job.repeat_state === "stopped"
-                          ? "已停止"
-                          : job.repeat_state === "active" &&
-                              job.status === "completed"
-                            ? "准备下一次预约"
-                            : states[job.status] || job.status}
-                    </span>
-                  </div>
-                  {(job.repeat_reason || job.reason) && (
-                    <p
-                      className={
-                        job.repeat_state === "needs_confirmation" ||
-                        job.status === "needs_confirmation" ||
-                        job.status === "failed"
-                          ? "bad-text"
-                          : "muted"
-                      }
-                    >
-                      {job.repeat_reason || job.reason}
-                    </p>
-                  )}
-                  {job.scheduled_at && (
-                    <time>{fullTime(job.scheduled_at)}</time>
-                  )}
-                  {job.attempt_count != null && (
-                    <p className="muted">
-                      已尝试 {job.attempt_count} 次
-                      {job.next_retry_at
-                        ? ` · 下次重试 ${fullTime(job.next_retry_at)}`
-                        : ""}
-                    </p>
-                  )}
-                  {!batchId && job.batch_id && (
-                    <button
-                      onClick={() => {
-                        setBatchItems([]);
-                        setBatchId(job.batch_id!);
-                      }}
-                    >
-                      查看整批
-                    </button>
-                  )}
-                  {(job.status === "needs_confirmation" ||
-                    job.repeat_state === "needs_confirmation") && (
-                    <>
-                      <dl>
+        <Sheet
+          label="操作待办"
+          className="operation-dialog"
+          tabIndex={-1}
+          onEscape={back}
+          onBack={back}
+          onBackdrop={() => setOpen(false)}
+        >
+          <header>
+            <h2>操作待办</h2>
+            <button
+              className="icon-button"
+              aria-label="关闭待办"
+              onClick={() => setOpen(false)}
+            >
+              <X size={18} />
+            </button>
+          </header>
+          {batchId && (
+            <button onClick={() => setBatchId(null)}>返回全部待办</button>
+          )}
+          {error && (
+            <p className="bad-text" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="operation-list">
+            {(batchId ? batchItems : jobs).map((job) => (
+              <article key={job.id}>
+                <div>
+                  <strong>
+                    {job.account_name} <span>#{job.account_id}</span>
+                  </strong>
+                  <span>
+                    {job.repeat
+                      ? "持续预约测试"
+                      : labels[job.action] || job.action}{" "}
+                    ·{" "}
+                    {job.repeat_state === "needs_confirmation"
+                      ? "需确认"
+                      : job.repeat_state === "stopped"
+                        ? "已停止"
+                        : job.repeat_state === "active" &&
+                            job.status === "completed"
+                          ? "准备下一次预约"
+                          : states[job.status] || job.status}
+                  </span>
+                </div>
+                {(job.repeat_reason || job.reason) && (
+                  <p
+                    className={
+                      job.repeat_state === "needs_confirmation" ||
+                      job.status === "needs_confirmation" ||
+                      job.status === "failed"
+                        ? "bad-text"
+                        : "muted"
+                    }
+                  >
+                    {job.repeat_reason || job.reason}
+                  </p>
+                )}
+                {job.scheduled_at && <time>{fullTime(job.scheduled_at)}</time>}
+                {job.attempt_count != null && (
+                  <p className="muted">
+                    已尝试 {job.attempt_count} 次
+                    {job.next_retry_at
+                      ? ` · 下次重试 ${fullTime(job.next_retry_at)}`
+                      : ""}
+                  </p>
+                )}
+                {!batchId && job.batch_id && (
+                  <button
+                    onClick={() => {
+                      setBatchItems([]);
+                      setBatchId(job.batch_id!);
+                    }}
+                  >
+                    查看整批
+                  </button>
+                )}
+                {(job.status === "needs_confirmation" ||
+                  job.repeat_state === "needs_confirmation") && (
+                  <>
+                    <dl>
+                      <div>
+                        <dt>请求</dt>
+                        <dd>{describe(job.requested)}</dd>
+                      </div>
+                      {job.current && (
                         <div>
-                          <dt>请求</dt>
-                          <dd>{describe(job.requested)}</dd>
+                          <dt>当前</dt>
+                          <dd>{describe(job.current)}</dd>
                         </div>
-                        {job.current && (
-                          <div>
-                            <dt>当前</dt>
-                            <dd>{describe(job.current)}</dd>
-                          </div>
-                        )}
-                      </dl>
-                      <button
-                        disabled={!online || busyIds.has(job.id)}
-                        onClick={() => void retry(job)}
-                      >
-                        {job.repeat
-                          ? "重新预约"
-                          : job.action === "priority"
-                            ? "进入优先级页核对"
-                            : job.action === "account_template"
-                              ? "重新预览模板"
-                              : "确认后重新提交"}
-                      </button>
-                    </>
-                  )}
-                  {repeating(job) ? (
+                      )}
+                    </dl>
                     <button
                       disabled={!online || busyIds.has(job.id)}
-                      onClick={() => void cancel(job)}
+                      onClick={() => void retry(job)}
                     >
-                      停止连续预约
+                      {job.repeat
+                        ? "重新预约"
+                        : job.action === "priority"
+                          ? "进入优先级页核对"
+                          : job.action === "account_template"
+                            ? "重新预览模板"
+                            : "确认后重新提交"}
                     </button>
-                  ) : !(
-                      job.status !== "queued" &&
-                      job.action === "test" &&
-                      (job.batch_id || job.scheduled_at) &&
-                      job.started_at
-                    ) &&
-                    (["queued", "needs_confirmation"].includes(job.status) ||
-                      (job.status === "running" &&
-                        ["test", "model_test"].includes(job.action))) ? (
-                    <button
-                      disabled={!online || busyIds.has(job.id)}
-                      onClick={() => void cancel(job)}
-                    >
-                      取消
-                    </button>
-                  ) : null}
-                </article>
-              ))}
-            </div>
-          </section>
-        </div>
+                  </>
+                )}
+                {repeating(job) ? (
+                  <button
+                    disabled={!online || busyIds.has(job.id)}
+                    onClick={() => void cancel(job)}
+                  >
+                    停止连续预约
+                  </button>
+                ) : !(
+                    job.status !== "queued" &&
+                    job.action === "test" &&
+                    (job.batch_id || job.scheduled_at) &&
+                    job.started_at
+                  ) &&
+                  (["queued", "needs_confirmation"].includes(job.status) ||
+                    (job.status === "running" &&
+                      ["test", "model_test"].includes(job.action))) ? (
+                  <button
+                    disabled={!online || busyIds.has(job.id)}
+                    onClick={() => void cancel(job)}
+                  >
+                    取消
+                  </button>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        </Sheet>
       )}
     </>
   );

@@ -3,18 +3,12 @@ import React, {
   useEffect,
   useEffectEvent,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import { Check, LoaderCircle, Plug, Plus, Trash2, Unplug } from "lucide-react";
 import { api, command } from "./bridge";
 import { bridgeFailure } from "./bridgeError";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import {
   connectionIdentity,
   savedConnections,
@@ -95,14 +89,9 @@ export default function SettingsView({
   const [pendingRemove, setPendingRemove] = useState<SavedConnection | null>(
     null,
   );
-  const removeDialogRef = useRef<HTMLElement>(null);
-  useDialogFocus(removeDialogRef, active && !!pendingRemove);
-  const removeBackdrop = useBackdropDismiss(() => {
+  const cancelRemove = () => {
     if (!removingUrl) setPendingRemove(null);
-  });
-  useBackAction(active && !!pendingRemove, () => {
-    if (!removingUrl) setPendingRemove(null);
-  });
+  };
   const selectFeatureTab = (next: string) => {
     setFeatureTab(next);
     onFeatureTabChange?.(next);
@@ -409,52 +398,41 @@ export default function SettingsView({
             )}
           </section>
           {pendingRemove && (
-            <div
-              className="modal-backdrop modal-backdrop--center"
-              {...removeBackdrop}
+            <Sheet
+              label="确认删除实例"
+              backdropClassName="modal-backdrop modal-backdrop--center"
+              className="discard-groups-dialog"
+              tabIndex={-1}
+              focusActive={active}
+              onEscape={cancelRemove}
+              onBack={active ? cancelRemove : undefined}
+              onBackdrop={cancelRemove}
             >
-              <section
-                ref={removeDialogRef}
-                className="discard-groups-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label="确认删除实例"
-                tabIndex={-1}
-                onClick={(e) => e.stopPropagation()}
-                onKeyDown={(e) => {
-                  if (isCleanEscape(e) && !removingUrl) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setPendingRemove(null);
-                  }
-                }}
-              >
-                <h2>删除实例「{pendingRemove.name}」？</h2>
-                <p className="muted">
-                  将从本机移除 {pendingRemove.base_url} 及其保存的管理员 Key。
-                </p>
-                <div>
-                  <button
-                    type="button"
-                    disabled={!!removingUrl}
-                    onClick={() => setPendingRemove(null)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    className="danger"
-                    disabled={!!removingUrl}
-                    onClick={() => void removeInstance(pendingRemove)}
-                  >
-                    {removingUrl ? (
-                      <LoaderCircle size={13} className="spin" />
-                    ) : null}
-                    确认删除
-                  </button>
-                </div>
-              </section>
-            </div>
+              <h2>删除实例「{pendingRemove.name}」？</h2>
+              <p className="muted">
+                将从本机移除 {pendingRemove.base_url} 及其保存的管理员 Key。
+              </p>
+              <div>
+                <button
+                  type="button"
+                  disabled={!!removingUrl}
+                  onClick={() => setPendingRemove(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={!!removingUrl}
+                  onClick={() => void removeInstance(pendingRemove)}
+                >
+                  {removingUrl ? (
+                    <LoaderCircle size={13} className="spin" />
+                  ) : null}
+                  确认删除
+                </button>
+              </div>
+            </Sheet>
           )}
           <ClientUpdateCard runtimeVersion={runtimeVersion} onError={onError} />
           <ConfigForm

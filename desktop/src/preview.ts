@@ -7,6 +7,7 @@ import {
   type Account,
   type Config,
   type Preferences,
+  type UsageWindow,
 } from "./types";
 import { version as appVersion } from "../package.json";
 const now = new Date().toISOString(),
@@ -32,26 +33,6 @@ const accounts: Account[] = [
     last_error_status: null,
     error_message: "",
     success_after_error: false,
-    usage_windows: [
-      {
-        key: "5h",
-        label: "5h",
-        used_percent: 38,
-        reset_at: "2026-09-25T05:00:00+08:00",
-        observed_at: now,
-        status: "known",
-        source: "passive",
-      },
-      {
-        key: "7d",
-        label: "7d",
-        used_percent: 81,
-        reset_at: "2026-09-28T05:00:00+08:00",
-        observed_at: now,
-        status: "known",
-        source: "passive",
-      },
-    ],
   },
   {
     id: 102,
@@ -74,17 +55,6 @@ const accounts: Account[] = [
     last_error_status: 401,
     error_message: "Authentication token expired. Please sign in again.",
     success_after_error: false,
-    usage_windows: [
-      {
-        key: "7d",
-        label: "7d",
-        used_percent: null,
-        reset_at: null,
-        observed_at: before,
-        status: "error",
-        source: "passive",
-      },
-    ],
   },
   {
     id: 201,
@@ -112,7 +82,70 @@ const accounts: Account[] = [
     last_error_status: 429,
     error_message: "Too many requests.",
     success_after_error: false,
-    usage_windows: [
+  },
+  {
+    id: 389,
+    priority: 50,
+    name: "OpenAI · 按量备用",
+    platform: "openai",
+    type: "apikey",
+    status: "active",
+    schedulable: false,
+    available: false,
+    group_ids: [1],
+    blockers: [{ code: "disabled", label: "调度已关闭" }],
+    version: "d".repeat(64),
+    operation_versions: {},
+    last_success_at: null,
+    last_error_at: null,
+    last_error_id: null,
+    last_error_code: null,
+    last_error_status: null,
+    error_message: "",
+    success_after_error: false,
+  },
+];
+const usageWindows = new Map<number, UsageWindow[]>([
+  [
+    101,
+    [
+      {
+        key: "5h",
+        label: "5h",
+        used_percent: 38,
+        reset_at: "2026-09-25T05:00:00+08:00",
+        observed_at: now,
+        status: "known",
+        source: "passive",
+      },
+      {
+        key: "7d",
+        label: "7d",
+        used_percent: 81,
+        reset_at: "2026-09-28T05:00:00+08:00",
+        observed_at: now,
+        status: "known",
+        source: "passive",
+      },
+    ],
+  ],
+  [
+    102,
+    [
+      {
+        key: "7d",
+        label: "7d",
+        used_percent: null,
+        reset_at: null,
+        observed_at: before,
+        status: "error",
+        source: "passive",
+      },
+    ],
+  ],
+  [
+    201,
+    [
       {
         key: "requests",
         label: "请求",
@@ -138,30 +171,8 @@ const accounts: Account[] = [
         source: "upstream_headers",
       },
     ],
-  },
-  {
-    id: 389,
-    priority: 50,
-    name: "OpenAI · 按量备用",
-    platform: "openai",
-    type: "apikey",
-    status: "active",
-    schedulable: false,
-    available: false,
-    group_ids: [1],
-    blockers: [{ code: "disabled", label: "调度已关闭" }],
-    version: "d".repeat(64),
-    operation_versions: {},
-    last_success_at: null,
-    last_error_at: null,
-    last_error_id: null,
-    last_error_code: null,
-    last_error_status: null,
-    error_message: "",
-    success_after_error: false,
-    usage_windows: [],
-  },
-];
+  ],
+]);
 const stats = {
   requests: 313,
   tokens: 46900000,
@@ -206,7 +217,7 @@ for (const account of accounts) {
         : account.platform === "grok"
           ? "grok_paid"
           : "openai_oauth",
-    windows: account.usage_windows ?? [],
+    windows: usageWindows.get(account.id) ?? [],
     today:
       account.type === "apikey"
         ? { requests: 0, tokens: 0, cost: 0, standard_cost: 0, user_cost: 0 }

@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { statusActive } from "./pollBackoff";
+import { useBatchFollow } from "./useBatchFollow";
 import {
   clientId,
   getOperations,
@@ -12,12 +13,7 @@ import {
   type Operation,
 } from "./accountOperations";
 import { operationLabel, type AccountSettings } from "./accountDialog";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 import { useDocumentVisible } from "./useDocumentVisible";
 import "./account-settings.css";
@@ -26,9 +22,7 @@ import ProxyOptions from "./ProxyOptions";
 type Proxy = { id: number; name: string; protocol: string; status: string };
 type Batch = { batch_id: string; items: Operation[]; pending: number };
 const pending = (batch: Batch | null) =>
-  batch?.items.some((j) =>
-    ["queued", "running", "checking"].includes(j.status),
-  ) ?? false;
+  batch?.items.some((j) => statusActive(j.status)) ?? false;
 
 export default function ProxyBatchDialog({
   accounts,
@@ -52,19 +46,15 @@ export default function ProxyBatchDialog({
     [error, setError] = useState("");
   const [batch, setBatch] = useState<Batch | null>(null),
     [batchError, setBatchError] = useState("");
-  const dialog = useRef<HTMLElement>(null),
-    generation = useRef(0),
+  const generation = useRef(0),
     guard = useRef(false);
   const request = useRef<{ signature: string; request_id: string } | null>(
     null,
   );
-  useDialogFocus(dialog);
   const dismiss = () => {
     if (!busy) close();
   };
-  const backdrop = useBackdropDismiss(dismiss);
   const pageVisible = useDocumentVisible();
-  useBackAction(true, dismiss);
   async function read() {
     const token = ++generation.current,
       epoch = operationEpoch();
@@ -150,18 +140,9 @@ export default function ProxyBatchDialog({
         setBatchError(errorMessage(e));
     }
   }
-  const pollBatch = useEffectEvent(readBatch);
-  const pollStep = useRef(0);
-  useEffect(() => {
-    pollStep.current = 0;
-  }, [batch?.batch_id]);
-  useEffect(() => {
-    if (!online || !pageVisible || !batch || !pending(batch) || batchError)
-      return;
-    const delay = nextAdaptiveDelay(pollStep.current++);
-    const timer = setTimeout(() => void pollBatch(batch.batch_id), delay);
-    return () => clearTimeout(timer);
-  }, [batch, batchError, online, pageVisible]);
+  useBatchFollow(batch, online && pageVisible && !batchError, accept, (e) =>
+    setBatchError(errorMessage(e)),
+  );
   const proxyById = useMemo(
     () => new Map(proxies.map((p) => [p.id, p])),
     [proxies],
@@ -234,192 +215,183 @@ export default function ProxyBatchDialog({
         : `${proxyById.get(id)?.name ?? "代理"} #${id}`;
   const locked = busy || !!batch;
   return (
-    <div className="modal-backdrop modal-backdrop--sheet" {...backdrop}>
-      <section
-        ref={dialog}
-        className="account-settings-dialog proxy-batch-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="批量选择代理"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (isCleanEscape(e) && !busy) {
-            e.preventDefault();
-            e.stopPropagation();
-            close();
-          }
-        }}
-      >
-        <header>
-          <div>
-            <h2>选择代理</h2>
-            <span>已选择 {accounts.length} 个账号</span>
-          </div>
+    <Sheet
+      label="批量选择代理"
+      backdropClassName="modal-backdrop modal-backdrop--sheet"
+      className="account-settings-dialog proxy-batch-dialog"
+      tabIndex={-1}
+      onEscape={dismiss}
+      onBack={dismiss}
+      onBackdrop={dismiss}
+    >
+      <header>
+        <div>
+          <h2>选择代理</h2>
+          <span>已选择 {accounts.length} 个账号</span>
+        </div>
+        <button
+          className="icon-button"
+          aria-label="关闭代理选择"
+          disabled={busy}
+          onClick={dismiss}
+        >
+          <X size={18} />
+        </button>
+      </header>
+      <div className="account-settings-body">
+        <button
+          aria-label="刷新代理预览"
+          disabled={busy || loading || pending(batch) || !online}
+          onClick={() => void read()}
+        >
+          <RefreshCw size={15} />
+          刷新预览
+        </button>
+        {loading ? (
+          <p role="status">
+            <LoaderCircle className="spin" size={15} />
+            正在读取
+          </p>
+        ) : (
+          <>
+            <ProxyOptions
+              proxies={proxies}
+              value={proxyId}
+              onChange={setProxyId}
+              online={online}
+              disabled={locked}
+              connectionKey={connectionKey}
+            />
+            <p className="settings-notice muted">
+              母账号的代理变更同时影响继承其代理的子账号。
+            </p>
+            <div className="proxy-batch-previews">
+              {accounts.map((account) => {
+                const value = settings[account.id],
+                  job = jobByAccount.get(account.id);
+                return (
+                  <article key={account.id}>
+                    <header>
+                      <strong>
+                        {account.name}{" "}
+                        <span className="muted">#{account.id}</span>
+                      </strong>
+                      {job && <span>{operationLabel(job)}</span>}
+                    </header>
+                    {value ? (
+                      <>
+                        <dl>
+                          <dt>当前</dt>
+                          <dd>{name(value.proxy_id)}</dd>
+                          <dt>目标</dt>
+                          <dd>
+                            {name(proxyId)}
+                            {proxyId !== undefined &&
+                              value.proxy_id === proxyId &&
+                              " · 无变化"}
+                          </dd>
+                        </dl>
+                        {!value.capabilities.proxy.editable && (
+                          <p className="muted">
+                            {value.capabilities.proxy.reason}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p className="bad-text">
+                        {errors[account.id] || "账号读取失败"}
+                      </p>
+                    )}
+                    {job?.reason && (
+                      <p
+                        className={
+                          job.status === "failed" ||
+                          job.status === "needs_confirmation"
+                            ? "bad-text"
+                            : "muted"
+                        }
+                      >
+                        {job.reason}
+                      </p>
+                    )}
+                    {job?.status === "queued" && (
+                      <button
+                        onClick={() => {
+                          const token = generation.current,
+                            epoch = operationEpoch();
+                          void api(
+                            "POST",
+                            `/account-operations/${job.id}/cancel`,
+                          )
+                            .then(() => {
+                              if (
+                                token === generation.current &&
+                                epoch === operationEpoch() &&
+                                batch
+                              )
+                                void readBatch(batch.batch_id);
+                            })
+                            .catch((e) => {
+                              if (
+                                token === generation.current &&
+                                epoch === operationEpoch()
+                              )
+                                report(e);
+                            });
+                        }}
+                      >
+                        取消
+                      </button>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="bad-text">
+            {error}
+          </p>
+        )}
+        {batchError && (
+          <p role="alert" className="bad-text">
+            {batchError}
+            <button onClick={() => batch && void readBatch(batch.batch_id)}>
+              重试读取
+            </button>
+          </p>
+        )}
+      </div>
+      <footer>
+        <button disabled={busy} onClick={dismiss}>
+          关闭
+        </button>
+        {batch ? (
           <button
-            className="icon-button"
-            aria-label="关闭代理选择"
-            disabled={busy}
-            onClick={dismiss}
-          >
-            <X size={18} />
-          </button>
-        </header>
-        <div className="account-settings-body">
-          <button
-            aria-label="刷新代理预览"
-            disabled={busy || loading || pending(batch) || !online}
+            disabled={busy || pending(batch) || !online}
             onClick={() => void read()}
           >
-            <RefreshCw size={15} />
-            刷新预览
+            重新预览
           </button>
-          {loading ? (
-            <p role="status">
-              <LoaderCircle className="spin" size={15} />
-              正在读取
-            </p>
-          ) : (
-            <>
-              <ProxyOptions
-                proxies={proxies}
-                value={proxyId}
-                onChange={setProxyId}
-                online={online}
-                disabled={locked}
-                connectionKey={connectionKey}
-              />
-              <p className="settings-notice muted">
-                母账号的代理变更同时影响继承其代理的子账号。
-              </p>
-              <div className="proxy-batch-previews">
-                {accounts.map((account) => {
-                  const value = settings[account.id],
-                    job = jobByAccount.get(account.id);
-                  return (
-                    <article key={account.id}>
-                      <header>
-                        <strong>
-                          {account.name}{" "}
-                          <span className="muted">#{account.id}</span>
-                        </strong>
-                        {job && <span>{operationLabel(job)}</span>}
-                      </header>
-                      {value ? (
-                        <>
-                          <dl>
-                            <dt>当前</dt>
-                            <dd>{name(value.proxy_id)}</dd>
-                            <dt>目标</dt>
-                            <dd>
-                              {name(proxyId)}
-                              {proxyId !== undefined &&
-                                value.proxy_id === proxyId &&
-                                " · 无变化"}
-                            </dd>
-                          </dl>
-                          {!value.capabilities.proxy.editable && (
-                            <p className="muted">
-                              {value.capabilities.proxy.reason}
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <p className="bad-text">
-                          {errors[account.id] || "账号读取失败"}
-                        </p>
-                      )}
-                      {job?.reason && (
-                        <p
-                          className={
-                            job.status === "failed" ||
-                            job.status === "needs_confirmation"
-                              ? "bad-text"
-                              : "muted"
-                          }
-                        >
-                          {job.reason}
-                        </p>
-                      )}
-                      {job?.status === "queued" && (
-                        <button
-                          onClick={() => {
-                            const token = generation.current,
-                              epoch = operationEpoch();
-                            void api(
-                              "POST",
-                              `/account-operations/${job.id}/cancel`,
-                            )
-                              .then(() => {
-                                if (
-                                  token === generation.current &&
-                                  epoch === operationEpoch() &&
-                                  batch
-                                )
-                                  void readBatch(batch.batch_id);
-                              })
-                              .catch((e) => {
-                                if (
-                                  token === generation.current &&
-                                  epoch === operationEpoch()
-                                )
-                                  report(e);
-                              });
-                          }}
-                        >
-                          取消
-                        </button>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            </>
-          )}
-          {error && (
-            <p role="alert" className="bad-text">
-              {error}
-            </p>
-          )}
-          {batchError && (
-            <p role="alert" className="bad-text">
-              {batchError}
-              <button onClick={() => batch && void readBatch(batch.batch_id)}>
-                重试读取
-              </button>
-            </p>
-          )}
-        </div>
-        <footer>
-          <button disabled={busy} onClick={dismiss}>
-            关闭
+        ) : (
+          <button
+            className="primary"
+            disabled={
+              !online ||
+              busy ||
+              loading ||
+              !targetValid ||
+              !editable.length ||
+              (!!error && !request.current) ||
+              Object.keys(errors).length > 0
+            }
+            onClick={() => void apply()}
+          >
+            {busy && <LoaderCircle className="spin" size={15} />}确认应用
           </button>
-          {batch ? (
-            <button
-              disabled={busy || pending(batch) || !online}
-              onClick={() => void read()}
-            >
-              重新预览
-            </button>
-          ) : (
-            <button
-              className="primary"
-              disabled={
-                !online ||
-                busy ||
-                loading ||
-                !targetValid ||
-                !editable.length ||
-                (!!error && !request.current) ||
-                Object.keys(errors).length > 0
-              }
-              onClick={() => void apply()}
-            >
-              {busy && <LoaderCircle className="spin" size={15} />}确认应用
-            </button>
-          )}
-        </footer>
-      </section>
-    </div>
+        )}
+      </footer>
+    </Sheet>
   );
 }

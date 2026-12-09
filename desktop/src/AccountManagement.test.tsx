@@ -59,7 +59,6 @@ const account = (id: number): Account => ({
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 });
 const cardAccount = (
   id: number,
@@ -94,7 +93,6 @@ async function openAutoResetSettings(
   const state: ViewState = {
     connected: true,
     online: true,
-    platform: "android",
     foreground: true,
     error: "",
     preferences: {
@@ -511,7 +509,6 @@ it("selects current filters, preserves live selections on polling and clears on 
 it("keeps batch actions adjacent and requires confirmation before deleting selected accounts", async () => {
   let receive: (state: ViewState) => void = () => {};
   const state: ViewState = {
-    platform: "android",
     connected: true,
     online: true,
     error: "",
@@ -756,7 +753,6 @@ it("ignores late recovery results after changing connections", async () => {
 
 it("offers batch reset cards only for a selection holding one and spends nothing before confirmation", async () => {
   const state: ViewState = {
-    platform: "android",
     connected: true,
     online: true,
     error: "",
@@ -923,19 +919,21 @@ it("stops before the next account once the reset dialog is closed", async () => 
         finishFirst = done;
       }) as never,
   );
-  const report = vi.fn();
+  const report = vi.fn(),
+    close = vi.fn(() => root.render(<></>));
   await act(async () =>
     root.render(
       <ResetCreditsDialog
         accounts={[cardAccount(1, 1), cardAccount(2, 1)]}
         online
         report={report}
-        close={vi.fn()}
+        close={close}
       />,
     ),
   );
   await act(async () => button("确认使用").click());
-  await act(async () => root.render(<></>));
+  await act(async () => button("关闭").click());
+  expect(close).toHaveBeenCalledOnce();
   await act(async () =>
     finishFirst({
       id: "job-1",

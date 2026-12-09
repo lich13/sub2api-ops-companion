@@ -1,3 +1,4 @@
+import { statusActive } from "./pollBackoff";
 import { KNOWN_PLATFORMS, platformLabel } from "./types";
 import type {
   PriorityAccountReply as PriorityAccount,
@@ -42,7 +43,7 @@ export type PriorityDraft = {
   slots?: PrioritySlot[];
 };
 export const priorityPending = (task: PriorityTask | null | undefined) =>
-  !!task && ["queued", "running", "checking"].includes(task.status);
+  !!task && statusActive(task.status);
 export function samePriorityAccounts(
   ids: number[],
   accounts: Pick<PriorityAccount, "id">[],

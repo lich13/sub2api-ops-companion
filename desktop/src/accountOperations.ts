@@ -28,11 +28,11 @@ export type Operation = Omit<
   repeat_state?: "active" | "continued" | "stopped" | "needs_confirmation";
   requested: Omit<OperationRequestFields, "proxy_id"> & {
     proxy_id?: number | null;
-  } & Record<string, unknown>;
-  current?: OperationCurrentFields & Record<string, unknown>;
+  };
+  current?: OperationCurrentFields;
   result?: Omit<OperationReceipt, "degradation_mark"> & {
     degradation_mark?: DegradationMark;
-  } & Record<string, unknown>;
+  };
   events?: TestEvent[];
 };
 export type OperationBatch = Omit<BatchHeader, "items"> & {
@@ -52,6 +52,28 @@ export const operationPending = (job: Operation) =>
   !operationTerminal.has(job.status) ||
   job.status === "needs_confirmation" ||
   repeating(job);
+const dueAt = (job: Operation) => {
+  const retry = Date.parse(job.next_retry_at ?? "");
+  return Number.isFinite(retry) ? retry : Date.parse(job.scheduled_at ?? "");
+};
+/**
+ * Whether the list can change without user action in the next few seconds.
+ * Same classes as the server's ActiveScanSummary: running or checking work,
+ * queued work with no due time, a cycle preparing its next run, or a due time
+ * at most 15 seconds away. Far-off reservations do not count.
+ */
+export function operationsChangeSoon(
+  jobs: readonly Operation[],
+  now = Date.now(),
+) {
+  return jobs.some((job) => {
+    if (job.status === "running" || job.status === "checking") return true;
+    if (job.status === "completed") return job.repeat_state === "active";
+    if (job.status !== "queued") return false;
+    const due = dueAt(job);
+    return !Number.isFinite(due) || due - now <= 15_000;
+  });
+}
 export function publishOperation(job: Operation) {
   setOperations([
     job,

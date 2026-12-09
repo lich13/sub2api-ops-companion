@@ -3,13 +3,11 @@ import { errorMessage } from "./bridgeError";
 import {
   fullTime,
   filterAccounts,
-  resolvedUsageWindows,
   sortPriority,
   sortRecentCall,
   currentGroups,
   type Account,
   type Group,
-  type UsageWindow,
 } from "./types";
 
 type RecentAccount = Group["recent_accounts"][number];
@@ -191,58 +189,5 @@ describe("current group activity", () => {
     ).toBe("上游网关异常");
     expect(errorMessage(new Error("Error: 连接超时"))).toBe("连接超时");
     expect(errorMessage("Error: 请求失败")).toBe("请求失败");
-  });
-
-  it("resolves usage windows from usage.windows first, then legacy usage_windows, then []", () => {
-    const nested: UsageWindow[] = [
-      {
-        key: "codex_5h",
-        label: "5h",
-        status: "known",
-        source: "live",
-        used_percent: 42,
-        reset_at: null,
-        observed_at: null,
-      },
-    ];
-    const legacy: UsageWindow[] = [
-      {
-        key: "codex_7d",
-        label: "7d",
-        status: "known",
-        source: "live",
-        used_percent: 18,
-        reset_at: null,
-        observed_at: null,
-      },
-    ];
-    const base = { id: 17 } as Account;
-    expect(
-      resolvedUsageWindows({
-        ...base,
-        usage: {
-          branch: "openai_oauth",
-          today: null,
-          actions: [],
-          windows: nested,
-          reset_credits: null,
-        },
-        usage_windows: legacy,
-      }),
-    ).toEqual(nested);
-    expect(
-      resolvedUsageWindows({
-        ...base,
-        usage: undefined,
-        usage_windows: legacy,
-      }),
-    ).toEqual(legacy);
-    expect(
-      resolvedUsageWindows({
-        ...base,
-        usage: undefined,
-        usage_windows: undefined,
-      }),
-    ).toEqual([]);
   });
 });

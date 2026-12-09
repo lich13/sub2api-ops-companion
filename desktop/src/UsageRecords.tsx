@@ -49,11 +49,8 @@ import {
 } from "./priorities";
 import RecordDatePicker from "./RecordDatePicker";
 import { presetRange, type RecordDateRange } from "./recordDates";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { isCleanEscape } from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { useBackAction } from "./mobile";
 import "./records.css";
 import CostDetails from "./CostDetails";
@@ -302,10 +299,6 @@ function RecordDetail({
   error: string;
   close: () => void;
 }) {
-  const panel = useRef<HTMLElement>(null);
-  useDialogFocus(panel);
-  const backdrop = useBackdropDismiss(close);
-  useBackAction(true, close);
   const pair = (label: string, value: React.ReactNode) => (
     <React.Fragment key={label}>
       <dt>{label}</dt>
@@ -314,146 +307,126 @@ function RecordDetail({
   );
   const detailMoney = (value: string | null) => money(value, 8);
   return (
-    <div className="drawer-backdrop" {...backdrop}>
-      <section
-        ref={panel}
-        className="drawer record-detail"
-        role="dialog"
-        aria-modal="true"
-        aria-label="调用记录详情"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (isCleanEscape(e)) {
-            e.preventDefault();
-            e.stopPropagation();
-            close();
-          }
-        }}
-      >
-        <header>
-          <div>
-            <h2>调用记录</h2>
-            {row && (
-              <span className="record-detail-time">
-                #{row.id} · {fullTime(row.created_at)}
-              </span>
-            )}
-          </div>
-          <button className="icon-button" aria-label="关闭详情" onClick={close}>
-            <X size={18} />
-          </button>
-        </header>
-        {error ? (
-          <p role="alert" className="records-error">
-            {error}
-          </p>
-        ) : !row ? (
-          <p role="status">正在读取记录…</p>
-        ) : (
-          <>
-            <section className="record-detail-section">
-              <h3>模型路由</h3>
-              <Route row={row} />
-              <dl>
-                {pair(
-                  "请求",
-                  <CopyValue value={row.requested_model || row.model} />,
+    <Sheet
+      label="调用记录详情"
+      backdropClassName="drawer-backdrop"
+      className="drawer record-detail"
+      tabIndex={-1}
+      onEscape={close}
+      onBack={close}
+      onBackdrop={close}
+    >
+      <header>
+        <div>
+          <h2>调用记录</h2>
+          {row && (
+            <span className="record-detail-time">
+              #{row.id} · {fullTime(row.created_at)}
+            </span>
+          )}
+        </div>
+        <button className="icon-button" aria-label="关闭详情" onClick={close}>
+          <X size={18} />
+        </button>
+      </header>
+      {error ? (
+        <p role="alert" className="records-error">
+          {error}
+        </p>
+      ) : !row ? (
+        <p role="status">正在读取记录…</p>
+      ) : (
+        <>
+          <section className="record-detail-section">
+            <h3>模型路由</h3>
+            <Route row={row} />
+            <dl>
+              {pair(
+                "请求",
+                <CopyValue value={row.requested_model || row.model} />,
+              )}
+              {row.model_mapping_chain &&
+                pair("映射", <CopyValue value={row.model_mapping_chain} />)}
+              {pair(
+                "转发",
+                <CopyValue
+                  value={row.upstream_model || row.requested_model || row.model}
+                />,
+              )}
+              {pair("返回", <CopyValue value={row.upstream_response_model} />)}
+              {pair("请求强度", row.requested_reasoning_effort || "—")}
+              {pair("实际强度", row.reasoning_effort || "—")}
+            </dl>
+          </section>
+          <section className="record-detail-section">
+            <h3>请求</h3>
+            <dl>
+              {pair(
+                "用户",
+                `${row.user_name || row.user_email || "用户"} #${row.user_id}`,
+              )}
+              {pair(
+                "API 密钥",
+                `${row.api_key_name || "密钥"} #${row.api_key_id}`,
+              )}
+              {pair("账户", `${row.account_name || "账户"} #${row.account_id}`)}
+              {pair(
+                "分组",
+                row.group_name || (row.group_id ? `#${row.group_id}` : "—"),
+              )}
+              {pair("类型", <TypeBadges row={row} />)}
+              {pair("服务等级", row.service_tier || "—")}
+              {pair("入站端点", <CopyValue value={row.inbound_endpoint} />)}
+              {pair("上游端点", <CopyValue value={row.upstream_endpoint} />)}
+              {pair("请求 ID", <CopyValue value={row.request_id} />)}
+              {pair("上游 ID", <CopyValue value={row.upstream_request_id} />)}
+              {pair("User-Agent", <CopyValue value={row.user_agent} />)}
+              {pair("IP", <CopyValue value={row.ip_address} />)}
+              {pair("首字延迟", latency(row.first_token_ms))}
+              {pair("总耗时", latency(row.duration_ms))}
+              {pair("输出 TPS", formatUsageOutputRate(row))}
+            </dl>
+          </section>
+          <section className="record-detail-section">
+            <h3>Token 与费用</h3>
+            <dl>
+              {pair("输入", tokenCount(row.input_tokens))}
+              {pair("输出", tokenCount(row.output_tokens))}
+              {pair("缓存读取", tokenCount(row.cache_read_tokens))}
+              {pair("缓存写入", tokenCount(row.cache_creation_tokens))}
+              {!!row.cache_creation_5m_tokens &&
+                pair("5m 缓存", tokenCount(row.cache_creation_5m_tokens))}
+              {!!row.cache_creation_1h_tokens &&
+                pair("1h 缓存", tokenCount(row.cache_creation_1h_tokens))}
+              {pair("输入费用", detailMoney(row.input_cost))}
+              {pair("输出费用", detailMoney(row.output_cost))}
+              {pair("缓存读取费用", detailMoney(row.cache_read_cost))}
+              {pair("缓存写入费用", detailMoney(row.cache_creation_cost))}
+              {pair("标准费用", detailMoney(row.total_cost))}
+              {pair("用户实扣", detailMoney(row.actual_cost))}
+              {pair("账户费用", detailMoney(row.account_cost))}
+              {pair("用户倍率", decimal(row.rate_multiplier, 2))}
+              {pair("账户倍率", decimal(row.account_rate_multiplier ?? "1", 2))}
+              {pair("计费模式", <Cell column="billing" row={row} />)}
+              {!!row.image_count && pair("图片", tokenCount(row.image_count))}
+              {!!row.image_input_tokens &&
+                pair("图片输入 Token", tokenCount(row.image_input_tokens))}
+              {!!row.image_output_tokens &&
+                pair("图片输出 Token", tokenCount(row.image_output_tokens))}
+              {!!Number(row.image_input_cost) &&
+                pair("图片输入费用", detailMoney(row.image_input_cost))}
+              {!!Number(row.image_output_cost) &&
+                pair("图片输出费用", detailMoney(row.image_output_cost))}
+              {!!row.video_count &&
+                pair(
+                  "视频",
+                  `${row.video_count} · ${row.video_resolution || "—"} · ${row.video_duration_seconds ?? "—"}s`,
                 )}
-                {row.model_mapping_chain &&
-                  pair("映射", <CopyValue value={row.model_mapping_chain} />)}
-                {pair(
-                  "转发",
-                  <CopyValue
-                    value={
-                      row.upstream_model || row.requested_model || row.model
-                    }
-                  />,
-                )}
-                {pair(
-                  "返回",
-                  <CopyValue value={row.upstream_response_model} />,
-                )}
-                {pair("请求强度", row.requested_reasoning_effort || "—")}
-                {pair("实际强度", row.reasoning_effort || "—")}
-              </dl>
-            </section>
-            <section className="record-detail-section">
-              <h3>请求</h3>
-              <dl>
-                {pair(
-                  "用户",
-                  `${row.user_name || row.user_email || "用户"} #${row.user_id}`,
-                )}
-                {pair(
-                  "API 密钥",
-                  `${row.api_key_name || "密钥"} #${row.api_key_id}`,
-                )}
-                {pair(
-                  "账户",
-                  `${row.account_name || "账户"} #${row.account_id}`,
-                )}
-                {pair(
-                  "分组",
-                  row.group_name || (row.group_id ? `#${row.group_id}` : "—"),
-                )}
-                {pair("类型", <TypeBadges row={row} />)}
-                {pair("服务等级", row.service_tier || "—")}
-                {pair("入站端点", <CopyValue value={row.inbound_endpoint} />)}
-                {pair("上游端点", <CopyValue value={row.upstream_endpoint} />)}
-                {pair("请求 ID", <CopyValue value={row.request_id} />)}
-                {pair("上游 ID", <CopyValue value={row.upstream_request_id} />)}
-                {pair("User-Agent", <CopyValue value={row.user_agent} />)}
-                {pair("IP", <CopyValue value={row.ip_address} />)}
-                {pair("首字延迟", latency(row.first_token_ms))}
-                {pair("总耗时", latency(row.duration_ms))}
-                {pair("输出 TPS", formatUsageOutputRate(row))}
-              </dl>
-            </section>
-            <section className="record-detail-section">
-              <h3>Token 与费用</h3>
-              <dl>
-                {pair("输入", tokenCount(row.input_tokens))}
-                {pair("输出", tokenCount(row.output_tokens))}
-                {pair("缓存读取", tokenCount(row.cache_read_tokens))}
-                {pair("缓存写入", tokenCount(row.cache_creation_tokens))}
-                {!!row.cache_creation_5m_tokens &&
-                  pair("5m 缓存", tokenCount(row.cache_creation_5m_tokens))}
-                {!!row.cache_creation_1h_tokens &&
-                  pair("1h 缓存", tokenCount(row.cache_creation_1h_tokens))}
-                {pair("输入费用", detailMoney(row.input_cost))}
-                {pair("输出费用", detailMoney(row.output_cost))}
-                {pair("缓存读取费用", detailMoney(row.cache_read_cost))}
-                {pair("缓存写入费用", detailMoney(row.cache_creation_cost))}
-                {pair("标准费用", detailMoney(row.total_cost))}
-                {pair("用户实扣", detailMoney(row.actual_cost))}
-                {pair("账户费用", detailMoney(row.account_cost))}
-                {pair("用户倍率", decimal(row.rate_multiplier, 2))}
-                {pair(
-                  "账户倍率",
-                  decimal(row.account_rate_multiplier ?? "1", 2),
-                )}
-                {pair("计费模式", <Cell column="billing" row={row} />)}
-                {!!row.image_count && pair("图片", tokenCount(row.image_count))}
-                {!!row.image_input_tokens &&
-                  pair("图片输入 Token", tokenCount(row.image_input_tokens))}
-                {!!row.image_output_tokens &&
-                  pair("图片输出 Token", tokenCount(row.image_output_tokens))}
-                {!!Number(row.image_input_cost) &&
-                  pair("图片输入费用", detailMoney(row.image_input_cost))}
-                {!!Number(row.image_output_cost) &&
-                  pair("图片输出费用", detailMoney(row.image_output_cost))}
-                {!!row.video_count &&
-                  pair(
-                    "视频",
-                    `${row.video_count} · ${row.video_resolution || "—"} · ${row.video_duration_seconds ?? "—"}s`,
-                  )}
-              </dl>
-            </section>
-          </>
-        )}
-      </section>
-    </div>
+            </dl>
+          </section>
+        </>
+      )}
+    </Sheet>
   );
 }
 
@@ -570,7 +543,6 @@ function UsageRecordsImpl({
   const scroll = useRef<HTMLDivElement>(null),
     sentinel = useRef<HTMLDivElement>(null),
     menu = useRef<HTMLDetailsElement>(null),
-    filterSheet = useRef<HTMLFormElement>(null),
     detailEpoch = useRef(0);
   const platforms = useMemo(
     () =>
@@ -616,9 +588,6 @@ function UsageRecordsImpl({
   const closeFilters = () => {
     setFiltersOpen(false);
   };
-  useDialogFocus(filterSheet, filtersOpen);
-  const filterBackdrop = useBackdropDismiss(closeFilters);
-  useBackAction(filtersOpen, closeFilters);
   useBackAction(columnsOpen, () => setColumnsOpen(false));
   useEffect(() => {
     const outsideMenu = (event: PointerEvent) => {
@@ -821,134 +790,127 @@ function UsageRecordsImpl({
           筛选
         </button>
         {filtersOpen && (
-          <div className="records-filter-backdrop" {...filterBackdrop}>
-            <form
-              ref={filterSheet}
-              className="records-toolbar records-filter-sheet"
-              role="dialog"
-              aria-label="筛选记录"
-              aria-modal
-              onClick={(e) => e.stopPropagation()}
-              onKeyDown={(event) => {
-                if (isCleanEscape(event)) {
-                  event.stopPropagation();
-                  closeFilters();
-                }
-              }}
-              onSubmit={(e) => {
-                e.preventDefault();
+          <Sheet
+            as="form"
+            label="筛选记录"
+            backdropClassName="records-filter-backdrop"
+            className="records-toolbar records-filter-sheet"
+            onEscape={closeFilters}
+            onBack={closeFilters}
+            onBackdrop={closeFilters}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setFilters((previous) => ({
+                ...previous,
+                model: modelFilter.trim(),
+              }));
+            }}
+          >
+            <header className="mobile-sheet-heading">
+              <strong>筛选记录</strong>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭记录筛选"
+                onClick={closeFilters}
+              >
+                <X size={20} />
+              </button>
+            </header>
+            <div className="records-platform-select">
+              <select
+                aria-label="记录平台"
+                value={filters.platform}
+                onChange={(e) => {
+                  const platform = e.target.value;
+                  setFilters((previous) => {
+                    const selected = accountOptionById.get(previous.account);
+                    return {
+                      ...previous,
+                      platform,
+                      account:
+                        platform && selected?.platform !== platform
+                          ? ""
+                          : previous.account,
+                    };
+                  });
+                }}
+              >
+                <option value="">全部平台</option>
+                {platforms.map(({ platform }) => (
+                  <option key={platform} value={platform}>
+                    {priorityPlatformName(platform)}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={16} aria-hidden="true" />
+            </div>
+            <RecordFilter
+              kind="users"
+              onOpenChange={pickerChanged}
+              active={active}
+              value={filters.user}
+              onChange={(user) =>
+                setFilters((previous) => ({ ...previous, user, key: null }))
+              }
+            />
+            <RecordFilter
+              kind="accounts"
+              onOpenChange={pickerChanged}
+              active={active}
+              value={accountOptionById.get(filters.account) ?? null}
+              options={accountOptions.filter(
+                (option) =>
+                  !filters.platform || option.platform === filters.platform,
+              )}
+              onChange={(account) =>
                 setFilters((previous) => ({
                   ...previous,
-                  model: modelFilter.trim(),
-                }));
-              }}
-            >
-              <header className="mobile-sheet-heading">
-                <strong>筛选记录</strong>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="关闭记录筛选"
-                  onClick={closeFilters}
-                >
-                  <X size={20} />
-                </button>
-              </header>
-              <div className="records-platform-select">
-                <select
-                  aria-label="记录平台"
-                  value={filters.platform}
-                  onChange={(e) => {
-                    const platform = e.target.value;
-                    setFilters((previous) => {
-                      const selected = accountOptionById.get(previous.account);
-                      return {
-                        ...previous,
-                        platform,
-                        account:
-                          platform && selected?.platform !== platform
-                            ? ""
-                            : previous.account,
-                      };
-                    });
-                  }}
-                >
-                  <option value="">全部平台</option>
-                  {platforms.map(({ platform }) => (
-                    <option key={platform} value={platform}>
-                      {priorityPlatformName(platform)}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={16} aria-hidden="true" />
-              </div>
-              <RecordFilter
-                kind="users"
-                onOpenChange={pickerChanged}
-                active={active}
-                value={filters.user}
-                onChange={(user) =>
-                  setFilters((previous) => ({ ...previous, user, key: null }))
-                }
-              />
-              <RecordFilter
-                kind="accounts"
-                onOpenChange={pickerChanged}
-                active={active}
-                value={accountOptionById.get(filters.account) ?? null}
-                options={accountOptions.filter(
-                  (option) =>
-                    !filters.platform || option.platform === filters.platform,
-                )}
-                onChange={(account) =>
+                  account: account ? String(account.id) : "",
+                }))
+              }
+            />
+            <RecordFilter
+              kind="api_keys"
+              onOpenChange={pickerChanged}
+              active={active}
+              value={filters.key}
+              userId={filters.user?.id}
+              onChange={(key) =>
+                setFilters((previous) => ({ ...previous, key }))
+              }
+            />
+            <input
+              className="records-model-filter"
+              aria-label="模型筛选"
+              placeholder="搜索模型"
+              maxLength={200}
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
                   setFilters((previous) => ({
                     ...previous,
-                    account: account ? String(account.id) : "",
+                    model: modelFilter.trim(),
+                  }));
+                }
+              }}
+            />
+            <label className="records-mismatch-filter">
+              <input
+                type="checkbox"
+                checked={filters.mismatch}
+                onChange={(e) =>
+                  setFilters((previous) => ({
+                    ...previous,
+                    mismatch: e.target.checked,
                   }))
                 }
               />
-              <RecordFilter
-                kind="api_keys"
-                onOpenChange={pickerChanged}
-                active={active}
-                value={filters.key}
-                userId={filters.user?.id}
-                onChange={(key) =>
-                  setFilters((previous) => ({ ...previous, key }))
-                }
-              />
-              <input
-                className="records-model-filter"
-                aria-label="模型筛选"
-                placeholder="搜索模型"
-                maxLength={200}
-                value={modelFilter}
-                onChange={(e) => setModelFilter(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    setFilters((previous) => ({
-                      ...previous,
-                      model: modelFilter.trim(),
-                    }));
-                  }
-                }}
-              />
-              <label className="records-mismatch-filter">
-                <input
-                  type="checkbox"
-                  checked={filters.mismatch}
-                  onChange={(e) =>
-                    setFilters((previous) => ({
-                      ...previous,
-                      mismatch: e.target.checked,
-                    }))
-                  }
-                />
-                返回差异
-              </label>
-            </form>
-          </div>
+              返回差异
+            </label>
+          </Sheet>
         )}
       </div>
       <div className="records-summary" aria-label="消费统计">

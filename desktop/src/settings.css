@@ -78,7 +78,7 @@
   min-height: var(--control-h-touch);
   font-size: 12px;
   padding: 8px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 .check-account > span {
@@ -193,7 +193,7 @@
   margin: 0;
   padding: 12px 14px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
 .recovery-columns legend {
@@ -242,7 +242,7 @@
   align-self: stretch;
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
 }
 @media (hover: hover) and (pointer: fine) {
   .model-directory-control > .icon-button:hover:not(:disabled) {
@@ -304,7 +304,7 @@
   flex-wrap: wrap;
   padding: 11px 14px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
 }
 .saved-instance-row.current {

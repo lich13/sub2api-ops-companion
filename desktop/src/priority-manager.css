@@ -27,7 +27,7 @@
 .priority-heading h1 {
   flex: 1;
   margin: 0;
-  font-size: 20px;
+  font-size: 18px;
 }
 .priority-manager > p {
   margin: 8px 0;
@@ -56,7 +56,7 @@
 .priority-column {
   min-width: 0;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   overflow: hidden;
 }
@@ -186,7 +186,7 @@
   min-width: 0;
   min-height: 64px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
 }
 @media (hover: hover) and (pointer: fine) {
   .priority-slot:hover {
@@ -339,7 +339,7 @@
   padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--accent);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
@@ -383,6 +383,5 @@
   .priority-manager *,
   .priority-drag-ghost {
     scroll-behavior: auto;
-    transition: none;
   }
 }

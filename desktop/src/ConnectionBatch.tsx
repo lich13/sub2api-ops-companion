@@ -14,7 +14,7 @@ import {
   type OperationBatch,
 } from "./accountOperations";
 import type { Account } from "./types";
-import { nextAdaptiveDelay } from "./pollBackoff";
+import { nextAdaptiveDelay, statusActive } from "./pollBackoff";
 import { useDocumentVisible } from "./useDocumentVisible";
 import "./connection-batch.css";
 
@@ -27,9 +27,7 @@ type Submission = {
 };
 type Saved = { batchId?: string; request?: Submission; visible?: boolean };
 const running = (batch: OperationBatch | null) =>
-  batch?.items.some((j) =>
-    ["queued", "running", "checking"].includes(j.status),
-  ) ?? false;
+  batch?.items.some((j) => statusActive(j.status)) ?? false;
 function storageName(scope: string) {
   let hash = 14695981039346656037n;
   for (const ch of scope)
@@ -403,9 +401,7 @@ function progress(control: ConnectionBatchControl) {
   if (control.recoverSubmission) return "提交结果待确认";
   if (!control.batch) return "等待读取结果";
   const items = control.batch.items;
-  const unfinished = items.filter((j) =>
-    ["queued", "running", "checking"].includes(j.status),
-  ).length;
+  const unfinished = items.filter((j) => statusActive(j.status)).length;
   const passed = items.filter(
     (j) => j.status === "completed" && j.result?.success === true,
   ).length;

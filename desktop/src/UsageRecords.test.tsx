@@ -91,7 +91,6 @@ const account = (id: number, name: string, status = "active"): Account => ({
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 });
 const record = (
   id: number,
@@ -1738,18 +1737,18 @@ describe("record view", () => {
     ).not.toBeNull();
   });
 
-  it("falls back to sync for an old response with no type fields", async () => {
+  it("shows an unknown type for a response with no type fields", async () => {
     const row = record(100, { request_type: undefined });
     serve((path) => (path === "/usage-records/100" ? row : page([row])));
     await renderView({ columns: ["type"] });
     expect(
-      container.querySelector(".record-type-badge.is-sync")?.textContent,
-    ).toBe("同步");
+      container.querySelector(".record-type-badge.is-unknown")?.textContent,
+    ).toBe("未知");
     await click("查看记录 #100");
-    expect(detailValue("类型")).toContain("同步");
+    expect(detailValue("类型")).toContain("未知");
   });
 
-  it("keeps an explicit unknown request type instead of applying legacy fallback", async () => {
+  it("labels an explicit unknown request type", async () => {
     const row = record(100, { request_type: "unknown" as never });
     serve((path) => (path === "/usage-records/100" ? row : page([row])));
     await renderView({ columns: ["type"] });

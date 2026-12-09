@@ -35,13 +35,13 @@
   padding: 3px;
   background: var(--canvas);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
 .group-platforms button {
   flex: 1;
   min-height: 48px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: transparent;
   padding: 8px 12px;
   color: var(--muted);
@@ -125,7 +125,7 @@
 }
 .membership-zone {
   min-width: 0;
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   padding: 12px;
   border: 1px solid var(--line);
   background: var(--surface-subtle);
@@ -187,7 +187,7 @@
   min-height: 64px;
   padding: 6px 2px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
 }
@@ -213,7 +213,7 @@
   background: none;
   border: none;
   padding: 3px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--muted);
   box-shadow: none;
 }
@@ -275,7 +275,7 @@
   color: var(--muted);
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .group-empty {
   padding: 24px 0;
@@ -310,7 +310,7 @@
   bottom: -12px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   padding: 12px;
   box-shadow: var(--shadow);
   z-index: 10;
@@ -386,7 +386,7 @@
   max-width: 65vw;
   padding: 12px 16px;
   border: 1px solid var(--accent);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   color: var(--ink);
   background: var(--surface);
   box-shadow: var(--shadow);
@@ -398,9 +398,4 @@
   display: block;
   margin-top: 4px;
   font-size: 11px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .membership-zone {
-    transition: none;
-  }
 }

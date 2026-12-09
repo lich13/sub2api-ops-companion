@@ -31,7 +31,6 @@ const account: Account = {
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 };
 
 const version1 = "a".repeat(64);
@@ -385,7 +384,7 @@ describe("account keepalive", () => {
     expect(container.textContent).not.toContain("旧连接数据");
   });
 
-  it("ignores a save failure that arrives after the dialog closes", async () => {
+  it("cannot be closed while a save is in flight and ignores a failure that arrives after it is removed", async () => {
     const pending = deferred<AccountKeepalive>();
     const failure = new Error("late save failure");
     const close = vi.fn(),
@@ -404,12 +403,21 @@ describe("account keepalive", () => {
         .click(),
     );
     await act(async () => button("保存").click());
-    await act(async () =>
+    const closeButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="关闭账号保活"]',
+    )!;
+    expect(closeButton.disabled).toBe(true);
+    await act(async () => {
+      closeButton.click();
+      button("保存").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
       container
-        .querySelector<HTMLButtonElement>('[aria-label="关闭账号保活"]')!
-        .click(),
-    );
-    expect(close).toHaveBeenCalledOnce();
+        .querySelector(".modal-backdrop")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
     await act(async () => root.render(null));
     await act(async () => {
       pending.reject(failure);

@@ -14,12 +14,7 @@ import {
   type SettingsSection,
 } from "./accountDialog";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 import {
   normalizeProfile,
@@ -64,8 +59,6 @@ export default function AccountSettingsDialog({
     submitGuard = useRef(false),
     syncGuard = useRef(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const dialog = useRef<HTMLElement>(null);
-  useDialogFocus(dialog, !confirmDiscard);
   const isProxy = section === "proxy",
     action = isProxy ? "proxy" : "model_config";
   const savedProfileJson = useMemo(
@@ -82,13 +75,10 @@ export default function AccountSettingsDialog({
     if (dirty) setConfirmDiscard(true);
     else close();
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!dirty) close();
-  });
-  useBackAction(true, () => {
+  const dismissOrResume = () => {
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
-  });
+  };
   async function read() {
     const current = ++generation.current;
     setLoading(true);
@@ -272,408 +262,394 @@ export default function AccountSettingsDialog({
   }
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label="账号设置"
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="account-settings-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={dismissOrResume}
+        onBack={dismissOrResume}
+        onBackdrop={() => {
+          if (!dirty) close();
+        }}
       >
-        <section
-          ref={dialog}
-          className="account-settings-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="账号设置"
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e)) {
-              e.preventDefault();
-              e.stopPropagation();
-              if (confirmDiscard) setConfirmDiscard(false);
-              else dismiss();
-            }
-          }}
-        >
-          <header>
-            <div>
-              <h2>{isProxy ? "选择代理" : "模型配置"}</h2>
-              <span title={account.name}>
-                {account.name} · #{account.id}
-              </span>
-            </div>
-            <button
-              className="icon-button"
-              aria-label="关闭账号设置"
-              onClick={dismiss}
+        <header>
+          <div>
+            <h2>{isProxy ? "选择代理" : "模型配置"}</h2>
+            <span title={account.name}>
+              {account.name} · #{account.id}
+            </span>
+          </div>
+          <button
+            className="icon-button"
+            aria-label="关闭账号设置"
+            onClick={dismiss}
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div className="account-settings-body">
+          {!isProxy && (
+            <div
+              className="settings-tabs"
+              role="tablist"
+              aria-label="模型配置区域"
             >
-              <X size={18} />
-            </button>
-          </header>
-          <div className="account-settings-body">
-            {!isProxy && (
-              <div
-                className="settings-tabs"
-                role="tablist"
-                aria-label="模型配置区域"
-              >
-                {(
-                  [
-                    ["whitelist", "模型白名单"],
-                    ["mappings", "模型映射"],
-                  ] as const
-                ).map(([id, label]) => (
+              {(
+                [
+                  ["whitelist", "模型白名单"],
+                  ["mappings", "模型映射"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  type="button"
+                  key={id}
+                  role="tab"
+                  aria-selected={section === id}
+                  onClick={() => {
+                    setSection(id);
+                    setQuery("");
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {loading ? (
+            <p role="status">
+              <LoaderCircle className="spin" size={16} />
+              正在读取
+            </p>
+          ) : !settings ? (
+            <button onClick={() => void read()}>重新读取</button>
+          ) : (
+            <>
+              {!writable && (
+                <p className="settings-notice">
+                  {settings.capabilities[action]?.reason ||
+                    "该账号不支持此项修改"}
+                </p>
+              )}
+              {isProxy ? (
+                <>
                   <button
-                    type="button"
-                    key={id}
-                    role="tab"
-                    aria-selected={section === id}
+                    aria-label="刷新代理"
+                    disabled={busy || !online}
                     onClick={() => {
-                      setSection(id);
-                      setQuery("");
+                      setError("");
+                      setProxyRefresh((n) => n + 1);
                     }}
                   >
-                    {label}
+                    <RefreshCw size={15} />
+                    刷新代理
                   </button>
-                ))}
-              </div>
-            )}
-            {loading ? (
-              <p role="status">
-                <LoaderCircle className="spin" size={16} />
-                正在读取
-              </p>
-            ) : !settings ? (
-              <button onClick={() => void read()}>重新读取</button>
-            ) : (
-              <>
-                {!writable && (
-                  <p className="settings-notice">
-                    {settings.capabilities[action]?.reason ||
-                      "该账号不支持此项修改"}
-                  </p>
-                )}
-                {isProxy ? (
-                  <>
-                    <button
-                      aria-label="刷新代理"
-                      disabled={busy || !online}
-                      onClick={() => {
-                        setError("");
-                        setProxyRefresh((n) => n + 1);
-                      }}
-                    >
-                      <RefreshCw size={15} />
-                      刷新代理
-                    </button>
-                    <ProxyOptions
-                      proxies={proxies}
-                      value={proxyId}
-                      onChange={setProxyId}
-                      online={online}
-                      disabled={!writable || busy}
-                    />
-                    {!proxyReady && (
-                      <p className="muted">代理列表尚未读取完成</p>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {!profile.whitelist.length && !profile.mappings.length && (
-                      <p className="settings-notice">不限制模型</p>
-                    )}
-                    {section === "whitelist" ? (
-                      <>
-                        <div className="settings-section-tools">
-                          <h3>放行模型</h3>
-                          <button
+                  <ProxyOptions
+                    proxies={proxies}
+                    value={proxyId}
+                    onChange={setProxyId}
+                    online={online}
+                    disabled={!writable || busy}
+                  />
+                  {!proxyReady && <p className="muted">代理列表尚未读取完成</p>}
+                </>
+              ) : (
+                <>
+                  {!profile.whitelist.length && !profile.mappings.length && (
+                    <p className="settings-notice">不限制模型</p>
+                  )}
+                  {section === "whitelist" ? (
+                    <>
+                      <div className="settings-section-tools">
+                        <h3>放行模型</h3>
+                        <button
+                          disabled={!writable || busy}
+                          onClick={() =>
+                            setProfile({
+                              ...profile,
+                              whitelist: [...profile.whitelist, ""],
+                            })
+                          }
+                        >
+                          <Plus size={14} />
+                          添加模型
+                        </button>
+                        <button
+                          disabled={
+                            !online ||
+                            busy ||
+                            syncing ||
+                            !settings.capabilities.sync_models?.editable
+                          }
+                          title={settings.capabilities.sync_models?.reason}
+                          onClick={() => void sync()}
+                        >
+                          <RefreshCw
+                            size={14}
+                            className={syncing ? "spin" : ""}
+                          />
+                          同步上游模型
+                        </button>
+                      </div>
+                      {profile.whitelist.map((model, i) => (
+                        <div className="settings-model-row" key={i}>
+                          <input
+                            aria-label={`白名单模型 ${i + 1}`}
+                            value={model}
                             disabled={!writable || busy}
-                            onClick={() =>
+                            onChange={(e) =>
                               setProfile({
                                 ...profile,
-                                whitelist: [...profile.whitelist, ""],
+                                whitelist: profile.whitelist.map((m, n) =>
+                                  n === i ? e.target.value : m,
+                                ),
                               })
                             }
-                          >
-                            <Plus size={14} />
-                            添加模型
-                          </button>
-                          <button
-                            disabled={
-                              !online ||
-                              busy ||
-                              syncing ||
-                              !settings.capabilities.sync_models?.editable
-                            }
-                            title={settings.capabilities.sync_models?.reason}
-                            onClick={() => void sync()}
-                          >
-                            <RefreshCw
-                              size={14}
-                              className={syncing ? "spin" : ""}
-                            />
-                            同步上游模型
-                          </button>
-                        </div>
-                        {profile.whitelist.map((model, i) => (
-                          <div className="settings-model-row" key={i}>
-                            <input
-                              aria-label={`白名单模型 ${i + 1}`}
-                              value={model}
-                              disabled={!writable || busy}
-                              onChange={(e) =>
+                            onBlur={(e) => {
+                              const trimmed = e.target.value.trim();
+                              if (trimmed !== model) {
                                 setProfile({
                                   ...profile,
                                   whitelist: profile.whitelist.map((m, n) =>
-                                    n === i ? e.target.value : m,
+                                    n === i ? trimmed : m,
                                   ),
-                                })
+                                });
                               }
-                              onBlur={(e) => {
-                                const trimmed = e.target.value.trim();
-                                if (trimmed !== model) {
-                                  setProfile({
-                                    ...profile,
-                                    whitelist: profile.whitelist.map((m, n) =>
-                                      n === i ? trimmed : m,
-                                    ),
-                                  });
-                                }
-                              }}
-                            />
-                            <button
-                              className="icon-button"
-                              aria-label={`移除白名单 ${i + 1}`}
-                              disabled={!writable || busy}
-                              onClick={() =>
-                                setProfile({
-                                  ...profile,
-                                  whitelist: profile.whitelist.filter(
-                                    (_, n) => n !== i,
-                                  ),
-                                })
-                              }
-                            >
-                              <X size={15} />
-                            </button>
-                          </div>
-                        ))}
-                        {catalog && (
-                          <section
-                            className="settings-catalog"
-                            aria-label="同步模型候选"
-                          >
-                            <input
-                              type="search"
-                              aria-label="搜索支持模型"
-                              placeholder="搜索支持模型"
-                              value={query}
-                              onChange={(e) => setQuery(e.target.value)}
-                            />
-                            <div className="settings-section-tools">
-                              <span>{catalog.models.length} 个模型</span>
-                              <button
-                                disabled={busy || !writable || !missing.length}
-                                onClick={() =>
-                                  setSelected(
-                                    new Set([...selected, ...missing]),
-                                  )
-                                }
-                              >
-                                全选缺少项
-                              </button>
-                              <button
-                                disabled={busy || !writable || !selected.size}
-                                onClick={addSelected}
-                              >
-                                添加所选
-                              </button>
-                            </div>
-                            {catalog.warnings.map((w) => (
-                              <p className="muted" key={w}>
-                                {w}
-                              </p>
-                            ))}
-                            <div className="settings-model-options">
-                              {candidates.map((m) => (
-                                <label key={m}>
-                                  <input
-                                    type="checkbox"
-                                    checked={selected.has(m)}
-                                    disabled={
-                                      busy ||
-                                      !writable ||
-                                      present.has(m) ||
-                                      sourceSet.has(m)
-                                    }
-                                    onChange={(e) =>
-                                      setSelected((old) => {
-                                        const next = new Set(old);
-                                        if (e.target.checked) next.add(m);
-                                        else next.delete(m);
-                                        return next;
-                                      })
-                                    }
-                                  />
-                                  <span>{m}</span>
-                                  {(present.has(m) || sourceSet.has(m)) && (
-                                    <small>
-                                      {sourceSet.has(m)
-                                        ? "与映射源冲突"
-                                        : "已添加"}
-                                    </small>
-                                  )}
-                                </label>
-                              ))}
-                            </div>
-                          </section>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <div className="settings-section-tools">
-                          <h3>请求模型 → 转发模型</h3>
+                            }}
+                          />
                           <button
+                            className="icon-button"
+                            aria-label={`移除白名单 ${i + 1}`}
                             disabled={!writable || busy}
                             onClick={() =>
                               setProfile({
                                 ...profile,
-                                mappings: [
-                                  ...profile.mappings,
-                                  { source: "", target: "" },
-                                ],
+                                whitelist: profile.whitelist.filter(
+                                  (_, n) => n !== i,
+                                ),
                               })
                             }
                           >
-                            <Plus size={14} />
-                            添加映射
+                            <X size={15} />
                           </button>
                         </div>
-                        {profile.mappings.map((rule, i) => (
-                          <div className="settings-model-row mapping" key={i}>
-                            <input
-                              aria-label={`请求模型 ${i + 1}`}
-                              placeholder="请求模型"
-                              value={rule.source}
-                              disabled={!writable || busy}
-                              onChange={(e) =>
-                                setProfile({
-                                  ...profile,
-                                  mappings: profile.mappings.map((r, n) =>
-                                    n === i
-                                      ? { ...r, source: e.target.value }
-                                      : r,
-                                  ),
-                                })
-                              }
-                              onBlur={(e) => {
-                                const trimmed = e.target.value.trim();
-                                if (trimmed !== rule.source) {
-                                  setProfile({
-                                    ...profile,
-                                    mappings: profile.mappings.map((r, n) =>
-                                      n === i ? { ...r, source: trimmed } : r,
-                                    ),
-                                  });
-                                }
-                              }}
-                            />
-                            <input
-                              aria-label={`转发模型 ${i + 1}`}
-                              placeholder="转发模型"
-                              value={rule.target}
-                              disabled={!writable || busy}
-                              onChange={(e) =>
-                                setProfile({
-                                  ...profile,
-                                  mappings: profile.mappings.map((r, n) =>
-                                    n === i
-                                      ? { ...r, target: e.target.value }
-                                      : r,
-                                  ),
-                                })
-                              }
-                              onBlur={(e) => {
-                                const trimmed = e.target.value.trim();
-                                if (trimmed !== rule.target) {
-                                  setProfile({
-                                    ...profile,
-                                    mappings: profile.mappings.map((r, n) =>
-                                      n === i ? { ...r, target: trimmed } : r,
-                                    ),
-                                  });
-                                }
-                              }}
-                            />
+                      ))}
+                      {catalog && (
+                        <section
+                          className="settings-catalog"
+                          aria-label="同步模型候选"
+                        >
+                          <input
+                            type="search"
+                            aria-label="搜索支持模型"
+                            placeholder="搜索支持模型"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                          />
+                          <div className="settings-section-tools">
+                            <span>{catalog.models.length} 个模型</span>
                             <button
-                              className="icon-button"
-                              aria-label={`移除映射 ${i + 1}`}
-                              disabled={!writable || busy}
+                              disabled={busy || !writable || !missing.length}
                               onClick={() =>
-                                setProfile({
-                                  ...profile,
-                                  mappings: profile.mappings.filter(
-                                    (_, n) => n !== i,
-                                  ),
-                                })
+                                setSelected(new Set([...selected, ...missing]))
                               }
                             >
-                              <X size={15} />
+                              全选缺少项
+                            </button>
+                            <button
+                              disabled={busy || !writable || !selected.size}
+                              onClick={addSelected}
+                            >
+                              添加所选
                             </button>
                           </div>
-                        ))}
-                      </>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-            {(error || invalid) && (
-              <p className="bad-text settings-notice" role="alert">
-                {error || invalid}
-              </p>
-            )}
-            {notice && (
-              <p className="settings-notice" role="status">
-                {notice}
-              </p>
-            )}
-          </div>
-          <footer>
-            <button
-              disabled={!dirty || busy}
-              onClick={() => {
-                if (settings) {
-                  setProfile(structuredClone(settings.model_config));
-                  setProxyId(settings.proxy_id);
-                  setError("");
-                  setNotice("");
-                }
-              }}
-            >
-              放弃修改
-            </button>
-            <button
-              className="primary"
-              disabled={
-                !online ||
-                busy ||
-                !writable ||
-                !dirty ||
-                !!invalid ||
-                (isProxy && proxyId !== null && !proxyReady)
-              }
-              onClick={() => void save()}
-            >
-              {busy ? (
-                <LoaderCircle className="spin" size={15} />
-              ) : (
-                <Save size={15} />
+                          {catalog.warnings.map((w) => (
+                            <p className="muted" key={w}>
+                              {w}
+                            </p>
+                          ))}
+                          <div className="settings-model-options">
+                            {candidates.map((m) => (
+                              <label key={m}>
+                                <input
+                                  type="checkbox"
+                                  checked={selected.has(m)}
+                                  disabled={
+                                    busy ||
+                                    !writable ||
+                                    present.has(m) ||
+                                    sourceSet.has(m)
+                                  }
+                                  onChange={(e) =>
+                                    setSelected((old) => {
+                                      const next = new Set(old);
+                                      if (e.target.checked) next.add(m);
+                                      else next.delete(m);
+                                      return next;
+                                    })
+                                  }
+                                />
+                                <span>{m}</span>
+                                {(present.has(m) || sourceSet.has(m)) && (
+                                  <small>
+                                    {sourceSet.has(m)
+                                      ? "与映射源冲突"
+                                      : "已添加"}
+                                  </small>
+                                )}
+                              </label>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="settings-section-tools">
+                        <h3>请求模型 → 转发模型</h3>
+                        <button
+                          disabled={!writable || busy}
+                          onClick={() =>
+                            setProfile({
+                              ...profile,
+                              mappings: [
+                                ...profile.mappings,
+                                { source: "", target: "" },
+                              ],
+                            })
+                          }
+                        >
+                          <Plus size={14} />
+                          添加映射
+                        </button>
+                      </div>
+                      {profile.mappings.map((rule, i) => (
+                        <div className="settings-model-row mapping" key={i}>
+                          <input
+                            aria-label={`请求模型 ${i + 1}`}
+                            placeholder="请求模型"
+                            value={rule.source}
+                            disabled={!writable || busy}
+                            onChange={(e) =>
+                              setProfile({
+                                ...profile,
+                                mappings: profile.mappings.map((r, n) =>
+                                  n === i
+                                    ? { ...r, source: e.target.value }
+                                    : r,
+                                ),
+                              })
+                            }
+                            onBlur={(e) => {
+                              const trimmed = e.target.value.trim();
+                              if (trimmed !== rule.source) {
+                                setProfile({
+                                  ...profile,
+                                  mappings: profile.mappings.map((r, n) =>
+                                    n === i ? { ...r, source: trimmed } : r,
+                                  ),
+                                });
+                              }
+                            }}
+                          />
+                          <input
+                            aria-label={`转发模型 ${i + 1}`}
+                            placeholder="转发模型"
+                            value={rule.target}
+                            disabled={!writable || busy}
+                            onChange={(e) =>
+                              setProfile({
+                                ...profile,
+                                mappings: profile.mappings.map((r, n) =>
+                                  n === i
+                                    ? { ...r, target: e.target.value }
+                                    : r,
+                                ),
+                              })
+                            }
+                            onBlur={(e) => {
+                              const trimmed = e.target.value.trim();
+                              if (trimmed !== rule.target) {
+                                setProfile({
+                                  ...profile,
+                                  mappings: profile.mappings.map((r, n) =>
+                                    n === i ? { ...r, target: trimmed } : r,
+                                  ),
+                                });
+                              }
+                            }}
+                          />
+                          <button
+                            className="icon-button"
+                            aria-label={`移除映射 ${i + 1}`}
+                            disabled={!writable || busy}
+                            onClick={() =>
+                              setProfile({
+                                ...profile,
+                                mappings: profile.mappings.filter(
+                                  (_, n) => n !== i,
+                                ),
+                              })
+                            }
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </>
               )}
-              保存
-            </button>
-          </footer>
-        </section>
-      </div>
+            </>
+          )}
+          {(error || invalid) && (
+            <p className="bad-text settings-notice" role="alert">
+              {error || invalid}
+            </p>
+          )}
+          {notice && (
+            <p className="settings-notice" role="status">
+              {notice}
+            </p>
+          )}
+        </div>
+        <footer>
+          <button
+            disabled={!dirty || busy}
+            onClick={() => {
+              if (settings) {
+                setProfile(structuredClone(settings.model_config));
+                setProxyId(settings.proxy_id);
+                setError("");
+                setNotice("");
+              }
+            }}
+          >
+            放弃修改
+          </button>
+          <button
+            className="primary"
+            disabled={
+              !online ||
+              busy ||
+              !writable ||
+              !dirty ||
+              !!invalid ||
+              (isProxy && proxyId !== null && !proxyReady)
+            }
+            onClick={() => void save()}
+          >
+            {busy ? (
+              <LoaderCircle className="spin" size={15} />
+            ) : (
+              <Save size={15} />
+            )}
+            保存
+          </button>
+        </footer>
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}

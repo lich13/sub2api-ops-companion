@@ -140,7 +140,6 @@ export type Account = Omit<
   degradation_mark?: DegradationMark;
   model_detection?: ModelDetectionSummary;
   blockers: AccountBlockerRecord[];
-  usage_windows?: UsageWindow[];
   usage?: UsageSummary;
   recovery_monitor?: WireNull<
     RecoveryMonitorStateRecord,
@@ -299,6 +298,7 @@ export type UpstreamConnection = WireNull<
   "http_status" | "checked_at"
 >;
 export type ViewState = {
+  // Not read by the app; scripts/responsive_check.cjs requires it on the preview state.
   platform?: "macos" | "android";
   foreground?: boolean;
   initializing?: boolean;
@@ -397,11 +397,6 @@ export type QuotaBatch = Omit<
     usage?: UsageSummary;
   })[];
 };
-export const ZH_NUMERIC_COLLATOR = new Intl.Collator("zh-Hans-CN", {
-  numeric: true,
-  sensitivity: "base",
-});
-
 type PreparedAccountMeta = {
   searchText: string;
   lastCallTs: number;
@@ -470,12 +465,6 @@ export function sortRecentCall(
       );
     })
     .map((entry) => entry.account);
-}
-
-export function resolvedUsageWindows(
-  account: Pick<Account, "usage" | "usage_windows">,
-): UsageWindow[] {
-  return account.usage?.windows ?? account.usage_windows ?? [];
 }
 
 const DEFAULT_PLATFORM_LABELS: Record<string, string> = {
@@ -549,36 +538,14 @@ export function accountStatusLabel(status: string | null | undefined): string {
   return ACCOUNT_STATUS_LABELS[status] ?? status;
 }
 
-const beijingDateTimeFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Shanghai",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-/**
- * Formats an ISO timestamp or epoch seconds into `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`.
- * Explicit timezone parameter preserves local-browser vs Beijing (+08:00) semantics across callers.
- */
+/** Formats an ISO timestamp or epoch seconds in local time as `YYYY-MM-DDTHH:mm` for `<input type="datetime-local">`. */
 export function formatDateTimeLocal(
   value: string | number | null | undefined,
-  timeZone: "local" | "beijing" = "local",
 ): string {
   if (value === null || value === undefined || value === "") return "";
   const date =
     typeof value === "number" ? new Date(value * 1000) : new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
-  if (timeZone === "beijing") {
-    const parts = Object.fromEntries(
-      beijingDateTimeFormatter
-        .formatToParts(date)
-        .map(({ type, value: v }) => [type, v]),
-    );
-    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
-  }
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

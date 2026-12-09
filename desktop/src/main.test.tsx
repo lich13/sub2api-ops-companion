@@ -40,7 +40,6 @@ const account = (id = 1, lastErrorId: number | null = null): Account => ({
   last_error_status: lastErrorId ? 503 : null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 });
 
 const error = (id: number, name: string): OpsError => ({
@@ -62,7 +61,6 @@ const error = (id: number, name: string): OpsError => ({
 });
 
 const state = (): ViewState => ({
-  platform: "android",
   foreground: true,
   connected: true,
   online: true,
@@ -354,6 +352,59 @@ describe("main page surface ownership", () => {
   });
 });
 
+it("keeps a state event that arrived before an older get_state reply", async () => {
+  const stale = deferred<ViewState>();
+  let receive!: (value: ViewState) => void;
+  vi.mocked(subscribe).mockImplementation(async (callback) => {
+    receive = callback;
+    return () => {};
+  });
+  vi.mocked(command).mockImplementation(
+    async (...[name]: Parameters<typeof command>) =>
+      name === "get_state" ? (stale.promise as never) : (undefined as never),
+  );
+  await act(async () => root.render(<App />));
+  await act(async () => receive(state()));
+  await act(async () =>
+    stale.resolve({ ...state(), initializing: true, snapshot: null }),
+  );
+  expect(container.querySelector(".mobile-account")?.textContent).toContain(
+    "账号 1",
+  );
+});
+
+it("restarts the toast timer when the same message is reported again", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(command).mockImplementation(
+      async (...[name]: Parameters<typeof command>) => {
+        if (name === "get_state") return state() as never;
+        if (name === "refresh") throw new Error("刷新失败");
+        return undefined as never;
+      },
+    );
+    await act(async () => root.render(<App />));
+    const fail = () =>
+      act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await fail();
+    expect(container.querySelector(".toast")?.textContent).toBe("刷新失败");
+    await wait(4000);
+    await fail();
+    await wait(4000);
+    expect(container.querySelector(".toast")?.textContent).toBe("刷新失败");
+    await wait(2000);
+    expect(container.querySelector(".toast")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("categorized event history", () => {
   it("switches all four tabs and paginates each error category without duplicate IDs or snapshot rows", async () => {
     const initial = state();
@@ -590,7 +641,6 @@ describe("categorized event history", () => {
 describe("account sorting and Android connection settings", () => {
   it("defaults Android accounts to recent calls and keeps priority sorting", async () => {
     const initial = state();
-    initial.platform = "android";
     localStorage.setItem("sub2ops-account-sort", "invalid-sort");
     initial.snapshot!.accounts = [
       Object.assign(account(1), {
@@ -714,7 +764,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("falls back to recent descending when localStorage cannot be read", async () => {
     const initial = state();
-    initial.platform = "android";
     vi.mocked(command).mockImplementation(
       async (...[name]: Parameters<typeof command>) =>
         name === "get_state" ? (initial as never) : (undefined as never),
@@ -735,7 +784,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("updates the selected sort even when localStorage rejects the write", async () => {
     const initial = state();
-    initial.platform = "android";
     vi.mocked(command).mockImplementation(
       async (...[name]: Parameters<typeof command>) =>
         name === "get_state" ? (initial as never) : (undefined as never),
@@ -766,7 +814,6 @@ describe("account sorting and Android connection settings", () => {
 
   it("shows Android in-app update card and distinct upstream diagnostics with manual retry", async () => {
     const initial = state();
-    initial.platform = "android";
     const diagnostics = [
       {
         state: "network_unreachable",
@@ -934,6 +981,42 @@ it("returns to initial account filters, selection, disclosures and scroll while 
   ).toBe("priority:desc");
   expect(content.scrollTop).toBe(0);
   expect(content.scrollLeft).toBe(0);
+});
+
+it("starts the account filters over when the connection changes", async () => {
+  const initial = state();
+  initial.snapshot!.accounts = [{ ...account(1), group_ids: [7] }, account(2)];
+  initial.snapshot!.groups = [
+    {
+      id: 7,
+      name: "Fixture group",
+      platform: "openai",
+      status: "active",
+    } as never,
+  ];
+  let receive!: (value: ViewState) => void;
+  vi.mocked(subscribe).mockImplementation(async (callback) => {
+    receive = callback;
+    return () => {};
+  });
+  vi.mocked(command).mockImplementation(
+    async (...[name]: Parameters<typeof command>) =>
+      name === "get_state" ? (initial as never) : (undefined as never),
+  );
+  await act(async () => root.render(<App />));
+  const groupFilter = () =>
+    container.querySelector<HTMLSelectElement>(
+      'select[aria-label="分组筛选"]',
+    )!;
+  await act(async () => {
+    groupFilter().value = "7";
+    groupFilter().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.querySelectorAll(".mobile-account")).toHaveLength(1);
+
+  await act(async () => receive({ ...initial, connection_revision: 1 }));
+  expect(groupFilter().value).toBe("");
+  expect(container.querySelectorAll(".mobile-account")).toHaveLength(2);
 });
 
 it("switches saved Sub2API instances, opens prefilled modal when credentials are missing, and guards active instance deletion", async () => {

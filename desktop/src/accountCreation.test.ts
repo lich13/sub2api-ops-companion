@@ -13,10 +13,10 @@ import {
   platforms,
   reuseDraft,
   setField,
-  tokenIdentity,
   validateDraft,
   withProtocolDefaults,
 } from "./accountCreation";
+import { tokenIdentity } from "./tokenIdentity";
 
 describe("Sub2API creation payloads", () => {
   it("limits model configuration to native account types and includes Grok OAuth header overrides", () => {

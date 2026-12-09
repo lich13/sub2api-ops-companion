@@ -64,7 +64,7 @@
   padding: 9px;
   min-height: 75px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   resize: vertical;
   background: var(--canvas);
   color: var(--ink);
@@ -103,7 +103,7 @@
   display: block;
   max-width: 100%;
   max-height: 320px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .test-media audio {
   width: 100%;
@@ -200,7 +200,7 @@
 }
 .model-test-dialog h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
 }
 .model-test-dialog header strong {
   display: block;
@@ -239,7 +239,7 @@
   color: var(--ink);
   background-color: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   font: inherit;
 }
 .model-test-policy {
@@ -281,7 +281,7 @@
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
@@ -518,7 +518,7 @@
   overflow: auto;
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow);
 }
@@ -533,7 +533,7 @@
 .account-templates-dialog h2,
 .model-detection-dialog h2 {
   margin: 3px 0 0;
-  font-size: 19px;
+  font-size: 18px;
 }
 .account-template-grid {
   display: grid;
@@ -546,7 +546,7 @@
   min-width: 0;
   padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--canvas);
 }
 .account-template-card > header,
@@ -829,7 +829,7 @@
 }
 .proxy-dialog h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
   overflow-wrap: anywhere;
 }
 .proxy-dialog p {

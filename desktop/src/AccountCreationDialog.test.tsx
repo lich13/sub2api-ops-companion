@@ -33,7 +33,6 @@ const close = vi.fn(),
       last_error_status: null,
       error_message: "",
       success_after_error: false,
-      usage_windows: [],
     }) as Account;
 const button = (name: string) =>
   [...container.querySelectorAll<HTMLButtonElement>("button")].find(

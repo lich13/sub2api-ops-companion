@@ -124,14 +124,12 @@ type RequestType = keyof typeof requestTypes;
 export function requestType(record: {
   native_request_type?: string | null;
   request_type?: string | null;
-  openai_ws_mode?: boolean | null;
-  stream?: boolean | null;
 }): RequestType {
   for (const kind of [record.native_request_type, record.request_type]) {
     if (kind && Object.prototype.hasOwnProperty.call(requestTypes, kind))
       return kind as RequestType;
   }
-  return record.openai_ws_mode ? "ws_v2" : record.stream ? "stream" : "sync";
+  return "unknown";
 }
 export function modelRoute(record: UsageRecord) {
   const steps: { model: string; labels: string[] }[] = [];
@@ -183,7 +181,8 @@ export function tokenCount(value: number | null | undefined) {
 }
 export function cacheTokenCount(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value) || value < 0) return "—";
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  // From 999,950 the K form would round up to "1000.0K".
+  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
   return tokenCount(value);
 }

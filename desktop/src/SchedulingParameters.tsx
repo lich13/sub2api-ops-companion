@@ -9,12 +9,7 @@ import {
   submitOperation,
 } from "./accountOperations";
 import { operationLabel } from "./accountDialog";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 import "./account-settings.css";
 
@@ -45,13 +40,11 @@ function NumericEditor({
   const alive = useRef(true),
     running = useRef(false),
     input = useRef<HTMLInputElement>(null);
-  const dialog = useRef<HTMLFormElement>(null);
-  useDialogFocus(dialog);
   const min = 1,
     max = field === "load_factor" ? 10000 : 2147483647;
-  const backdrop = useBackdropDismiss(() => {
+  const dismiss = () => {
     if (!busy) close();
-  });
+  };
   function edit(next: string) {
     setValue(next);
     setError("");
@@ -71,9 +64,6 @@ function NumericEditor({
       alive.current = false;
     };
   }, []);
-  useBackAction(true, () => {
-    if (!busy) close();
-  });
   async function save() {
     if (running.current || !online) return;
     const number = Number(value);
@@ -130,113 +120,103 @@ function NumericEditor({
     }
   }
   return createPortal(
-    <div
-      className="numeric-editor-backdrop modal-backdrop modal-backdrop--center"
-      {...backdrop}
+    <Sheet
+      as="form"
+      label={`编辑${labels[field]}`}
+      backdropClassName="numeric-editor-backdrop modal-backdrop modal-backdrop--center"
+      className="numeric-editor"
+      onEscape={dismiss}
+      onBack={dismiss}
+      onBackdrop={dismiss}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
     >
-      <form
-        ref={dialog}
-        className="numeric-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`编辑${labels[field]}`}
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-        onKeyDown={(e) => {
-          if (isCleanEscape(e)) {
-            e.stopPropagation();
-            if (!busy) close();
-          }
-        }}
-      >
-        <header>
-          <strong>{labels[field]}</strong>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="关闭参数编辑"
-            disabled={busy}
-            onClick={close}
-          >
-            <X size={16} />
-          </button>
-        </header>
-        <div className="numeric-input-row">
-          <button
-            type="button"
-            aria-label={`减少${labels[field]}`}
-            disabled={busy || automatic}
-            onClick={() => step(-1)}
-          >
-            <Minus size={16} />
-          </button>
+      <header>
+        <strong>{labels[field]}</strong>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="关闭参数编辑"
+          disabled={busy}
+          onClick={close}
+        >
+          <X size={16} />
+        </button>
+      </header>
+      <div className="numeric-input-row">
+        <button
+          type="button"
+          aria-label={`减少${labels[field]}`}
+          disabled={busy || automatic}
+          onClick={() => step(-1)}
+        >
+          <Minus size={16} />
+        </button>
+        <input
+          ref={input}
+          type="text"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          aria-label={labels[field]}
+          value={value}
+          disabled={busy || automatic}
+          onChange={(e) => edit(e.target.value)}
+          autoComplete="off"
+        />
+        <button
+          type="button"
+          aria-label={`增加${labels[field]}`}
+          disabled={busy || automatic}
+          onClick={() => step(1)}
+        >
+          <Plus size={16} />
+        </button>
+      </div>
+      {field === "load_factor" && (
+        <label className="numeric-auto">
           <input
-            ref={input}
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            aria-label={labels[field]}
-            value={value}
-            disabled={busy || automatic}
-            onChange={(e) => edit(e.target.value)}
-            autoComplete="off"
+            type="checkbox"
+            checked={automatic}
+            disabled={busy}
+            onChange={(e) => {
+              setAutomatic(e.target.checked);
+              setError("");
+              setNotice("");
+              if (!e.target.checked && !value.trim())
+                setValue(
+                  String(initial.current.value ?? (account.concurrency || 1)),
+                );
+            }}
           />
-          <button
-            type="button"
-            aria-label={`增加${labels[field]}`}
-            disabled={busy || automatic}
-            onClick={() => step(1)}
-          >
-            <Plus size={16} />
-          </button>
-        </div>
-        {field === "load_factor" && (
-          <label className="numeric-auto">
-            <input
-              type="checkbox"
-              checked={automatic}
-              disabled={busy}
-              onChange={(e) => {
-                setAutomatic(e.target.checked);
-                setError("");
-                setNotice("");
-                if (!e.target.checked && !value.trim())
-                  setValue(
-                    String(initial.current.value ?? (account.concurrency || 1)),
-                  );
-              }}
-            />
-            自动（随并发）
-          </label>
-        )}
-        {error && (
-          <p role="alert" className="bad-text">
-            {error}
-          </p>
-        )}
-        {notice && <p role="status">{notice}</p>}
-        <footer>
-          <button type="button" disabled={busy} onClick={close}>
-            取消
-          </button>
-          <button
-            type="submit"
-            className="primary"
-            disabled={busy || notice === "已确认生效"}
-          >
-            {busy ? (
-              <LoaderCircle className="spin" size={15} />
-            ) : (
-              <Check size={15} />
-            )}
-            保存
-          </button>
-        </footer>
-      </form>
-    </div>,
+          自动（随并发）
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="bad-text">
+          {error}
+        </p>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      <footer>
+        <button type="button" disabled={busy} onClick={close}>
+          取消
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={busy || notice === "已确认生效"}
+        >
+          {busy ? (
+            <LoaderCircle className="spin" size={15} />
+          ) : (
+            <Check size={15} />
+          )}
+          保存
+        </button>
+      </footer>
+    </Sheet>,
     document.body,
   );
 }

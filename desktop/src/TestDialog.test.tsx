@@ -34,7 +34,6 @@ const account: Account = {
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 };
 const models = [
   { id: "claude-custom-model", display_name: "Claude custom", type: "model" },
@@ -439,7 +438,10 @@ it("chooses an upcoming API Key plan, ignoring expired, invalid and inactive cyc
   } as UsageSummary;
   expect(nextCycleAppointment(usage)).toBe(Date.parse("2030-01-02T02:01:02Z"));
   expect(
-    nextCycleAppointment(undefined, [windowAt("unknown", null)]),
+    nextCycleAppointment({
+      ...cycleUsage(),
+      windows: [windowAt("unknown", null)],
+    }),
   ).toBeNull();
   expect(
     nextCycleAppointment({
@@ -451,7 +453,10 @@ it("chooses an upcoming API Key plan, ignoring expired, invalid and inactive cyc
     }),
   ).toBeNull();
   expect(
-    nextCycleAppointment(undefined, [windowAt("5h", "2030-01-02T15:59:59Z")]),
+    nextCycleAppointment({
+      ...cycleUsage(),
+      windows: [windowAt("5h", "2030-01-02T15:59:59Z")],
+    }),
   ).toBe(Date.parse("2030-01-02T16:00:02Z"));
 });
 it("retains the edited appointment when cycle time is unavailable or its read fails", async () => {
@@ -780,6 +785,34 @@ it("keeps the selected connection model during refresh and failure, then drops r
   expect(select.value).toBe(models[0].id);
   expect(select.textContent).toContain("当前不可用");
   expect(select.options).toHaveLength(2);
+});
+
+it("closes on Escape pressed inside the dialog but not on a backdrop press while a test runs", async () => {
+  const close = vi.fn();
+  const previous = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation((method, path, body) =>
+    method === "POST" && path === "/accounts/42/operations"
+      ? new Promise(() => {})
+      : previous(method, path, body),
+  );
+  await act(async () =>
+    root.render(<TestDialog account={account} online close={close} />),
+  );
+  await act(async () => startButton().click());
+  await act(async () =>
+    container
+      .querySelector(".modal-backdrop")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  expect(close).not.toHaveBeenCalled();
+  await act(async () =>
+    container
+      .querySelector("select")!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+  );
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("cancels an in-flight submission as soon as its job ID arrives without reusing stale IDs", async () => {

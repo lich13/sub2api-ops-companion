@@ -32,7 +32,6 @@ const account: Account = {
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 };
 
 type Detection = {
@@ -705,6 +704,58 @@ describe("scheduled model detection", () => {
     await settle();
     expect(container.textContent).toBe("");
     expect(report).not.toHaveBeenCalled();
+  });
+
+  it("cannot be closed while a save is in flight", async () => {
+    const close = vi.fn();
+    let finishSave!: (value: Detection) => void;
+    vi.mocked(api).mockImplementation(async (method, path) => {
+      if (method === "PUT" && path === "/accounts/42/model-detection")
+        return new Promise<Detection>((resolve) => {
+          finishSave = resolve;
+        }) as never;
+      if (method === "GET" && path === "/accounts/42/model-detection")
+        return baseDetection as never;
+      if (method === "GET" && path === "/accounts/42/models?purpose=model_test")
+        return models as never;
+      throw new Error("unexpected " + method + " " + path);
+    });
+    await act(async () =>
+      root.render(
+        <ModelDetectionDialog
+          account={account}
+          online
+          close={close}
+          report={vi.fn()}
+        />,
+      ),
+    );
+    await settle();
+    await act(async () =>
+      container
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+        .click(),
+    );
+    await act(async () => button("保存").click());
+    const closeButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="关闭定时检测"]',
+    )!;
+    expect(closeButton.disabled).toBe(true);
+    await act(async () => {
+      closeButton.click();
+      button("保存").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    expect(close).not.toHaveBeenCalled();
+    await act(async () =>
+      finishSave({
+        ...baseDetection,
+        enabled: true,
+        version: "detection-version-2",
+      }),
+    );
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("cancels a queued task and refreshes the terminal task state", async () => {

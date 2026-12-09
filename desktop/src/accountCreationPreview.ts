@@ -77,7 +77,6 @@ export function creationPreview(
       schedulable: true,
       available: true,
       blockers: [],
-      usage_windows: [],
     });
     emit();
     return { id, name: value.name, platform: value.platform, type: value.type };

@@ -71,7 +71,6 @@ const account = (item: PriorityAccount): Account => ({
   last_error_status: null,
   error_message: "",
   success_after_error: false,
-  usage_windows: [],
 });
 
 const openaiItems = [

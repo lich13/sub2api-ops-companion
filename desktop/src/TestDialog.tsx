@@ -10,17 +10,12 @@ import { LoaderCircle, RefreshCw, Play, Square, X } from "lucide-react";
 import { api, command } from "./bridge";
 import { errorMessage } from "./bridgeError";
 import "./dialogs.css";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import {
   fullTime,
   type Account,
   type TestEvent,
   type UsageSummary,
-  type UsageWindow,
 } from "./types";
 import {
   submitOperation,
@@ -35,7 +30,6 @@ import {
   type Operation,
 } from "./accountOperations";
 import { readAccountModels, modelDirectoryRevoked } from "./accountModels";
-import { useBackAction } from "./mobile";
 
 type TestMode =
   | "default"
@@ -101,12 +95,11 @@ export function appointmentTimestamp(value: string) {
 }
 export function nextCycleAppointment(
   usage: UsageSummary | undefined,
-  windows: UsageWindow[] = [],
   now = Date.now(),
 ) {
   const quota = usage?.key_quota?.state === "ok" ? usage.key_quota : undefined;
   const resets = [
-    ...(usage?.windows ?? windows)
+    ...(usage?.windows ?? [])
       .filter(
         (window) => window.status !== "error" && window.status !== "unknown",
       )
@@ -138,7 +131,6 @@ export default function TestDialog({
   online: boolean;
   close: () => void;
 }) {
-  useBackAction(true, dismiss);
   const operations = useSyncExternalStore(subscribeOperations, getOperations);
   const scheduled = operations.filter(
     (job) =>
@@ -175,12 +167,7 @@ export default function TestDialog({
   const operationId = useRef<string | null>(null);
   const running = useRef(false),
     alive = useRef(true),
-    cancelled = useRef(false),
-    dialog = useRef<HTMLElement>(null);
-  useDialogFocus(dialog);
-  const backdrop = useBackdropDismiss(() => {
-    if (!busy) dismiss();
-  });
+    cancelled = useRef(false);
   const loadModels = useEffectEvent(readModels);
   useEffect(() => {
     alive.current = true;
@@ -346,7 +333,7 @@ export default function TestDialog({
         ? await api<UsageSummary>("GET", `/accounts/${account.id}/usage`)
         : account.usage;
       if (!alive.current) return;
-      const at = nextCycleAppointment(usage, account.usage_windows ?? []);
+      const at = nextCycleAppointment(usage);
       if (at == null) {
         setError("暂无可用的周期重置时间，请手动设置预约时间。");
         return;
@@ -500,297 +487,281 @@ export default function TestDialog({
     }
   }
   return (
-    <div
-      className="modal-backdrop modal-backdrop--sheet"
-      {...backdrop}
-      onKeyDown={(e) => {
-        if (isCleanEscape(e)) {
-          e.stopPropagation();
-          dismiss();
-        }
+    <Sheet
+      label="测试连接"
+      backdropClassName="modal-backdrop modal-backdrop--sheet"
+      className="test-dialog"
+      onEscape={dismiss}
+      onBack={dismiss}
+      onBackdrop={() => {
+        if (!busy) dismiss();
       }}
     >
-      <section
-        ref={dialog}
-        className="test-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="测试连接"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header>
-          <div>
-            <h2>测试连接</h2>
-            <strong title={account.name}>{account.name}</strong>
-          </div>
-          <button className="icon-button" title="关闭测试" onClick={dismiss}>
-            <X size={18} />
-          </button>
-        </header>
-        <div className="test-controls">
-          <label>
-            执行
-            <select
-              aria-label="执行方式"
-              disabled={busy || cycleBusy}
-              value={execution}
-              onChange={(e) => {
-                setExecution(e.target.value);
-                if (e.target.value !== "now") {
-                  setScheduledAt((previous) => previous || nextBeijingMinute());
-                  if (
-                    mode !== (account.platform === "grok" ? "text" : "default")
-                  )
-                    changeMode(
-                      account.platform === "grok" ? "text" : "default",
-                    );
-                }
-              }}
+      <header>
+        <div>
+          <h2>测试连接</h2>
+          <strong title={account.name}>{account.name}</strong>
+        </div>
+        <button
+          className="icon-button"
+          title="关闭测试"
+          aria-label="关闭测试"
+          onClick={dismiss}
+        >
+          <X size={18} />
+        </button>
+      </header>
+      <div className="test-controls">
+        <label>
+          执行
+          <select
+            aria-label="执行方式"
+            disabled={busy || cycleBusy}
+            value={execution}
+            onChange={(e) => {
+              setExecution(e.target.value);
+              if (e.target.value !== "now") {
+                setScheduledAt((previous) => previous || nextBeijingMinute());
+                if (mode !== (account.platform === "grok" ? "text" : "default"))
+                  changeMode(account.platform === "grok" ? "text" : "default");
+              }
+            }}
+          >
+            <option value="now">立即</option>
+            <option value="scheduled">指定时间</option>
+            {account.platform === "openai" && account.type === "oauth" && (
+              <option value="cycle">持续预约 · 最近周期 +3 秒</option>
+            )}
+          </select>
+        </label>
+        {execution === "scheduled" && (
+          <div className="test-schedule-time">
+            <label>
+              预约时间（北京时间）
+              <input
+                aria-label="预约时间"
+                type="datetime-local"
+                step={1}
+                value={scheduledAt}
+                disabled={busy || cycleBusy}
+                onChange={(e) => setScheduledAt(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={busy || cycleBusy || !online}
+              onClick={() => void fillCycleTime()}
             >
-              <option value="now">立即</option>
-              <option value="scheduled">指定时间</option>
-              {account.platform === "openai" && account.type === "oauth" && (
-                <option value="cycle">持续预约 · 最近周期 +3 秒</option>
-              )}
-            </select>
-          </label>
-          {execution === "scheduled" && (
-            <div className="test-schedule-time">
-              <label>
-                预约时间（北京时间）
-                <input
-                  aria-label="预约时间"
-                  type="datetime-local"
-                  step={1}
-                  value={scheduledAt}
-                  disabled={busy || cycleBusy}
-                  onChange={(e) => setScheduledAt(e.target.value)}
-                />
-              </label>
+              {cycleBusy ? <LoaderCircle size={13} className="spin" /> : null}
+              最近周期 +3 秒
+            </button>
+          </div>
+        )}
+        <label>
+          模式
+          <select
+            disabled={busy || appointment}
+            value={mode}
+            onChange={(e) => changeMode(e.target.value as TestMode)}
+          >
+            {choices.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!standalone && (
+          <label>
+            模型
+            <span className="model-directory-control">
+              <select
+                aria-label="测试模型"
+                disabled={busy || loading}
+                value={model}
+                onChange={(e) => {
+                  if (
+                    imageModel !==
+                    (account.platform === "openai" &&
+                      mode === "default" &&
+                      e.target.value.startsWith("gpt-image-"))
+                  )
+                    clearMedia();
+                  setModel(e.target.value);
+                }}
+              >
+                <option value="">默认模型</option>
+                {model && !availableIds.has(model) && (
+                  <option value={model}>{model}（当前不可用）</option>
+                )}
+                {available.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.display_name || m.id}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
-                disabled={busy || cycleBusy || !online}
-                onClick={() => void fillCycleTime()}
+                className="icon-button"
+                aria-label="刷新模型列表"
+                disabled={busy || loading || !online}
+                onClick={() => void readModels(true)}
               >
-                {cycleBusy ? <LoaderCircle size={13} className="spin" /> : null}
-                最近周期 +3 秒
+                <RefreshCw size={16} className={loading ? "spin" : undefined} />
               </button>
-            </div>
-          )}
-          {continuous && (
-            <p className="muted">
-              按最近周期重置后 3 秒持续测试，7d 满额且 429 时停止。
-            </p>
-          )}
-          <label>
-            模式
-            <select
-              disabled={busy || appointment}
-              value={mode}
-              onChange={(e) => changeMode(e.target.value as TestMode)}
-            >
-              {choices.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+            </span>
           </label>
-          {!standalone && (
-            <label>
-              模型
-              <span className="model-directory-control">
-                <select
-                  aria-label="测试模型"
-                  disabled={busy || loading}
-                  value={model}
-                  onChange={(e) => {
-                    if (
-                      imageModel !==
-                      (account.platform === "openai" &&
-                        mode === "default" &&
-                        e.target.value.startsWith("gpt-image-"))
+        )}
+        {hasPrompt && (
+          <label className="test-prompt">
+            提示词
+            <textarea
+              value={prompt}
+              placeholder={imageModel ? defaults.image : defaults[mode]}
+              maxLength={16000}
+              disabled={busy}
+              onChange={(e) => setPrompt(e.target.value)}
+            />
+          </label>
+        )}
+        {((account.platform === "grok" &&
+          ["image", "video", "stt"].includes(mode)) ||
+          imageModel) && (
+          <label className="test-upload">
+            {mode === "stt" ? "音频素材（可选）" : "图片素材（可选）"}
+            <input
+              key={`${mode}-${imageModel}`}
+              type="file"
+              accept={
+                mode === "stt"
+                  ? "audio/*,.wav,.mp3,.m4a,.ogg,.webm"
+                  : "image/png,image/jpeg,image/webp,image/gif"
+              }
+              disabled={busy}
+              onChange={(e) => void chooseFile(e.target.files?.[0])}
+            />
+            {fileName && <span>{fileName}</span>}
+          </label>
+        )}
+      </div>
+      {scheduled.length > 0 && (
+        <ul className="test-schedules">
+          {scheduled.map((job) => (
+            <li key={job.id}>
+              <div>
+                <time>{fullTime(job.scheduled_at)}</time>
+                <span>{`${job.repeat ? "持续预约 · " : ""}${String(job.requested.model_id || "默认模型")}`}</span>
+              </div>
+              <span>
+                {job.repeat_reason ||
+                  (
+                    {
+                      queued: "待执行",
+                      running: "测试中",
+                      checking: "核对中",
+                      needs_confirmation: "待核对",
+                      completed: "准备下一次预约",
+                    } as Record<string, string>
+                  )[job.status]}
+              </span>
+              {(job.status === "queued" || repeating(job)) && (
+                <button
+                  className="icon-button"
+                  aria-label={
+                    repeating(job)
+                      ? "停止连续预约"
+                      : `取消预约 ${fullTime(job.scheduled_at)}`
+                  }
+                  disabled={busy || !online}
+                  onClick={() => {
+                    void api<Operation>(
+                      "POST",
+                      `/account-operations/${job.id}/cancel`,
+                      {},
                     )
-                      clearMedia();
-                    setModel(e.target.value);
+                      .then((result) => {
+                        if (alive.current) publishOperation(result);
+                      })
+                      .catch((e) => {
+                        if (alive.current) setError(errorMessage(e));
+                      });
                   }}
                 >
-                  <option value="">默认模型</option>
-                  {model && !availableIds.has(model) && (
-                    <option value={model}>{model}（当前不可用）</option>
-                  )}
-                  {available.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.display_name || m.id}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="刷新模型列表"
-                  disabled={busy || loading || !online}
-                  onClick={() => void readModels(true)}
-                >
-                  <RefreshCw
-                    size={16}
-                    className={loading ? "spin" : undefined}
-                  />
+                  <X size={15} />
                 </button>
-              </span>
-            </label>
-          )}
-          {hasPrompt && (
-            <label className="test-prompt">
-              提示词
-              <textarea
-                value={prompt}
-                placeholder={imageModel ? defaults.image : defaults[mode]}
-                maxLength={16000}
-                disabled={busy}
-                onChange={(e) => setPrompt(e.target.value)}
-              />
-            </label>
-          )}
-          {((account.platform === "grok" &&
-            ["image", "video", "stt"].includes(mode)) ||
-            imageModel) && (
-            <label className="test-upload">
-              {mode === "stt" ? "音频素材（可选）" : "图片素材（可选）"}
-              <input
-                key={`${mode}-${imageModel}`}
-                type="file"
-                accept={
-                  mode === "stt"
-                    ? "audio/*,.wav,.mp3,.m4a,.ogg,.webm"
-                    : "image/png,image/jpeg,image/webp,image/gif"
-                }
-                disabled={busy}
-                onChange={(e) => void chooseFile(e.target.files?.[0])}
-              />
-              {fileName && <span>{fileName}</span>}
-            </label>
-          )}
-        </div>
-        {scheduled.length > 0 && (
-          <ul className="test-schedules">
-            {scheduled.map((job) => (
-              <li key={job.id}>
-                <div>
-                  <time>{fullTime(job.scheduled_at)}</time>
-                  <span>{`${job.repeat ? "持续预约 · " : ""}${String(job.requested.model_id || "默认模型")}`}</span>
-                </div>
-                <span>
-                  {job.repeat_reason ||
-                    (
-                      {
-                        queued: "待执行",
-                        running: "测试中",
-                        checking: "核对中",
-                        needs_confirmation: "待核对",
-                        completed: "准备下一次预约",
-                      } as Record<string, string>
-                    )[job.status]}
-                </span>
-                {(job.status === "queued" || repeating(job)) && (
-                  <button
-                    className="icon-button"
-                    aria-label={
-                      repeating(job)
-                        ? "停止连续预约"
-                        : `取消预约 ${fullTime(job.scheduled_at)}`
-                    }
-                    disabled={busy || !online}
-                    onClick={() => {
-                      void api<Operation>(
-                        "POST",
-                        `/account-operations/${job.id}/cancel`,
-                        {},
-                      )
-                        .then((result) => {
-                          if (alive.current) publishOperation(result);
-                        })
-                        .catch((e) => {
-                          if (alive.current) setError(errorMessage(e));
-                        });
-                    }}
-                  >
-                    <X size={15} />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="test-result" aria-live="polite">
-          {!online && <p className="bad-text">当前离线，请恢复连接后操作。</p>}
-          {modelError && (
-            <p className="bad-text" role="alert">
-              {modelError}
-            </p>
-          )}
-          {mediaState === "reading" && (
-            <p className="muted" role="status">
-              正在读取素材
-            </p>
-          )}
-          {status && (
-            <div className="test-status">
-              {busy && <LoaderCircle size={14} className="spin" />}
-              {status}
-              {result?.duration_ms != null && (
-                <span>
-                  {(result.duration_ms / 1000).toFixed(2)} s ·{" "}
-                  {fullTime(result.completed_at)}
-                </span>
               )}
-            </div>
-          )}
-          {text && <pre>{text}</pre>}
-          {outputs.map((event, i) => (
-            <div className="test-media" key={i}>
-              {event.image_url && (
-                <img src={event.image_url} alt="测试生成图片" />
-              )}
-              {event.audio_url && <audio src={event.audio_url} controls />}
-              {event.video_url && <video src={event.video_url} controls />}
-            </div>
+            </li>
           ))}
-          {error && (
-            <p className="bad-text" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-        <footer>
-          {busy ? (
-            appointment ? (
-              <button disabled>
-                <LoaderCircle size={13} className="spin" />
-                正在提交预约
-              </button>
-            ) : (
-              <button onClick={() => void cancel()}>
-                <Square size={13} />
-                取消
-              </button>
-            )
-          ) : (
-            <button
-              disabled={
-                !online ||
-                cycleBusy ||
-                !!mediaState ||
-                (continuous && existingCycle)
-              }
-              onClick={() => void start()}
-            >
-              <Play size={13} />
-              {appointment ? "预约测试" : "开始测试"}
+        </ul>
+      )}
+      <div className="test-result" aria-live="polite">
+        {!online && <p className="bad-text">当前离线，请恢复连接后操作。</p>}
+        {modelError && (
+          <p className="bad-text" role="alert">
+            {modelError}
+          </p>
+        )}
+        {mediaState === "reading" && (
+          <p className="muted" role="status">
+            正在读取素材
+          </p>
+        )}
+        {status && (
+          <div className="test-status">
+            {busy && <LoaderCircle size={14} className="spin" />}
+            {status}
+            {result?.duration_ms != null && (
+              <span>
+                {(result.duration_ms / 1000).toFixed(2)} s ·{" "}
+                {fullTime(result.completed_at)}
+              </span>
+            )}
+          </div>
+        )}
+        {text && <pre>{text}</pre>}
+        {outputs.map((event, i) => (
+          <div className="test-media" key={i}>
+            {event.image_url && (
+              <img src={event.image_url} alt="测试生成图片" />
+            )}
+            {event.audio_url && <audio src={event.audio_url} controls />}
+            {event.video_url && <video src={event.video_url} controls />}
+          </div>
+        ))}
+        {error && (
+          <p className="bad-text" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+      <footer>
+        {busy ? (
+          appointment ? (
+            <button disabled>
+              <LoaderCircle size={13} className="spin" />
+              正在提交预约
             </button>
-          )}
-        </footer>
-      </section>
-    </div>
+          ) : (
+            <button onClick={() => void cancel()}>
+              <Square size={13} />
+              取消
+            </button>
+          )
+        ) : (
+          <button
+            disabled={
+              !online ||
+              cycleBusy ||
+              !!mediaState ||
+              (continuous && existingCycle)
+            }
+            onClick={() => void start()}
+          >
+            <Play size={13} />
+            {appointment ? "预约测试" : "开始测试"}
+          </button>
+        )}
+      </footer>
+    </Sheet>
   );
 }

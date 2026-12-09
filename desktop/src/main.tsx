@@ -1,5 +1,4 @@
 import {
-  bridgeFailure,
   credentialsRequired,
   errorMessage,
   ignoredFailure,
@@ -14,6 +13,7 @@ import React, {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   Check,
@@ -41,7 +41,14 @@ import {
   X,
 } from "lucide-react";
 import { api, command, preview, subscribe } from "./bridge";
-import { bindServerCapabilities, syncServerCapabilities } from "./capabilities";
+import { bindServerCapabilities } from "./capabilities";
+import {
+  getObservedSnapshot,
+  mergeIncomingState,
+  noteIncomingState,
+  publishObservedAt,
+  subscribeObservedStore,
+} from "./viewState";
 import { subscribeObserved } from "./tauriEvents";
 import { isAccountSort, readAccountSort, saveAccountSort } from "./accountSort";
 import {
@@ -55,7 +62,6 @@ import {
   fullTime,
   initialState,
   type Account,
-  type Config,
   type Group,
   type OpsError,
   type Preferences,
@@ -66,6 +72,7 @@ import "./tokens.css";
 import "./style.css";
 import { KeyQuotaProvider, KeyQuotaRefreshSettings } from "./KeyQuotaSettings";
 import { useErrorFeed, type ErrorCategory } from "./useErrorFeed";
+import { useConfig } from "./useConfig";
 import { MiniUsage, QuotaRefresh } from "./AccountControls";
 import { useConnectionBatch, ConnectionBatchResults } from "./ConnectionBatch";
 import {
@@ -86,11 +93,8 @@ import ConnectionView from "./ConnectionView";
 import ClientUpdateCard from "./ClientUpdateCard";
 import { SwitchControl as Switch } from "./SwitchControl";
 import DegradationAction, { DegradationBadge } from "./DegradationMark";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { isCleanEscape, useDialogFocus } from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { listenBack, useBackAction } from "./mobile";
 import { getVersion as getRuntimeVersion } from "@tauri-apps/api/app";
 
@@ -203,248 +207,6 @@ if (typeof window !== "undefined" && import.meta.env.MODE === "test") {
   prewarmSecondarySurfaces();
 }
 
-let latestObservedAt = "";
-const observedSubscribers = new Set<() => void>();
-function publishObservedAt(next: string | null | undefined) {
-  const value = next ?? "";
-  if (value !== latestObservedAt) {
-    latestObservedAt = value;
-    for (const cb of observedSubscribers) cb();
-  }
-}
-function subscribeObservedStore(cb: () => void) {
-  observedSubscribers.add(cb);
-  return () => {
-    observedSubscribers.delete(cb);
-  };
-}
-function getObservedSnapshot() {
-  return latestObservedAt;
-}
-
-function sameStringArray(
-  a: readonly string[] | null | undefined,
-  b: readonly string[] | null | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-function sameConnections(
-  a: readonly SavedConnection[] | undefined,
-  b: readonly SavedConnection[] | undefined,
-): boolean {
-  if (a === b) return true;
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i++) {
-    if (
-      left[i].name !== right[i].name ||
-      left[i].base_url !== right[i].base_url
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function samePreferences(a: Preferences, b: Preferences): boolean {
-  if (a === b) return true;
-  if (
-    a.base_url !== b.base_url ||
-    (a.model_test_concurrency ?? null) !== (b.model_test_concurrency ?? null) ||
-    !sameStringArray(a.record_columns ?? null, b.record_columns ?? null) ||
-    !sameConnections(a.connections, b.connections)
-  ) {
-    return false;
-  }
-  const mpA = a.model_test_preferences;
-  const mpB = b.model_test_preferences;
-  if (mpA === mpB) return true;
-  const keysA = mpA ? Object.keys(mpA) : [];
-  const keysB = mpB ? Object.keys(mpB) : [];
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    const va = mpA![key];
-    const vb = mpB?.[key];
-    if (!vb || va.engine !== vb.engine || va.sample_count !== vb.sample_count) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function sameUpstreamConnection(
-  a: ViewState["upstream_connection"],
-  b: ViewState["upstream_connection"],
-): boolean {
-  const left = a ?? null;
-  const right = b ?? null;
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.state === right.state &&
-    left.endpoint === right.endpoint &&
-    left.http_status === right.http_status &&
-    left.message === right.message &&
-    left.retryable === right.retryable &&
-    left.checked_at === right.checked_at
-  );
-}
-
-function deepSameJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a == null || b == null) return false;
-  if (typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-      return false;
-    for (let i = 0; i < a.length; i++) {
-      if (!deepSameJson(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i++) {
-    const key = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
-    if (!deepSameJson(objA[key], objB[key])) return false;
-  }
-  return true;
-}
-
-function sameAccountRecord(a: Account, b: Account): boolean {
-  if (a === b) return true;
-  if (
-    a.id !== b.id ||
-    a.version !== b.version ||
-    a.schedulable !== b.schedulable ||
-    a.available !== b.available ||
-    a.status !== b.status ||
-    a.priority !== b.priority ||
-    a.concurrency !== b.concurrency ||
-    a.load_factor !== b.load_factor ||
-    a.parent_account_id !== b.parent_account_id ||
-    a.name !== b.name ||
-    a.platform !== b.platform ||
-    a.type !== b.type ||
-    a.recoverable !== b.recoverable ||
-    a.recovery_selectable !== b.recovery_selectable ||
-    a.last_success_at !== b.last_success_at ||
-    a.last_called_at !== b.last_called_at ||
-    a.last_error_at !== b.last_error_at ||
-    a.last_error_id !== b.last_error_id ||
-    a.last_error_code !== b.last_error_code ||
-    a.last_error_status !== b.last_error_status ||
-    a.error_message !== b.error_message ||
-    a.success_after_error !== b.success_after_error ||
-    a.group_ids.length !== b.group_ids.length ||
-    a.blockers.length !== b.blockers.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < a.group_ids.length; i++) {
-    if (a.group_ids[i] !== b.group_ids[i]) return false;
-  }
-  return (
-    deepSameJson(a.blockers, b.blockers) &&
-    deepSameJson(a.operation_versions, b.operation_versions) &&
-    deepSameJson(a.settings_capabilities, b.settings_capabilities) &&
-    deepSameJson(a.degradation_mark, b.degradation_mark) &&
-    deepSameJson(a.model_detection, b.model_detection) &&
-    deepSameJson(a.recovery_monitor, b.recovery_monitor) &&
-    deepSameJson(a.auto_reset_credit, b.auto_reset_credit) &&
-    deepSameJson(a.usage_windows, b.usage_windows) &&
-    deepSameJson(a.usage, b.usage)
-  );
-}
-
-function shareSnapshotAccounts(
-  prevAccounts: Account[],
-  nextAccounts: Account[],
-): Account[] {
-  if (prevAccounts === nextAccounts || !prevAccounts.length)
-    return nextAccounts;
-  const prevById = new Map<number, Account>();
-  for (let i = 0; i < prevAccounts.length; i++) {
-    const item = prevAccounts[i];
-    prevById.set(item.id, item);
-  }
-  let allSameOrderAndRef = prevAccounts.length === nextAccounts.length;
-  const shared = new Array<Account>(nextAccounts.length);
-  for (let i = 0; i < nextAccounts.length; i++) {
-    const nextItem = nextAccounts[i];
-    const prevItem = prevById.get(nextItem.id);
-    if (prevItem && sameAccountRecord(prevItem, nextItem)) {
-      shared[i] = prevItem;
-      if (allSameOrderAndRef && prevAccounts[i] !== prevItem) {
-        allSameOrderAndRef = false;
-      }
-    } else {
-      shared[i] = nextItem;
-      allSameOrderAndRef = false;
-    }
-  }
-  return allSameOrderAndRef ? prevAccounts : shared;
-}
-
-function mergeIncomingState(prev: ViewState, next: ViewState): ViewState {
-  publishObservedAt(next.snapshot?.observed_at);
-  const prevKey = `${prev.preferences.base_url}:${prev.connected}:${prev.connection_revision ?? 0}`;
-  const nextKey = `${next.preferences.base_url}:${next.connected}:${next.connection_revision ?? 0}`;
-  syncServerCapabilities(
-    nextKey,
-    next.connected,
-    next.key_quota_fast_read,
-    next.operation_long_poll,
-  );
-  if (
-    prevKey === nextKey &&
-    prev.snapshot &&
-    next.snapshot &&
-    prev.snapshot_revision &&
-    prev.snapshot_revision === next.snapshot_revision
-  ) {
-    if (
-      prev.online === next.online &&
-      prev.error === next.error &&
-      prev.foreground === next.foreground &&
-      prev.initializing === next.initializing &&
-      (prev.key_quota_fast_read ?? false) ===
-        (next.key_quota_fast_read ?? false) &&
-      (prev.operation_long_poll ?? false) ===
-        (next.operation_long_poll ?? false) &&
-      samePreferences(prev.preferences, next.preferences) &&
-      sameUpstreamConnection(prev.upstream_connection, next.upstream_connection)
-    ) {
-      return prev;
-    }
-    return { ...next, snapshot: prev.snapshot };
-  }
-  if (prevKey === nextKey && prev.snapshot && next.snapshot) {
-    const sharedAccounts = shareSnapshotAccounts(
-      prev.snapshot.accounts,
-      next.snapshot.accounts,
-    );
-    if (sharedAccounts !== next.snapshot.accounts) {
-      return {
-        ...next,
-        snapshot: { ...next.snapshot, accounts: sharedAccounts },
-      };
-    }
-  }
-  return next;
-}
-
 function LazyAccountCreationButton({
   accounts,
   online,
@@ -464,15 +226,13 @@ function LazyAccountCreationButton({
         添加账号
       </button>
       {opened === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyAccountCreationDialog
-            key={connectionKey}
-            accounts={accounts}
-            online={online}
-            close={() => setOpened(null)}
-            report={report}
-          />
-        </Suspense>
+        <LazyAccountCreationDialog
+          key={connectionKey}
+          accounts={accounts}
+          online={online}
+          close={() => setOpened(null)}
+          report={report}
+        />
       )}
     </>
   );
@@ -505,15 +265,143 @@ function SnapshotObservedTime({ fallback }: { fallback?: string | null }) {
   );
   return <Time at={observed || fallback} />;
 }
+type EventTab = ErrorCategory | "recoveries" | "logs";
 export default function App() {
   const [state, setState] = useState<ViewState>(initialState),
     [ready, setReady] = useState(false),
     [page, setPage] = useState<Page>("accounts"),
     [accountSort, setAccountSort] = useState(readAccountSort),
-    [toast, setToast] = useState(""),
-    [pendingScheduleIds, setPendingScheduleIds] = useState<ReadonlySet<number>>(
-      () => new Set(),
-    ),
+    [toast, showToast] = useState<{ text: string } | null>(null),
+    [runtimeVersion, setRuntimeVersion] = useState<string | null>(null),
+    [eventTab, setEventTab] = useState<EventTab>("degradation"),
+    [featureSubtab, setFeatureSubtab] = useState("recovery");
+  // A fresh object each time, so repeating a message restarts its timer.
+  const setToast = useCallback((text: string) => showToast({ text }), []);
+  const report = useCallback(
+    (e: unknown) => {
+      if (!ignoredFailure(e)) setToast(errorMessage(e));
+    },
+    [setToast],
+  );
+  useEffect(() => {
+    let disposed = false;
+    let un: () => void = () => {};
+    let unObserved: () => void = () => {};
+    let sawState = false;
+    const accept = (s: ViewState) => {
+      noteIncomingState(s);
+      setState((prev) => mergeIncomingState(prev, s));
+    };
+    void (async () => {
+      [un, unObserved] = await Promise.all([
+        subscribe((s) => {
+          if (disposed) return;
+          sawState = true;
+          accept(s);
+        }),
+        subscribeObserved((obs) => {
+          if (!disposed) publishObservedAt(obs);
+        }),
+      ]);
+      const s = await command("get_state");
+      if (!disposed) {
+        if (!sawState) accept(s);
+        setReady(true);
+      } else {
+        un();
+        unObserved();
+      }
+    })().catch(report);
+    const online = () => void command("refresh").catch(report);
+    window.addEventListener("online", online);
+    return () => {
+      disposed = true;
+      un();
+      unObserved();
+      window.removeEventListener("online", online);
+    };
+  }, [report]);
+  useEffect(() => {
+    if (toast) {
+      const id = setTimeout(() => showToast(null), 6000);
+      return () => clearTimeout(id);
+    }
+  }, [toast]);
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void getRuntimeVersion()
+      .then(setRuntimeVersion)
+      .catch(() => {});
+  }, []);
+  const connectionKey = connectionIdentity(state);
+  return (
+    <Workspace
+      key={connectionKey}
+      connectionKey={connectionKey}
+      state={state}
+      ready={ready}
+      page={page}
+      setPage={setPage}
+      accountSort={accountSort}
+      setAccountSort={setAccountSort}
+      setToast={setToast}
+      report={report}
+      runtimeVersion={runtimeVersion}
+      eventTab={eventTab}
+      setEventTab={setEventTab}
+      featureSubtab={featureSubtab}
+      setFeatureSubtab={setFeatureSubtab}
+      toast={
+        toast && (
+          <div className="toast" role="status">
+            <span>{toast.text}</span>
+            <button aria-label="关闭提示" onClick={() => showToast(null)}>
+              <X size={14} />
+            </button>
+          </div>
+        )
+      }
+    />
+  );
+}
+// Everything that belongs to one connection. App keys it by the connection, so
+// a switch starts it over instead of resetting each piece of state by hand.
+function Workspace({
+  connectionKey,
+  state,
+  ready,
+  page,
+  setPage,
+  accountSort,
+  setAccountSort,
+  setToast,
+  report,
+  runtimeVersion,
+  eventTab,
+  setEventTab,
+  featureSubtab,
+  setFeatureSubtab,
+  toast,
+}: {
+  connectionKey: string;
+  state: ViewState;
+  ready: boolean;
+  page: Page;
+  setPage: (page: Page) => void;
+  accountSort: ReturnType<typeof readAccountSort>;
+  setAccountSort: (sort: ReturnType<typeof readAccountSort>) => void;
+  setToast: (text: string) => void;
+  report: (e: unknown) => void;
+  runtimeVersion: string | null;
+  eventTab: EventTab;
+  setEventTab: (tab: EventTab) => void;
+  featureSubtab: string;
+  setFeatureSubtab: (tab: string) => void;
+  toast: ReactNode;
+}) {
+  const [pendingScheduleIds, setPendingScheduleIds] = useState<
+      ReadonlySet<number>
+    >(() => new Set()),
     [optimisticSchedulable, setOptimisticSchedulable] = useState<
       ReadonlyMap<number, boolean>
     >(() => new Map()),
@@ -524,11 +412,6 @@ export default function App() {
     [platform, setPlatform] = useState(""),
     [filter, setFilter] = useState(""),
     [type, setType] = useState(""),
-    [config, setConfig] = useState<Config | null>(null),
-    [runtimeVersion, setRuntimeVersion] = useState<string | null>(null),
-    [eventTab, setEventTab] = useState<ErrorCategory | "recoveries" | "logs">(
-      "degradation",
-    ),
     [selected, setSelected] = useState<Set<number>>(new Set()),
     [removedIds, setRemovedIds] = useState<Set<number>>(new Set()),
     [filtersOpen, setFiltersOpen] = useState(false),
@@ -545,12 +428,8 @@ export default function App() {
       requireKey?: boolean;
     } | null>(null),
     [switcherOpen, setSwitcherOpen] = useState(false),
-    [featureSubtab, setFeatureSubtab] = useState("recovery"),
-    discardRef = useRef<HTMLElement>(null),
-    connectionModalRef = useRef<HTMLDivElement>(null),
     groupsSurfaceRef = useRef<HTMLDivElement>(null),
     filtersSheetRef = useRef<HTMLDivElement>(null),
-    drawerRef = useRef<HTMLElement>(null),
     pendingScheduleRef = useRef(new Set<number>()),
     optimisticScheduleRef = useRef(new Map<number, boolean>()),
     detailGeneration = useRef(0);
@@ -625,26 +504,14 @@ export default function App() {
       setSwitchingUrl(null);
     }
   }
-  useDialogFocus(discardRef, !!leaveGroups);
-  useDialogFocus(connectionModalRef, !!connectionModal);
   useDialogFocus(groupsSurfaceRef, groupsOpen);
   useDialogFocus(filtersSheetRef, filtersOpen);
-  useDialogFocus(drawerRef, !!detail || detailBusy);
-  const leaveGroupsBackdrop = useBackdropDismiss(() => {
+  const keepGroupDrafts = () => {
     leaveGroups?.(false);
     setLeaveGroups(null);
-  });
-  const connectionModalBackdrop = useBackdropDismiss(() =>
-    setConnectionModal(null),
-  );
-  const detailBackdrop = useBackdropDismiss(closeDetail);
+  };
   useBackAction(groupsOpen, () => setGroupsOpen(false));
-  useBackAction(!!leaveGroups, () => {
-    leaveGroups?.(false);
-    setLeaveGroups(null);
-  });
   useBackAction(filtersOpen, () => setFiltersOpen(false));
-  useBackAction(!!detail || detailBusy, closeDetail);
   useEffect(() => {
     let disposed = false,
       off = () => {};
@@ -659,7 +526,7 @@ export default function App() {
       disposed = true;
       off();
     };
-  }, [page]);
+  }, [page, setPage]);
   const contentRef = useRef<HTMLDivElement>(null);
   const retainedScrollRef = useRef<{
     groups: number;
@@ -708,7 +575,7 @@ export default function App() {
       contentRef.current.scrollLeft = 0;
     }
     previousPage.current = page;
-  }, [page]);
+  }, [page, setAccountSort]);
   useEffect(() => {
     if (!ready || !state.connected || secondaryPrewarmed) return;
     if ("requestIdleCallback" in window) {
@@ -720,15 +587,7 @@ export default function App() {
     const timer = setTimeout(prewarmSecondarySurfaces, 1500);
     return () => clearTimeout(timer);
   }, [ready, state.connected]);
-  const connectionKey = connectionIdentity(state);
-  const [visitedRetained, setVisitedRetained] = useState<{
-    key: string;
-    groups: boolean;
-    priorities: boolean;
-    features: boolean;
-    settings: boolean;
-  }>({
-    key: connectionKey,
+  const [visitedRetained, setVisitedRetained] = useState({
     groups: false,
     priorities: false,
     features: false,
@@ -743,45 +602,29 @@ export default function App() {
         next === "features" ||
         next === "settings"
       ) {
-        setVisitedRetained((prev) => {
-          const sameKey = prev.key === connectionKey;
-          const groups = (sameKey && prev.groups) || next === "groups";
-          const priorities =
-            (sameKey && prev.priorities) || next === "priorities";
-          const features = (sameKey && prev.features) || next === "features";
-          const settings = (sameKey && prev.settings) || next === "settings";
-          if (
-            sameKey &&
-            prev.groups === groups &&
-            prev.priorities === priorities &&
-            prev.features === features &&
-            prev.settings === settings
-          ) {
-            return prev;
-          }
-          return { key: connectionKey, groups, priorities, features, settings };
-        });
+        setVisitedRetained((prev) =>
+          prev[next] ? prev : { ...prev, [next]: true },
+        );
       }
     },
-    [connectionKey],
+    [setPage],
+  );
+  const {
+    config,
+    setConfig,
+    error: configError,
+    retry: retryConfig,
+  } = useConfig(
+    page === "settings" ||
+      page === "features" ||
+      visitedRetained.features ||
+      visitedRetained.settings,
+    state.online,
   );
   useEffect(() => {
     bindOperationConnection(connectionKey);
     bindServerCapabilities(connectionKey);
   }, [connectionKey]);
-  useEffect(() => {
-    syncServerCapabilities(
-      connectionKey,
-      state.connected,
-      state.key_quota_fast_read,
-      state.operation_long_poll,
-    );
-  }, [
-    connectionKey,
-    state.connected,
-    state.key_quota_fast_read,
-    state.operation_long_poll,
-  ]);
   useEffect(() => bindAccountModelsConnection(connectionKey), [connectionKey]);
   const connectionBatch = useConnectionBatch({
     connectionKey,
@@ -791,40 +634,17 @@ export default function App() {
   });
   useEffect(() => {
     setSelected(new Set());
-  }, [query, group, platform, filter, type, connectionKey]);
+  }, [query, group, platform, filter, type]);
   useEffect(() => {
     closeDetail();
     setSwitcherOpen(false);
-  }, [page, connectionKey, eventTab]);
+  }, [page, eventTab]);
+  // A connection change while "discard drafts?" is still open keeps the drafts.
+  const pendingLeave = useRef(leaveGroups);
   useEffect(() => {
-    retainedScrollRef.current = {
-      groups: 0,
-      priorities: 0,
-      features: 0,
-      settings: 0,
-    };
-    setRemovedIds(new Set());
-    showDialog(closedDialog);
-    closeDetail();
-    setConnectionModal(null);
-    setSwitcherOpen(false);
-    pendingScheduleRef.current.clear();
-    optimisticScheduleRef.current.clear();
-    setPendingScheduleIds(new Set());
-    setOptimisticSchedulable(new Map());
-    setGroupsOpen(false);
-    setFiltersOpen(false);
-    setConfig(null);
-    setGroupChanges({ count: 0, busy: false });
-    setPriorityChanges(0);
-    setLeaveGroups((pending: ((proceed: boolean) => void) | null) => {
-      pending?.(false);
-      return null;
-    });
-  }, [connectionKey]);
-  const report = useCallback((e: unknown) => {
-    if (!ignoredFailure(e)) setToast(errorMessage(e));
-  }, []);
+    pendingLeave.current = leaveGroups;
+  }, [leaveGroups]);
+  useEffect(() => () => pendingLeave.current?.(false), []);
   const accountActions = useAccountActions({
     online: state.online,
     connectionKey,
@@ -847,49 +667,6 @@ export default function App() {
         connection: connectionKey,
       }),
   });
-  useEffect(() => {
-    let disposed = false;
-    let un: () => void = () => {};
-    let unObserved: () => void = () => {};
-    void (async () => {
-      [un, unObserved] = await Promise.all([
-        subscribe((s) => {
-          if (!disposed) setState((prev) => mergeIncomingState(prev, s));
-        }),
-        subscribeObserved((obs) => {
-          if (!disposed) publishObservedAt(obs);
-        }),
-      ]);
-      const s = await command("get_state");
-      if (!disposed) {
-        setState((prev) => mergeIncomingState(prev, s));
-        setReady(true);
-      } else {
-        un();
-        unObserved();
-      }
-    })().catch(report);
-    const online = () => void command("refresh").catch(report);
-    window.addEventListener("online", online);
-    return () => {
-      disposed = true;
-      un();
-      unObserved();
-      window.removeEventListener("online", online);
-    };
-  }, [report]);
-  useEffect(() => {
-    if (toast) {
-      const id = setTimeout(() => setToast(""), 6000);
-      return () => clearTimeout(id);
-    }
-  }, [toast]);
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    void getRuntimeVersion()
-      .then(setRuntimeVersion)
-      .catch(() => {});
-  }, []);
   const snap = state.snapshot,
     groups = useMemo(() => snap?.groups ?? [], [snap?.groups]);
   const accounts = useMemo(
@@ -986,7 +763,6 @@ export default function App() {
       else if (connectionModal) setConnectionModal(null);
       else if (groupsOpen) setGroupsOpen(false);
       else if (filtersOpen) setFiltersOpen(false);
-      else if (testAccount) showDialog(closedDialog);
       else if (detail || detailBusy) {
         closeDetail();
       }
@@ -1000,27 +776,7 @@ export default function App() {
     filtersOpen,
     detail,
     detailBusy,
-    testAccount,
   ]);
-  const wantsConfig =
-    page === "settings" ||
-    page === "features" ||
-    (visitedRetained.key === connectionKey &&
-      (visitedRetained.features || visitedRetained.settings));
-  useEffect(() => {
-    let disposed = false;
-    if (state.online && wantsConfig && !config)
-      void api<Config>("GET", "/config")
-        .then((value) => {
-          if (!disposed) setConfig(value);
-        })
-        .catch((error) => {
-          if (!disposed) report(error);
-        });
-    return () => {
-      disposed = true;
-    };
-  }, [wantsConfig, config, state.online, connectionKey, report]);
   const degradationFeed = useErrorFeed(
     "degradation",
     page === "events" && eventTab === "degradation",
@@ -1138,7 +894,7 @@ export default function App() {
         }
       }
     },
-    [state.online, report],
+    [state.online, report, setToast],
   );
   const openError = useCallback(
     async (id: number, category?: ErrorCategory) => {
@@ -1462,6 +1218,7 @@ export default function App() {
             <button
               className="icon-button"
               title="立即刷新"
+              aria-label="立即刷新"
               onClick={() => void command("refresh").catch(report)}
             >
               <RefreshCw size={15} />
@@ -1547,9 +1304,7 @@ export default function App() {
               </div>
             ) : (
               <>
-                {(page === "groups" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.groups)) && (
+                {(page === "groups" || visitedRetained.groups) && (
                   <LazyGroupManager
                     key={connectionKey}
                     connectionKey={connectionKey}
@@ -1566,9 +1321,7 @@ export default function App() {
                     }
                   />
                 )}
-                {(page === "priorities" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.priorities)) && (
+                {(page === "priorities" || visitedRetained.priorities) && (
                   <LazyPriorityManager
                     key={`priorities:${connectionKey}`}
                     connectionKey={connectionKey}
@@ -1580,9 +1333,7 @@ export default function App() {
                     changed={setPriorityChanges}
                   />
                 )}
-                {(page === "features" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.features)) && (
+                {(page === "features" || visitedRetained.features) && (
                   <div
                     key={`surface:features:${connectionKey}`}
                     className="page-surface"
@@ -1619,14 +1370,17 @@ export default function App() {
                         onFeatureTabChange={setFeatureSubtab}
                         switchingUrl={switchingUrl}
                       />
+                    ) : configError ? (
+                      <p className="bad-text" role="alert">
+                        {configError}{" "}
+                        <button onClick={retryConfig}>重试</button>
+                      </p>
                     ) : (
-                      <Empty text="正在读取设置" />
+                      <Empty icon="loading" text="正在读取设置" />
                     )}
                   </div>
                 )}
-                {(page === "settings" ||
-                  (visitedRetained.key === connectionKey &&
-                    visitedRetained.settings)) && (
+                {(page === "settings" || visitedRetained.settings) && (
                   <div
                     key={`surface:settings:${connectionKey}`}
                     className="page-surface"
@@ -1665,6 +1419,12 @@ export default function App() {
                       />
                     ) : (
                       <div className="settings-stack">
+                        {configError && (
+                          <p className="bad-text" role="alert">
+                            {configError}{" "}
+                            <button onClick={retryConfig}>重试</button>
+                          </p>
+                        )}
                         <ClientUpdateCard
                           runtimeVersion={runtimeVersion}
                           onError={report}
@@ -1703,19 +1463,17 @@ export default function App() {
                       )}
                     </div>
                     {page === "records" && (
-                      <Suspense fallback={null}>
-                        <LazyUsageRecords
-                          key={connectionKey}
-                          online={state.online}
-                          foreground={state.foreground !== false}
-                          accounts={stableRecordAccounts}
-                          accountNameById={stableAccountNameById}
-                          columns={state.preferences.record_columns}
-                          saveColumns={(columns) =>
-                            savePrefs({ record_columns: columns })
-                          }
-                        />
-                      </Suspense>
+                      <LazyUsageRecords
+                        key={connectionKey}
+                        online={state.online}
+                        foreground={state.foreground !== false}
+                        accounts={stableRecordAccounts}
+                        accountNameById={stableAccountNameById}
+                        columns={state.preferences.record_columns}
+                        saveColumns={(columns) =>
+                          savePrefs({ record_columns: columns })
+                        }
+                      />
                     )}
                     {page === "accounts" && (
                       <KeyQuotaProvider
@@ -2007,7 +1765,7 @@ export default function App() {
                           />
                         </div>
                         {!filteredAccounts.length && (
-                          <Empty text="没有符合条件的账号" />
+                          <Empty icon="search" text="没有符合条件的账号" />
                         )}
                       </KeyQuotaProvider>
                     )}
@@ -2071,13 +1829,17 @@ export default function App() {
                                 )}
                                 {!eventRows.length && (
                                   <Empty
-                                    text={
-                                      eventFeed.loading
-                                        ? "正在读取"
-                                        : eventFeed.error
-                                          ? "记录暂不可用"
-                                          : "暂无错误记录"
-                                    }
+                                    {...(eventFeed.loading
+                                      ? { icon: "loading", text: "正在读取" }
+                                      : eventFeed.error
+                                        ? {
+                                            icon: "alert",
+                                            text: "记录暂不可用",
+                                          }
+                                        : {
+                                            icon: "check",
+                                            text: "暂无错误记录",
+                                          })}
                                   />
                                 )}
                               </div>
@@ -2100,16 +1862,14 @@ export default function App() {
                             hidden={eventTab !== "logs"}
                           >
                             {eventTab === "logs" && (
-                              <Suspense fallback={null}>
-                                <LazyDetectionLogs
-                                  key={connectionKey}
-                                  active={
-                                    page === "events" && eventTab === "logs"
-                                  }
-                                  online={state.online}
-                                  connectionKey={connectionKey}
-                                />
-                              </Suspense>
+                              <LazyDetectionLogs
+                                key={connectionKey}
+                                active={
+                                  page === "events" && eventTab === "logs"
+                                }
+                                online={state.online}
+                                connectionKey={connectionKey}
+                              />
                             )}
                           </section>
                           <section
@@ -2120,17 +1880,15 @@ export default function App() {
                             hidden={eventTab !== "recoveries"}
                           >
                             {eventTab === "recoveries" && (
-                              <Suspense fallback={null}>
-                                <LazyRecoveryHistory
-                                  key={connectionKey}
-                                  latest={snap.recoveries ?? []}
-                                  accountNameById={stableAccountNameById}
-                                  online={state.online}
-                                  active={eventTab === "recoveries"}
-                                  connectionKey={connectionKey}
-                                  report={report}
-                                />
-                              </Suspense>
+                              <LazyRecoveryHistory
+                                key={connectionKey}
+                                latest={snap.recoveries ?? []}
+                                accountNameById={stableAccountNameById}
+                                online={state.online}
+                                active={eventTab === "recoveries"}
+                                connectionKey={connectionKey}
+                                report={report}
+                              />
                             )}
                           </section>
                         </div>
@@ -2174,88 +1932,67 @@ export default function App() {
           })}
       </nav>
       {leaveGroups && (
-        <div
-          className="modal-backdrop modal-backdrop--center"
-          {...leaveGroupsBackdrop}
+        <Sheet
+          label={priorityChanges ? "未应用的优先级修改" : "未应用的分组修改"}
+          backdropClassName="modal-backdrop modal-backdrop--center"
+          className="discard-groups-dialog"
+          tabIndex={-1}
+          onEscape={keepGroupDrafts}
+          onBack={keepGroupDrafts}
+          onBackdrop={keepGroupDrafts}
         >
-          <section
-            ref={discardRef}
-            className="discard-groups-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={
-              priorityChanges ? "未应用的优先级修改" : "未应用的分组修改"
-            }
-            tabIndex={-1}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (isCleanEscape(e)) {
-                e.preventDefault();
-                e.stopPropagation();
+          <h2>
+            放弃{groupChanges.count ? "分组" : ""}
+            {groupChanges.count && priorityChanges ? "和" : ""}
+            {priorityChanges ? "优先级" : ""}草稿并更换连接？
+          </h2>
+          <div>
+            <button
+              onClick={() => {
                 leaveGroups(false);
                 setLeaveGroups(null);
-              }
-            }}
-          >
-            <h2>
-              放弃{groupChanges.count ? "分组" : ""}
-              {groupChanges.count && priorityChanges ? "和" : ""}
-              {priorityChanges ? "优先级" : ""}草稿并更换连接？
-            </h2>
-            <div>
-              <button
-                onClick={() => {
-                  leaveGroups(false);
-                  setLeaveGroups(null);
-                }}
-              >
-                保留草稿
-              </button>
-              <button
-                className="primary"
-                onClick={() => {
-                  leaveGroups(true);
-                  setLeaveGroups(null);
-                }}
-              >
-                放弃并继续
-              </button>
-            </div>
-          </section>
-        </div>
+              }}
+            >
+              保留草稿
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                leaveGroups(true);
+                setLeaveGroups(null);
+              }}
+            >
+              放弃并继续
+            </button>
+          </div>
+        </Sheet>
       )}
       {connectionModal && (
-        <div
-          className="modal-backdrop modal-backdrop--center"
-          {...connectionModalBackdrop}
+        <Sheet
+          as="div"
+          label="连接 Sub2API 实例"
+          backdropClassName="modal-backdrop modal-backdrop--center"
+          className="connection-modal"
+          onBackdrop={() => setConnectionModal(null)}
         >
-          <div
-            ref={connectionModalRef}
-            className="connection-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="连接 Sub2API 实例"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <ConnectionView
-              key={`${connectionModal.baseUrl}:${connectionModal.name}:${Boolean(connectionModal.requireKey)}`}
-              state={state}
-              initialUrl={connectionModal.baseUrl}
-              initialName={connectionModal.name}
-              requireKey={Boolean(connectionModal.requireKey)}
-              showNameField
-              onError={report}
-              beforeChange={beforeConnectionChange}
-              onConnected={() => setConnectionModal(null)}
-              onCancel={() => setConnectionModal(null)}
-              onSwitchSaved={(item) => {
-                setConnectionModal(null);
-                void switchConnection(item);
-              }}
-              switchingUrl={switchingUrl}
-            />
-          </div>
-        </div>
+          <ConnectionView
+            key={`${connectionModal.baseUrl}:${connectionModal.name}:${Boolean(connectionModal.requireKey)}`}
+            state={state}
+            initialUrl={connectionModal.baseUrl}
+            initialName={connectionModal.name}
+            requireKey={Boolean(connectionModal.requireKey)}
+            showNameField
+            onError={report}
+            beforeChange={beforeConnectionChange}
+            onConnected={() => setConnectionModal(null)}
+            onCancel={() => setConnectionModal(null)}
+            onSwitchSaved={(item) => {
+              setConnectionModal(null);
+              void switchConnection(item);
+            }}
+            switchingUrl={switchingUrl}
+          />
+        </Sheet>
       )}
       {groupsOpen && (
         <div
@@ -2277,326 +2014,295 @@ export default function App() {
           </header>
           <div className="mobile-activity-groups">
             {visibleGroups.map((g) => groupRow(g))}
-            {!groups.length && <Empty text="没有分组记录" />}
+            {!groups.length && <Empty icon="search" text="没有分组记录" />}
           </div>
         </div>
       )}
       {resetAccounts && (
-        <Suspense fallback={null}>
-          <LazyResetCreditsDialog
-            accounts={resetAccounts}
-            online={state.online}
-            report={report}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyResetCreditsDialog
+          accounts={resetAccounts}
+          online={state.online}
+          report={report}
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {deleteAccounts && (
-        <Suspense fallback={null}>
-          <LazyDeleteAccountsDialog
-            accounts={deleteAccounts}
-            allAccounts={accounts}
-            online={state.online}
-            removed={(id) => {
-              setRemovedIds((old) =>
-                old.has(id) ? old : new Set([...old, id]),
-              );
-              setSelected((old) =>
-                !old.has(id)
-                  ? old
-                  : new Set([...old].filter((value) => value !== id)),
-              );
-            }}
-            finished={(results) =>
-              setSelected(
-                new Set(
-                  results
-                    .filter(
-                      (r) => r.status === "failed" && accountById.has(r.id),
-                    )
-                    .map((r) => r.id),
-                ),
-              )
-            }
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyDeleteAccountsDialog
+          accounts={deleteAccounts}
+          allAccounts={accounts}
+          online={state.online}
+          removed={(id) => {
+            setRemovedIds((old) => (old.has(id) ? old : new Set([...old, id])));
+            setSelected((old) =>
+              !old.has(id)
+                ? old
+                : new Set([...old].filter((value) => value !== id)),
+            );
+          }}
+          finished={(results) =>
+            setSelected(
+              new Set(
+                results
+                  .filter((r) => r.status === "failed" && accountById.has(r.id))
+                  .map((r) => r.id),
+              ),
+            )
+          }
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {(detail || detailBusy) && (
-        <div className="drawer-backdrop" {...detailBackdrop}>
-          <aside
-            ref={drawerRef}
-            className="drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label="错误详情"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header>
-              <div>
-                <span className="eyebrow">错误详情</span>
-                <h2>{detail?.account_name || "正在加载"}</h2>
-              </div>
-              <button
-                className="icon-button"
-                aria-label="关闭错误详情"
-                onClick={() => {
-                  closeDetail();
-                }}
-              >
-                {<X size={19} />}
-              </button>
-            </header>
-            {detailBusy ? (
-              <LoaderCircle className="spin" />
-            ) : (
-              detail && (
-                <>
-                  <div className="error-banner">
-                    <CircleAlert size={20} />
-                    <div>
-                      <strong>
-                        {detail.provider_error_code ||
-                          detail.upstream_status_code ||
-                          detail.status_code}
-                      </strong>
-                      <p>{detail.message}</p>
-                    </div>
+        <Sheet
+          as="aside"
+          label="错误详情"
+          backdropClassName="drawer-backdrop"
+          className="drawer"
+          onBack={closeDetail}
+          onBackdrop={closeDetail}
+        >
+          <header>
+            <div>
+              <span className="eyebrow">错误详情</span>
+              <h2>{detail?.account_name || "正在加载"}</h2>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="关闭错误详情"
+              onClick={() => {
+                closeDetail();
+              }}
+            >
+              {<X size={19} />}
+            </button>
+          </header>
+          {detailBusy ? (
+            <LoaderCircle className="spin" />
+          ) : (
+            detail && (
+              <>
+                <div className="error-banner">
+                  <CircleAlert size={20} />
+                  <div>
+                    <strong>
+                      {detail.provider_error_code ||
+                        detail.upstream_status_code ||
+                        detail.status_code}
+                    </strong>
+                    <p>{detail.message}</p>
                   </div>
-                  <dl className="detail-meta">
-                    <dt>账号</dt>
-                    <dd>#{detail.account_id ?? "—"}</dd>
-                    <dt>分组</dt>
-                    <dd>{detail.group_name || "无分组记录"}</dd>
-                    <dt>发生时间</dt>
-                    <dd>{fullTime(detail.created_at)} 北京时间</dd>
-                    <dt>请求模型</dt>
-                    <dd>{detail.requested_model || detail.model}</dd>
-                    <dt>上游模型</dt>
-                    <dd>{detail.upstream_model || "未知"}</dd>
-                    <dt>HTTP 状态</dt>
-                    <dd>
-                      {detail.upstream_status_code ||
-                        detail.status_code ||
-                        "未知"}
-                    </dd>
-                    <dt>来源</dt>
-                    <dd>
-                      {detail.error_source || detail.error_owner || "未知"}
-                    </dd>
-                    <dt>阶段</dt>
-                    <dd>{detail.error_phase || "未知"}</dd>
-                    <dt>请求 ID</dt>
-                    <dd>{detail.request_id || "未知"}</dd>
-                    {detail.notification && (
-                      <>
-                        <dt>检测线索</dt>
-                        <dd>
-                          {detail.notification.status === "suppressed"
-                            ? detail.notification.reason === "degradation_mark"
-                              ? "降智标记静默"
-                              : "已抑制"
-                            : ((
-                                {
-                                  delivered: "历史预警已推送",
-                                  retired: "历史预警已停发",
-                                  clue: "已采集",
-                                  testing: "检测中",
-                                  ignored: "已忽略",
-                                  failed: "检测未完成",
-                                  confirmed: "已确认降智",
-                                  unavailable: "状态暂不可读取",
-                                } as Record<string, string>
-                              )[detail.notification.status] ?? "—")}
-                        </dd>
-                      </>
-                    )}
-                  </dl>
-                  {detail.disposition_notification && (
-                    <p>
-                      处置通知：
-                      {(
-                        {
-                          delivered: "已推送",
-                          queued: "待推送",
-                          retry: "待重试",
-                          suppressed: "已取消",
-                          failed: "投递失败",
-                        } as Record<string, string>
-                      )[detail.disposition_notification.status] ?? "—"}
-                    </p>
+                </div>
+                <dl className="detail-meta">
+                  <dt>账号</dt>
+                  <dd>#{detail.account_id ?? "—"}</dd>
+                  <dt>分组</dt>
+                  <dd>{detail.group_name || "无分组记录"}</dd>
+                  <dt>发生时间</dt>
+                  <dd>{fullTime(detail.created_at)} 北京时间</dd>
+                  <dt>请求模型</dt>
+                  <dd>{detail.requested_model || detail.model}</dd>
+                  <dt>上游模型</dt>
+                  <dd>{detail.upstream_model || "未知"}</dd>
+                  <dt>HTTP 状态</dt>
+                  <dd>
+                    {detail.upstream_status_code ||
+                      detail.status_code ||
+                      "未知"}
+                  </dd>
+                  <dt>来源</dt>
+                  <dd>{detail.error_source || detail.error_owner || "未知"}</dd>
+                  <dt>阶段</dt>
+                  <dd>{detail.error_phase || "未知"}</dd>
+                  <dt>请求 ID</dt>
+                  <dd>{detail.request_id || "未知"}</dd>
+                  {detail.notification && (
+                    <>
+                      <dt>检测线索</dt>
+                      <dd>
+                        {detail.notification.status === "suppressed"
+                          ? detail.notification.reason === "degradation_mark"
+                            ? "降智标记静默"
+                            : "已抑制"
+                          : ((
+                              {
+                                delivered: "历史预警已推送",
+                                retired: "历史预警已停发",
+                                clue: "已采集",
+                                testing: "检测中",
+                                ignored: "已忽略",
+                                failed: "检测未完成",
+                                confirmed: "已确认降智",
+                                unavailable: "状态暂不可读取",
+                              } as Record<string, string>
+                            )[detail.notification.status] ?? "—")}
+                      </dd>
+                    </>
                   )}
-                  <h3>错误内容</h3>
-                  {detailAccount && (
-                    <DegradationAction
-                      account={detailAccount}
-                      online={state.online}
-                      report={report}
-                    />
-                  )}
-                  <pre>
-                    {detail.content || detail.message || "没有额外错误内容"}
-                  </pre>
-                  {detail.content_limited && (
-                    <p className="content-truncated">内容已截断</p>
-                  )}
-                  <div className="section-heading">
-                    <h3>账号近期错误</h3>
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setPage("events");
-                        closeDetail();
-                      }}
-                    >
-                      查看记录 <ChevronRight size={13} />
-                    </button>
-                  </div>
-                </>
-              )
-            )}
-          </aside>
-        </div>
+                </dl>
+                {detail.disposition_notification && (
+                  <p>
+                    处置通知：
+                    {(
+                      {
+                        delivered: "已推送",
+                        queued: "待推送",
+                        retry: "待重试",
+                        suppressed: "已取消",
+                        failed: "投递失败",
+                      } as Record<string, string>
+                    )[detail.disposition_notification.status] ?? "—"}
+                  </p>
+                )}
+                <h3>错误内容</h3>
+                {detailAccount && (
+                  <DegradationAction
+                    account={detailAccount}
+                    online={state.online}
+                    report={report}
+                  />
+                )}
+                <pre>
+                  {detail.content || detail.message || "没有额外错误内容"}
+                </pre>
+                {detail.content_limited && (
+                  <p className="content-truncated">内容已截断</p>
+                )}
+                <div className="section-heading">
+                  <h3>账号近期错误</h3>
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      setPage("events");
+                      closeDetail();
+                    }}
+                  >
+                    查看记录 <ChevronRight size={13} />
+                  </button>
+                </div>
+              </>
+            )
+          )}
+        </Sheet>
       )}
 
       {testAccount && (
-        <Suspense fallback={null}>
-          <LazyTestDialog
-            key={`${connectionKey}:${testAccount.id}`}
-            account={accountById.get(testAccount.id) ?? testAccount}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyTestDialog
+          key={`${connectionKey}:${testAccount.id}`}
+          account={accountById.get(testAccount.id) ?? testAccount}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+        />
       )}
       {modelTestAccount && (
-        <Suspense fallback={null}>
-          <LazyModelTestDialog
-            key={`${connectionKey}:${modelTestAccount.id}`}
-            account={accountById.get(modelTestAccount.id) ?? modelTestAccount}
-            online={state.online}
-            report={report}
-            close={() => showDialog(closedDialog)}
-            preference={
-              state.preferences.model_test_preferences?.[
-                `${state.preferences.base_url}:${modelTestAccount.id}`
-              ]
-            }
-            savePreference={(value) =>
-              void prefs({
-                model_test_preferences: {
-                  ...state.preferences.model_test_preferences,
-                  [`${state.preferences.base_url}:${modelTestAccount.id}`]:
-                    value,
-                },
-              })
-            }
-            concurrency={state.preferences.model_test_concurrency ?? 1}
-            saveConcurrency={(value) =>
-              void prefs({ model_test_concurrency: value })
-            }
-          />
-        </Suspense>
+        <LazyModelTestDialog
+          key={`${connectionKey}:${modelTestAccount.id}`}
+          account={accountById.get(modelTestAccount.id) ?? modelTestAccount}
+          online={state.online}
+          report={report}
+          close={() => showDialog(closedDialog)}
+          preference={
+            state.preferences.model_test_preferences?.[
+              `${state.preferences.base_url}:${modelTestAccount.id}`
+            ]
+          }
+          savePreference={(value) =>
+            void prefs({
+              model_test_preferences: {
+                ...state.preferences.model_test_preferences,
+                [`${state.preferences.base_url}:${modelTestAccount.id}`]: value,
+              },
+            })
+          }
+          concurrency={state.preferences.model_test_concurrency ?? 1}
+          saveConcurrency={(value) =>
+            void prefs({ model_test_concurrency: value })
+          }
+        />
       )}
       {dialog.kind === "templates" && (
-        <Suspense fallback={null}>
-          <LazyAccountTemplates
-            key={connectionKey}
-            accounts={accounts}
-            online={state.online}
-            initialAccount={dialog.account}
-            initialAccounts={dialog.accounts}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyAccountTemplates
+          key={connectionKey}
+          accounts={accounts}
+          online={state.online}
+          initialAccount={dialog.account}
+          initialAccounts={dialog.accounts}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {proxyAccounts && (
-        <Suspense fallback={null}>
-          <LazyProxyBatchDialog
-            key={connectionKey}
-            accounts={proxyAccounts}
-            online={state.online}
-            connectionKey={connectionKey}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyProxyBatchDialog
+          key={connectionKey}
+          accounts={proxyAccounts}
+          online={state.online}
+          connectionKey={connectionKey}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {modelDetectionAccount && (
-        <Suspense fallback={null}>
-          <LazyModelDetectionDialog
-            key={`${connectionKey}:${modelDetectionAccount.id}`}
-            account={
-              accountById.get(modelDetectionAccount.id) ?? modelDetectionAccount
-            }
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-            showResult={() => {
-              showDialog({ kind: "modelTest", account: modelDetectionAccount });
-            }}
-            report={report}
-          />
-        </Suspense>
+        <LazyModelDetectionDialog
+          key={`${connectionKey}:${modelDetectionAccount.id}`}
+          account={
+            accountById.get(modelDetectionAccount.id) ?? modelDetectionAccount
+          }
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+          showResult={() => {
+            showDialog({ kind: "modelTest", account: modelDetectionAccount });
+          }}
+          report={report}
+        />
       )}
       {keepaliveAccount && (
-        <Suspense fallback={null}>
-          <LazyKeepaliveDialog
-            key={`${connectionKey}:${keepaliveAccount.id}`}
-            account={keepaliveAccount}
-            online={state.online}
-            connectionKey={connectionKey}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyKeepaliveDialog
+          key={`${connectionKey}:${keepaliveAccount.id}`}
+          account={keepaliveAccount}
+          online={state.online}
+          connectionKey={connectionKey}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {reauthorizeAccount?.connection === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyReauthorizeAccountDialog
-            key={`${connectionKey}:${reauthorizeAccount.account.id}`}
-            account={reauthorizeAccount.account}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-            report={report}
-          />
-        </Suspense>
+        <LazyReauthorizeAccountDialog
+          key={`${connectionKey}:${reauthorizeAccount.account.id}`}
+          account={reauthorizeAccount.account}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+          report={report}
+        />
       )}
       {settingsAccount?.connection === connectionKey && (
-        <Suspense fallback={null}>
-          <LazyAccountSettingsDialog
-            key={`${connectionKey}:${settingsAccount.account.id}:${settingsAccount.section}`}
-            account={settingsAccount.account}
-            initialSection={settingsAccount.section}
-            online={state.online}
-            close={() => showDialog(closedDialog)}
-          />
-        </Suspense>
+        <LazyAccountSettingsDialog
+          key={`${connectionKey}:${settingsAccount.account.id}:${settingsAccount.section}`}
+          account={settingsAccount.account}
+          initialSection={settingsAccount.section}
+          online={state.online}
+          close={() => showDialog(closedDialog)}
+        />
       )}
-      {toast && (
-        <div className="toast" role="status">
-          <span>{toast}</span>
-          <button aria-label="关闭提示" onClick={() => setToast("")}>
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      {toast}
     </div>
   );
 }
-function Empty({ text }: { text: string }) {
-  const icon = text.startsWith("正在") ? (
-    <LoaderCircle size={22} className="spin" />
-  ) : text.includes("暂不可用") ? (
-    <CircleAlert size={22} />
-  ) : text.startsWith("没有") ? (
-    <Search size={22} />
-  ) : (
-    <Check size={23} />
-  );
+function Empty({
+  icon,
+  text,
+}: {
+  icon: "loading" | "alert" | "search" | "check";
+  text: string;
+}) {
   return (
     <div className="empty">
-      {icon}
+      {icon === "loading" ? (
+        <LoaderCircle size={22} className="spin" />
+      ) : icon === "alert" ? (
+        <CircleAlert size={22} />
+      ) : icon === "search" ? (
+        <Search size={22} />
+      ) : (
+        <Check size={23} />
+      )}
       <p>{text}</p>
     </div>
   );

@@ -14,12 +14,7 @@ import { api } from "./bridge";
 import { errorMessage } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { NumberFieldInput } from "./NumberFieldInput";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 import { useDocumentVisible } from "./useDocumentVisible";
 
@@ -138,27 +133,22 @@ export function KeyQuotaSettingsDialog({
     [error, setError] = useState(""),
     [confirmDiscard, setConfirmDiscard] = useState(false);
   const alive = useRef(true),
-    guard = useRef(false),
-    dialog = useRef<HTMLElement>(null);
+    guard = useRef(false);
   const dirty = account
     ? token.trim().length > 0
     : !!value &&
       "seconds" in value &&
       (enabled !== (value.seconds !== 0) ||
         (enabled && seconds !== (value.seconds || 60)));
-  useDialogFocus(dialog, !confirmDiscard);
   const dismiss = () => {
     if (guard.current) return;
     if (dirty) setConfirmDiscard(true);
     else close();
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!guard.current && !dirty) close();
-  });
-  useBackAction(true, () => {
+  const dismissOrResume = () => {
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
-  });
+  };
   const path = account
     ? `/accounts/${account.id}/key-quota-settings`
     : "/config/key-quota";
@@ -261,143 +251,130 @@ export function KeyQuotaSettingsDialog({
   }
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--center"
+      <Sheet
+        label={account ? "余额查询设置" : "余额刷新设置"}
+        backdropClassName="modal-backdrop modal-backdrop--center"
+        className="modal key-quota-settings"
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={dismissOrResume}
+        onBack={dismissOrResume}
+        onBackdrop={() => {
+          if (!guard.current && !dirty) close();
+        }}
       >
-        <section
-          ref={dialog}
-          className="modal key-quota-settings"
-          role="dialog"
-          aria-modal="true"
-          aria-label={account ? "余额查询设置" : "余额刷新设置"}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e)) {
-              e.stopPropagation();
-              if (confirmDiscard) setConfirmDiscard(false);
-              else dismiss();
-            }
+        <header>
+          <h2>{account ? "余额查询设置" : "余额刷新设置"}</h2>
+          <button
+            className="icon-button"
+            aria-label="关闭余额设置"
+            disabled={busy}
+            onClick={dismiss}
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
           }}
         >
-          <header>
-            <h2>{account ? "余额查询设置" : "余额刷新设置"}</h2>
-            <button
-              className="icon-button"
-              aria-label="关闭余额设置"
-              disabled={busy}
-              onClick={dismiss}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void save();
-            }}
-          >
-            {account ? (
-              <>
-                <p>{account.name}</p>
-                <label className="field">
-                  <span>New API 账户访问令牌</span>
-                  <input
-                    aria-label="账户访问令牌"
-                    type={visible ? "text" : "password"}
-                    autoComplete="off"
-                    value={token || revealed}
-                    disabled={busy || !online}
-                    placeholder={
-                      value &&
-                      "has_access_token" in value &&
-                      value.has_access_token
-                        ? "已配置，留空保留"
-                        : "可选，用于查询账户余额"
-                    }
-                    onChange={(e) => {
-                      setToken(e.target.value);
+          {account ? (
+            <>
+              <p>{account.name}</p>
+              <label className="field">
+                <span>New API 账户访问令牌</span>
+                <input
+                  aria-label="账户访问令牌"
+                  type={visible ? "text" : "password"}
+                  autoComplete="off"
+                  value={token || revealed}
+                  disabled={busy || !online}
+                  placeholder={
+                    value &&
+                    "has_access_token" in value &&
+                    value.has_access_token
+                      ? "已配置，留空保留"
+                      : "可选，用于查询账户余额"
+                  }
+                  onChange={(e) => {
+                    setToken(e.target.value);
+                    setRevealed("");
+                    setCopied(false);
+                  }}
+                />
+              </label>
+              <div className="key-quota-token-actions">
+                <button
+                  type="button"
+                  disabled={busy || !online}
+                  onClick={() => void revealAndCopy()}
+                >
+                  <Copy size={14} />
+                  {copied ? "已复制" : "显示并复制"}
+                </button>
+                {visible && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setVisible(false);
                       setRevealed("");
                       setCopied(false);
                     }}
-                  />
-                </label>
-                <div className="key-quota-token-actions">
-                  <button
-                    type="button"
-                    disabled={busy || !online}
-                    onClick={() => void revealAndCopy()}
                   >
-                    <Copy size={14} />
-                    {copied ? "已复制" : "显示并复制"}
+                    <EyeOff size={14} />
+                    隐藏
                   </button>
-                  {visible && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setVisible(false);
-                        setRevealed("");
-                        setCopied(false);
-                      }}
-                    >
-                      <EyeOff size={14} />
-                      隐藏
-                    </button>
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <label className="switch-row">
-                  <span>余额自动刷新</span>
-                  <input
-                    type="checkbox"
-                    checked={enabled}
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <label className="switch-row">
+                <span>余额自动刷新</span>
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  disabled={busy || !online}
+                  onChange={(e) => setEnabled(e.target.checked)}
+                />
+              </label>
+              {enabled && (
+                <label className="field">
+                  <span>间隔 / 秒</span>
+                  <NumberFieldInput
+                    aria-label="余额刷新间隔"
+                    min={10}
+                    max={86400}
+                    step={1}
+                    value={seconds}
                     disabled={busy || !online}
-                    onChange={(e) => setEnabled(e.target.checked)}
+                    onChange={(next) => setSeconds(next ?? Number.NaN)}
                   />
                 </label>
-                {enabled && (
-                  <label className="field">
-                    <span>间隔 / 秒</span>
-                    <NumberFieldInput
-                      aria-label="余额刷新间隔"
-                      min={10}
-                      max={86400}
-                      step={1}
-                      value={seconds}
-                      disabled={busy || !online}
-                      onChange={(next) => setSeconds(next ?? Number.NaN)}
-                    />
-                  </label>
-                )}
-              </>
-            )}
-            {error && (
-              <p role="alert" className="bad-text">
-                {error}{" "}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void read()}
-                >
-                  重新读取
-                </button>
-              </p>
-            )}
-            <footer>
-              <button type="button" disabled={busy} onClick={dismiss}>
-                取消
+              )}
+            </>
+          )}
+          {error && (
+            <p role="alert" className="bad-text">
+              {error}{" "}
+              <button type="button" disabled={busy} onClick={() => void read()}>
+                重新读取
               </button>
-              <button className="primary" disabled={busy || !online || !value}>
-                {busy ? "保存中…" : "保存"}
-              </button>
-            </footer>
-          </form>
-        </section>
-      </div>
+            </p>
+          )}
+          <footer>
+            <button type="button" disabled={busy} onClick={dismiss}>
+              取消
+            </button>
+            <button className="primary" disabled={busy || !online || !value}>
+              {busy ? "保存中…" : "保存"}
+            </button>
+          </footer>
+        </form>
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}
