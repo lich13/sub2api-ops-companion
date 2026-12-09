@@ -367,9 +367,6 @@ impl Database {
             .map(row_value)
             .transpose()
     }
-    pub async fn execute(&self, sql: &str, params: &[Param]) -> Result<u64> {
-        Ok(bind(sql, params).execute(&self.pool).await?.rows_affected())
-    }
     pub async fn close(&self) {
         loop {
             self.pool.close().await;

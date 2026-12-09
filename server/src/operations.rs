@@ -1415,6 +1415,7 @@ impl Operations {
         }
         Ok(self.public(&job, false, 0))
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn submit_batch_validated(
         &self,
         request: &Value,
