@@ -236,7 +236,7 @@ public struct QuickPanelRootView: View {
                                     .frame(minWidth: 34)
                                     .padding(.vertical, 5)
                                     .background(isWarnCode ? DS.warnBg : DS.badBg)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 4) {
@@ -442,7 +442,7 @@ struct QuickRecoverIconButton: View {
                 .foregroundStyle(DS.warn)
                 .frame(width: 24, height: height)
                 .background(hovered && !disabled ? DS.warnBg : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

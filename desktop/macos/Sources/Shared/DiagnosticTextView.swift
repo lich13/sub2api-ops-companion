@@ -36,7 +36,7 @@ public struct DiagnosticTextView: View {
                         .foregroundStyle(copyStatus == "已复制" ? DS.good : (hovered ? DS.ink : DS.muted))
                         .frame(width: 24, height: 24)
                         .background(hovered ? DS.hover : DS.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.linearPlain)

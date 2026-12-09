@@ -119,10 +119,10 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
         .padding(3)
         .background(DS.surfaceSubtle)
         .overlay(
-            RoundedRectangle(cornerRadius: 9)
+            RoundedRectangle(cornerRadius: DS.cardRadius)
                 .strokeBorder(DS.line, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
     }
 
     private struct SegmentedTabButton: View {

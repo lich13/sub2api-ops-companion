@@ -127,7 +127,7 @@ public struct MainShellView: View {
                         .foregroundStyle(DS.onPrimary)
                 }
                 Text("Sub2Ops")
-                    .font(compact ? DS.fontBrandCompact : DS.fontBrand)
+                    .font(DS.fontBrand)
                     .tracking(-0.3)
                     .foregroundStyle(DS.ink)
                     .lineLimit(1)
@@ -410,7 +410,7 @@ public struct MainShellView: View {
         .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
-        .linearSurface(.popover, radius: 9, background: DS.surface)
+        .linearSurface(.popover, radius: DS.cardRadius, background: DS.surface)
     }
 
     private var discardDraftDialog: some View {

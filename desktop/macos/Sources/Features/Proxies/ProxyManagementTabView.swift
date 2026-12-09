@@ -439,7 +439,7 @@ public struct ProxyManagementTabView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(DS.accentBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
                 .frame(width: 64, alignment: .leading)
 
@@ -474,7 +474,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(DS.hover)
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
                         .buttonStyle(.linearPlain)
                         .disabled(!online || !busyLabel.isEmpty)
@@ -580,7 +580,7 @@ public struct ProxyManagementTabView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(row.status == "active" ? DS.goodBg : DS.hover)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
                 .buttonStyle(.linearPlain)
                 .disabled(!online || !busyLabel.isEmpty)

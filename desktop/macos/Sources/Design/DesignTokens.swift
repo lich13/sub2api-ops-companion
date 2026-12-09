@@ -121,15 +121,13 @@ public enum DS {
 
     /// 26pt Page Title
     public static let fontPageTitle = Font.system(size: 26, weight: .semibold)
-    /// 22pt Numeric Summary Counter / Onboarding Heading
-    public static let fontStatValue = Font.system(size: 22, weight: .semibold)
-    public static let fontOnboardingTitle = Font.system(size: 22, weight: .semibold)
-    /// 18pt Brand / Dialog Title
+    /// 18pt Numeric Summary Counter / Onboarding Heading / Brand / Dialog Title
+    public static let fontStatValue = Font.system(size: 18, weight: .semibold)
+    public static let fontOnboardingTitle = Font.system(size: 18, weight: .semibold)
     public static let fontBrand = Font.system(size: 18, weight: .semibold)
-    public static let fontBrandCompact = Font.system(size: 16, weight: .semibold)
-    public static let fontDialogTitle = Font.system(size: 17, weight: .semibold)
-    /// 14–15pt Card / Section Heading
-    public static let fontCardHeading = Font.system(size: 15, weight: .semibold)
+    public static let fontDialogTitle = Font.system(size: 18, weight: .semibold)
+    /// 14pt Card / Section Heading
+    public static let fontCardHeading = Font.system(size: 14, weight: .semibold)
     public static let fontSectionTitle = Font.system(size: 14, weight: .semibold)
     /// 13pt Primary Body & Form Controls
     public static let fontBody = Font.system(size: 13, weight: .regular)
@@ -611,7 +609,7 @@ public struct LinearCopyIconButton: View {
                 .foregroundStyle(copied ? DS.good : (hovered ? DS.ink : DS.muted))
                 .frame(width: 24, height: 24)
                 .background(hovered ? DS.hover : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

@@ -414,7 +414,7 @@ public struct AccountCreationFieldsView: View {
                 .padding(.horizontal, 8)
                 .frame(height: DS.controlHeightDense)
                 .frame(width: width)
-                .linearSurface(.flat, radius: 5, background: DS.surface)
+                .linearSurface(.flat, radius: DS.insetRadius, background: DS.surface)
                 .onAppear { text = value }
                 .onChange(of: value) { _, next in
                     if text != next {

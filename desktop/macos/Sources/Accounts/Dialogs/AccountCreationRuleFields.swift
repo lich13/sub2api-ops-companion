@@ -301,7 +301,7 @@ extension AccountCreationFieldsView {
                     .padding(.horizontal, 8)
                     .frame(height: 28)
                     .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.line, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.line, lineWidth: 1))
 
                     Image(systemName: "arrow.right")
                         .font(DS.iconFont(10))
@@ -318,7 +318,7 @@ extension AccountCreationFieldsView {
                     .padding(.horizontal, 8)
                     .frame(height: 28)
                     .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.line, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.line, lineWidth: 1))
 
                     LinearIconButton(systemName: "xmark", label: "删除行", size: 11, boxSize: 24) {
                         rows.wrappedValue.removeAll { $0.id == item.id }

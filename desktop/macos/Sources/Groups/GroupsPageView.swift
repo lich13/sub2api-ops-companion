@@ -441,10 +441,10 @@ public struct GroupsPageView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(isHover ? DS.accentBg.opacity(0.65) : DS.clear)
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
+            RoundedRectangle(cornerRadius: DS.modalRadius)
                 .strokeBorder(isHover ? DS.accent : DS.clear, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: DS.modalRadius))
         .dropDestination(for: String.self) { dropped, _ in
             guard let first = dropped.first, let id = Int(first) else { return false }
             move(accountId: id, platform: platform, to: zone)

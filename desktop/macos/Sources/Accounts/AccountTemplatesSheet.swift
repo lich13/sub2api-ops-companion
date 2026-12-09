@@ -373,7 +373,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 7,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile
@@ -411,7 +411,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 6,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile
@@ -429,7 +429,7 @@ public struct AccountTemplatesSheet: View {
                         font: DS.fontCompact,
                         horizontalPadding: 6,
                         height: 28,
-                        cornerRadius: 5,
+                        cornerRadius: DS.insetRadius,
                         disabled: busy || !store.state.online
                     ) { trimmed in
                         var next = profile

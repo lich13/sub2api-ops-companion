@@ -955,7 +955,7 @@ public struct Sub2ApiConfigTabView: View {
                                             .foregroundStyle(DS.muted)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .linearSurface(.flat, radius: 5, background: DS.surfaceSubtle)
+                                            .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.linearPlain)

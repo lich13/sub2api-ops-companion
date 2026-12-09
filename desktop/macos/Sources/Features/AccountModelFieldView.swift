@@ -262,7 +262,7 @@ private struct AccountModelCandidateRow: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(isSelected ? DS.accentBg : (hovered ? DS.hover : DS.clear))
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

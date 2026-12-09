@@ -504,7 +504,7 @@ public struct DetectionLogDetailModal: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
                                         .background(DS.surfaceSubtle)
-                                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                                 }
                             }
                         } else if !note.isEmpty {
