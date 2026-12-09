@@ -286,6 +286,47 @@ struct BridgeAndLayoutTests {
         #expect(reader.error(for: child, accountById: lookupV2) == "暂不可用")
     }
 
+    @Test("Generated request bodies reach the bridge as the JSON the server contract names, omitting an absent token")
+    func generatedRequestBodiesOnTheWire() async throws {
+        let seen = OSAllocatedUnfairLock(initialState: [JSONValue]())
+        RustBridge.shared.setMockHandler { _, payload in
+            let sent = try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8))
+            seen.withLock { $0.append(sent) }
+            return "null"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func envelope(_ path: String, _ body: [String: JSONValue]) -> JSONValue {
+            .object(["method": .string("PUT"), "path": .string(path), "body": .object(body)])
+        }
+
+        let _: JSONValue = try await RustBridge.shared.api(
+            "PUT", "/accounts/7/key-quota-settings",
+            encodable: AccountQuotaBody(expected_revision: "r1", access_token: nil)
+        )
+        let _: JSONValue = try await RustBridge.shared.api(
+            "PUT", "/accounts/7/key-quota-settings",
+            encodable: AccountQuotaBody(expected_revision: "r1", access_token: "tok-example")
+        )
+        let _: JSONValue = try await RustBridge.shared.api(
+            "PUT", "/config/key-quota",
+            encodable: GlobalQuotaBody(expected_revision: "r2", seconds: 0)
+        )
+        let _: JSONValue = try await RustBridge.shared.api(
+            "PUT", "/config/oauth",
+            encodable: ConfigUpdateBody(expected_revision: "r3", changes: ["oauth_daily_test_enabled": .bool(false), "ids": .array([.int(1)])])
+        )
+
+        #expect(seen.withLock { $0 } == [
+            envelope("/accounts/7/key-quota-settings", ["expected_revision": .string("r1")]),
+            envelope("/accounts/7/key-quota-settings", ["expected_revision": .string("r1"), "access_token": .string("tok-example")]),
+            envelope("/config/key-quota", ["expected_revision": .string("r2"), "seconds": .int(0)]),
+            envelope("/config/oauth", [
+                "expected_revision": .string("r3"),
+                "changes": .object(["oauth_daily_test_enabled": .bool(false), "ids": .array([.int(1)])]),
+            ]),
+        ])
+    }
+
     @Test("A lightweight event after an undecodable full one keeps the accounts, reports the failure, and re-reads the state once per snapshot")
     @MainActor
     func undecodableSnapshotKeepsAccountsAndResyncs() async throws {

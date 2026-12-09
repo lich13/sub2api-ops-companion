@@ -219,10 +219,7 @@ public struct RecoveryDetectionTabView: View {
             let updated: [String: JSONValue] = try await RustBridge.shared.api(
                 "PUT",
                 "/config/oauth",
-                body: .object([
-                    "expected_revision": .string(rev),
-                    "changes": .object(changes),
-                ])
+                encodable: ConfigUpdateBody(expected_revision: rev, changes: changes)
             )
             draft = updated
             changes = [:]

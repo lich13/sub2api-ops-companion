@@ -372,10 +372,7 @@ public struct SettingsPageView: View {
             let updated: [String: JSONValue] = try await RustBridge.shared.api(
                 "PUT",
                 "/config/bark",
-                body: .object([
-                    "expected_revision": .string(rev),
-                    "changes": .object(barkChanges),
-                ])
+                encodable: ConfigUpdateBody(expected_revision: rev, changes: barkChanges)
             )
             barkDraft = updated
             barkChanges = [:]
