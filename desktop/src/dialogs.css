@@ -200,7 +200,7 @@
 }
 .model-test-dialog h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
 }
 .model-test-dialog header strong {
   display: block;
@@ -533,7 +533,7 @@
 .account-templates-dialog h2,
 .model-detection-dialog h2 {
   margin: 3px 0 0;
-  font-size: 19px;
+  font-size: 18px;
 }
 .account-template-grid {
   display: grid;
@@ -829,7 +829,7 @@
 }
 .proxy-dialog h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: 18px;
   overflow-wrap: anywhere;
 }
 .proxy-dialog p {

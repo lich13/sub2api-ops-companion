@@ -171,7 +171,7 @@ strong {
   min-width: 0;
   flex-shrink: 0;
   color: var(--muted);
-  font-size: 17px;
+  font-size: 18px;
   line-height: 1.25;
   white-space: nowrap;
 }
@@ -800,7 +800,7 @@ td strong {
   font-size: 12px;
 }
 .connection-form h2 {
-  font-size: 23px;
+  font-size: 18px;
   letter-spacing: -0.4px;
 }
 .connection-name-toggle {
@@ -935,7 +935,7 @@ td strong {
 }
 .drawer h2 {
   margin-top: 8px;
-  font-size: 20px;
+  font-size: 18px;
 }
 .eyebrow {
   font-size: 11px;
@@ -1006,7 +1006,7 @@ td strong {
   margin-bottom: 16px;
 }
 .modal h2 {
-  font-size: 17px;
+  font-size: 18px;
   margin-bottom: 12px;
 }
 .modal p {
