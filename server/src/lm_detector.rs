@@ -1244,6 +1244,9 @@ mod tests {
         let next_revision = "2".repeat(40);
         let next = MockUpstream::serve(update_responses(&next_revision, true)).await;
         let restarted = test_bank(root.path());
+        // A revision this build downloaded is stamped with its SDK and survives startup.
+        restarted.migrate_bundled().unwrap();
+        assert_eq!(restarted.revision().unwrap(), revision);
         next.update(&restarted).await.unwrap();
         assert_eq!(restarted.revision().unwrap(), revision);
         assert!(!restarted.root.join(&next_revision).exists());

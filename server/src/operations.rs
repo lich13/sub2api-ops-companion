@@ -439,26 +439,36 @@ impl OperationStore {
         }
         let mut protected = BTreeSet::new();
         let mut terminal_candidates = Vec::new();
+        // A finished batch ages as one unit, from when its last job finished: a batch
+        // as large as the limit keeps every result while it is the most recent work.
+        let mut batch_stamps: BTreeMap<&str, &str> = BTreeMap::new();
         for (jid, job) in jobs {
             let is_pending = PENDING.contains(&string(&job["status"]));
             let in_open_series =
                 repeat_open(job) || open_series.contains(string(&job["repeat_series_id"]));
-            let in_active_batch = active_batches.contains(string(&job["batch_id"]));
-            if is_pending || in_open_series || in_active_batch {
+            let batch = string(&job["batch_id"]);
+            if is_pending || in_open_series || active_batches.contains(batch) {
                 protected.insert(jid.clone());
             } else {
                 let stamp = job["updated_at"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .or_else(|| job["created_at"].as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                terminal_candidates.push((stamp, jid.clone()));
+                    .unwrap_or("");
+                if !batch.is_empty() {
+                    let latest = batch_stamps.entry(batch).or_insert(stamp);
+                    *latest = stamp.max(*latest);
+                }
+                terminal_candidates.push((stamp, batch, jid.clone()));
             }
         }
         if terminal_candidates.len() <= MAX_TERMINAL_JOBS {
             return false;
         }
+        let mut terminal_candidates: Vec<(&str, String)> = terminal_candidates
+            .into_iter()
+            .map(|(stamp, batch, jid)| (batch_stamps.get(batch).copied().unwrap_or(stamp), jid))
+            .collect();
         terminal_candidates.sort();
         let skip = terminal_candidates.len() - MAX_TERMINAL_JOBS;
         let mut retain_ids = protected;
@@ -3117,6 +3127,76 @@ mod tests {
         assert!(data["jobs"].get(format!("{:032x}", 0usize)).is_none());
         assert!(data["jobs"].get(&pending_id).is_some());
         assert!(data["jobs"].get(&extra_id).is_some());
+    }
+
+    #[test]
+    fn prune_terminal_jobs_keeps_a_just_finished_full_size_batch_whole() {
+        let batch_id = "b".repeat(32);
+        let stamp = |seconds: usize| {
+            format!(
+                "2026-04-12T{:02}:{:02}:{:02}Z",
+                seconds / 3600,
+                (seconds / 60) % 60,
+                seconds % 60
+            )
+        };
+        let mut jobs = serde_json::Map::new();
+        let mut batch_job_ids = Vec::new();
+        // The batch's jobs finish one per even second.
+        for idx in 0..MAX_TERMINAL_JOBS {
+            let jid = format!("{idx:032x}");
+            batch_job_ids.push(jid.clone());
+            jobs.insert(
+                jid.clone(),
+                json!({
+                    "id": jid,
+                    "account_id": idx,
+                    "action": "test",
+                    "status": "completed",
+                    "payload": {},
+                    "batch_id": batch_id,
+                    "updated_at": stamp(idx * 2),
+                }),
+            );
+        }
+        // Unrelated work finishes while the batch runs: newer than the batch's first
+        // results, older than its last.
+        let unrelated: Vec<String> = (0..5)
+            .map(|idx| format!("{:032x}", MAX_TERMINAL_JOBS + idx))
+            .collect();
+        for (idx, jid) in unrelated.iter().enumerate() {
+            jobs.insert(
+                jid.clone(),
+                json!({
+                    "id": jid,
+                    "account_id": 1,
+                    "action": "recover",
+                    "status": "completed",
+                    "payload": {},
+                    "updated_at": stamp(idx * 2 + 101),
+                }),
+            );
+        }
+        let mut data = json!({
+            "version": 1,
+            "jobs": jobs,
+            "requests": {},
+            "batches": {batch_id.clone(): {"job_ids": batch_job_ids}},
+            "batch_requests": {"fixture-request": batch_id.clone()},
+        });
+        assert!(OperationStore::prune_terminal_jobs(&mut data));
+        assert_eq!(
+            data["batches"][&batch_id]["job_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            MAX_TERMINAL_JOBS,
+            "every result of the batch that just finished is still there"
+        );
+        assert_eq!(data["batch_requests"]["fixture-request"], batch_id);
+        for jid in &unrelated {
+            assert!(data["jobs"].get(jid).is_none());
+        }
     }
 
     #[test]
