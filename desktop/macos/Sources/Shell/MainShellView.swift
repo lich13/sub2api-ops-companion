@@ -131,6 +131,8 @@ public struct MainShellView: View {
                     .tracking(-0.3)
                     .foregroundStyle(DS.ink)
                     .lineLimit(1)
+                    // The compact sidebar leaves the 18pt wordmark under half a point of slack.
+                    .minimumScaleFactor(0.85)
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 6)

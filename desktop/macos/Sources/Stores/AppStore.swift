@@ -346,6 +346,8 @@ public final class AppStore {
                     self.applyViewState(fresh)
                 }
             case .failure(let error):
+                // A state applied in the meantime already replaced what this read was for.
+                guard self.lastOpsStateSeq == startSeq else { return }
                 if let miss {
                     self.failedResync = miss
                 }
