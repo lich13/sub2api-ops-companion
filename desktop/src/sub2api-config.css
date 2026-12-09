@@ -60,7 +60,7 @@
   min-height: 48px;
   padding: 0 2px 0 10px;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition:
     border-color 0.12s ease,
     box-shadow 0.12s ease;
