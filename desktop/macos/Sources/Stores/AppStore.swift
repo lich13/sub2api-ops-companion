@@ -130,16 +130,9 @@ public struct OfflineObservedBannerText: View {
 @MainActor
 @Observable
 public final class AppStore {
-    @ObservationIgnored private var applyingViewState = false
     public let observedClock = ObservedClock()
 
-    public var state: ViewState = ViewState() {
-        didSet {
-            if !applyingViewState {
-                syncDerivedCollections(from: state.snapshot)
-            }
-        }
-    }
+    public private(set) var state: ViewState = ViewState()
     public var ready: Bool = false
     public var page: AppPage = .accounts {
         didSet {
@@ -338,9 +331,6 @@ public final class AppStore {
             && next.snapshot != nil
             && (state.snapshot_revision ?? 0) != 0
             && state.snapshot_revision == next.snapshot_revision
-
-        applyingViewState = true
-        defer { applyingViewState = false }
 
         if sameSnapshotContent, let preserved = state.snapshot {
             let latestObserved = next.snapshot?.observed_at ?? preserved.observed_at

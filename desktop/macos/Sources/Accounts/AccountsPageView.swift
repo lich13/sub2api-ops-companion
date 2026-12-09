@@ -394,7 +394,7 @@ public final class AccountsPageSession {
 
 public struct AccountsPageView: View {
     @Bindable public var store: AppStore
-    public var viewportWidth: CGFloat?
+    public var viewportWidth: CGFloat
 
     @State private var session = AccountsPageSession()
     @State private var sortStore = AccountSortStore()
@@ -405,41 +405,31 @@ public struct AccountsPageView: View {
     @State private var typeFilter: String = ""
     @State private var statusFilter: String = ""
     @State private var nameExpanded: Bool = UserDefaults.standard.bool(forKey: "sub2ops-account-name-expanded")
-    @State private var measuredWidth: CGFloat = 1085
     @State private var filterCache = AccountFilterCache()
 
-    public init(store: AppStore, viewportWidth: CGFloat? = nil) {
+    public init(store: AppStore, viewportWidth: CGFloat) {
         self.store = store
         self.viewportWidth = viewportWidth
-    }
-
-    private var availableWidth: CGFloat {
-        viewportWidth ?? measuredWidth
     }
 
     private var filteredSortedAccounts: [Account] {
         filterCache.resolve(
             accounts: store.accounts,
-            connectionKey: store.connectionKey,
-            snapshotRevision: store.state.snapshot_revision ?? 0,
-            accountsRevision: store.accountsRevision,
-            nativeUsageRevision: nativeUsage.revision,
-            query: query,
-            group: groupFilter,
-            platform: platformFilter,
-            status: statusFilter,
-            type: typeFilter,
+            key: AccountFilterCache.Key(
+                accountsRevision: store.accountsRevision,
+                sortOption: sortStore.option,
+                query: query,
+                group: groupFilter,
+                platform: platformFilter,
+                status: statusFilter,
+                type: typeFilter
+            ),
             sortStore: sortStore
         )
     }
 
     private var cachedFacets: AccountFilterCache.Facets {
-        filterCache.resolveFacets(
-            accounts: store.accounts,
-            connectionKey: store.connectionKey,
-            snapshotRevision: store.state.snapshot_revision ?? 0,
-            accountsRevision: store.accountsRevision
-        )
+        filterCache.resolveFacets(accounts: store.accounts, accountsRevision: store.accountsRevision)
     }
 
     private var availablePlatforms: [String] {
@@ -511,7 +501,6 @@ public struct AccountsPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(LinearWidthObserver { if viewportWidth == nil { measuredWidth = $0 } })
         .onChange(of: store.deletedAccountToken) { _, _ in
             session.selectedIds.subtract(store.lastDeletedAccountIds)
         }
@@ -719,8 +708,8 @@ public struct AccountsPageView: View {
         let isBound = session.connectionKey == store.connectionKey
         let allSelected = isBound && !rows.isEmpty && rows.allSatisfy { session.selectedIds.contains($0.id) }
         let pendingCountByAccount = store.operations.pendingCountByAccount
-        let metrics = TableColumnMetrics(containerWidth: max(320, availableWidth), nameExpanded: nameExpanded)
-        let needsHorizontalScroll = metrics.totalWidth > availableWidth + 0.5
+        let metrics = TableColumnMetrics(containerWidth: max(320, viewportWidth), nameExpanded: nameExpanded)
+        let needsHorizontalScroll = metrics.totalWidth > viewportWidth + 0.5
         let online = store.state.online
         let busyScheduleId = store.busyScheduleAccountId
         let lastRowId = rows.last?.id
@@ -880,33 +869,23 @@ private final class AccountFilterCache {
         var hasApiKey: Bool = false
     }
 
-    private var lastConnectionKey: String = ""
-    private var lastSnapshotRevision: UInt64 = 0
-    private var lastAccountsRevision: UInt64 = .max
-    private var lastNativeUsageRevision: UInt64 = .max
-    private var lastQuery: String = ""
-    private var lastGroup: String = ""
-    private var lastPlatform: String = ""
-    private var lastStatus: String = ""
-    private var lastType: String = ""
-    private var lastSortOption: AccountSortOption?
-    private var cachedResult: [Account] = []
+    struct Key: Equatable {
+        var accountsRevision: UInt64
+        var sortOption: AccountSortOption
+        var query: String
+        var group: String
+        var platform: String
+        var status: String
+        var type: String
+    }
 
-    private var facetConnectionKey: String = ""
-    private var facetSnapshotRevision: UInt64 = 0
-    private var facetAccountsRevision: UInt64 = .max
+    private var resultKey: Key?
+    private var cachedResult: [Account] = []
+    private var facetsRevision: UInt64?
     private var cachedFacets = Facets()
 
-    func resolveFacets(
-        accounts: [Account],
-        connectionKey: String,
-        snapshotRevision: UInt64,
-        accountsRevision: UInt64
-    ) -> Facets {
-        if facetConnectionKey == connectionKey,
-           facetSnapshotRevision == snapshotRevision,
-           facetAccountsRevision == accountsRevision
-        {
+    func resolveFacets(accounts: [Account], accountsRevision: UInt64) -> Facets {
+        if facetsRevision == accountsRevision {
             return cachedFacets
         }
         var platformList: [String] = []
@@ -925,59 +904,25 @@ private final class AccountFilterCache {
             types: typeSet.sorted(),
             hasApiKey: hasApiKey
         )
-        facetConnectionKey = connectionKey
-        facetSnapshotRevision = snapshotRevision
-        facetAccountsRevision = accountsRevision
+        facetsRevision = accountsRevision
         cachedFacets = resolved
         return resolved
     }
 
-    func resolve(
-        accounts: [Account],
-        connectionKey: String,
-        snapshotRevision: UInt64,
-        accountsRevision: UInt64,
-        nativeUsageRevision: UInt64,
-        query: String,
-        group: String,
-        platform: String,
-        status: String,
-        type: String,
-        sortStore: AccountSortStore
-    ) -> [Account] {
-        let opt = sortStore.option
-        if lastConnectionKey == connectionKey,
-           lastSnapshotRevision == snapshotRevision,
-           lastAccountsRevision == accountsRevision,
-           lastNativeUsageRevision == nativeUsageRevision,
-           lastSortOption == opt,
-           lastQuery == query,
-           lastGroup == group,
-           lastPlatform == platform,
-           lastStatus == status,
-           lastType == type
-        {
+    func resolve(accounts: [Account], key: Key, sortStore: AccountSortStore) -> [Account] {
+        if resultKey == key {
             return cachedResult
         }
         let filtered = AccountFilterSort.filter(
             accounts,
-            query: query,
-            group: group,
-            platform: platform,
-            status: status,
-            type: type
+            query: key.query,
+            group: key.group,
+            platform: key.platform,
+            status: key.status,
+            type: key.type
         )
         let sorted = sortStore.sort(filtered)
-        lastConnectionKey = connectionKey
-        lastSnapshotRevision = snapshotRevision
-        lastAccountsRevision = accountsRevision
-        lastNativeUsageRevision = nativeUsageRevision
-        lastQuery = query
-        lastGroup = group
-        lastPlatform = platform
-        lastStatus = status
-        lastType = type
-        lastSortOption = opt
+        resultKey = key
         cachedResult = sorted
         return sorted
     }

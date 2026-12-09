@@ -26,7 +26,6 @@ public final class NativeUsageReader {
     private var slots: [Int: AccountUsageSlot] = [:]
     private var connectionKey: String = ""
     private var generation: UInt64 = 0
-    public private(set) var revision: UInt64 = 0
     private var activeSlots: Int = 0
     private var priorityQueue: [Int] = []
     private var priorityHead: Int = 0
@@ -116,7 +115,6 @@ public final class NativeUsageReader {
         guard connectionKey != key else { return }
         connectionKey = key
         generation &+= 1
-        revision &+= 1
         for slot in slots.values {
             slot.cachedIdentity = ""
             slot.overrideSummary = nil
@@ -232,7 +230,6 @@ public final class NativeUsageReader {
                 s.cachedIdentity = fallbackIdentity
             }
         }
-        revision &+= 1
     }
 
     public func applyKeyQuota(
@@ -352,7 +349,6 @@ public final class NativeUsageReader {
                             target.errorMessage = nil
                             target.cooldownIdentity = ""
                             target.cooldownUntil = nil
-                            self.revision &+= 1
                         }
                     }
                 } catch {
