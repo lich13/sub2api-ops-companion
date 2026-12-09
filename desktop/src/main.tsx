@@ -62,7 +62,6 @@ import {
   fullTime,
   initialState,
   type Account,
-  type Config,
   type Group,
   type OpsError,
   type Preferences,
@@ -73,6 +72,7 @@ import "./tokens.css";
 import "./style.css";
 import { KeyQuotaProvider, KeyQuotaRefreshSettings } from "./KeyQuotaSettings";
 import { useErrorFeed, type ErrorCategory } from "./useErrorFeed";
+import { useConfig } from "./useConfig";
 import { MiniUsage, QuotaRefresh } from "./AccountControls";
 import { useConnectionBatch, ConnectionBatchResults } from "./ConnectionBatch";
 import {
@@ -287,7 +287,6 @@ export default function App() {
     [platform, setPlatform] = useState(""),
     [filter, setFilter] = useState(""),
     [type, setType] = useState(""),
-    [config, setConfig] = useState<Config | null>(null),
     [runtimeVersion, setRuntimeVersion] = useState<string | null>(null),
     [eventTab, setEventTab] = useState<ErrorCategory | "recoveries" | "logs">(
       "degradation",
@@ -528,6 +527,20 @@ export default function App() {
     },
     [connectionKey],
   );
+  const {
+    config,
+    setConfig,
+    error: configError,
+    retry: retryConfig,
+    reset: resetConfig,
+  } = useConfig(
+    page === "settings" ||
+      page === "features" ||
+      (visitedRetained.key === connectionKey &&
+        (visitedRetained.features || visitedRetained.settings)),
+    state.online,
+    connectionKey,
+  );
   useEffect(() => {
     bindOperationConnection(connectionKey);
     bindServerCapabilities(connectionKey);
@@ -564,14 +577,14 @@ export default function App() {
     setOptimisticSchedulable(new Map());
     setGroupsOpen(false);
     setFiltersOpen(false);
-    setConfig(null);
+    resetConfig();
     setGroupChanges({ count: 0, busy: false });
     setPriorityChanges(0);
     setLeaveGroups((pending: ((proceed: boolean) => void) | null) => {
       pending?.(false);
       return null;
     });
-  }, [connectionKey]);
+  }, [connectionKey, resetConfig]);
   const report = useCallback((e: unknown) => {
     if (!ignoredFailure(e)) setToast(errorMessage(e));
   }, []);
@@ -759,25 +772,6 @@ export default function App() {
     detailBusy,
     testAccount,
   ]);
-  const wantsConfig =
-    page === "settings" ||
-    page === "features" ||
-    (visitedRetained.key === connectionKey &&
-      (visitedRetained.features || visitedRetained.settings));
-  useEffect(() => {
-    let disposed = false;
-    if (state.online && wantsConfig && !config)
-      void api<Config>("GET", "/config")
-        .then((value) => {
-          if (!disposed) setConfig(value);
-        })
-        .catch((error) => {
-          if (!disposed) report(error);
-        });
-    return () => {
-      disposed = true;
-    };
-  }, [wantsConfig, config, state.online, connectionKey, report]);
   const degradationFeed = useErrorFeed(
     "degradation",
     page === "events" && eventTab === "degradation",
@@ -1376,6 +1370,11 @@ export default function App() {
                         onFeatureTabChange={setFeatureSubtab}
                         switchingUrl={switchingUrl}
                       />
+                    ) : configError ? (
+                      <p className="bad-text" role="alert">
+                        {configError}{" "}
+                        <button onClick={retryConfig}>重试</button>
+                      </p>
                     ) : (
                       <Empty icon="loading" text="正在读取设置" />
                     )}
@@ -1422,6 +1421,12 @@ export default function App() {
                       />
                     ) : (
                       <div className="settings-stack">
+                        {configError && (
+                          <p className="bad-text" role="alert">
+                            {configError}{" "}
+                            <button onClick={retryConfig}>重试</button>
+                          </p>
+                        )}
                         <ClientUpdateCard
                           runtimeVersion={runtimeVersion}
                           onError={report}

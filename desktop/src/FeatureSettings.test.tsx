@@ -560,3 +560,31 @@ it("selects source models independently, refreshes explicitly and keeps typed ID
     ],
   ]);
 });
+
+it("offers a retry when settings cannot be read and rereads them once back online", async () => {
+  const read = vi.mocked(api).getMockImplementation()!;
+  let reads = 0;
+  vi.mocked(api).mockImplementation(async (method, path, body) => {
+    if (method === "GET" && path === "/config" && reads++ < 2)
+      throw new Error("配置读取失败");
+    return read(method, path, body);
+  });
+  await openFeatures();
+  const failure = () =>
+    container.querySelector<HTMLElement>('[data-page="features"] > .bad-text');
+  expect(failure()?.textContent).toContain("配置读取失败");
+  expect(container.querySelector(".toast")).toBeNull();
+
+  await act(async () => failure()!.querySelector("button")!.click());
+  expect(reads).toBe(2);
+  expect(failure()?.textContent).toContain("配置读取失败");
+
+  await act(async () => receive({ ...initial, online: false }));
+  await act(async () => receive({ ...initial, online: true }));
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(reads).toBe(3);
+  expect(failure()).toBeNull();
+  expect(form("恢复、测活与模型检测")).toBeTruthy();
+});
