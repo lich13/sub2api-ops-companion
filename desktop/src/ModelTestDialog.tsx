@@ -119,7 +119,7 @@ export default function ModelTestDialog({
     close();
   };
   const dismiss = () => {
-    if (policyDirty && !policySaving && !busy) setConfirmDiscard(true);
+    if (policyDirty) setConfirmDiscard(true);
     else forceClose();
   };
   const initializeSelection = useEffectEvent(() => {
@@ -405,15 +405,14 @@ export default function ModelTestDialog({
         tabIndex={-1}
         inert={confirmDiscard}
         focusActive={!confirmDiscard}
-        onEscape={() => {
-          if (!policySaving && !busy) dismiss();
-        }}
+        locked={policySaving || busy}
+        onEscape={dismiss}
         onBack={() => {
           if (confirmDiscard) setConfirmDiscard(false);
           else dismiss();
         }}
         onBackdrop={() => {
-          if (!policyDirty && !policySaving && !busy) forceClose();
+          if (!policyDirty) forceClose();
         }}
       >
         <header>
@@ -426,6 +425,7 @@ export default function ModelTestDialog({
           <button
             className="icon-button"
             aria-label="关闭模型测试"
+            disabled={policySaving || busy}
             onClick={dismiss}
           >
             <X size={18} />

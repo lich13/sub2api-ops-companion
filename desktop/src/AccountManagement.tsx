@@ -417,9 +417,7 @@ export function ResetCreditsDialog({
         </p>
       )}
       <footer>
-        <button disabled={phase === "running"} onClick={close}>
-          {phase === "confirm" ? "取消" : "关闭"}
-        </button>
+        <button onClick={close}>{phase === "confirm" ? "取消" : "关闭"}</button>
         {phase !== "done" && (
           <button
             className="primary"

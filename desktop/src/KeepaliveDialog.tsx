@@ -53,7 +53,7 @@ export default function KeepaliveDialog({
     closeAction.current();
   };
   const dismiss = () => {
-    if (dirty && !busy) setConfirmDiscard(true);
+    if (dirty) setConfirmDiscard(true);
     else forceClose();
   };
 
@@ -203,15 +203,14 @@ export default function KeepaliveDialog({
         tabIndex={-1}
         inert={confirmDiscard}
         focusActive={!confirmDiscard}
-        onEscape={() => {
-          if (!busy) dismiss();
-        }}
+        locked={busy}
+        onEscape={dismiss}
         onBack={() => {
           if (confirmDiscard) setConfirmDiscard(false);
           else dismiss();
         }}
         onBackdrop={() => {
-          if (!dirty && !busy) forceClose();
+          if (!dirty) forceClose();
         }}
       >
         <header>
@@ -225,6 +224,7 @@ export default function KeepaliveDialog({
             type="button"
             className="icon-button"
             aria-label="关闭账号保活"
+            disabled={busy}
             onClick={dismiss}
           >
             <X size={19} />

@@ -920,19 +920,21 @@ it("stops before the next account once the reset dialog is closed", async () => 
         finishFirst = done;
       }) as never,
   );
-  const report = vi.fn();
+  const report = vi.fn(),
+    close = vi.fn(() => root.render(<></>));
   await act(async () =>
     root.render(
       <ResetCreditsDialog
         accounts={[cardAccount(1, 1), cardAccount(2, 1)]}
         online
         report={report}
-        close={vi.fn()}
+        close={close}
       />,
     ),
   );
   await act(async () => button("确认使用").click());
-  await act(async () => root.render(<></>));
+  await act(async () => button("关闭").click());
+  expect(close).toHaveBeenCalledOnce();
   await act(async () =>
     finishFirst({
       id: "job-1",

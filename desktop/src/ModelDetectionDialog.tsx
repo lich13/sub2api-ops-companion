@@ -75,7 +75,7 @@ export default function ModelDetectionDialog({
     close();
   };
   const dismiss = () => {
-    if (dirty && !busy) setConfirmDiscard(true);
+    if (dirty) setConfirmDiscard(true);
     else forceClose();
   };
   async function read(replaceDraft = false, refresh = false) {
@@ -283,15 +283,14 @@ export default function ModelDetectionDialog({
         tabIndex={-1}
         inert={confirmDiscard}
         focusActive={!confirmDiscard}
-        onEscape={() => {
-          if (!busy) dismiss();
-        }}
+        locked={busy}
+        onEscape={dismiss}
         onBack={() => {
           if (confirmDiscard) setConfirmDiscard(false);
           else dismiss();
         }}
         onBackdrop={() => {
-          if (!dirty && !busy) forceClose();
+          if (!dirty) forceClose();
         }}
       >
         <header>
@@ -304,6 +303,7 @@ export default function ModelDetectionDialog({
           <button
             className="icon-button"
             aria-label="关闭定时检测"
+            disabled={busy}
             onClick={dismiss}
           >
             <X size={19} />

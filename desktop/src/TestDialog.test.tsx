@@ -782,6 +782,34 @@ it("keeps the selected connection model during refresh and failure, then drops r
   expect(select.options).toHaveLength(2);
 });
 
+it("closes on Escape pressed inside the dialog but not on a backdrop press while a test runs", async () => {
+  const close = vi.fn();
+  const previous = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation((method, path, body) =>
+    method === "POST" && path === "/accounts/42/operations"
+      ? new Promise(() => {})
+      : previous(method, path, body),
+  );
+  await act(async () =>
+    root.render(<TestDialog account={account} online close={close} />),
+  );
+  await act(async () => startButton().click());
+  await act(async () =>
+    container
+      .querySelector(".modal-backdrop")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true })),
+  );
+  expect(close).not.toHaveBeenCalled();
+  await act(async () =>
+    container
+      .querySelector("select")!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+  );
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("cancels an in-flight submission as soon as its job ID arrives without reusing stale IDs", async () => {
   const previous = vi.mocked(api).getMockImplementation()!;
   let run = 0;

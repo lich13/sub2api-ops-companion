@@ -270,7 +270,7 @@ export default function App() {
     [ready, setReady] = useState(false),
     [page, setPage] = useState<Page>("accounts"),
     [accountSort, setAccountSort] = useState(readAccountSort),
-    [toast, setToast] = useState(""),
+    [toast, showToast] = useState<{ text: string } | null>(null),
     [pendingScheduleIds, setPendingScheduleIds] = useState<ReadonlySet<number>>(
       () => new Set(),
     ),
@@ -333,6 +333,8 @@ export default function App() {
         : null),
     [connections, activeUrl],
   );
+  // A fresh object each time, so repeating a message restarts its timer.
+  const setToast = useCallback((text: string) => showToast({ text }), []);
   const sortBy = accountSort.startsWith("recent:") ? "recent" : "priority";
   const ascending = accountSort.endsWith(":asc");
   function updateAccountSort(value: string) {
@@ -567,9 +569,12 @@ export default function App() {
       return null;
     });
   }, [connectionKey, resetConfig]);
-  const report = useCallback((e: unknown) => {
-    if (!ignoredFailure(e)) setToast(errorMessage(e));
-  }, []);
+  const report = useCallback(
+    (e: unknown) => {
+      if (!ignoredFailure(e)) setToast(errorMessage(e));
+    },
+    [setToast],
+  );
   const accountActions = useAccountActions({
     online: state.online,
     connectionKey,
@@ -632,7 +637,7 @@ export default function App() {
   }, [report]);
   useEffect(() => {
     if (toast) {
-      const id = setTimeout(() => setToast(""), 6000);
+      const id = setTimeout(() => showToast(null), 6000);
       return () => clearTimeout(id);
     }
   }, [toast]);
@@ -738,7 +743,6 @@ export default function App() {
       else if (connectionModal) setConnectionModal(null);
       else if (groupsOpen) setGroupsOpen(false);
       else if (filtersOpen) setFiltersOpen(false);
-      else if (testAccount) showDialog(closedDialog);
       else if (detail || detailBusy) {
         closeDetail();
       }
@@ -752,7 +756,6 @@ export default function App() {
     filtersOpen,
     detail,
     detailBusy,
-    testAccount,
   ]);
   const degradationFeed = useErrorFeed(
     "degradation",
@@ -871,7 +874,7 @@ export default function App() {
         }
       }
     },
-    [state.online, report],
+    [state.online, report, setToast],
   );
   const openError = useCallback(
     async (id: number, category?: ErrorCategory) => {
@@ -2267,8 +2270,8 @@ export default function App() {
       )}
       {toast && (
         <div className="toast" role="status">
-          <span>{toast}</span>
-          <button aria-label="关闭提示" onClick={() => setToast("")}>
+          <span>{toast.text}</span>
+          <button aria-label="关闭提示" onClick={() => showToast(null)}>
             <X size={14} />
           </button>
         </div>

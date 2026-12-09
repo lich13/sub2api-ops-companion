@@ -374,6 +374,38 @@ it("keeps a state event that arrived before an older get_state reply", async () 
   );
 });
 
+it("restarts the toast timer when the same message is reported again", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(command).mockImplementation(
+      async (...[name]: Parameters<typeof command>) => {
+        if (name === "get_state") return state() as never;
+        if (name === "refresh") throw new Error("刷新失败");
+        return undefined as never;
+      },
+    );
+    await act(async () => root.render(<App />));
+    const fail = () =>
+      act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await fail();
+    expect(container.querySelector(".toast")?.textContent).toBe("刷新失败");
+    await wait(4000);
+    await fail();
+    await wait(4000);
+    expect(container.querySelector(".toast")?.textContent).toBe("刷新失败");
+    await wait(2000);
+    expect(container.querySelector(".toast")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("categorized event history", () => {
   it("switches all four tabs and paginates each error category without duplicate IDs or snapshot rows", async () => {
     const initial = state();

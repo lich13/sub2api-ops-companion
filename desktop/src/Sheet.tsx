@@ -9,6 +9,9 @@ import { useBackAction } from "./mobile";
 /**
  * Modal shell shared by the dialogs: backdrop, focus trap, Escape and Android
  * Back. Each dialog still renders its own header and close button.
+ *
+ * `locked` is for a write that cannot be interrupted: Escape, Back and the
+ * backdrop all do nothing, and the dialog disables its own close button.
  */
 export function Sheet({
   as = "section",
@@ -20,6 +23,7 @@ export function Sheet({
   tabIndex,
   inert,
   focusActive = true,
+  locked = false,
   onEscape,
   onBack,
   onBackdrop,
@@ -35,6 +39,7 @@ export function Sheet({
   tabIndex?: -1;
   inert?: boolean;
   focusActive?: boolean;
+  locked?: boolean;
   onEscape?: () => void;
   onBack?: () => void;
   onBackdrop: () => void;
@@ -45,8 +50,12 @@ export function Sheet({
   const Body = as as "section";
   const body = useRef<HTMLElement>(null);
   useDialogFocus(body, focusActive);
-  const backdrop = useBackdropDismiss(onBackdrop);
-  useBackAction(!!onBack, () => onBack?.());
+  const backdrop = useBackdropDismiss(() => {
+    if (!locked) onBackdrop();
+  });
+  useBackAction(!!onBack, () => {
+    if (!locked) onBack?.();
+  });
   return (
     <div className={backdropClassName} inert={inert} {...backdrop}>
       <Body
@@ -65,7 +74,7 @@ export function Sheet({
             if (isCleanEscape(event)) {
               event.preventDefault();
               event.stopPropagation();
-              onEscape();
+              if (!locked) onEscape();
             }
           })
         }
