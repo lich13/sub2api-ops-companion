@@ -958,8 +958,8 @@ struct AccountsAndActionsTests {
     @Test("AccountsPageSession, AppStore.recoverAccount, dialog lifecycles, effective usage peak sort, and O(1) NativeUsageReader queue")
     @MainActor
     func connectionIsolationQuotaRefreshDialogLifecycleAndUsageSort() async throws {
-        // 1. AccountsPageSession resets selection, batch, and quota refresh on connection switch,
-        //    and separates local GET failure from server running status so the button never bricks.
+        // 1. AccountsPageSession separates local GET failure from server running status so the button
+        //    never bricks, and a session created for the next connection queries cleanly.
         let store = AppStore()
         defer {
             store.stop()
@@ -978,8 +978,6 @@ struct AccountsAndActionsTests {
         )
         let session = AccountsPageSession()
         session.bindConnection(store.connectionKey, liveAccountIds: [101])
-        session.selectedIds = [101]
-        session.connectionBatch = OperationBatch(batch_id: "b-a", items: [], pending: 1)
 
         // Initial GET /quota-refresh failure records quotaQueryError without disabling the button
         let quotaMode = OSAllocatedUnfairLock(initialState: "fail-first")
@@ -1053,8 +1051,9 @@ struct AccountsAndActionsTests {
                 preferences: Preferences(base_url: "https://b.example.invalid/sub2ops")
             )
         )
-        session.bindConnection(store.connectionKey, liveAccountIds: [101])
-        #expect(session.selectedIds.isEmpty && session.connectionBatch == nil && session.quotaJob == nil)
+        // The router re-keys AccountsPageView per connection, so instance B gets its own session.
+        let sessionB = AccountsPageSession()
+        sessionB.bindConnection(store.connectionKey, liveAccountIds: [101])
 
         store.busyRecoverAccountIds.insert(101)
         recoverGate.withLock { $0 }?.resume(returning: #"{"id":"op-rec-a","account_id":101,"account_name":"InstanceA-Codex","action":"recover","status":"completed"}"#)
@@ -1063,8 +1062,8 @@ struct AccountsAndActionsTests {
         store.busyRecoverAccountIds.removeAll()
 
         // Instance B re-queries /quota-refresh cleanly
-        await session.syncQuotaRefresh(online: true, connectionKey: store.connectionKey, store: store, retryDelayMs: 5)
-        #expect(session.quotaJob?.id == "qr-2" && session.quotaQueryError.isEmpty)
+        await sessionB.syncQuotaRefresh(online: true, connectionKey: store.connectionKey, store: store, retryDelayMs: 5)
+        #expect(sessionB.quotaJob?.id == "qr-2" && sessionB.quotaQueryError.isEmpty)
 
         // 2. DialogTaskLifecycle blocks late replies after close from starting polling and isolates model loads from task generation
         let modelLifecycle = DialogTaskLifecycle()

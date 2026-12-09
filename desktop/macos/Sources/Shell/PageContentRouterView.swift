@@ -53,6 +53,8 @@ public struct PageContentRouterView: View {
             case .accounts:
                 VStack(alignment: .leading, spacing: 16) {
                     accountsHeading
+                    // The connection-keyed `.id` here and on the two retained slots below is the only
+                    // reset of connection-scoped page state; the pages do not reset themselves.
                     AccountsPageView(store: store, viewportWidth: contentWidth)
                         .id("accounts:\(store.connectionKey)")
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

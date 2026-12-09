@@ -635,14 +635,6 @@ public struct TestDialogSheet: View {
             onBackdrop: { if !running && !cycleBusy { handleClose() } },
             onEscape: handleClose
         )
-        .onChange(of: store.connectionKey) { _, next in
-            if lifecycle.boundConnectionKey != next {
-                lifecycle.close()
-                running = false
-                cycleBusy = false
-                operationId = nil
-            }
-        }
         .onDisappear {
             lifecycle.close()
         }

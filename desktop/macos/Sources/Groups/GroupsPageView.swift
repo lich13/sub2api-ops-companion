@@ -146,14 +146,6 @@ public struct GroupsPageView: View {
         .onChange(of: saving) { _, next in
             store.groupSavingBusy = next
         }
-        .onChange(of: store.connectionKey) { _, _ in
-            draftsByPlatform = [:]
-            historyByPlatform = [:]
-            statusMessage = ""
-            expandedDraftList = false
-            leftGroupOverride = nil
-            rightGroupOverride = nil
-        }
         .onChange(of: store.accounts) { _, live in
             guard !draftsByPlatform.isEmpty else { return }
             let liveIds = Set(live.map(\.id))

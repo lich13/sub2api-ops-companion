@@ -196,18 +196,6 @@ public struct PrioritiesPageView: View {
         .onChange(of: totalChangesCount) { _, count in
             store.priorityChangesCount = count
         }
-        .onChange(of: store.connectionKey) { _, _ in
-            for t in resultTasks.values { t.cancel() }
-            resultTasks = [:]
-            view = nil
-            drafts = [:]
-            history = [:]
-            results = [:]
-            notices = [:]
-            error = ""
-            submittingPlatform = ""
-            settingParallelism = ""
-        }
         .onDisappear {
             for t in resultTasks.values { t.cancel() }
             resultTasks = [:]

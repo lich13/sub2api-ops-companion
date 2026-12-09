@@ -4,7 +4,6 @@ import SwiftUI
 @Observable
 public final class AccountsPageSession {
     public private(set) var connectionKey: String = ""
-    public private(set) var epoch: UInt64 = 0
     public private(set) var quotaSeq: UInt64 = 0
     public var selectedIds: Set<Int> = []
     public var connectionBatch: OperationBatch? = nil
@@ -46,7 +45,6 @@ public final class AccountsPageSession {
 
     private func scheduleQuotaAutoDismissIfFinished(
         _ job: QuotaRefreshHeader,
-        capturedEpoch: UInt64,
         capturedQuotaSeq: UInt64,
         delayMs: Int
     ) {
@@ -66,7 +64,6 @@ public final class AccountsPageSession {
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard let self,
                   !Task.isCancelled,
-                  self.epoch == capturedEpoch,
                   self.quotaSeq == capturedQuotaSeq,
                   Self.quotaJobIdentity(self.quotaJob) == targetKey
             else { return }
@@ -85,23 +82,7 @@ public final class AccountsPageSession {
     }
 
     public func bindConnection(_ key: String, liveAccountIds: Set<Int>? = nil) {
-        if connectionKey != key {
-            quotaPollTask?.cancel()
-            quotaPollTask = nil
-            quotaDismissTask?.cancel()
-            quotaDismissTask = nil
-            connectionKey = key
-            epoch &+= 1
-            quotaSeq &+= 1
-            selectedIds.removeAll()
-            connectionBatch = nil
-            batchBusy = false
-            quotaJob = nil
-            dismissedQuotaJobKey = nil
-            quotaStarting = false
-            quotaQueryError = ""
-            syncedQuotaOnlineKey = nil
-        }
+        connectionKey = key
         if let liveAccountIds {
             selectedIds = selectedIds.intersection(liveAccountIds)
         }
@@ -128,14 +109,12 @@ public final class AccountsPageSession {
         }
         guard !quotaStarting, quotaPollTask == nil, syncedQuotaOnlineKey != key else { return }
         quotaSeq &+= 1
-        let capturedEpoch = epoch
         let capturedQuotaSeq = quotaSeq
         let capturedKey = key
         let wasActive = isServerQuotaJobActive
         do {
             let initial: QuotaRefreshHeader = try await RustBridge.shared.api("GET", "/quota-refresh")
             guard !Task.isCancelled,
-                  epoch == capturedEpoch,
                   quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
@@ -149,7 +128,6 @@ public final class AccountsPageSession {
                 quotaDismissTask = nil
                 dismissedQuotaJobKey = nil
                 startQuotaPolling(
-                    capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
@@ -160,7 +138,6 @@ public final class AccountsPageSession {
             } else if wasActive {
                 scheduleQuotaAutoDismissIfFinished(
                     initial,
-                    capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     delayMs: autoDismissDelayMs
                 )
@@ -174,7 +151,6 @@ public final class AccountsPageSession {
             return
         } catch {
             guard !Task.isCancelled,
-                  epoch == capturedEpoch,
                   quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
@@ -193,7 +169,6 @@ public final class AccountsPageSession {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         guard store.state.online, !quotaStarting else { return }
         quotaSeq &+= 1
-        let capturedEpoch = epoch
         let capturedQuotaSeq = quotaSeq
         let capturedKey = store.connectionKey
         quotaPollTask?.cancel()
@@ -204,14 +179,13 @@ public final class AccountsPageSession {
         quotaStarting = true
         quotaQueryError = ""
         defer {
-            if epoch == capturedEpoch && quotaSeq == capturedQuotaSeq {
+            if quotaSeq == capturedQuotaSeq {
                 quotaStarting = false
             }
         }
         do {
             let started: QuotaRefreshHeader = try await RustBridge.shared.api("POST", "/quota-refresh", body: .object([:]))
-            guard epoch == capturedEpoch,
-                  quotaSeq == capturedQuotaSeq,
+            guard quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
             else { return }
@@ -229,7 +203,6 @@ public final class AccountsPageSession {
             if started.status == "running" || started.status == "queued" {
                 dismissedQuotaJobKey = nil
                 startQuotaPolling(
-                    capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
@@ -240,22 +213,19 @@ public final class AccountsPageSession {
             } else {
                 scheduleQuotaAutoDismissIfFinished(
                     started,
-                    capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     delayMs: autoDismissDelayMs
                 )
                 store.refresh()
             }
         } catch {
-            guard epoch == capturedEpoch,
-                  quotaSeq == capturedQuotaSeq,
+            guard quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
             else { return }
             quotaQueryError = error.localizedDescription
             if isServerQuotaJobActive && store.state.online {
                 startQuotaPolling(
-                    capturedEpoch: capturedEpoch,
                     capturedQuotaSeq: capturedQuotaSeq,
                     capturedKey: capturedKey,
                     store: store,
@@ -270,7 +240,6 @@ public final class AccountsPageSession {
     }
 
     private func startQuotaPolling(
-        capturedEpoch: UInt64,
         capturedQuotaSeq: UInt64,
         capturedKey: String,
         store: AppStore,
@@ -283,7 +252,7 @@ public final class AccountsPageSession {
         quotaPollTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.epoch == capturedEpoch && self.quotaSeq == capturedQuotaSeq {
+                if self.quotaSeq == capturedQuotaSeq {
                     self.quotaPollTask = nil
                     if !store.state.online && self.isServerQuotaJobActive {
                         self.syncedQuotaOnlineKey = nil
@@ -292,7 +261,6 @@ public final class AccountsPageSession {
             }
             var failures = initialFailures
             while !Task.isCancelled
-                && self.epoch == capturedEpoch
                 && self.quotaSeq == capturedQuotaSeq
                 && self.connectionKey == capturedKey
                 && store.connectionKey == capturedKey
@@ -305,7 +273,6 @@ public final class AccountsPageSession {
                     : min(10_000, baseDelay * (1 << min(failures, 4)))
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled,
-                      self.epoch == capturedEpoch,
                       self.quotaSeq == capturedQuotaSeq,
                       self.connectionKey == capturedKey,
                       store.connectionKey == capturedKey,
@@ -314,7 +281,6 @@ public final class AccountsPageSession {
                 do {
                     let polled: QuotaRefreshHeader = try await RustBridge.shared.api("GET", "/quota-refresh")
                     guard !Task.isCancelled,
-                          self.epoch == capturedEpoch,
                           self.quotaSeq == capturedQuotaSeq,
                           self.connectionKey == capturedKey,
                           store.connectionKey == capturedKey
@@ -326,7 +292,6 @@ public final class AccountsPageSession {
                     if polled.status != "running" && polled.status != "queued" {
                         self.scheduleQuotaAutoDismissIfFinished(
                             polled,
-                            capturedEpoch: capturedEpoch,
                             capturedQuotaSeq: capturedQuotaSeq,
                             delayMs: autoDismissDelayMs
                         )
@@ -339,7 +304,6 @@ public final class AccountsPageSession {
                     return
                 } catch {
                     guard !Task.isCancelled,
-                          self.epoch == capturedEpoch,
                           self.quotaSeq == capturedQuotaSeq,
                           self.connectionKey == capturedKey,
                           store.connectionKey == capturedKey
@@ -358,11 +322,10 @@ public final class AccountsPageSession {
     public func startBatchConnectionTest(_ targets: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         guard store.state.online, !targets.isEmpty, !batchBusy else { return }
-        let capturedEpoch = epoch
         let capturedKey = store.connectionKey
         batchBusy = true
         defer {
-            if epoch == capturedEpoch && connectionKey == capturedKey {
+            if connectionKey == capturedKey {
                 batchBusy = false
             }
         }
@@ -378,20 +341,19 @@ public final class AccountsPageSession {
                 accounts: items,
                 requestId: UUID().uuidString.lowercased()
             )
-            guard epoch == capturedEpoch, connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
+            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             connectionBatch = initial
             _ = try await store.operations.followBatch(initial: initial) { [weak self] updated in
                 guard let self,
-                      self.epoch == capturedEpoch,
                       self.connectionKey == capturedKey,
                       store.connectionKey == capturedKey
                 else { return }
                 self.connectionBatch = updated
             }
-            guard epoch == capturedEpoch, connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
+            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             store.refresh()
         } catch {
-            guard epoch == capturedEpoch, connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
+            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             store.report(error)
         }
     }
@@ -399,11 +361,10 @@ public final class AccountsPageSession {
     public func runBatchRecover(_ targets: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         guard store.state.online, !targets.isEmpty, !batchBusy else { return }
-        let capturedEpoch = epoch
         let capturedKey = store.connectionKey
         batchBusy = true
         defer {
-            if epoch == capturedEpoch && connectionKey == capturedKey {
+            if connectionKey == capturedKey {
                 batchBusy = false
             }
         }
@@ -420,12 +381,12 @@ public final class AccountsPageSession {
                 requestId: UUID().uuidString.lowercased()
             )
             let final = try await store.operations.followBatch(initial: initial)
-            guard epoch == capturedEpoch, connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
+            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             let ok = final.items.filter { $0.status == "completed" }.count
             store.refresh()
             store.showToast("已恢复 \(ok)/\(final.items.count) 个账号状态")
         } catch {
-            guard epoch == capturedEpoch, connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
+            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             store.report(error)
         }
     }
@@ -551,9 +512,6 @@ public struct AccountsPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(LinearWidthObserver { if viewportWidth == nil { measuredWidth = $0 } })
-        .onChange(of: store.connectionKey) { _, next in
-            session.bindConnection(next, liveAccountIds: Set(store.accounts.map(\.id)))
-        }
         .onChange(of: store.deletedAccountToken) { _, _ in
             session.selectedIds.subtract(store.lastDeletedAccountIds)
         }
@@ -774,7 +732,6 @@ public struct AccountsPageView: View {
                     accessibilityTitle: "全选当前筛选结果",
                     disabled: rows.isEmpty
                 ) {
-                    session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
                     if allSelected {
                         for r in rows { session.selectedIds.remove(r.id) }
                     } else {
@@ -880,7 +837,6 @@ public struct AccountsPageView: View {
                                 store: store,
                                 nativeUsage: nativeUsage
                             ) {
-                                session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
                                 if session.selectedIds.contains(account.id) {
                                     session.selectedIds.remove(account.id)
                                 } else {
