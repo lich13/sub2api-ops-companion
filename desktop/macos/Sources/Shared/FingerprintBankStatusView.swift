@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Matches `desktop/src/FingerprintBankStatus.tsx` (`react_model_test_dialog_light.png`).
+/// Matches `desktop/src/FingerprintBankStatus.tsx`.
 public struct FingerprintBankStatusView: View {
     public let online: Bool
     public let connectionKey: String

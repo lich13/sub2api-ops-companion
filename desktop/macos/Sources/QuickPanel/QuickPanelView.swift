@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Stage M2 full QuickPanel surface matching `main.tsx` Quick mode & `QuickAccountStatus.tsx` + `DESIGN.md` lines 9, 12, 13.
 public struct QuickPanelRootView: View {
     @Bindable var store: AppStore
     let onContentHeightChange: @MainActor (CGFloat) -> Void

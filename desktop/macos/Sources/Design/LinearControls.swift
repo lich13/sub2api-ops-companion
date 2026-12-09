@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// MARK: - AppKit NSMenu Anchor (Zero Bezel / Zero Disclosure Arrow Leakage)
+// MARK: - AppKit NSMenu Anchor
 
 public struct LinearMenuEntry: Identifiable, Sendable {
     public let id: String
@@ -138,7 +138,7 @@ private struct MenuAnchorRepresentable: NSViewRepresentable {
     }
 }
 
-// MARK: - LinearSelect (Crisp Bordered Dropdown Matching CSS <select>)
+// MARK: - LinearSelect
 
 public struct LinearSelect: View {
     public let label: String

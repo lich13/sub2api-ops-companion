@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// Matches `SettingsPage(page: "settings")` in `desktop/src/main.tsx` (`settings_light.png`).
+/// Matches `SettingsPage(page: "settings")` in `desktop/src/main.tsx`.
 public struct SettingsPageView: View {
     @Bindable public var store: AppStore
 

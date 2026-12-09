@@ -226,5 +226,3 @@ public struct LinearSettingRow<Control: View>: View {
         }
     }
 }
-
-// MARK: - LinearModalCard (Standard Dialog Surface With Header & Footer Dividers)

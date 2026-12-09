@@ -345,7 +345,6 @@ struct BridgeAndLayoutTests {
         #expect(reusedObserved.key_quota_fast_read)
         #expect(reusedObserved.operation_long_poll)
         let expectedEquivalent = ViewState(
-            platform: "macos",
             foreground: true,
             initializing: false,
             connection_revision: 3,
@@ -383,7 +382,6 @@ struct BridgeAndLayoutTests {
 
         // 3. Different snapshot_revision decodes fresh payload (and does not reuse stale cache on snapshot_unchanged)
         let freshState = ViewState(
-            platform: "macos",
             foreground: true,
             initializing: false,
             connection_revision: 3,
@@ -391,7 +389,6 @@ struct BridgeAndLayoutTests {
             connected: true,
             online: true,
             error: "",
-            upstream_connection: nil,
             snapshot: Snapshot(
                 observed_at: "2026-10-01T08:00:16Z",
                 accounts: [Account(id: 8, name: "Fresh-Codex")],

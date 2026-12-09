@@ -299,7 +299,7 @@ public final class Sub2ApiConfigController {
     }
 }
 
-/// Matches `Sub2ApiConfig` in `desktop/src/Sub2ApiConfig.tsx` (`features_sub2api_light.png`).
+/// Matches `Sub2ApiConfig` in `desktop/src/Sub2ApiConfig.tsx`.
 public struct Sub2ApiConfigTabView: View {
     public let store: AppStore
     public let active: Bool

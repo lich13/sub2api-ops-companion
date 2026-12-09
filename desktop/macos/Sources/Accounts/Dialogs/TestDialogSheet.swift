@@ -140,7 +140,7 @@ public final class DialogTaskLifecycle {
     }
 }
 
-/// Matches `desktop/src/TestDialog.tsx` (`react_test_dialog_light.png`) in both visual layout and server JSON contract.
+/// Matches `desktop/src/TestDialog.tsx` in both visual layout and server JSON contract.
 public struct TestDialogSheet: View {
     public let account: Account
     @Bindable public var store: AppStore

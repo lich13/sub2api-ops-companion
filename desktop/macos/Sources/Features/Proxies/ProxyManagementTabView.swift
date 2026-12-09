@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Matches `ProxyManagement` in `desktop/src/ProxyManagement.tsx` (`features_ip_light.png`).
+/// Matches `ProxyManagement` in `desktop/src/ProxyManagement.tsx`.
 public struct ProxyManagementTabView: View {
     public let store: AppStore
     public let active: Bool

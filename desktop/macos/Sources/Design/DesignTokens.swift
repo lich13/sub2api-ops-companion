@@ -62,7 +62,6 @@ public enum DS {
     public static let rowHover = Color(nsColor: dynamicNSColor(lightHex: 0xF7F8FC, darkHex: 0x252933))
     public static let reuseCardBg = Color(nsColor: dynamicNSColor(lightHex: 0xF2F2FC, darkHex: 0x26273B))
     public static let sidebarHover = Color(nsColor: dynamicNSColor(lightHex: 0x202432, darkHex: 0xEBEDF3, alpha: 0.05))
-    public static let darkSpecularTop = Color(nsColor: dynamicNSColor(lightHex: 0xFFFFFF, darkHex: 0xFFFFFF, alpha: 0.06))
 
     public static let good = Color(nsColor: nsGood)
     public static let goodBg = Color(nsColor: nsGoodBg)
@@ -187,8 +186,6 @@ public enum LinearSurfaceElevation: Sendable {
     case card
     case popover
     case modal
-    case drawer
-    case pill
 }
 
 public struct LinearSurfaceModifier: ViewModifier {
@@ -222,23 +219,19 @@ public struct LinearSurfaceModifier: ViewModifier {
                 }
             }
             .overlay {
-                if elevation != .drawer {
-                    shape.strokeBorder(DS.line, lineWidth: elevation == .pill ? 0.5 : 1)
-                }
+                shape.strokeBorder(DS.line, lineWidth: 1)
             }
             .clipShape(shape)
-            .shadow(color: shadowColor, radius: shadowRadius, x: shadowX, y: shadowY)
+            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
     }
 
     private var shadowColor: Color {
         switch elevation {
         case .card:
             return colorScheme == .dark ? Color.black.opacity(0.22) : DS.shadowColor
-        case .pill:
-            return colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.06)
         case .popover:
             return colorScheme == .dark ? Color.black.opacity(0.42) : DS.modalShadowColor
-        case .modal, .drawer:
+        case .modal:
             return colorScheme == .dark ? Color.black.opacity(0.46) : DS.modalShadowColor
         }
     }
@@ -246,23 +239,16 @@ public struct LinearSurfaceModifier: ViewModifier {
     private var shadowRadius: CGFloat {
         switch elevation {
         case .card: return 2
-        case .pill: return 2
         case .popover: return 16
-        case .modal, .drawer: return 24
+        case .modal: return 24
         }
-    }
-
-    private var shadowX: CGFloat {
-        elevation == .drawer ? -8 : 0
     }
 
     private var shadowY: CGFloat {
         switch elevation {
         case .card: return 1
-        case .pill: return 0.5
         case .popover: return 8
         case .modal: return 12
-        case .drawer: return 0
         }
     }
 }

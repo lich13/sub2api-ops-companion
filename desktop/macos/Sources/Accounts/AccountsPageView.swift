@@ -728,8 +728,6 @@ public struct AccountsPageView: View {
     }
 
     public struct TableColumnMetrics {
-        // Mirrors responsive.css `.accounts-table` col widths (border-box, 7px cell padding):
-        // select 30, name 128/240, priority 120, status 128, usage 262, error 122, schedule 72, actions auto (≥110).
         public let selectW: CGFloat = 16
         public let nameW: CGFloat
         public let paramsW: CGFloat = 106
