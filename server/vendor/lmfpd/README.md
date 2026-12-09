@@ -13,3 +13,5 @@ Sub2Ops owns all networking, cancellation, request limits, verified downloads an
 - `generate_challenges(count)` and `parse_numbers(text)` retain upstream behavior.
 
 The server build verifies the full source resources and embeds only the bank fields used by the scorer, together with the unchanged detector and tokenizer data. Full-bank and compact-bank scoring are tested against the pinned official TypeScript implementation with the upstream relative tolerance of 1e-9. Reports retain the full upstream files' identity and hashes.
+
+Maintenance: the resource manifest's `analyzer_version` (`lmfpd-<SDK version>`) is stamped into every downloaded revision, and at startup a cached revision stamped differently is replaced by the bundled one. If upstream changes SDK source files without raising the SDK version, change `analyzer_version` in `server/resources/lm-detector/manifest.json` by hand when syncing the bundled bank (for example by appending the short revision), so caches verified against the previous sources are not kept.
