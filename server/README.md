@@ -11,7 +11,7 @@ cargo build --release --locked --manifest-path server/Cargo.toml
 server/target/release/sub2ops-server --version
 ```
 
-配置变量见根目录 README。配置文件优先于环境变量，路径和默认值沿用 0.1.39。配置完成后：
+配置变量见根目录 README。配置文件优先于环境变量。配置完成后：
 
 ```bash
 server/target/release/sub2ops-server serve

@@ -4,7 +4,7 @@ Rust 核心运维客户端：macOS 端采用纯原生 Swift 6 + SwiftUI / AppKit
 
 ## 安装与连接
 
-从本仓库 Releases 下载对应的 `.dmg` 或 `_arm64-v8a.apk`，校验 `SHA256SUMS`。Mac 将 Sub2Ops 拖入 Applications；Android 安装签名 APK。Mac 使用本机签名，未经 Apple 公证；Android 使用固定发布签名支持覆盖升级。Mac 检查更新打开对应 DMG，Android 打开本仓库发布页，不自动安装。
+从本仓库 Releases 下载对应的 `.dmg` 或 `_arm64-v8a.apk`，校验 `SHA256SUMS`。Mac 将 Sub2Ops 拖入 Applications；Android 安装签名 APK。Mac 使用本机签名，未经 Apple 公证；Android 使用固定发布签名支持覆盖升级。Mac 检查更新打开对应 DMG；Android 在应用内下载并校验 APK 的 SHA-256，授权后调起系统安装。
 
 填写你部署的 Companion 地址（例如 `https://companion.example.com/sub2ops`）和已有的 **Sub2API 管理员 API Key**。Mac Key 按规范化地址以 `0600` 权限独立原子存储在 `~/Library/Application Support/com.lich13.sub2ops/credentials.json`（不访问 macOS Keychain，覆盖升级无钥匙串弹窗）；Android 使用 Keystore 的不可导出 AES-GCM 密钥加密后保存在应用私有、禁止备份的目录。偏好设置及前端持久化不含 Key。断开连接或删除实例会清理对应凭据。
 

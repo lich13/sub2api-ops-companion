@@ -60,7 +60,7 @@ docker compose up -d --build
 ```
 
 - `.env.example` 仅提供本地开发占位值；生产部署前请替换数据库连接、Sub2API 地址和 Bark 配置，切勿将 `.env` 或 `data/` 纳入公开仓库或发布产物。
-- 服务端源码位于 [`server/`](server/README.md)，正式生产镜像包含编译好的 Rust 二进制、CA 根证书、`curl`（供健康检查使用）与检测库许可文件，不含 Python 运行时。
+- 服务端源码位于 [`server/`](server/README.md)，正式生产镜像包含编译好的 Rust 二进制、CA 根证书与检测库许可文件，不含 Python 运行时。
 - 生产部署优先加载对应提交的 `Companion-linux-amd64` CI 成品镜像并设置 `OPS_IMAGE`；容器仅挂载 `/data` 目录。
 
 ### 网络与反向代理

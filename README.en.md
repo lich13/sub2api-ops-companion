@@ -60,7 +60,7 @@ docker compose up -d --build
 ```
 
 - `.env.example` contains local development placeholders only. Replace the database URL, Sub2API endpoints, and Bark settings before deploying to production. Never commit `.env` or `data/` to public repositories or release artifacts.
-- Server source code resides in [`server/`](server/README.md). Production container images include the compiled Rust binary, CA certificates, `curl` (for health checks), and license files—no Python runtime is included.
+- Server source code resides in [`server/`](server/README.md). Production container images include the compiled Rust binary, CA certificates, and license files—no Python runtime is included.
 - Production deployments should load the corresponding commit's `Companion-linux-amd64` CI artifact image and set `OPS_IMAGE`, mounting only `/data`.
 
 ### Networking & Reverse Proxy
