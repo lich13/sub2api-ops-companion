@@ -193,6 +193,21 @@ struct FeaturesAndSettingsTests {
         #expect(parsedRev.isEmpty)
     }
 
+    @Test("IP management empty table stays inside its container instead of widening with its own measured width")
+    @MainActor
+    func proxyEmptyTableDoesNotFeedBackItsWidth() {
+        @MainActor final class WidthProbe { var value: CGFloat = 0 }
+        let store = AppStore()
+        defer { store.stop() }
+        let probe = WidthProbe()
+        // Offline keeps the page empty, which is the layout that used to grow.
+        let view = ProxyManagementTabView(store: store, active: true, online: false, connectionKey: "k")
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.value = $0 }
+        let window = SyntheticClick.host(view, size: CGSize(width: 1000, height: 420))
+        defer { SyntheticClick.teardown(window) }
+        #expect(probe.value == 1000)
+    }
+
     @Test("Render FeaturesAndSettings Light & Dark PNG snapshots when SUB2OPS_SNAPSHOT_DIR is set")
     @MainActor
     func renderM5Snapshots() async throws {

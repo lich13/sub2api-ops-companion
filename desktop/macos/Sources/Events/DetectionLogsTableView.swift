@@ -105,7 +105,7 @@ public struct DetectionLogsTableView: View {
                     .frame(minWidth: max(1041, viewportWidth), maxWidth: .infinity, alignment: .leading)
                 }
                 .focusEffectDisabled()
-                .background(LinearWidthObserver { viewportWidth = $0 })
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
                 .background(DS.surface)
                 .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))

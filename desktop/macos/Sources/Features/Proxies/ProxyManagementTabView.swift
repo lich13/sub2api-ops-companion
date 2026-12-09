@@ -96,7 +96,7 @@ public struct ProxyManagementTabView: View {
             Rectangle().fill(DS.line).frame(height: 1)
 
             proxyTableSurface
-                .background(LinearWidthObserver { viewportWidth = $0 })
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
 
             Rectangle().fill(DS.line).frame(height: 1)
 
@@ -267,8 +267,11 @@ public struct ProxyManagementTabView: View {
                 HStack(spacing: 0) {
                     leftPinnedHeader(allChecked: allChecked)
                     Rectangle().fill(DS.line).frame(width: 1, height: DS.tableHeaderHeight)
-                    middleHeader
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The header widens with `viewportWidth`, so it must not size this row: laid out
+                    // in-line it would push the measured width past the container on every pass.
+                    DS.clear
+                        .frame(maxWidth: .infinity, minHeight: DS.tableHeaderHeight, maxHeight: DS.tableHeaderHeight)
+                        .overlay(alignment: .leading) { middleHeader }
                         .clipped()
                     Rectangle().fill(DS.line).frame(width: 1, height: DS.tableHeaderHeight)
                     rightPinnedHeader

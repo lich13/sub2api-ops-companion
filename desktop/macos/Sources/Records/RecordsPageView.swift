@@ -768,7 +768,7 @@ private struct RecordsPinnedHeaderView: View {
 
             DS.clear
                 .frame(maxWidth: .infinity, minHeight: headerHeight, maxHeight: headerHeight)
-                .background(LinearWidthObserver(onWidth: onRightPaneWidth))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onRightPaneWidth($0) }
                 .overlay(alignment: .leading) {
                     HStack(spacing: colSpacing) {
                         if hasApiKeyCol {

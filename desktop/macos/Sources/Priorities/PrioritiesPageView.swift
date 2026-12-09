@@ -192,7 +192,7 @@ public struct PrioritiesPageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(LinearWidthObserver { surfaceWidth = $0 })
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
         .onChange(of: totalChangesCount) { _, count in
             store.priorityChangesCount = count
         }
