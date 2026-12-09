@@ -306,6 +306,8 @@ public struct Sub2ApiConfigTabView: View {
     public let online: Bool
     public let connectionKey: String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public struct CatalogGroup: Codable, Sendable, Equatable, Identifiable {
         public var id: String
         public var label: String
@@ -946,7 +948,7 @@ public struct Sub2ApiConfigTabView: View {
                             FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                                 ForEach(prefixJumps, id: \.firstPath) { jump in
                                     Button {
-                                        withAnimation(.easeOut(duration: 0.16)) {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                                             scrollProxy.scrollTo(jump.firstPath, anchor: .top)
                                         }
                                     } label: {
@@ -987,7 +989,7 @@ public struct Sub2ApiConfigTabView: View {
             .onChange(of: scrollTargetPath) { _, target in
                 guard let target else { return }
                 DispatchQueue.main.async {
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         scrollProxy.scrollTo(target, anchor: .center)
                     }
                     scrollTargetPath = nil

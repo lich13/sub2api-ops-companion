@@ -175,7 +175,7 @@ public struct EventsPageView: View {
                 .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
                         EventErrorRowView(err: err) {
                             if let errId = err.id {

@@ -450,9 +450,10 @@ public struct AccountSettingsSheet: View {
     private var mappingEditor: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("请求模型 → 转发模型（源末尾支持 * 通配符）")
+                Text("请求模型 → 转发模型")
                     .font(DS.fontCompactSemibold)
                     .foregroundStyle(DS.ink)
+                    .help("请求模型末尾支持 * 通配符")
                 Spacer()
                 Button {
                     profile.appendMapping()

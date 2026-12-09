@@ -60,10 +60,6 @@ public struct KeepaliveSheet: View {
                 closeDisabled: saving,
                 onClose: requestDismiss
             ) {
-            Text("自动恢复临时不可调度与模型级限制；不改调度开关与降智标记。")
-                .font(DS.fontCompact)
-                .foregroundStyle(DS.muted)
-
             if !store.state.online {
                 Text("连接离线，恢复连接后可查看和修改。")
                     .font(DS.fontCompact)
@@ -105,10 +101,7 @@ public struct KeepaliveSheet: View {
                 .background(DS.surfaceSubtle)
                 .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
-
-                Text("最小间隔 60 秒，每小时最多 5 次；达上限后自动暂停。")
-                    .font(DS.fontResetTime)
-                    .foregroundStyle(DS.muted)
+                .help("最小间隔 60 秒，每小时最多 5 次；达上限后自动暂停。")
             } else if loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)

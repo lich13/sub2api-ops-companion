@@ -753,7 +753,9 @@ public struct AccountsPageView: View {
                     HStack(spacing: 3) {
                         Text("调度参数")
                         if sortStore.option.key == .priority {
-                            Text(sortStore.option.ascending ? "↑" : "↓")
+                            Image(systemName: sortStore.option.ascending ? "arrow.up" : "arrow.down")
+                                .font(DS.iconFont(9, weight: .semibold))
+                                .accessibilityLabel(sortStore.option.ascending ? "升序" : "降序")
                         }
                     }
                     .font(DS.fontTableHeader)

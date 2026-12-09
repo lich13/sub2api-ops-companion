@@ -445,7 +445,7 @@ public struct TestDialogSheet: View {
                         .disabled(running || cycleBusy || !store.state.online)
                     }
                 } else if execution == .cycle {
-                    Text("按最近额度周期重置后 3 秒持续测试，7d 额度满 100% 且上游 429 时停止。可在操作待办停止后续预约。")
+                    Text("7d 额度满 100% 且上游 429 时自动停止。")
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.muted)
                 }

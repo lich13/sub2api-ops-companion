@@ -151,7 +151,7 @@ extension AccountCreationFieldsView {
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
             }
             if draft.pauseRules.isEmpty {
-                Text("尚未添加规则；命中状态码与关键词时，按规则暂停调度。")
+                Text("尚未添加规则")
                     .font(DS.fontResetTime)
                     .foregroundStyle(DS.muted)
             }
@@ -224,9 +224,14 @@ extension AccountCreationFieldsView {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(title)
+                let heading = Text(title)
                     .font(DS.fontCompactSemibold)
                     .foregroundStyle(DS.ink)
+                if isHeaders {
+                    heading
+                } else {
+                    heading.help("相同的请求与转发模型表示白名单；留空表示不限制。")
+                }
                 Spacer()
                 if isPrimaryModelMapping {
                     Button("填入默认白名单") {
@@ -246,11 +251,7 @@ extension AccountCreationFieldsView {
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
             }
 
-            if !isHeaders {
-                Text("相同的请求与转发模型表示白名单；留空表示不限制。")
-                    .font(DS.fontResetTime)
-                    .foregroundStyle(DS.muted)
-            } else if draft.type == "apikey" {
+            if isHeaders && draft.type == "apikey" {
                 HStack(spacing: 6) {
                     Text("可用变量：")
                         .font(DS.fontResetTime)
