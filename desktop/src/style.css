@@ -1373,13 +1373,13 @@ td strong {
   border-radius: inherit;
 }
 .mini-track.green > i {
-  background: #22c55e;
+  background: var(--good);
 }
 .mini-track.amber > i {
-  background: #f59e0b;
+  background: var(--warn);
 }
 .mini-track.red > i {
-  background: #ef4444;
+  background: var(--bad);
 }
 .selection-bar {
   display: flex;
