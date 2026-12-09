@@ -253,7 +253,7 @@
 }
 .model-test-policy-status {
   margin: -4px 0 18px;
-  font-size: 16px;
+  font-size: 14px;
   overflow-wrap: anywhere;
 }
 .model-test-status {
@@ -376,7 +376,7 @@
   margin-bottom: 14px;
 }
 .lm-conclusion strong {
-  font-size: 16px;
+  font-size: 18px;
   overflow-wrap: anywhere;
 }
 .lm-conclusion > span {

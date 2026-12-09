@@ -114,7 +114,7 @@ h1 {
   font-weight: 650;
 }
 h2 {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 650;
 }
 h3 {
@@ -816,7 +816,7 @@ td strong {
   border-bottom: 1px solid var(--line);
 }
 .settings-card .connection-form-top h2 {
-  font-size: 15px;
+  font-size: 14px;
   letter-spacing: 0;
 }
 .settings-card .connection-form-actions {
@@ -1579,7 +1579,7 @@ td strong {
   }
   .breadcrumb {
     gap: 6px;
-    font-size: 15px;
+    font-size: 14px;
   }
   .event-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
