@@ -119,7 +119,7 @@ fn validate(value: &Value) -> Result<()> {
     Ok(())
 }
 
-const MAX_TERMINAL_MODEL_JOBS: usize = 10_000;
+const MAX_TERMINAL_MODEL_JOBS: usize = 1_000;
 
 fn prune_terminal_jobs(value: &mut Value) -> bool {
     let Some(total) = value["jobs"].as_object().map(|m| m.len()) else {

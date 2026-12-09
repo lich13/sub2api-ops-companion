@@ -17,12 +17,13 @@ use std::{
 };
 
 pub const ENGINE: &str = "lm_detector";
-const REVISION: &str = "6060f691bd8190b71dbf5300bb80d6233fa82fca";
+const REVISION: &str = "c111a9137e411293d4e1e34f75f2a73fb5c61896";
 const PREVIOUS_BUNDLED_REVISIONS: &[&str] = &[
     "fd9b4caf6feafbec64d45a1552432515bf4efa39",
     "7663b6580cb6c9123da72e9218e700537544f1db",
     "f920cfe2ff0bab94989ce01ac061e21425b6e321",
     "33fb43f26670be0ed7817ab13e5c4c4731ccb76a",
+    "6060f691bd8190b71dbf5300bb80d6233fa82fca",
 ];
 const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
@@ -383,29 +384,47 @@ impl Bank {
         .await
         .map_err(|_| unavailable())?
     }
-    /// Saved state that names one of the listed superseded revisions moves to the
-    /// current bundled one. Other revisions, cached directories and pinned history
-    /// are left alone.
+    /// Saved state moves to the current bundled revision when it names one of the
+    /// listed superseded revisions, or a downloaded revision whose manifest lacks or
+    /// disagrees with the bundled `analyzer_version` (it was verified against another
+    /// SDK). A revision without a readable manifest is left alone. After a move,
+    /// cached directories that no job pins are reclaimed.
     pub fn migrate_bundled(&self) -> Result<()> {
-        if !self
-            .revision()
-            .ok()
-            .is_some_and(|rev| PREVIOUS_BUNDLED_REVISIONS.contains(&rev.as_str()))
+        let Ok(revision) = self.revision() else {
+            return Ok(());
+        };
+        if !PREVIOUS_BUNDLED_REVISIONS.contains(&revision.as_str())
+            && !self.cached_for_another_analyzer(&revision)
         {
             return Ok(());
         }
-        self.state.transaction(|state| {
-            if state["revision"]
-                .as_str()
-                .is_some_and(|rev| PREVIOUS_BUNDLED_REVISIONS.contains(&rev))
-            {
-                state["revision"] = REVISION.into();
-                state["synced_at"] = crate::compat::datetime((self.clock)()).into();
-                state["error"] = "".into();
-                state["result"] = "updated".into();
+        let moved = self.state.transaction(|state| {
+            if state["revision"] != revision.as_str() {
+                return Ok(false);
             }
-            Ok(())
-        })
+            state["revision"] = REVISION.into();
+            state["synced_at"] = crate::compat::datetime((self.clock)()).into();
+            state["error"] = "".into();
+            state["result"] = "updated".into();
+            Ok(true)
+        })?;
+        if moved
+            && self
+                .prune_revisions(BTreeSet::from([REVISION.into()]))
+                .is_err()
+        {
+            eprintln!("LM Detector 旧库清理失败");
+        }
+        Ok(())
+    }
+    fn cached_for_another_analyzer(&self, revision: &str) -> bool {
+        if revision == REVISION {
+            return false;
+        }
+        std::fs::read(self.root.join(revision).join("manifest.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|meta| meta["analyzer_version"] != manifest()["analyzer_version"])
     }
     pub async fn public(&self) -> Result<Value> {
         let state = self.state.read_shared()?;
@@ -482,10 +501,12 @@ impl Bank {
         self.tasks.close(seconds).await;
     }
     async fn download(&self) -> Result<()> {
+        // The API is addressed by repository id, which outlives upstream renames
+        // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
         self.download_from(
             crate::fingerprint_bank::github_sync_client(),
-            "https://api.github.com/repos/Ikaleio/lm-detector",
-            "https://raw.githubusercontent.com/Ikaleio/lm-detector",
+            "https://api.github.com/repositories/1368475153",
+            "https://raw.githubusercontent.com/Ikaleio/dubias",
             &manifest(),
         )
         .await
@@ -582,7 +603,9 @@ impl Bank {
             files[name] = entry;
             std::fs::write(stage.path().join(disk_name), disk_bytes)?;
         }
-        let meta = json!({"revision":revision,"files":files});
+        // Records the SDK these files were verified against; see `migrate_bundled`.
+        let meta =
+            json!({"revision":revision,"files":files,"analyzer_version":fixed["analyzer_version"]});
         self.activate(stage, meta).await
     }
     async fn activate(&self, stage: tempfile::TempDir, meta: Value) -> Result<()> {
@@ -760,13 +783,18 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
                 },
             )
         })?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if status.is_redirection() {
+        // Redirects are never followed: a moved upstream needs a release that knows its new address.
         return Err(Error::new(
             502,
-            format!(
-                "检测库下载失败（HTTP {}），当前版本已保留",
-                response.status().as_u16()
-            ),
+            "检测库上游地址已迁移，请升级服务端；当前版本已保留",
+        ));
+    }
+    if !status.is_success() {
+        return Err(Error::new(
+            502,
+            format!("检测库下载失败（HTTP {}），当前版本已保留", status.as_u16()),
         ));
     }
     if response.content_length().is_some_and(|n| n > limit as u64) {
@@ -854,10 +882,11 @@ mod tests {
                         let path = request.uri().path();
                         seen.lock().unwrap().push(path.into());
                         let (status, bytes) = responses.get(path).cloned().unwrap_or((404, vec![]));
-                        Response::builder()
-                            .status(status)
-                            .body(Body::from(bytes))
-                            .unwrap()
+                        let mut response = Response::builder().status(status);
+                        if (300..400).contains(&status) {
+                            response = response.header("location", format!("/moved{path}"));
+                        }
+                        response.body(Body::from(bytes)).unwrap()
                     }
                 }),
             );
@@ -876,7 +905,7 @@ mod tests {
                 &client,
                 &self.base,
                 &self.base,
-                &json!({"files":{
+                &json!({"analyzer_version":manifest()["analyzer_version"],"files":{
                     "sdk/rust/src/analysis.rs":{"sha256":sha256(b"fixture algorithm")}
                 }}),
             )
@@ -1081,10 +1110,11 @@ mod tests {
             assert_eq!(status["result"], "updated");
         }
         assert!(
-            bank.root
+            !bank
+                .root
                 .join("7663b6580cb6c9123da72e9218e700537544f1db")
                 .exists(),
-            "historical cached directories are preserved"
+            "the superseded cached directory is reclaimed once no job pins it"
         );
         let (stage, mut meta) = fixture();
         meta["revision"] = "3".repeat(40).into();
@@ -1093,6 +1123,74 @@ mod tests {
         bank.migrate_bundled().unwrap();
         assert_eq!(std::fs::read(bank.state.path()).unwrap(), saved);
         assert_eq!(bank.revision().unwrap(), "3".repeat(40));
+    }
+    #[tokio::test]
+    async fn cache_verified_by_another_analyzer_moves_to_bundled_and_keeps_pinned_revisions() {
+        for analyzer in [None, Some("lmfpd-0.2.1")] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            bank.jobs
+                .transaction(|state| {
+                    state["jobs"]["retryable"] = json!({"engine":ENGINE,"status":"failed",
+                        "can_retry":true,"resource_revision":"1".repeat(40)});
+                    Ok(())
+                })
+                .unwrap();
+            for n in ['1', '2'] {
+                let (stage, mut meta) = fixture();
+                meta["revision"] = n.to_string().repeat(40).into();
+                match analyzer {
+                    Some(other) => meta["analyzer_version"] = other.into(),
+                    None => {
+                        meta.as_object_mut().unwrap().remove("analyzer_version");
+                    }
+                }
+                bank.activate(stage, meta).await.unwrap();
+            }
+            assert_eq!(bank.revision().unwrap(), "2".repeat(40));
+            bank.migrate_bundled().unwrap();
+            let status = bank.public().await.unwrap();
+            assert_eq!(status["version"]["revision"], REVISION, "{analyzer:?}");
+            assert_eq!(status["source"], "bundled");
+            assert_eq!(status["error"], "");
+            assert_eq!(status["result"], "updated");
+            assert!(
+                bank.root.join("1".repeat(40)).is_dir(),
+                "a revision pinned by a retryable job is kept"
+            );
+            assert!(
+                !bank.root.join("2".repeat(40)).exists(),
+                "the cache verified by another analyzer is reclaimed"
+            );
+        }
+    }
+    #[tokio::test]
+    async fn revision_without_a_readable_manifest_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let (stage, mut meta) = fixture();
+        let damaged = "3".repeat(40);
+        meta["revision"] = damaged.clone().into();
+        bank.activate(stage, meta).await.unwrap();
+        std::fs::write(
+            bank.root.join(&damaged).join("manifest.json"),
+            b"damaged fixture manifest",
+        )
+        .unwrap();
+        // The second revision has no directory at all.
+        for revision in [damaged, "4".repeat(40)] {
+            bank.state
+                .transaction(|state| {
+                    state["revision"] = revision.clone().into();
+                    Ok(())
+                })
+                .unwrap();
+            let saved = std::fs::read(bank.state.path()).unwrap();
+            bank.migrate_bundled().unwrap();
+            assert_eq!(std::fs::read(bank.state.path()).unwrap(), saved);
+            assert_eq!(bank.revision().unwrap(), revision);
+        }
+        assert!(bank.root.join("3".repeat(40)).is_dir());
     }
     #[tokio::test]
     async fn compatible_unchanged_data_skips_downloads_and_preserves_the_revision() {
@@ -1279,6 +1377,45 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn moved_upstream_is_reported_apart_from_other_failures_and_never_followed() {
+        const MOVED: &str = "检测库上游地址已迁移，请升级服务端；当前版本已保留";
+        for (code, message) in [
+            (301, MOVED),
+            (302, MOVED),
+            (403, "检测库下载失败（HTTP 403），当前版本已保留"),
+            (503, "检测库下载失败（HTTP 503），当前版本已保留"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            // Following the redirect would reach a valid, already current revision.
+            let upstream = MockUpstream::serve(BTreeMap::from([
+                ("/commits/main".into(), (code, vec![])),
+                (
+                    "/moved/commits/main".into(),
+                    (200, serde_json::to_vec(&json!({"sha":REVISION})).unwrap()),
+                ),
+            ]))
+            .await;
+            let error = bank
+                .download_from(
+                    crate::fingerprint_bank::github_sync_client(),
+                    &upstream.base,
+                    &upstream.base,
+                    &manifest(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.status.as_u16(), 502, "{code}");
+            assert_eq!(error.detail, message, "{code}");
+            assert_eq!(
+                *upstream.requests.lock().unwrap(),
+                ["/commits/main"],
+                "{code}"
+            );
+            assert_eq!(bank.revision().unwrap(), REVISION, "{code}");
+        }
+    }
+    #[tokio::test]
     async fn updates_validate_all_files_and_keep_pinned_snapshots_across_restart() {
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
@@ -1340,7 +1477,10 @@ mod tests {
             std::fs::write(root.path().join(name), bytes).unwrap();
             files[name] = manifest()["files"][format!("data/{name}")].clone();
         }
-        (root, json!({"revision":REVISION,"files":files}))
+        (
+            root,
+            json!({"revision":REVISION,"files":files,"analyzer_version":manifest()["analyzer_version"]}),
+        )
     }
     #[test]
     fn pinned_sdk_conformance_covers_single_three_and_invalid_samples() {
@@ -1452,9 +1592,9 @@ mod tests {
     }
 
     #[test]
-    fn packed_f32_references_match_inline_f64_across_79_model_bank() {
+    fn packed_f32_references_match_inline_f64_across_83_model_bank() {
         let bundled = Snapshot::bundled().unwrap();
-        assert_eq!(bundled.detector.models().len(), 79);
+        assert_eq!(bundled.detector.models().len(), 83);
         let bytes = full_files()[1].1;
         let header_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[4..4 + header_len]).unwrap();

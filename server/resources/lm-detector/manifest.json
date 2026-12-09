@@ -1,12 +1,12 @@
 {
-  "repository": "Ikaleio/lm-detector",
-  "revision": "6060f691bd8190b71dbf5300bb80d6233fa82fca",
-  "analyzer_version": "lmfpd-0.2.1",
+  "repository": "Ikaleio/dubias",
+  "revision": "c111a9137e411293d4e1e34f75f2a73fb5c61896",
+  "analyzer_version": "lmfpd-0.2.2",
   "files": {
     "sdk/rust/Cargo.toml": {
-      "sha256": "c9725b49d4b60c45a2099f706ecd3f2c4a4c9d120f38e35e8c590607dc4ce7b9",
-      "git_blob": "52500ad2a7ad9c1083d3b77ccb1c69cf3d092af5",
-      "bytes": 664
+      "sha256": "9c8e02c6a27c4be88d834b3890f3e098c40bfe88aeaff46fd7fe43b4f03b81a2",
+      "git_blob": "2790fc045b82793204c4f5f050a42d5941ba6150",
+      "bytes": 659
     },
     "sdk/rust/README.md": {
       "sha256": "16fbd84480f4c16100ce1be1daf44752e0f08a33015acc649d551eed6cfeac95",
@@ -19,9 +19,9 @@
       "bytes": 7687
     },
     "sdk/rust/src/challenge.rs": {
-      "sha256": "9e89eee859da5f61421a5ba09623ec0962b46105a35f09e1d9382123202bc521",
-      "git_blob": "e6430c11899532acf55c2fd7a95f2d0d3befe51d",
-      "bytes": 2508
+      "sha256": "b846fa4492c460501b490004cf3c6f6e427d1306002f9f79ab39006158f641bf",
+      "git_blob": "94354926172b88941990070fcdf047a1c01ede01",
+      "bytes": 2517
     },
     "sdk/rust/src/codec.rs": {
       "sha256": "045ad789ff58326133390d5ae2350e9594eb5c3638187d46c0bfc7d5562035a7",
@@ -40,7 +40,7 @@
     },
     "sdk/rust/src/features.rs": {
       "sha256": "c5f0b9f3c5694f8d72b809188b8cef4d7f8cfae531d5b729d71d5383bd28443f",
-      "git_blob": "9e2945cd1d66b5cc2f61272975380c62",
+      "git_blob": "9e2945cd1d66b5cc2f612729d5b4372975380c62",
       "bytes": 8442
     },
     "sdk/rust/src/lib.rs": {
@@ -64,9 +64,9 @@
       "bytes": 21590
     },
     "sdk/rust/src/templates.json": {
-      "sha256": "b3af91a3f889a534638308221cc3db3cada36f68395fdc75ed71a9571ac2c5df",
-      "git_blob": "d33e19614172f4c683908ebd7bc7a721b6e6a48d",
-      "bytes": 12013
+      "sha256": "c1d3f60cef699c18ee074679a9e30404459dfdf2e6587b23010735fc10c42fac",
+      "git_blob": "d3f280d47c49ffb94db8dffd3b8a7423ed8c0c16",
+      "bytes": 28445
     },
     "LICENSE": {
       "sha256": "238afb57e498990742f84b9ce6167b4e256ac06104a9938ce953bc41c14bea51",
@@ -74,14 +74,14 @@
       "bytes": 1064
     },
     "data/unified_bank.json": {
-      "sha256": "2d839bd50fc5cb4afb00b5b85d1681dfa0842d81d1a3ac6d0269f3048d096a92",
-      "git_blob": "0f042ea1d0cffda4b2dba8ea492d0b88dc948d39",
-      "bytes": 18187314
+      "sha256": "328d206c52764c2068819d153ab91a928304de92fe0519740fca4542f393281a",
+      "git_blob": "a426204fef041bbd22e51e72bd112778e1ca2a83",
+      "bytes": 18968934
     },
     "data/shared_detector.bin": {
-      "sha256": "f4eb48ec2944d1e913dcf90e0958ee6eb14091a0c94153f61188187e72981f10",
-      "git_blob": "d675688f3ce15b13f6d1e03d3c308447f66c3c7c",
-      "bytes": 6598052
+      "sha256": "0dff1986e7b528e88d5674f4d05c8861cff05c0dabc1a6948966077f6e01a524",
+      "git_blob": "d7ce57471debc6985df3821b371b95a2030dcb95",
+      "bytes": 6880200
     },
     "data/tokenizer_bank.json": {
       "sha256": "6dbf15a693deabfc36c4dfab9da64e9cdeee518f54eecf9cc69567ff5af26723",

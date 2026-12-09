@@ -241,6 +241,18 @@ impl Service {
             Ok(())
         })
     }
+    /// Accounts that have a saved quota access token.
+    pub(crate) fn configured_account_ids(&self) -> Result<Vec<i64>> {
+        Ok(self
+            .config
+            .read_shared()?
+            .get("accounts")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect())
+    }
     pub(crate) fn remove_deleted_accounts(&self, deleted_ids: &BTreeSet<i64>) -> Result<()> {
         if deleted_ids.is_empty() {
             return Ok(());

@@ -547,6 +547,7 @@ impl CreditController {
         }
         Ok(())
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn candidate_ready(&self, row: &Value, at: DateTime<Utc>) -> Result<bool> {
         self.candidate_ready_with_depletion(row, at, None).await
     }

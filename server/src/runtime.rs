@@ -80,6 +80,41 @@ pub struct Runtime {
     _instance: DiskLease,
 }
 
+fn clamp_due(
+    due: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+    real_wall_clock: bool,
+) -> Duration {
+    if !real_wall_clock {
+        return Duration::from_secs(2);
+    }
+    (due - now)
+        .to_std()
+        .unwrap_or(Duration::from_millis(50))
+        .clamp(Duration::from_millis(50), Duration::from_secs(300))
+}
+
+/// Delay until the earliest pending notice is due: at once when one is already due
+/// or Bark is disabled, `None` when nothing is pending.
+fn pending_notice_delay<'a>(
+    pending: impl IntoIterator<Item = &'a Value>,
+    bark_enabled: bool,
+    now: chrono::DateTime<chrono::Utc>,
+    real_wall_clock: bool,
+) -> Option<Duration> {
+    let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
+    for notice in pending {
+        if !bark_enabled {
+            return Some(Duration::from_millis(100));
+        }
+        match crate::compat::parse_datetime(&notice["next_at"]) {
+            Some(due) if due > now => earliest = Some(earliest.map_or(due, |prev| prev.min(due))),
+            _ => return Some(Duration::from_millis(100)),
+        }
+    }
+    earliest.map(|due| clamp_due(due, now, real_wall_clock))
+}
+
 fn disposition_schedule_delay(
     snap: &Value,
     bark_valid: bool,
@@ -90,40 +125,19 @@ fn disposition_schedule_delay(
     if !bark_valid {
         return None;
     }
-    let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
-    let mut has_immediate = false;
-    for (_, val) in snap["disposition_notifications"]
-        .as_object()
-        .into_iter()
-        .flatten()
-    {
-        let status = crate::compat::string(&val["status"]);
-        if !matches!(status, "queued" | "retry") {
-            continue;
-        }
-        if !bark_enabled {
-            has_immediate = true;
-            break;
-        }
-        match crate::compat::parse_datetime(&val["next_at"]) {
-            None => has_immediate = true,
-            Some(t) if t <= now => has_immediate = true,
-            Some(t) => earliest = Some(earliest.map_or(t, |prev| prev.min(t))),
-        }
-    }
-    if has_immediate {
-        Some(Duration::from_millis(100))
-    } else {
-        earliest.map(|due| {
-            if !real_wall_clock {
-                return Duration::from_secs(2);
-            }
-            (due - now)
-                .to_std()
-                .unwrap_or(Duration::from_millis(50))
-                .clamp(Duration::from_millis(50), Duration::from_secs(300))
-        })
-    }
+    pending_notice_delay(
+        snap["disposition_notifications"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(_, notice)| notice)
+            .filter(|notice| {
+                matches!(crate::compat::string(&notice["status"]), "queued" | "retry")
+            }),
+        bark_enabled,
+        now,
+        real_wall_clock,
+    )
 }
 
 impl Runtime {
@@ -380,15 +394,6 @@ impl Runtime {
         default_interval: Duration,
     ) -> Option<Duration> {
         let now = self.monitor.now();
-        let clamp_due = |due: chrono::DateTime<chrono::Utc>| -> Duration {
-            if !self.real_wall_clock {
-                return Duration::from_secs(2);
-            }
-            (due - now)
-                .to_std()
-                .unwrap_or(Duration::from_millis(50))
-                .clamp(Duration::from_millis(50), Duration::from_secs(300))
-        };
         match kind {
             "operations" => self
                 .operations
@@ -445,36 +450,23 @@ impl Runtime {
                 let Ok(snap) = self.monitor.store.shared_snapshot() else {
                     return Some(default_interval);
                 };
-                let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
-                let mut has_immediate = false;
-                for (_, meta) in snap["scheduler"].as_object().into_iter().flatten() {
-                    for (_, notice) in meta["credit_result_notifications"]
+                pending_notice_delay(
+                    snap["scheduler"]
                         .as_object()
                         .into_iter()
                         .flatten()
-                    {
-                        if notice["status"] != "pending" {
-                            continue;
-                        }
-                        if !bark.enabled {
-                            has_immediate = true;
-                            break;
-                        }
-                        match crate::compat::parse_datetime(&notice["next_at"]) {
-                            None => has_immediate = true,
-                            Some(t) if t <= now => has_immediate = true,
-                            Some(t) => earliest = Some(earliest.map_or(t, |prev| prev.min(t))),
-                        }
-                    }
-                    if has_immediate {
-                        break;
-                    }
-                }
-                if has_immediate {
-                    Some(Duration::from_millis(100))
-                } else {
-                    earliest.map(clamp_due)
-                }
+                        .flat_map(|(_, meta)| {
+                            meta["credit_result_notifications"]
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                        })
+                        .map(|(_, notice)| notice)
+                        .filter(|notice| notice["status"] == "pending"),
+                    bark.enabled,
+                    now,
+                    self.real_wall_clock,
+                )
             }
             "keepalive_notifications" => {
                 let bark = self.config.bark.runtime();
@@ -484,32 +476,19 @@ impl Runtime {
                 let Ok(snap) = self.keepalive.store.read_shared() else {
                     return Some(default_interval);
                 };
-                let mut earliest: Option<chrono::DateTime<chrono::Utc>> = None;
-                let mut has_immediate = false;
-                for (_, val) in snap["accounts"].as_object().into_iter().flatten() {
-                    for notice in val["notifications"].as_array().into_iter().flatten() {
-                        if notice["status"] != "pending" {
-                            continue;
-                        }
-                        if !bark.enabled {
-                            has_immediate = true;
-                            break;
-                        }
-                        match crate::compat::parse_datetime(&notice["next_at"]) {
-                            None => has_immediate = true,
-                            Some(t) if t <= now => has_immediate = true,
-                            Some(t) => earliest = Some(earliest.map_or(t, |prev| prev.min(t))),
-                        }
-                    }
-                    if has_immediate {
-                        break;
-                    }
-                }
-                if has_immediate {
-                    Some(Duration::from_millis(100))
-                } else {
-                    earliest.map(clamp_due)
-                }
+                pending_notice_delay(
+                    snap["accounts"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|(_, account)| {
+                            account["notifications"].as_array().into_iter().flatten()
+                        })
+                        .filter(|notice| notice["status"] == "pending"),
+                    bark.enabled,
+                    now,
+                    self.real_wall_clock,
+                )
             }
             "keepalive" => self
                 .keepalive
@@ -585,17 +564,8 @@ impl Runtime {
                 );
             }
         }
-        let quota_config_path = self.settings.data_dir().join("api-key-quota-config.json");
-        if let Ok(raw) = std::fs::read(&quota_config_path) {
-            if let Ok(parsed) = serde_json::from_slice::<Value>(&raw) {
-                candidate_ids.extend(
-                    parsed["accounts"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|(k, _)| k.parse::<i64>().ok()),
-                );
-            }
+        if let Ok(ids) = self.key_quota.configured_account_ids() {
+            candidate_ids.extend(ids);
         }
         if candidate_ids.is_empty() {
             return;
@@ -764,6 +734,12 @@ impl Runtime {
                         "bank" => {
                             let lm = runtime.tests.lm_bank.sync_if_due();
                             runtime.tests.bank.sync(false).await;
+                            // Both calls evict idle banks; glibc keeps the freed pages in
+                            // its arenas unless asked to hand them back to the kernel.
+                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                            unsafe {
+                                libc::malloc_trim(0);
+                            }
                             lm
                         }
                         _ => unreachable!(),
@@ -1066,9 +1042,18 @@ mod tests {
             .expect("empty local candidate set must return without querying accounts");
         blocker.rollback().await.unwrap();
 
-        sqlx::query("INSERT INTO accounts (id,name,platform,type,status,schedulable,deleted_at) VALUES (9101,'live','openai','apikey','active',true,NULL),(9102,'gone','openai','apikey','active',true,now())")
+        sqlx::query("INSERT INTO accounts (id,name,platform,type,status,schedulable,deleted_at) VALUES (9101,'live','openai','apikey','active',true,NULL),(9102,'gone','openai','apikey','active',true,now()),(9103,'quota-only','openai','apikey','active',true,now())")
             .execute(&runtime.db.pool)
             .await
+            .unwrap();
+        // A deleted account known only to the key-quota settings is a candidate too.
+        let revision = runtime.key_quota.account_settings(9103).unwrap()["revision"].clone();
+        runtime
+            .key_quota
+            .save_settings_validated(
+                &json!({"expected_revision": revision, "access_token": "fixture-quota-token"}),
+                Some(9103),
+            )
             .unwrap();
         for id in [9101_i64, 9102] {
             let ver = crate::capacity_alerts::mark_view(id, &serde_json::Value::Null)["version"]
@@ -1106,8 +1091,12 @@ mod tests {
             .unwrap();
         assert!(samples.contains_key(&9101));
         assert!(!samples.contains_key(&9102));
+        assert_eq!(
+            runtime.key_quota.account_settings(9103).unwrap()["has_access_token"],
+            false
+        );
 
-        sqlx::query("DELETE FROM accounts WHERE id IN (9101, 9102)")
+        sqlx::query("DELETE FROM accounts WHERE id IN (9101, 9102, 9103)")
             .execute(&runtime.db.pool)
             .await
             .unwrap();

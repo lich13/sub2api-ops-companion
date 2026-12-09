@@ -44,6 +44,8 @@ const SUPERSEDE: &[&str] = &[
     "schedulable",
     "degradation_mark",
 ];
+/// Finished jobs kept beyond pending ones, open repeat series and active batches.
+const MAX_TERMINAL_JOBS: usize = 1_000;
 pub(crate) fn short(job: &Value) -> bool {
     matches!(string(&job["action"]), "schedulable" | "degradation_mark")
 }
@@ -397,7 +399,6 @@ impl OperationStore {
         )
     }
     fn prune_terminal_jobs(data: &mut Value) -> bool {
-        const MAX_TERMINAL_JOBS: usize = 10_000;
         let Some(jobs) = data["jobs"].as_object() else {
             return false;
         };
@@ -1414,6 +1415,7 @@ impl Operations {
         }
         Ok(self.public(&job, false, 0))
     }
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn submit_batch_validated(
         &self,
         request: &Value,
@@ -3059,7 +3061,7 @@ mod tests {
     #[test]
     fn prune_terminal_jobs_skips_when_terminal_count_within_limit_and_evicts_oldest() {
         let mut jobs = serde_json::Map::new();
-        for idx in 0..10_000 {
+        for idx in 0..MAX_TERMINAL_JOBS {
             let jid = format!("{idx:032x}");
             jobs.insert(
                 jid.clone(),
@@ -3073,7 +3075,7 @@ mod tests {
                 }),
             );
         }
-        let pending_id = format!("{:032x}", 10_000usize);
+        let pending_id = format!("{:032x}", MAX_TERMINAL_JOBS);
         jobs.insert(
             pending_id.clone(),
             json!({
@@ -3093,9 +3095,12 @@ mod tests {
             "batch_requests": {},
         });
         assert!(!OperationStore::prune_terminal_jobs(&mut data));
-        assert_eq!(data["jobs"].as_object().unwrap().len(), 10_001);
+        assert_eq!(
+            data["jobs"].as_object().unwrap().len(),
+            MAX_TERMINAL_JOBS + 1
+        );
 
-        let extra_id = format!("{:032x}", 10_001usize);
+        let extra_id = format!("{:032x}", MAX_TERMINAL_JOBS + 1);
         data["jobs"][&extra_id] = json!({
             "id": extra_id,
             "account_id": 1,
@@ -3105,7 +3110,10 @@ mod tests {
             "updated_at": "2026-04-12T04:00:00Z",
         });
         assert!(OperationStore::prune_terminal_jobs(&mut data));
-        assert_eq!(data["jobs"].as_object().unwrap().len(), 10_001);
+        assert_eq!(
+            data["jobs"].as_object().unwrap().len(),
+            MAX_TERMINAL_JOBS + 1
+        );
         assert!(data["jobs"].get(format!("{:032x}", 0usize)).is_none());
         assert!(data["jobs"].get(&pending_id).is_some());
         assert!(data["jobs"].get(&extra_id).is_some());
