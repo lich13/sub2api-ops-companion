@@ -764,6 +764,12 @@ impl Runtime {
                         "bank" => {
                             let lm = runtime.tests.lm_bank.sync_if_due();
                             runtime.tests.bank.sync(false).await;
+                            // Both calls evict idle banks; glibc keeps the freed pages in
+                            // its arenas unless asked to hand them back to the kernel.
+                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                            unsafe {
+                                libc::malloc_trim(0);
+                            }
                             lm
                         }
                         _ => unreachable!(),
