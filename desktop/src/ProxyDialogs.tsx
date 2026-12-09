@@ -5,12 +5,7 @@ import { api } from "./bridge";
 import { bridgeFailure, errorMessage } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import type { CreateProxyBatchReply } from "./protocol";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import { formatDateTimeLocal, fullTime } from "./types";
 import "./dialogs.css";
 import {
@@ -39,52 +34,41 @@ export function ProxyDialog({
   onConfirmDiscard?: () => void;
   onCancelDiscard?: () => void;
 }) {
-  const ref = useRef<HTMLElement>(null);
-  useDialogFocus(ref, !confirmDiscard);
-  const backdrop = useBackdropDismiss(() => {
-    if (!busy && !dirty) close();
-  });
-  useBackAction(true, () => {
-    if (confirmDiscard) onCancelDiscard?.();
-    else if (!busy) close();
-  });
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label={title}
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="proxy-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={() => {
+          if (busy) return;
+          if (confirmDiscard) onCancelDiscard?.();
+          else close();
+        }}
+        onBack={() => {
+          if (confirmDiscard) onCancelDiscard?.();
+          else if (!busy) close();
+        }}
+        onBackdrop={() => {
+          if (!busy && !dirty) close();
+        }}
       >
-        <section
-          ref={ref}
-          className="proxy-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e) && !busy) {
-              e.stopPropagation();
-              if (confirmDiscard) onCancelDiscard?.();
-              else close();
-            }
-          }}
-        >
-          <header>
-            <h2>{title}</h2>
-            <button
-              className="icon-button"
-              aria-label="关闭"
-              disabled={busy}
-              onClick={close}
-            >
-              <X size={19} />
-            </button>
-          </header>
-          {children}
-        </section>
-      </div>
+        <header>
+          <h2>{title}</h2>
+          <button
+            className="icon-button"
+            aria-label="关闭"
+            disabled={busy}
+            onClick={close}
+          >
+            <X size={19} />
+          </button>
+        </header>
+        {children}
+      </Sheet>
       {onConfirmDiscard && onCancelDiscard && (
         <ConfirmDiscardDialog
           open={confirmDiscard}

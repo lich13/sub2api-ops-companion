@@ -93,11 +93,8 @@ import ConnectionView from "./ConnectionView";
 import ClientUpdateCard from "./ClientUpdateCard";
 import { SwitchControl as Switch } from "./SwitchControl";
 import DegradationAction, { DegradationBadge } from "./DegradationMark";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { isCleanEscape, useDialogFocus } from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { listenBack, useBackAction } from "./mobile";
 import { getVersion as getRuntimeVersion } from "@tauri-apps/api/app";
 
@@ -308,11 +305,8 @@ export default function App() {
     } | null>(null),
     [switcherOpen, setSwitcherOpen] = useState(false),
     [featureSubtab, setFeatureSubtab] = useState("recovery"),
-    discardRef = useRef<HTMLElement>(null),
-    connectionModalRef = useRef<HTMLDivElement>(null),
     groupsSurfaceRef = useRef<HTMLDivElement>(null),
     filtersSheetRef = useRef<HTMLDivElement>(null),
-    drawerRef = useRef<HTMLElement>(null),
     pendingScheduleRef = useRef(new Set<number>()),
     optimisticScheduleRef = useRef(new Map<number, boolean>()),
     detailGeneration = useRef(0);
@@ -387,26 +381,14 @@ export default function App() {
       setSwitchingUrl(null);
     }
   }
-  useDialogFocus(discardRef, !!leaveGroups);
-  useDialogFocus(connectionModalRef, !!connectionModal);
   useDialogFocus(groupsSurfaceRef, groupsOpen);
   useDialogFocus(filtersSheetRef, filtersOpen);
-  useDialogFocus(drawerRef, !!detail || detailBusy);
-  const leaveGroupsBackdrop = useBackdropDismiss(() => {
+  const keepGroupDrafts = () => {
     leaveGroups?.(false);
     setLeaveGroups(null);
-  });
-  const connectionModalBackdrop = useBackdropDismiss(() =>
-    setConnectionModal(null),
-  );
-  const detailBackdrop = useBackdropDismiss(closeDetail);
+  };
   useBackAction(groupsOpen, () => setGroupsOpen(false));
-  useBackAction(!!leaveGroups, () => {
-    leaveGroups?.(false);
-    setLeaveGroups(null);
-  });
   useBackAction(filtersOpen, () => setFiltersOpen(false));
-  useBackAction(!!detail || detailBusy, closeDetail);
   useEffect(() => {
     let disposed = false,
       off = () => {};
@@ -1934,88 +1916,67 @@ export default function App() {
           })}
       </nav>
       {leaveGroups && (
-        <div
-          className="modal-backdrop modal-backdrop--center"
-          {...leaveGroupsBackdrop}
+        <Sheet
+          label={priorityChanges ? "未应用的优先级修改" : "未应用的分组修改"}
+          backdropClassName="modal-backdrop modal-backdrop--center"
+          className="discard-groups-dialog"
+          tabIndex={-1}
+          onEscape={keepGroupDrafts}
+          onBack={keepGroupDrafts}
+          onBackdrop={keepGroupDrafts}
         >
-          <section
-            ref={discardRef}
-            className="discard-groups-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={
-              priorityChanges ? "未应用的优先级修改" : "未应用的分组修改"
-            }
-            tabIndex={-1}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (isCleanEscape(e)) {
-                e.preventDefault();
-                e.stopPropagation();
+          <h2>
+            放弃{groupChanges.count ? "分组" : ""}
+            {groupChanges.count && priorityChanges ? "和" : ""}
+            {priorityChanges ? "优先级" : ""}草稿并更换连接？
+          </h2>
+          <div>
+            <button
+              onClick={() => {
                 leaveGroups(false);
                 setLeaveGroups(null);
-              }
-            }}
-          >
-            <h2>
-              放弃{groupChanges.count ? "分组" : ""}
-              {groupChanges.count && priorityChanges ? "和" : ""}
-              {priorityChanges ? "优先级" : ""}草稿并更换连接？
-            </h2>
-            <div>
-              <button
-                onClick={() => {
-                  leaveGroups(false);
-                  setLeaveGroups(null);
-                }}
-              >
-                保留草稿
-              </button>
-              <button
-                className="primary"
-                onClick={() => {
-                  leaveGroups(true);
-                  setLeaveGroups(null);
-                }}
-              >
-                放弃并继续
-              </button>
-            </div>
-          </section>
-        </div>
+              }}
+            >
+              保留草稿
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                leaveGroups(true);
+                setLeaveGroups(null);
+              }}
+            >
+              放弃并继续
+            </button>
+          </div>
+        </Sheet>
       )}
       {connectionModal && (
-        <div
-          className="modal-backdrop modal-backdrop--center"
-          {...connectionModalBackdrop}
+        <Sheet
+          as="div"
+          label="连接 Sub2API 实例"
+          backdropClassName="modal-backdrop modal-backdrop--center"
+          className="connection-modal"
+          onBackdrop={() => setConnectionModal(null)}
         >
-          <div
-            ref={connectionModalRef}
-            className="connection-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="连接 Sub2API 实例"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <ConnectionView
-              key={`${connectionModal.baseUrl}:${connectionModal.name}:${Boolean(connectionModal.requireKey)}`}
-              state={state}
-              initialUrl={connectionModal.baseUrl}
-              initialName={connectionModal.name}
-              requireKey={Boolean(connectionModal.requireKey)}
-              showNameField
-              onError={report}
-              beforeChange={beforeConnectionChange}
-              onConnected={() => setConnectionModal(null)}
-              onCancel={() => setConnectionModal(null)}
-              onSwitchSaved={(item) => {
-                setConnectionModal(null);
-                void switchConnection(item);
-              }}
-              switchingUrl={switchingUrl}
-            />
-          </div>
-        </div>
+          <ConnectionView
+            key={`${connectionModal.baseUrl}:${connectionModal.name}:${Boolean(connectionModal.requireKey)}`}
+            state={state}
+            initialUrl={connectionModal.baseUrl}
+            initialName={connectionModal.name}
+            requireKey={Boolean(connectionModal.requireKey)}
+            showNameField
+            onError={report}
+            beforeChange={beforeConnectionChange}
+            onConnected={() => setConnectionModal(null)}
+            onCancel={() => setConnectionModal(null)}
+            onSwitchSaved={(item) => {
+              setConnectionModal(null);
+              void switchConnection(item);
+            }}
+            switchingUrl={switchingUrl}
+          />
+        </Sheet>
       )}
       {groupsOpen && (
         <div
@@ -2075,140 +2036,136 @@ export default function App() {
         />
       )}
       {(detail || detailBusy) && (
-        <div className="drawer-backdrop" {...detailBackdrop}>
-          <aside
-            ref={drawerRef}
-            className="drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label="错误详情"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <header>
-              <div>
-                <span className="eyebrow">错误详情</span>
-                <h2>{detail?.account_name || "正在加载"}</h2>
-              </div>
-              <button
-                className="icon-button"
-                aria-label="关闭错误详情"
-                onClick={() => {
-                  closeDetail();
-                }}
-              >
-                {<X size={19} />}
-              </button>
-            </header>
-            {detailBusy ? (
-              <LoaderCircle className="spin" />
-            ) : (
-              detail && (
-                <>
-                  <div className="error-banner">
-                    <CircleAlert size={20} />
-                    <div>
-                      <strong>
-                        {detail.provider_error_code ||
-                          detail.upstream_status_code ||
-                          detail.status_code}
-                      </strong>
-                      <p>{detail.message}</p>
-                    </div>
+        <Sheet
+          as="aside"
+          label="错误详情"
+          backdropClassName="drawer-backdrop"
+          className="drawer"
+          onBack={closeDetail}
+          onBackdrop={closeDetail}
+        >
+          <header>
+            <div>
+              <span className="eyebrow">错误详情</span>
+              <h2>{detail?.account_name || "正在加载"}</h2>
+            </div>
+            <button
+              className="icon-button"
+              aria-label="关闭错误详情"
+              onClick={() => {
+                closeDetail();
+              }}
+            >
+              {<X size={19} />}
+            </button>
+          </header>
+          {detailBusy ? (
+            <LoaderCircle className="spin" />
+          ) : (
+            detail && (
+              <>
+                <div className="error-banner">
+                  <CircleAlert size={20} />
+                  <div>
+                    <strong>
+                      {detail.provider_error_code ||
+                        detail.upstream_status_code ||
+                        detail.status_code}
+                    </strong>
+                    <p>{detail.message}</p>
                   </div>
-                  <dl className="detail-meta">
-                    <dt>账号</dt>
-                    <dd>#{detail.account_id ?? "—"}</dd>
-                    <dt>分组</dt>
-                    <dd>{detail.group_name || "无分组记录"}</dd>
-                    <dt>发生时间</dt>
-                    <dd>{fullTime(detail.created_at)} 北京时间</dd>
-                    <dt>请求模型</dt>
-                    <dd>{detail.requested_model || detail.model}</dd>
-                    <dt>上游模型</dt>
-                    <dd>{detail.upstream_model || "未知"}</dd>
-                    <dt>HTTP 状态</dt>
-                    <dd>
-                      {detail.upstream_status_code ||
-                        detail.status_code ||
-                        "未知"}
-                    </dd>
-                    <dt>来源</dt>
-                    <dd>
-                      {detail.error_source || detail.error_owner || "未知"}
-                    </dd>
-                    <dt>阶段</dt>
-                    <dd>{detail.error_phase || "未知"}</dd>
-                    <dt>请求 ID</dt>
-                    <dd>{detail.request_id || "未知"}</dd>
-                    {detail.notification && (
-                      <>
-                        <dt>检测线索</dt>
-                        <dd>
-                          {detail.notification.status === "suppressed"
-                            ? detail.notification.reason === "degradation_mark"
-                              ? "降智标记静默"
-                              : "已抑制"
-                            : ((
-                                {
-                                  delivered: "历史预警已推送",
-                                  retired: "历史预警已停发",
-                                  clue: "已采集",
-                                  testing: "检测中",
-                                  ignored: "已忽略",
-                                  failed: "检测未完成",
-                                  confirmed: "已确认降智",
-                                  unavailable: "状态暂不可读取",
-                                } as Record<string, string>
-                              )[detail.notification.status] ?? "—")}
-                        </dd>
-                      </>
-                    )}
-                  </dl>
-                  {detail.disposition_notification && (
-                    <p>
-                      处置通知：
-                      {(
-                        {
-                          delivered: "已推送",
-                          queued: "待推送",
-                          retry: "待重试",
-                          suppressed: "已取消",
-                          failed: "投递失败",
-                        } as Record<string, string>
-                      )[detail.disposition_notification.status] ?? "—"}
-                    </p>
+                </div>
+                <dl className="detail-meta">
+                  <dt>账号</dt>
+                  <dd>#{detail.account_id ?? "—"}</dd>
+                  <dt>分组</dt>
+                  <dd>{detail.group_name || "无分组记录"}</dd>
+                  <dt>发生时间</dt>
+                  <dd>{fullTime(detail.created_at)} 北京时间</dd>
+                  <dt>请求模型</dt>
+                  <dd>{detail.requested_model || detail.model}</dd>
+                  <dt>上游模型</dt>
+                  <dd>{detail.upstream_model || "未知"}</dd>
+                  <dt>HTTP 状态</dt>
+                  <dd>
+                    {detail.upstream_status_code ||
+                      detail.status_code ||
+                      "未知"}
+                  </dd>
+                  <dt>来源</dt>
+                  <dd>{detail.error_source || detail.error_owner || "未知"}</dd>
+                  <dt>阶段</dt>
+                  <dd>{detail.error_phase || "未知"}</dd>
+                  <dt>请求 ID</dt>
+                  <dd>{detail.request_id || "未知"}</dd>
+                  {detail.notification && (
+                    <>
+                      <dt>检测线索</dt>
+                      <dd>
+                        {detail.notification.status === "suppressed"
+                          ? detail.notification.reason === "degradation_mark"
+                            ? "降智标记静默"
+                            : "已抑制"
+                          : ((
+                              {
+                                delivered: "历史预警已推送",
+                                retired: "历史预警已停发",
+                                clue: "已采集",
+                                testing: "检测中",
+                                ignored: "已忽略",
+                                failed: "检测未完成",
+                                confirmed: "已确认降智",
+                                unavailable: "状态暂不可读取",
+                              } as Record<string, string>
+                            )[detail.notification.status] ?? "—")}
+                      </dd>
+                    </>
                   )}
-                  <h3>错误内容</h3>
-                  {detailAccount && (
-                    <DegradationAction
-                      account={detailAccount}
-                      online={state.online}
-                      report={report}
-                    />
-                  )}
-                  <pre>
-                    {detail.content || detail.message || "没有额外错误内容"}
-                  </pre>
-                  {detail.content_limited && (
-                    <p className="content-truncated">内容已截断</p>
-                  )}
-                  <div className="section-heading">
-                    <h3>账号近期错误</h3>
-                    <button
-                      className="text-button"
-                      onClick={() => {
-                        setPage("events");
-                        closeDetail();
-                      }}
-                    >
-                      查看记录 <ChevronRight size={13} />
-                    </button>
-                  </div>
-                </>
-              )
-            )}
-          </aside>
-        </div>
+                </dl>
+                {detail.disposition_notification && (
+                  <p>
+                    处置通知：
+                    {(
+                      {
+                        delivered: "已推送",
+                        queued: "待推送",
+                        retry: "待重试",
+                        suppressed: "已取消",
+                        failed: "投递失败",
+                      } as Record<string, string>
+                    )[detail.disposition_notification.status] ?? "—"}
+                  </p>
+                )}
+                <h3>错误内容</h3>
+                {detailAccount && (
+                  <DegradationAction
+                    account={detailAccount}
+                    online={state.online}
+                    report={report}
+                  />
+                )}
+                <pre>
+                  {detail.content || detail.message || "没有额外错误内容"}
+                </pre>
+                {detail.content_limited && (
+                  <p className="content-truncated">内容已截断</p>
+                )}
+                <div className="section-heading">
+                  <h3>账号近期错误</h3>
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      setPage("events");
+                      closeDetail();
+                    }}
+                  >
+                    查看记录 <ChevronRight size={13} />
+                  </button>
+                </div>
+              </>
+            )
+          )}
+        </Sheet>
       )}
 
       {testAccount && (

@@ -7,17 +7,12 @@ import { accountOperation } from "./accountOperations";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, RotateCw } from "lucide-react";
 import KeyQuotaView from "./KeyQuota";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import {
   useKeyQuotaSettings,
   KeyQuotaSettingsDialog,
 } from "./KeyQuotaSettings";
 import { readNativeUsage } from "./nativeUsage";
-import { useBackAction } from "./mobile";
 import {
   fullTime,
   type Account,
@@ -145,10 +140,6 @@ export default function UsageCell({
   const [busy, setBusy] = useState<UsageAction | null>(null);
   const running = useRef(false);
   const [confirm, setConfirm] = useState<{ action: UsageAction } | null>(null);
-  const confirmDialogRef = useRef<HTMLElement>(null);
-  useDialogFocus(confirmDialogRef, !!confirm);
-  const confirmBackdrop = useBackdropDismiss(() => setConfirm(null));
-  useBackAction(!!confirm, () => setConfirm(null));
   const [native, setNative] = useState<{
     identity: string;
     value: UsageSummary;
@@ -683,52 +674,42 @@ export default function UsageCell({
         )}
       {confirm &&
         createPortal(
-          <div
-            className="modal-backdrop modal-backdrop--center"
-            {...confirmBackdrop}
-            onKeyDown={(event) => {
-              if (isCleanEscape(event)) {
-                event.stopPropagation();
-                setConfirm(null);
-              }
-            }}
+          <Sheet
+            role="alertdialog"
+            label={
+              confirm.action === "reset_quota"
+                ? "确认额度重置"
+                : "确认 Grok 探测"
+            }
+            backdropClassName="modal-backdrop modal-backdrop--center"
+            className="modal"
+            onEscape={() => setConfirm(null)}
+            onBack={() => setConfirm(null)}
+            onBackdrop={() => setConfirm(null)}
           >
-            <section
-              ref={confirmDialogRef}
-              className="modal"
-              role="alertdialog"
-              aria-modal="true"
-              aria-label={
-                confirm.action === "reset_quota"
-                  ? "确认额度重置"
-                  : "确认 Grok 探测"
-              }
-              onClick={(event) => event.stopPropagation()}
-            >
-              <h2>
-                {confirm.action === "reset_quota"
-                  ? "确认额度重置？"
-                  : "确认 Grok 探测？"}
-              </h2>
-              <p>
-                {confirm.action === "reset_quota"
-                  ? `「${account.name}」将消耗一次重置次数，并执行 Sub2API 的额度重置。`
-                  : `「${account.name}」的探测可能发送模型请求并产生用量。`}
-              </p>
-              <footer>
-                <button autoFocus onClick={() => setConfirm(null)}>
-                  取消
-                </button>
-                <button
-                  className="primary"
-                  disabled={!online}
-                  onClick={() => void run(confirm.action, true)}
-                >
-                  确认{labels[confirm.action]}
-                </button>
-              </footer>
-            </section>
-          </div>,
+            <h2>
+              {confirm.action === "reset_quota"
+                ? "确认额度重置？"
+                : "确认 Grok 探测？"}
+            </h2>
+            <p>
+              {confirm.action === "reset_quota"
+                ? `「${account.name}」将消耗一次重置次数，并执行 Sub2API 的额度重置。`
+                : `「${account.name}」的探测可能发送模型请求并产生用量。`}
+            </p>
+            <footer>
+              <button autoFocus onClick={() => setConfirm(null)}>
+                取消
+              </button>
+              <button
+                className="primary"
+                disabled={!online}
+                onClick={() => void run(confirm.action, true)}
+              >
+                确认{labels[confirm.action]}
+              </button>
+            </footer>
+          </Sheet>,
           document.body,
         )}
     </div>

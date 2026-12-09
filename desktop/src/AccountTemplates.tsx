@@ -29,12 +29,7 @@ import type {
   TemplatesHeader,
 } from "./protocol";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 
 export type {
@@ -320,25 +315,20 @@ export default function AccountTemplates({
     accountGeneration = useRef(0),
     savedRef = useRef<Config | null>(null);
   const pendingRequest = useRef<{
-      signature: string;
-      request_id: string;
-    } | null>(null),
-    dialogRef = useRef<HTMLElement>(null);
+    signature: string;
+    request_id: string;
+  } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  useDialogFocus(dialogRef, !confirmDiscard);
   const dismiss = () => {
     if (dirtyAny) setConfirmDiscard(true);
     else close();
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!dirtyAny) close();
-  });
   const pageVisible = useDocumentVisible();
-  useBackAction(true, () => {
+  const dismissOrResume = () => {
     if (confirmDiscard) setConfirmDiscard(false);
     else if (deleteId) setDeleteId(null);
     else dismiss();
-  });
+  };
 
   function accept(value: Config, changed?: string) {
     const previous = savedRef.current;
@@ -605,343 +595,331 @@ export default function AccountTemplates({
 
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label="账号模板"
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="account-templates-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={dismissOrResume}
+        onBack={dismissOrResume}
+        onBackdrop={() => {
+          if (!dirtyAny) close();
+        }}
       >
-        <section
-          ref={dialogRef}
-          className="account-templates-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="账号模板"
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e)) {
-              e.preventDefault();
-              e.stopPropagation();
-              if (confirmDiscard) setConfirmDiscard(false);
-              else if (deleteId) setDeleteId(null);
-              else dismiss();
-            }
-          }}
-        >
-          <header>
-            <h2>账号模板</h2>
-            <button
-              className="icon-button"
-              aria-label="关闭账号模板"
-              onClick={dismiss}
-            >
-              <X size={19} />
-            </button>
-          </header>
-          {!saved ? (
-            <div className="dialog-loading">
-              {busy && <LoaderCircle className="spin" />}
-            </div>
-          ) : (
-            <>
-              <div className="account-template-grid">
-                {saved.template_order.map((id) => {
-                  const value = drafts[id];
-                  if (!value) return null;
-                  return (
-                    <section className="account-template-card" key={id}>
-                      <header>
-                        <input
-                          className="account-template-name"
-                          aria-label={`模板名称 ${id}`}
-                          maxLength={40}
-                          value={value.name}
-                          disabled={disabled}
-                          onChange={(e) => update(id, { name: e.target.value })}
-                        />
-                        <div className="account-template-tools">
-                          <button
-                            className="icon-button"
-                            title="保存模板"
-                            aria-label={`保存${value.name}模板`}
-                            disabled={
-                              disabled || (!dirty(id) && saved.configured)
-                            }
-                            onClick={() => void mutate("PUT", id)}
-                          >
-                            <Save size={17} />
-                          </button>
-                          <button
-                            className="icon-button danger-text"
-                            title="删除模板"
-                            aria-label={`删除${value.name}模板`}
-                            disabled={disabled}
-                            onClick={() => setDeleteId(id)}
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                        </div>
-                      </header>
-                      {deleteId === id && (
-                        <div className="account-template-delete" role="alert">
-                          <span>删除“{value.name}”？</span>
-                          <button
-                            className="danger-text"
-                            disabled={disabled}
-                            onClick={() => void mutate("DELETE", id)}
-                          >
-                            确认删除
-                          </button>
-                          <button
-                            disabled={busy}
-                            onClick={() => setDeleteId(null)}
-                          >
-                            取消
-                          </button>
-                        </div>
-                      )}
-                      <ProfileEditor
-                        label={value.name}
-                        value={value}
-                        disabled={disabled}
-                        change={(next) => update(id, next)}
-                      />
-                    </section>
-                  );
-                })}
-                {creating && (
-                  <section className="account-template-card">
+        <header>
+          <h2>账号模板</h2>
+          <button
+            className="icon-button"
+            aria-label="关闭账号模板"
+            onClick={dismiss}
+          >
+            <X size={19} />
+          </button>
+        </header>
+        {!saved ? (
+          <div className="dialog-loading">
+            {busy && <LoaderCircle className="spin" />}
+          </div>
+        ) : (
+          <>
+            <div className="account-template-grid">
+              {saved.template_order.map((id) => {
+                const value = drafts[id];
+                if (!value) return null;
+                return (
+                  <section className="account-template-card" key={id}>
                     <header>
                       <input
                         className="account-template-name"
-                        aria-label="新模板名称"
-                        placeholder="模板名称"
+                        aria-label={`模板名称 ${id}`}
                         maxLength={40}
-                        value={creating.name}
+                        value={value.name}
                         disabled={disabled}
-                        onChange={(e) =>
-                          setCreating({ ...creating, name: e.target.value })
-                        }
+                        onChange={(e) => update(id, { name: e.target.value })}
                       />
                       <div className="account-template-tools">
                         <button
                           className="icon-button"
                           title="保存模板"
-                          aria-label="保存新模板"
-                          disabled={disabled}
-                          onClick={() => void mutate("POST")}
+                          aria-label={`保存${value.name}模板`}
+                          disabled={
+                            disabled || (!dirty(id) && saved.configured)
+                          }
+                          onClick={() => void mutate("PUT", id)}
                         >
                           <Save size={17} />
                         </button>
                         <button
-                          className="icon-button"
-                          title="取消新增"
-                          aria-label="取消新增模板"
-                          disabled={busy}
-                          onClick={() => setCreating(null)}
+                          className="icon-button danger-text"
+                          title="删除模板"
+                          aria-label={`删除${value.name}模板`}
+                          disabled={disabled}
+                          onClick={() => setDeleteId(id)}
                         >
-                          <X size={17} />
+                          <Trash2 size={17} />
                         </button>
                       </div>
                     </header>
+                    {deleteId === id && (
+                      <div className="account-template-delete" role="alert">
+                        <span>删除“{value.name}”？</span>
+                        <button
+                          className="danger-text"
+                          disabled={disabled}
+                          onClick={() => void mutate("DELETE", id)}
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => setDeleteId(null)}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    )}
                     <ProfileEditor
-                      label={creating.name || "新模板"}
-                      value={creating}
+                      label={value.name}
+                      value={value}
                       disabled={disabled}
-                      change={(next) => setCreating({ ...creating, ...next })}
+                      change={(next) => update(id, next)}
                     />
                   </section>
+                );
+              })}
+              {creating && (
+                <section className="account-template-card">
+                  <header>
+                    <input
+                      className="account-template-name"
+                      aria-label="新模板名称"
+                      placeholder="模板名称"
+                      maxLength={40}
+                      value={creating.name}
+                      disabled={disabled}
+                      onChange={(e) =>
+                        setCreating({ ...creating, name: e.target.value })
+                      }
+                    />
+                    <div className="account-template-tools">
+                      <button
+                        className="icon-button"
+                        title="保存模板"
+                        aria-label="保存新模板"
+                        disabled={disabled}
+                        onClick={() => void mutate("POST")}
+                      >
+                        <Save size={17} />
+                      </button>
+                      <button
+                        className="icon-button"
+                        title="取消新增"
+                        aria-label="取消新增模板"
+                        disabled={busy}
+                        onClick={() => setCreating(null)}
+                      >
+                        <X size={17} />
+                      </button>
+                    </div>
+                  </header>
+                  <ProfileEditor
+                    label={creating.name || "新模板"}
+                    value={creating}
+                    disabled={disabled}
+                    change={(next) => setCreating({ ...creating, ...next })}
+                  />
+                </section>
+              )}
+            </div>
+            <div className="account-template-actions">
+              <button
+                disabled={!dirtyAny || disabled}
+                onClick={() => {
+                  setDrafts(draftsOf(saved));
+                  setCreating(null);
+                  setDeleteId(null);
+                  setError("");
+                }}
+              >
+                放弃修改
+              </button>
+              <button
+                disabled={
+                  disabled || saved.template_order.length >= 32 || !!creating
+                }
+                onClick={() => setCreating({ name: "", ...emptyProfile() })}
+              >
+                <Plus size={15} />
+                新增模板
+              </button>
+            </div>
+            <section className="account-template-apply">
+              <div className="section-heading">
+                <h3>应用到账号</h3>
+                <button
+                  className="icon-button"
+                  title="刷新预览"
+                  aria-label="刷新模板应用预览"
+                  disabled={disabled || running(batch)}
+                  onClick={() => void refreshPreview()}
+                >
+                  <RefreshCw size={15} />
+                </button>
+              </div>
+              <select
+                aria-label="选择应用账号"
+                value={initialAccounts ? "batch" : accountId}
+                disabled={
+                  disabled ||
+                  !!initialAccount ||
+                  !!initialAccounts ||
+                  running(batch)
+                }
+                onChange={(e) => {
+                  setAccountId(Number(e.target.value));
+                  setBatch(null);
+                }}
+              >
+                {initialAccounts ? (
+                  <option value="batch">
+                    已选择 {targetIds.length} 个账号
+                  </option>
+                ) : (
+                  <>
+                    <option value={0}>选择 OpenAI OAuth 或 Key 账号</option>
+                    {eligibleAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} #{a.id}
+                      </option>
+                    ))}
+                  </>
                 )}
-              </div>
-              <div className="account-template-actions">
-                <button
-                  disabled={!dirtyAny || disabled}
-                  onClick={() => {
-                    setDrafts(draftsOf(saved));
-                    setCreating(null);
-                    setDeleteId(null);
-                    setError("");
-                  }}
-                >
-                  放弃修改
-                </button>
-                <button
-                  disabled={
-                    disabled || saved.template_order.length >= 32 || !!creating
-                  }
-                  onClick={() => setCreating({ name: "", ...emptyProfile() })}
-                >
-                  <Plus size={15} />
-                  新增模板
-                </button>
-              </div>
-              <section className="account-template-apply">
-                <div className="section-heading">
-                  <h3>应用到账号</h3>
-                  <button
-                    className="icon-button"
-                    title="刷新预览"
-                    aria-label="刷新模板应用预览"
-                    disabled={disabled || running(batch)}
-                    onClick={() => void refreshPreview()}
-                  >
-                    <RefreshCw size={15} />
-                  </button>
-                </div>
+              </select>
+              <div className="account-template-apply-row">
                 <select
-                  aria-label="选择应用账号"
-                  value={initialAccounts ? "batch" : accountId}
+                  aria-label="选择账号模板"
+                  value={selected}
                   disabled={
-                    disabled ||
-                    !!initialAccount ||
-                    !!initialAccounts ||
-                    running(batch)
+                    disabled || running(batch) || !saved.template_order.length
                   }
                   onChange={(e) => {
-                    setAccountId(Number(e.target.value));
+                    setSelected(e.target.value);
                     setBatch(null);
                   }}
                 >
-                  {initialAccounts ? (
-                    <option value="batch">
-                      已选择 {targetIds.length} 个账号
+                  {saved.template_order.map((id) => (
+                    <option key={id} value={id}>
+                      {saved.template_meta[id].name}
                     </option>
-                  ) : (
-                    <>
-                      <option value={0}>选择 OpenAI OAuth 或 Key 账号</option>
-                      {eligibleAccounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} #{a.id}
-                        </option>
-                      ))}
-                    </>
-                  )}
+                  ))}
                 </select>
-                <div className="account-template-apply-row">
-                  <select
-                    aria-label="选择账号模板"
-                    value={selected}
-                    disabled={
-                      disabled || running(batch) || !saved.template_order.length
-                    }
-                    onChange={(e) => {
-                      setSelected(e.target.value);
-                      setBatch(null);
-                    }}
-                  >
-                    {saved.template_order.map((id) => (
-                      <option key={id} value={id}>
-                        {saved.template_meta[id].name}
-                      </option>
-                    ))}
-                  </select>
+                <button
+                  className="primary"
+                  disabled={
+                    disabled ||
+                    !ready ||
+                    !saved.configured ||
+                    !selectedProfile ||
+                    dirty(selected) ||
+                    running(batch)
+                  }
+                  onClick={() => void apply()}
+                >
+                  应用模板
+                </button>
+              </div>
+              <div className="account-template-previews">
+                {targetIds.map((id) => {
+                  const value = accountConfigs[id],
+                    job = jobByAccount.get(id);
+                  return (
+                    <article key={id} className="account-template-preview">
+                      <header>
+                        <strong>
+                          {targetName(id)} <span className="muted">#{id}</span>
+                        </strong>
+                        {job && (
+                          <span>{statusNames[job.status] ?? job.status}</span>
+                        )}
+                      </header>
+                      {!value ? (
+                        <span className="muted">
+                          {accountErrors[id] || "读取中…"}
+                        </span>
+                      ) : (
+                        <>
+                          {selectedProfile && (
+                            <p className="muted">
+                              当前：{policy(value.config)}
+                              <br />
+                              目标：{policy(selectedProfile)}
+                              {same(value.config, selectedProfile) && (
+                                <>
+                                  <br />
+                                  无变化
+                                </>
+                              )}
+                            </p>
+                          )}
+                          {(!value.eligible || value.passthrough) && (
+                            <p className="bad-text">
+                              {value.reason ||
+                                (value.passthrough
+                                  ? "透传模式会绕过模型限制，不能自动修改。"
+                                  : "此账号不支持独立应用模板。")}
+                            </p>
+                          )}
+                        </>
+                      )}
+                      {job?.reason && (
+                        <p
+                          className={
+                            job.status === "failed" ||
+                            job.status === "needs_confirmation"
+                              ? "bad-text"
+                              : "muted"
+                          }
+                        >
+                          {job.reason}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+              {batchError && (
+                <div role="alert">
+                  <span className="bad-text">{batchError}</span>
                   <button
-                    className="primary"
-                    disabled={
-                      disabled ||
-                      !ready ||
-                      !saved.configured ||
-                      !selectedProfile ||
-                      dirty(selected) ||
-                      running(batch)
-                    }
-                    onClick={() => void apply()}
+                    disabled={disabled}
+                    onClick={() => batch && void readBatch(batch.batch_id)}
                   >
-                    应用模板
+                    重试读取
                   </button>
                 </div>
-                <div className="account-template-previews">
-                  {targetIds.map((id) => {
-                    const value = accountConfigs[id],
-                      job = jobByAccount.get(id);
-                    return (
-                      <article key={id} className="account-template-preview">
-                        <header>
-                          <strong>
-                            {targetName(id)}{" "}
-                            <span className="muted">#{id}</span>
-                          </strong>
-                          {job && (
-                            <span>{statusNames[job.status] ?? job.status}</span>
-                          )}
-                        </header>
-                        {!value ? (
-                          <span className="muted">
-                            {accountErrors[id] || "读取中…"}
-                          </span>
-                        ) : (
-                          <>
-                            {selectedProfile && (
-                              <p className="muted">
-                                当前：{policy(value.config)}
-                                <br />
-                                目标：{policy(selectedProfile)}
-                                {same(value.config, selectedProfile) && (
-                                  <>
-                                    <br />
-                                    无变化
-                                  </>
-                                )}
-                              </p>
-                            )}
-                            {(!value.eligible || value.passthrough) && (
-                              <p className="bad-text">
-                                {value.reason ||
-                                  (value.passthrough
-                                    ? "透传模式会绕过模型限制，不能自动修改。"
-                                    : "此账号不支持独立应用模板。")}
-                              </p>
-                            )}
-                          </>
-                        )}
-                        {job?.reason && (
-                          <p
-                            className={
-                              job.status === "failed" ||
-                              job.status === "needs_confirmation"
-                                ? "bad-text"
-                                : "muted"
-                            }
-                          >
-                            {job.reason}
-                          </p>
-                        )}
-                      </article>
-                    );
-                  })}
-                </div>
-                {batchError && (
-                  <div role="alert">
-                    <span className="bad-text">{batchError}</span>
-                    <button
-                      disabled={disabled}
-                      onClick={() => batch && void readBatch(batch.batch_id)}
-                    >
-                      重试读取
-                    </button>
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-          {failure && (
-            <div>
-              <p className="bad-text" role="alert">
-                {failure}
-              </p>
-              <button
-                disabled={disabled}
-                onClick={() => {
-                  void read();
-                  void readAccounts();
-                }}
-              >
-                重新读取
-              </button>
-            </div>
-          )}
-        </section>
-      </div>
+              )}
+            </section>
+          </>
+        )}
+        {failure && (
+          <div>
+            <p className="bad-text" role="alert">
+              {failure}
+            </p>
+            <button
+              disabled={disabled}
+              onClick={() => {
+                void read();
+                void readAccounts();
+              }}
+            >
+              重新读取
+            </button>
+          </div>
+        )}
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}

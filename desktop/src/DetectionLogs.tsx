@@ -5,12 +5,7 @@ import { errorMessage } from "./bridgeError";
 import { DefaultModelId } from "./protocol";
 import { engineName } from "./modelTestTypes";
 import { fullTime } from "./types";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { useDetectionLogFeed, type DetectionLog } from "./useDetectionLogFeed";
 import "./dialogs.css";
 import "./detection-logs.css";
@@ -370,14 +365,10 @@ function Detail({
   const [error, setError] = useState(""),
     [loading, setLoading] = useState(online);
   const generation = useRef(0);
-  const dialog = useRef<HTMLElement>(null);
-  useDialogFocus(dialog);
   const dismiss = () => {
     generation.current = generation.current + 1;
     close();
   };
-  const backdrop = useBackdropDismiss(dismiss);
-  useBackAction(true, dismiss);
   useEffect(() => {
     const epoch = ++generation.current;
     if (!online) {
@@ -410,64 +401,56 @@ function Detail({
     };
   }, [row.job_id, online]);
   return (
-    <div className="modal-backdrop modal-backdrop--sheet" {...backdrop}>
-      <section
-        ref={dialog}
-        className="model-detection-dialog detection-log-detail"
-        role="dialog"
-        aria-modal="true"
-        aria-label="自动检测日志详情"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (isCleanEscape(e)) {
-            e.stopPropagation();
-            dismiss();
-          }
-        }}
-      >
-        <header>
-          <div>
-            <span className="eyebrow">
-              {row.account_name} #{row.account_id}
-            </span>
-            <h2>自动检测日志</h2>
-          </div>
-          <button
-            className="icon-button"
-            aria-label="关闭日志详情"
-            onClick={dismiss}
-          >
-            <X size={19} />
-          </button>
-        </header>
-        <Facts row={row} />
-        {loading && <p className="muted">正在读取任务详情</p>}
-        {error && <p role="status">{error}</p>}
-        {!loading && !error && !groups.length && (
-          <p className="muted">历史详情不可用</p>
-        )}
-        {!!groups.length && (
-          <ul>
-            {groups.map((g) => (
-              <li key={g.index}>
-                第 {g.index} 组：
-                {statuses[g.status] ||
-                  (
-                    {
-                      skipped: "已跳过",
-                      queued: "排队中",
-                      running: "运行中",
-                    } as Record<string, string>
-                  )[g.status] ||
-                  "待核对"}
-                {typeof g.duration_ms === "number" &&
-                  ` · ${(g.duration_ms / 1000).toFixed(1)} 秒`}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
+    <Sheet
+      label="自动检测日志详情"
+      backdropClassName="modal-backdrop modal-backdrop--sheet"
+      className="model-detection-dialog detection-log-detail"
+      onEscape={dismiss}
+      onBack={dismiss}
+      onBackdrop={dismiss}
+    >
+      <header>
+        <div>
+          <span className="eyebrow">
+            {row.account_name} #{row.account_id}
+          </span>
+          <h2>自动检测日志</h2>
+        </div>
+        <button
+          className="icon-button"
+          aria-label="关闭日志详情"
+          onClick={dismiss}
+        >
+          <X size={19} />
+        </button>
+      </header>
+      <Facts row={row} />
+      {loading && <p className="muted">正在读取任务详情</p>}
+      {error && <p role="status">{error}</p>}
+      {!loading && !error && !groups.length && (
+        <p className="muted">历史详情不可用</p>
+      )}
+      {!!groups.length && (
+        <ul>
+          {groups.map((g) => (
+            <li key={g.index}>
+              第 {g.index} 组：
+              {statuses[g.status] ||
+                (
+                  {
+                    skipped: "已跳过",
+                    queued: "排队中",
+                    running: "运行中",
+                  } as Record<string, string>
+                )[g.status] ||
+                "待核对"}
+              {typeof g.duration_ms === "number" &&
+                ` · ${(g.duration_ms / 1000).toFixed(1)} 秒`}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Sheet>
   );
 }
 export default function DetectionLogs({

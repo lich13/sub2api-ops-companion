@@ -31,7 +31,7 @@ export default defineConfig({
             },
             {
               name: "app-shared",
-              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities)\./,
+              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities|Sheet|mobile)\./,
               includeDependenciesRecursively: false,
               priority: 5,
             },

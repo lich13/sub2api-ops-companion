@@ -1,12 +1,5 @@
 import { AccountOperationStatus } from "./OperationPanel";
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { MoreHorizontal, X } from "lucide-react";
 import { command } from "./bridge";
 import {
@@ -22,12 +15,7 @@ import {
   type AccountActionProvider,
 } from "./AccountActions";
 import UsageCell from "./UsageCell";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import { supportsModelDetection } from "./modelTestTypes";
 import { DegradationBadge } from "./DegradationMark";
 import AccountStatus from "./AccountStatus";
@@ -183,11 +171,7 @@ export default function MobileAccounts(props: Props) {
     [props.accountById, props.accounts],
   );
   const active = activeId != null ? fallbackById.get(activeId) : undefined;
-  const sheetRef = useRef<HTMLElement>(null);
-  useDialogFocus(sheetRef, !!active);
   const closeSheet = useCallback(() => setActiveId(null), []);
-  const sheetBackdrop = useBackdropDismiss(closeSheet);
-  useBackAction(!!active, closeSheet);
   const openActions = useCallback((id: number) => setActiveId(id), []);
   return (
     <>
@@ -220,51 +204,39 @@ export default function MobileAccounts(props: Props) {
         ))}
       </div>
       {active && (
-        <div
-          className="modal-backdrop modal-backdrop--sheet"
-          {...sheetBackdrop}
+        <Sheet
+          label="账号操作"
+          backdropClassName="modal-backdrop modal-backdrop--sheet"
+          className="mobile-action-sheet"
+          tabIndex={-1}
+          onEscape={closeSheet}
+          onBack={closeSheet}
+          onBackdrop={closeSheet}
         >
-          <section
-            ref={sheetRef}
-            className="mobile-action-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label="账号操作"
-            tabIndex={-1}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (isCleanEscape(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                closeSheet();
-              }
-            }}
-          >
-            <header>
-              <h2>{active.name}</h2>
-              <button
-                className="icon-button"
-                aria-label="关闭账号操作"
-                onClick={() => setActiveId(null)}
-              >
-                <X size={20} />
-              </button>
-            </header>
-            <SchedulingParameters account={active} online={props.online} />
-            <div className="mobile-more-actions">
-              {props
-                .accountActions(active)
-                .filter((item) => !isPrimaryAction(item))
-                .map((item) => (
-                  <AccountActionButton
-                    key={item.id}
-                    item={item}
-                    after={() => setActiveId(null)}
-                  />
-                ))}
-            </div>
-          </section>
-        </div>
+          <header>
+            <h2>{active.name}</h2>
+            <button
+              className="icon-button"
+              aria-label="关闭账号操作"
+              onClick={() => setActiveId(null)}
+            >
+              <X size={20} />
+            </button>
+          </header>
+          <SchedulingParameters account={active} online={props.online} />
+          <div className="mobile-more-actions">
+            {props
+              .accountActions(active)
+              .filter((item) => !isPrimaryAction(item))
+              .map((item) => (
+                <AccountActionButton
+                  key={item.id}
+                  item={item}
+                  after={() => setActiveId(null)}
+                />
+              ))}
+          </div>
+        </Sheet>
       )}
     </>
   );

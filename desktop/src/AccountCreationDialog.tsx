@@ -5,12 +5,7 @@ import { api, command } from "./bridge";
 import { bridgeFailure, errorMessage as message } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { NumberFieldInput } from "./NumberFieldInput";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import type {
   ChoiceRecord,
   CreationCheckReply,
@@ -112,7 +107,6 @@ export default function AccountCreationDialog({
     sourceRequest = useRef(0),
     defaultsTouched = useRef(false);
   const ledger = useRef(new Map<string, Outcome>()),
-    dialog = useRef<HTMLElement>(null),
     draftRef = useRef(draft),
     sourceRef = useRef(source);
   useEffect(() => {
@@ -129,14 +123,10 @@ export default function AccountCreationDialog({
       else close();
     }
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!dirty && !guard.current) close();
-  });
-  useDialogFocus(dialog, !confirmDiscard);
-  useBackAction(true, () => {
+  const dismissOrResume = () => {
     if (confirmDiscard) setConfirmDiscard(false);
     else dismiss();
-  });
+  };
   const candidates = useMemo(
     () =>
       accounts.filter(
@@ -724,674 +714,640 @@ export default function AccountCreationDialog({
     blockedDirect = ledger.current.get("direct:direct")?.status === "unknown";
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label="添加账号"
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="account-settings-dialog account-creation-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={dismissOrResume}
+        onBack={dismissOrResume}
+        onBackdrop={() => {
+          if (!dirty && !guard.current) close();
+        }}
       >
-        <section
-          className="account-settings-dialog account-creation-dialog"
-          ref={dialog}
-          role="dialog"
-          aria-modal="true"
-          aria-label="添加账号"
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e)) {
-              e.preventDefault();
-              e.stopPropagation();
-              if (confirmDiscard) setConfirmDiscard(false);
-              else dismiss();
-            }
-          }}
-        >
-          <header>
-            <div>
-              <h2>添加账号</h2>
-              <span>
-                {step === 1 ? "1 · 基本信息与配置" : "2 · 凭据与授权"}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="关闭添加账号"
-              disabled={busy}
-              onClick={dismiss}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <form
-            id="account-creation-form"
-            className="account-settings-body"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submit();
-            }}
-            autoComplete="off"
+        <header>
+          <div>
+            <h2>添加账号</h2>
+            <span>{step === 1 ? "1 · 基本信息与配置" : "2 · 凭据与授权"}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭添加账号"
+            disabled={busy}
+            onClick={dismiss}
           >
-            {optionError && (
-              <p className="settings-notice bad-text" role="alert">
-                {optionError}{" "}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void loadOptions()}
-                >
-                  重新读取选项
-                </button>
-              </p>
-            )}
-            {!options && !optionError && <p role="status">正在读取账号选项…</p>}
-            <fieldset
-              disabled={busy || !online}
-              className="creation-form-fields"
-            >
-              <div hidden={step !== 1}>
-                <div className="creation-grid">
-                  <label>
-                    平台
-                    <select
-                      value={draft.platform}
-                      onChange={(e) => switchKind(e.target.value)}
-                    >
-                      {platforms.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    账号类型
-                    <select
-                      value={draft.type}
-                      onChange={(e) =>
-                        switchKind(draft.platform, e.target.value)
-                      }
-                    >
-                      {platforms
-                        .find((p) => p.id === draft.platform)
-                        ?.types.map((t) => (
-                          <option key={t} value={t}>
-                            {draft.platform === "antigravity" && t === "apikey"
-                              ? "Upstream"
-                              : accountTypeLabel(t, "full")}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  <label>
-                    账号名称
-                    <input
-                      value={draft.name}
-                      maxLength={100}
-                      onChange={(e) => change("name", e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    备注
-                    <input
-                      value={draft.notes ?? ""}
-                      onChange={(e) => change("notes", e.target.value)}
-                    />
-                  </label>
-                </div>
-                <section className="creation-reuse" aria-label="复用账号配置">
-                  <strong>复用同平台、同类型账号</strong>
-                  {candidates.length > 1 && (
-                    <input
-                      aria-label="搜索来源账号"
-                      type="search"
-                      placeholder="搜索账号名称或 ID"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                    />
-                  )}
-                  <div className="creation-inline">
-                    <select
-                      aria-label="来源账号"
-                      value={source}
-                      onChange={(e) => {
-                        sourceRequest.current = sourceRequest.current + 1;
-                        setReusing(false);
-                        setSource(e.target.value);
-                        setReuseNotice("");
-                      }}
-                    >
-                      <option value="">
-                        {candidates.length ? "选择来源账号" : "暂无可复用账号"}
-                      </option>
-                      {candidates
-                        .filter(
-                          (a) =>
-                            visibleCandidateIds.has(a.id) ||
-                            String(a.id) === source,
-                        )
-                        .map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} · #{a.id}
-                          </option>
-                        ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!source || reusing}
-                      onClick={() => void reuse()}
-                    >
-                      {reusing ? (
-                        <LoaderCircle size={14} className="spin" />
-                      ) : (
-                        <Copy size={14} />
-                      )}
-                      复用配置
-                    </button>
-                  </div>
-                  {reuseNotice && <p role="status">{reuseNotice}</p>}
-                </section>
-                <div className="creation-grid">
-                  <label>
-                    代理
-                    <select
-                      value={draft.proxy_id ?? ""}
-                      onChange={(e) =>
-                        change(
-                          "proxy_id",
-                          e.target.value ? Number(e.target.value) : null,
-                        )
-                      }
-                    >
-                      <option value="">不使用代理</option>
-                      {options?.proxies.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                          {p.status && p.status !== "active"
-                            ? "（未启用）"
-                            : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    并发
-                    <NumberFieldInput
-                      min={1}
-                      value={draft.concurrency}
-                      onChange={(next) =>
-                        change("concurrency", next ?? Number.NaN)
-                      }
-                    />
-                  </label>
-                  <label>
-                    负载因子
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="跟随并发数"
-                      value={draft.load_factor ?? ""}
-                      onChange={(e) =>
-                        change(
-                          "load_factor",
-                          e.target.value ? Number(e.target.value) : null,
-                        )
-                      }
-                    />
-                  </label>
-                  <label>
-                    优先级
-                    <NumberFieldInput
-                      min={0}
-                      value={draft.priority}
-                      onChange={(next) =>
-                        change("priority", next ?? Number.NaN)
-                      }
-                    />
-                  </label>
-                  <label>
-                    计费倍率
-                    <NumberFieldInput
-                      min={0}
-                      step="any"
-                      value={draft.rate_multiplier}
-                      onChange={(next) =>
-                        change("rate_multiplier", next ?? Number.NaN)
-                      }
-                    />
-                  </label>
-                  <label>
-                    到期时间（本地时区）
-                    <input
-                      type="datetime-local"
-                      value={formatDateTimeLocal(draft.expires_at, "local")}
-                      onChange={(e) =>
-                        change("expires_at", parseExpiry(e.target.value))
-                      }
-                    />
-                  </label>
-                </div>
-                <fieldset className="creation-choices">
-                  <legend>分组</legend>
-                  {availableGroups(draft, options?.groups ?? []).map((g) => (
-                    <label key={g.id}>
-                      <input
-                        type="checkbox"
-                        checked={draft.group_ids.includes(g.id)}
-                        onChange={(e) =>
-                          change(
-                            "group_ids",
-                            e.target.checked
-                              ? [...draft.group_ids, g.id]
-                              : draft.group_ids.filter((id) => id !== g.id),
-                          )
-                        }
-                      />
-                      {g.name}
-                    </label>
-                  ))}
-                  {!draft.group_ids.length && (
-                    <small className="muted">
-                      未选择时采用 Sub2API 的默认分组规则
-                    </small>
-                  )}
-                </fieldset>
-                <AccountCreationFields
-                  draft={draft}
-                  change={change}
-                  invalid={(path, error) =>
-                    setEditorErrors((old) => ({ ...old, [path]: error }))
-                  }
-                  tls={tls}
-                  aiStudio={aiStudio}
-                  quotaNotify={quotaNotify}
-                  webSearch={webSearch}
-                  groupLongContext={groupLongContextBilling(
-                    draft,
-                    options?.groups ?? [],
-                  )}
-                />
-                {draft.platform === "anthropic" && draft.type === "apikey" && (
-                  <p className="muted">
-                    全局 Web Search 模拟：{webSearch ? "开启" : "关闭"}
-                  </p>
-                )}
-              </div>
-              {step === 2 && (
-                <>
-                  <p className="creation-summary">
-                    {draft.name.trim() || "未命名账号"} ·{" "}
-                    {platforms.find((p) => p.id === draft.platform)?.label} ·{" "}
-                    {draft.platform === "antigravity" && draft.type === "apikey"
-                      ? "Upstream"
-                      : accountTypeLabel(draft.type, "full")}
-                  </p>
-                  {!isOAuth(draft) ? (
-                    <div className="creation-grid">
-                      {draft.type === "service_account" &&
-                      !vertexApiKey(draft) ? (
-                        <label className="creation-wide">
-                          Service Account JSON
-                          <input
-                            aria-label="Service Account 文件"
-                            type="file"
-                            accept=".json,application/json"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = "";
-                              if (!file) return;
-                              const current = scope.current;
-                              if (file.size > 1_000_000) {
-                                setError("凭据文件过大");
-                                return;
-                              }
-                              try {
-                                const text = await file.text();
-                                if (
-                                  mounted.current &&
-                                  current === scope.current
-                                )
-                                  change(
-                                    "credentials.service_account_json",
-                                    text,
-                                  );
-                              } catch {
-                                setError("凭据文件读取失败");
-                              }
-                            }}
-                          />
-                          <textarea
-                            aria-label="Service Account JSON"
-                            spellCheck={false}
-                            value={String(
-                              draft.credentials.service_account_json ?? "",
-                            )}
-                            onChange={(e) =>
-                              change(
-                                "credentials.service_account_json",
-                                e.target.value,
-                              )
-                            }
-                          />
-                        </label>
-                      ) : draft.type === "bedrock" &&
-                        draft.credentials.auth_mode === "sigv4" ? (
-                        <>
-                          {credential("aws_access_key_id", "AWS Access Key ID")}
-                          {credential(
-                            "aws_secret_access_key",
-                            "AWS Secret Access Key",
-                          )}
-                          {credential(
-                            "aws_session_token",
-                            "AWS Session Token",
-                            true,
-                          )}
-                        </>
-                      ) : (
-                        credential("api_key", "API Key")
-                      )}
-                      {draft.type === "apikey" && (
-                        <div className="creation-wide">
-                          <div className="creation-inline">
-                            <button
-                              type="button"
-                              onClick={() => void preview()}
-                            >
-                              读取上游模型
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void syncUpstreamGroup()}
-                            >
-                              同步上游分组名称与备注
-                            </button>
-                          </div>
-                          {previewModels.length > 0 && (
-                            <section
-                              className="creation-choices"
-                              aria-label="上游模型候选"
-                            >
-                              {previewModels.map((model) => (
-                                <label key={model}>
-                                  <input
-                                    type="checkbox"
-                                    checked={previewSelectedSet.has(model)}
-                                    onChange={(e) =>
-                                      setPreviewSelected((old) =>
-                                        e.target.checked
-                                          ? [...old, model]
-                                          : old.filter((v) => v !== model),
-                                      )
-                                    }
-                                  />
-                                  {model}
-                                </label>
-                              ))}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  change("credentials.model_mapping", {
-                                    ...((draft.credentials
-                                      .model_mapping as RecordValue) ?? {}),
-                                    ...Object.fromEntries(
-                                      previewSelected.map((m) => [m, m]),
-                                    ),
-                                  });
-                                  setPreviewModels([]);
-                                }}
-                              >
-                                添加所选模型
-                              </button>
-                            </section>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      <label>
-                        添加方式
-                        <select
-                          value={method}
-                          onChange={(e) => {
-                            setMethod(e.target.value);
-                            setInput("");
-                            clearAuth();
-                            setError("");
-                            setResults([]);
-                          }}
-                        >
-                          {methods.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      {method === "manual" && (
-                        <div className="creation-authorization">
-                          <button type="button" onClick={() => void generate()}>
-                            生成授权链接
-                          </button>
-                          {authorization && (
-                            <>
-                              <input
-                                aria-label="授权链接"
-                                readOnly
-                                value={authorization.auth_url}
-                              />
-                              <div className="creation-inline">
-                                <button
-                                  type="button"
-                                  onClick={() => void openAuthorization()}
-                                >
-                                  <ExternalLink size={14} />
-                                  系统浏览器授权
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void navigator.clipboard
-                                      .writeText(authorization.auth_url)
-                                      .catch(() =>
-                                        setError(
-                                          "复制失败，请手动复制授权链接",
-                                        ),
-                                      )
-                                  }
-                                >
-                                  <Copy size={14} />
-                                  复制链接
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      )}
-                      <label>
-                        {method === "manual"
-                          ? "授权码或回调地址"
-                          : methods.find((m) => m.id === method)?.label}
-                        <textarea
-                          aria-label="授权凭据"
-                          spellCheck={false}
-                          value={input}
-                          onChange={(e) => {
-                            setInput(e.target.value);
-                            setIdentity(null);
-                          }}
-                        />
-                      </label>
-                      <p className="muted">
-                        {[
-                          "refresh",
-                          "mobile-refresh",
-                          "cookie",
-                          "grok-sso",
-                        ].includes(method)
-                          ? "支持批量，每行一个凭据。"
-                          : "codex-session" === method ||
-                              method === "agent-identity"
-                            ? "粘贴原生导出的 JSON；支持批量导入，匹配的已有账号将更新。"
-                            : "授权完成后粘贴凭据并提交。"}
-                      </p>
-                      {["codex-session", "agent-identity"].includes(method) && (
-                        <label>
-                          导入凭据文件
-                          <input
-                            type="file"
-                            multiple
-                            accept=".json,.txt,application/json"
-                            onChange={async (e) => {
-                              const files = Array.from(e.target.files ?? []);
-                              e.target.value = "";
-                              const current = scope.current;
-                              try {
-                                if (
-                                  files.reduce((n, f) => n + f.size, 0) >
-                                  1_000_000
-                                )
-                                  throw new Error("凭据文件过大");
-                                const values = await Promise.all(
-                                  files.map((f) => f.text()),
-                                );
-                                if (
-                                  mounted.current &&
-                                  current === scope.current
-                                )
-                                  setInput(values.join("\n"));
-                              } catch (err) {
-                                setError(message(err));
-                              }
-                            }}
-                          />
-                        </label>
-                      )}
-                    </>
-                  )}
-                </>
-              )}
-            </fieldset>
-            {mixed && (
-              <div className="creation-confirm" role="alert">
-                <p>
-                  所选分组混用 Claude 与 Antigravity
-                  渠道，可能影响账号风险与调度。确认继续后再提交。
-                </p>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={confirmed}
-                    disabled={busy}
-                    onChange={(e) => setConfirmed(e.target.checked)}
-                  />
-                  我确认混合渠道风险
-                </label>
-              </div>
-            )}
-            {errorRisks.length > 0 && (
-              <div className="creation-confirm">
-                {errorRisks.map((code) => (
-                  <p key={code}>
-                    将 {code}{" "}
-                    加入自定义错误码后，该错误会停止账号调度，并覆盖原生的
-                    {code === 429 ? "临时限流" : "临时过载"}处理。
-                  </p>
-                ))}
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={errorCodesConfirmed === errorRiskKey}
-                    disabled={busy}
-                    onChange={(e) =>
-                      setErrorCodesConfirmed(
-                        e.target.checked ? errorRiskKey : "",
-                      )
-                    }
-                  />
-                  确认这些错误码停止账号调度
-                </label>
-              </div>
-            )}
-            {results.length > 0 && (
-              <ol className="creation-results" aria-label="创建结果">
-                {results.map((r) => (
-                  <li
-                    key={r.index}
-                    className={r.status === "success" ? "" : "bad-text"}
-                  >
-                    #{r.index} · {r.message}
-                  </li>
-                ))}
-              </ol>
-            )}
-            {error && (
-              <p role="alert" className="bad-text settings-notice">
-                {error}
-              </p>
-            )}
-            {blockedDirect && (
-              <p className="settings-notice">
-                请刷新核对账号是否已经创建，再关闭此窗口。
-              </p>
-            )}
-          </form>
-          <footer>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={
-                step === 2
-                  ? () => {
-                      setStep(1);
-                      setError("");
-                    }
-                  : dismiss
-              }
-            >
-              {step === 2 ? "上一步" : "取消"}
-            </button>
-            {results.length > 0 && (
+            <X size={18} />
+          </button>
+        </header>
+        <form
+          id="account-creation-form"
+          className="account-settings-body"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+          autoComplete="off"
+        >
+          {optionError && (
+            <p className="settings-notice bad-text" role="alert">
+              {optionError}{" "}
               <button
                 type="button"
                 disabled={busy}
-                onClick={() =>
-                  void command("refresh").catch(() =>
-                    setError("刷新失败，请稍后重试"),
-                  )
-                }
+                onClick={() => void loadOptions()}
               >
-                刷新账号列表
+                重新读取选项
               </button>
+            </p>
+          )}
+          {!options && !optionError && <p role="status">正在读取账号选项…</p>}
+          <fieldset disabled={busy || !online} className="creation-form-fields">
+            <div hidden={step !== 1}>
+              <div className="creation-grid">
+                <label>
+                  平台
+                  <select
+                    value={draft.platform}
+                    onChange={(e) => switchKind(e.target.value)}
+                  >
+                    {platforms.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  账号类型
+                  <select
+                    value={draft.type}
+                    onChange={(e) => switchKind(draft.platform, e.target.value)}
+                  >
+                    {platforms
+                      .find((p) => p.id === draft.platform)
+                      ?.types.map((t) => (
+                        <option key={t} value={t}>
+                          {draft.platform === "antigravity" && t === "apikey"
+                            ? "Upstream"
+                            : accountTypeLabel(t, "full")}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
+                  账号名称
+                  <input
+                    value={draft.name}
+                    maxLength={100}
+                    onChange={(e) => change("name", e.target.value)}
+                  />
+                </label>
+                <label>
+                  备注
+                  <input
+                    value={draft.notes ?? ""}
+                    onChange={(e) => change("notes", e.target.value)}
+                  />
+                </label>
+              </div>
+              <section className="creation-reuse" aria-label="复用账号配置">
+                <strong>复用同平台、同类型账号</strong>
+                {candidates.length > 1 && (
+                  <input
+                    aria-label="搜索来源账号"
+                    type="search"
+                    placeholder="搜索账号名称或 ID"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                )}
+                <div className="creation-inline">
+                  <select
+                    aria-label="来源账号"
+                    value={source}
+                    onChange={(e) => {
+                      sourceRequest.current = sourceRequest.current + 1;
+                      setReusing(false);
+                      setSource(e.target.value);
+                      setReuseNotice("");
+                    }}
+                  >
+                    <option value="">
+                      {candidates.length ? "选择来源账号" : "暂无可复用账号"}
+                    </option>
+                    {candidates
+                      .filter(
+                        (a) =>
+                          visibleCandidateIds.has(a.id) ||
+                          String(a.id) === source,
+                      )
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} · #{a.id}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!source || reusing}
+                    onClick={() => void reuse()}
+                  >
+                    {reusing ? (
+                      <LoaderCircle size={14} className="spin" />
+                    ) : (
+                      <Copy size={14} />
+                    )}
+                    复用配置
+                  </button>
+                </div>
+                {reuseNotice && <p role="status">{reuseNotice}</p>}
+              </section>
+              <div className="creation-grid">
+                <label>
+                  代理
+                  <select
+                    value={draft.proxy_id ?? ""}
+                    onChange={(e) =>
+                      change(
+                        "proxy_id",
+                        e.target.value ? Number(e.target.value) : null,
+                      )
+                    }
+                  >
+                    <option value="">不使用代理</option>
+                    {options?.proxies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {p.status && p.status !== "active" ? "（未启用）" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  并发
+                  <NumberFieldInput
+                    min={1}
+                    value={draft.concurrency}
+                    onChange={(next) =>
+                      change("concurrency", next ?? Number.NaN)
+                    }
+                  />
+                </label>
+                <label>
+                  负载因子
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="跟随并发数"
+                    value={draft.load_factor ?? ""}
+                    onChange={(e) =>
+                      change(
+                        "load_factor",
+                        e.target.value ? Number(e.target.value) : null,
+                      )
+                    }
+                  />
+                </label>
+                <label>
+                  优先级
+                  <NumberFieldInput
+                    min={0}
+                    value={draft.priority}
+                    onChange={(next) => change("priority", next ?? Number.NaN)}
+                  />
+                </label>
+                <label>
+                  计费倍率
+                  <NumberFieldInput
+                    min={0}
+                    step="any"
+                    value={draft.rate_multiplier}
+                    onChange={(next) =>
+                      change("rate_multiplier", next ?? Number.NaN)
+                    }
+                  />
+                </label>
+                <label>
+                  到期时间（本地时区）
+                  <input
+                    type="datetime-local"
+                    value={formatDateTimeLocal(draft.expires_at, "local")}
+                    onChange={(e) =>
+                      change("expires_at", parseExpiry(e.target.value))
+                    }
+                  />
+                </label>
+              </div>
+              <fieldset className="creation-choices">
+                <legend>分组</legend>
+                {availableGroups(draft, options?.groups ?? []).map((g) => (
+                  <label key={g.id}>
+                    <input
+                      type="checkbox"
+                      checked={draft.group_ids.includes(g.id)}
+                      onChange={(e) =>
+                        change(
+                          "group_ids",
+                          e.target.checked
+                            ? [...draft.group_ids, g.id]
+                            : draft.group_ids.filter((id) => id !== g.id),
+                        )
+                      }
+                    />
+                    {g.name}
+                  </label>
+                ))}
+                {!draft.group_ids.length && (
+                  <small className="muted">
+                    未选择时采用 Sub2API 的默认分组规则
+                  </small>
+                )}
+              </fieldset>
+              <AccountCreationFields
+                draft={draft}
+                change={change}
+                invalid={(path, error) =>
+                  setEditorErrors((old) => ({ ...old, [path]: error }))
+                }
+                tls={tls}
+                aiStudio={aiStudio}
+                quotaNotify={quotaNotify}
+                webSearch={webSearch}
+                groupLongContext={groupLongContextBilling(
+                  draft,
+                  options?.groups ?? [],
+                )}
+              />
+              {draft.platform === "anthropic" && draft.type === "apikey" && (
+                <p className="muted">
+                  全局 Web Search 模拟：{webSearch ? "开启" : "关闭"}
+                </p>
+              )}
+            </div>
+            {step === 2 && (
+              <>
+                <p className="creation-summary">
+                  {draft.name.trim() || "未命名账号"} ·{" "}
+                  {platforms.find((p) => p.id === draft.platform)?.label} ·{" "}
+                  {draft.platform === "antigravity" && draft.type === "apikey"
+                    ? "Upstream"
+                    : accountTypeLabel(draft.type, "full")}
+                </p>
+                {!isOAuth(draft) ? (
+                  <div className="creation-grid">
+                    {draft.type === "service_account" &&
+                    !vertexApiKey(draft) ? (
+                      <label className="creation-wide">
+                        Service Account JSON
+                        <input
+                          aria-label="Service Account 文件"
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            const current = scope.current;
+                            if (file.size > 1_000_000) {
+                              setError("凭据文件过大");
+                              return;
+                            }
+                            try {
+                              const text = await file.text();
+                              if (mounted.current && current === scope.current)
+                                change(
+                                  "credentials.service_account_json",
+                                  text,
+                                );
+                            } catch {
+                              setError("凭据文件读取失败");
+                            }
+                          }}
+                        />
+                        <textarea
+                          aria-label="Service Account JSON"
+                          spellCheck={false}
+                          value={String(
+                            draft.credentials.service_account_json ?? "",
+                          )}
+                          onChange={(e) =>
+                            change(
+                              "credentials.service_account_json",
+                              e.target.value,
+                            )
+                          }
+                        />
+                      </label>
+                    ) : draft.type === "bedrock" &&
+                      draft.credentials.auth_mode === "sigv4" ? (
+                      <>
+                        {credential("aws_access_key_id", "AWS Access Key ID")}
+                        {credential(
+                          "aws_secret_access_key",
+                          "AWS Secret Access Key",
+                        )}
+                        {credential(
+                          "aws_session_token",
+                          "AWS Session Token",
+                          true,
+                        )}
+                      </>
+                    ) : (
+                      credential("api_key", "API Key")
+                    )}
+                    {draft.type === "apikey" && (
+                      <div className="creation-wide">
+                        <div className="creation-inline">
+                          <button type="button" onClick={() => void preview()}>
+                            读取上游模型
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void syncUpstreamGroup()}
+                          >
+                            同步上游分组名称与备注
+                          </button>
+                        </div>
+                        {previewModels.length > 0 && (
+                          <section
+                            className="creation-choices"
+                            aria-label="上游模型候选"
+                          >
+                            {previewModels.map((model) => (
+                              <label key={model}>
+                                <input
+                                  type="checkbox"
+                                  checked={previewSelectedSet.has(model)}
+                                  onChange={(e) =>
+                                    setPreviewSelected((old) =>
+                                      e.target.checked
+                                        ? [...old, model]
+                                        : old.filter((v) => v !== model),
+                                    )
+                                  }
+                                />
+                                {model}
+                              </label>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                change("credentials.model_mapping", {
+                                  ...((draft.credentials
+                                    .model_mapping as RecordValue) ?? {}),
+                                  ...Object.fromEntries(
+                                    previewSelected.map((m) => [m, m]),
+                                  ),
+                                });
+                                setPreviewModels([]);
+                              }}
+                            >
+                              添加所选模型
+                            </button>
+                          </section>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <label>
+                      添加方式
+                      <select
+                        value={method}
+                        onChange={(e) => {
+                          setMethod(e.target.value);
+                          setInput("");
+                          clearAuth();
+                          setError("");
+                          setResults([]);
+                        }}
+                      >
+                        {methods.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {method === "manual" && (
+                      <div className="creation-authorization">
+                        <button type="button" onClick={() => void generate()}>
+                          生成授权链接
+                        </button>
+                        {authorization && (
+                          <>
+                            <input
+                              aria-label="授权链接"
+                              readOnly
+                              value={authorization.auth_url}
+                            />
+                            <div className="creation-inline">
+                              <button
+                                type="button"
+                                onClick={() => void openAuthorization()}
+                              >
+                                <ExternalLink size={14} />
+                                系统浏览器授权
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void navigator.clipboard
+                                    .writeText(authorization.auth_url)
+                                    .catch(() =>
+                                      setError("复制失败，请手动复制授权链接"),
+                                    )
+                                }
+                              >
+                                <Copy size={14} />
+                                复制链接
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <label>
+                      {method === "manual"
+                        ? "授权码或回调地址"
+                        : methods.find((m) => m.id === method)?.label}
+                      <textarea
+                        aria-label="授权凭据"
+                        spellCheck={false}
+                        value={input}
+                        onChange={(e) => {
+                          setInput(e.target.value);
+                          setIdentity(null);
+                        }}
+                      />
+                    </label>
+                    <p className="muted">
+                      {[
+                        "refresh",
+                        "mobile-refresh",
+                        "cookie",
+                        "grok-sso",
+                      ].includes(method)
+                        ? "支持批量，每行一个凭据。"
+                        : "codex-session" === method ||
+                            method === "agent-identity"
+                          ? "粘贴原生导出的 JSON；支持批量导入，匹配的已有账号将更新。"
+                          : "授权完成后粘贴凭据并提交。"}
+                    </p>
+                    {["codex-session", "agent-identity"].includes(method) && (
+                      <label>
+                        导入凭据文件
+                        <input
+                          type="file"
+                          multiple
+                          accept=".json,.txt,application/json"
+                          onChange={async (e) => {
+                            const files = Array.from(e.target.files ?? []);
+                            e.target.value = "";
+                            const current = scope.current;
+                            try {
+                              if (
+                                files.reduce((n, f) => n + f.size, 0) >
+                                1_000_000
+                              )
+                                throw new Error("凭据文件过大");
+                              const values = await Promise.all(
+                                files.map((f) => f.text()),
+                              );
+                              if (mounted.current && current === scope.current)
+                                setInput(values.join("\n"));
+                            } catch (err) {
+                              setError(message(err));
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
+                  </>
+                )}
+              </>
             )}
+          </fieldset>
+          {mixed && (
+            <div className="creation-confirm" role="alert">
+              <p>
+                所选分组混用 Claude 与 Antigravity
+                渠道，可能影响账号风险与调度。确认继续后再提交。
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  disabled={busy}
+                  onChange={(e) => setConfirmed(e.target.checked)}
+                />
+                我确认混合渠道风险
+              </label>
+            </div>
+          )}
+          {errorRisks.length > 0 && (
+            <div className="creation-confirm">
+              {errorRisks.map((code) => (
+                <p key={code}>
+                  将 {code}{" "}
+                  加入自定义错误码后，该错误会停止账号调度，并覆盖原生的
+                  {code === 429 ? "临时限流" : "临时过载"}处理。
+                </p>
+              ))}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={errorCodesConfirmed === errorRiskKey}
+                  disabled={busy}
+                  onChange={(e) =>
+                    setErrorCodesConfirmed(e.target.checked ? errorRiskKey : "")
+                  }
+                />
+                确认这些错误码停止账号调度
+              </label>
+            </div>
+          )}
+          {results.length > 0 && (
+            <ol className="creation-results" aria-label="创建结果">
+              {results.map((r) => (
+                <li
+                  key={r.index}
+                  className={r.status === "success" ? "" : "bad-text"}
+                >
+                  #{r.index} · {r.message}
+                </li>
+              ))}
+            </ol>
+          )}
+          {error && (
+            <p role="alert" className="bad-text settings-notice">
+              {error}
+            </p>
+          )}
+          {blockedDirect && (
+            <p className="settings-notice">
+              请刷新核对账号是否已经创建，再关闭此窗口。
+            </p>
+          )}
+        </form>
+        <footer>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={
+              step === 2
+                ? () => {
+                    setStep(1);
+                    setError("");
+                  }
+                : dismiss
+            }
+          >
+            {step === 2 ? "上一步" : "取消"}
+          </button>
+          {results.length > 0 && (
             <button
-              className="primary"
-              type="submit"
-              form="account-creation-form"
-              disabled={
-                busy ||
-                !online ||
-                !options ||
-                reusing ||
-                blockedDirect ||
-                (mixed && !confirmed)
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void command("refresh").catch(() =>
+                  setError("刷新失败，请稍后重试"),
+                )
               }
             >
-              {busy ? (
-                <LoaderCircle className="spin" size={15} />
-              ) : (
-                <Plus size={15} />
-              )}{" "}
-              {step === 1
-                ? "下一步"
-                : results.length
-                  ? "提交未成功项"
-                  : "创建账号"}
+              刷新账号列表
             </button>
-          </footer>
-        </section>
-      </div>
+          )}
+          <button
+            className="primary"
+            type="submit"
+            form="account-creation-form"
+            disabled={
+              busy ||
+              !online ||
+              !options ||
+              reusing ||
+              blockedDirect ||
+              (mixed && !confirmed)
+            }
+          >
+            {busy ? (
+              <LoaderCircle className="spin" size={15} />
+            ) : (
+              <Plus size={15} />
+            )}{" "}
+            {step === 1
+              ? "下一步"
+              : results.length
+                ? "提交未成功项"
+                : "创建账号"}
+          </button>
+        </footer>
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}

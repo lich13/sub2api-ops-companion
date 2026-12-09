@@ -5,12 +5,7 @@ import { api, command } from "./bridge";
 import { errorMessage, ignoredFailure } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { activePollDelay } from "./pollBackoff";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
-import { useBackAction } from "./mobile";
+import { Sheet } from "./Sheet";
 import { fullTime, type Account, type AccountKeepalive } from "./types";
 import { useDocumentVisible } from "./useDocumentVisible";
 import "./dialogs.css";
@@ -47,8 +42,7 @@ export default function KeepaliveDialog({
     revision = useRef(0),
     saving = useRef(false);
   const identity = useRef(""),
-    closeAction = useRef(close),
-    dialogRef = useRef<HTMLElement>(null);
+    closeAction = useRef(close);
   useEffect(() => {
     closeAction.current = close;
   }, [close]);
@@ -62,14 +56,6 @@ export default function KeepaliveDialog({
     if (dirty && !busy) setConfirmDiscard(true);
     else forceClose();
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!dirty && !busy) forceClose();
-  });
-  useDialogFocus(dialogRef, !confirmDiscard);
-  useBackAction(true, () => {
-    if (confirmDiscard) setConfirmDiscard(false);
-    else dismiss();
-  });
 
   async function read() {
     if (!online || saving.current) return;
@@ -210,112 +196,106 @@ export default function KeepaliveDialog({
   const disabled = loading || busy || !online || !value;
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label="账号保活"
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="model-detection-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={() => {
+          if (!busy) dismiss();
+        }}
+        onBack={() => {
+          if (confirmDiscard) setConfirmDiscard(false);
+          else dismiss();
+        }}
+        onBackdrop={() => {
+          if (!dirty && !busy) forceClose();
+        }}
       >
-        <section
-          ref={dialogRef}
-          className="model-detection-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="账号保活"
-          tabIndex={-1}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (isCleanEscape(event)) {
-              event.preventDefault();
-              event.stopPropagation();
-              if (!busy) dismiss();
-            }
-          }}
-        >
-          <header>
-            <div>
-              <span className="eyebrow">
-                {account.name} #{account.id}
-              </span>
-              <h2>账号保活</h2>
-            </div>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="关闭账号保活"
-              onClick={dismiss}
-            >
-              <X size={19} />
-            </button>
-          </header>
-          {loading && (
-            <LoaderCircle className="spin" aria-label="正在读取保活设置" />
-          )}
-          {!online && (
-            <p className="muted">连接离线，恢复连接后可查看和修改。</p>
-          )}
-          {draft && value && (
-            <>
-              <label className="switch-row">
-                <span>启用账号保活</span>
-                <input
-                  type="checkbox"
-                  checked={draft.enabled}
-                  disabled={disabled}
-                  onChange={(event) =>
-                    setDraft({ ...draft, enabled: event.target.checked })
-                  }
-                />
-              </label>
-              <dl className="detection-meta">
-                <dt>状态</dt>
-                <dd>{labels[value.status]}</dd>
-                <dt>最近恢复</dt>
-                <dd>
-                  {value.last_restore_at
-                    ? fullTime(value.last_restore_at)
-                    : "暂无记录"}
-                </dd>
-                <dt>近一小时</dt>
-                <dd>{value.restore_count}/5 次已确认恢复</dd>
-                {(value.reason || value.paused_reason) && (
-                  <>
-                    <dt>原因</dt>
-                    <dd>{value.reason || value.paused_reason}</dd>
-                  </>
-                )}
-                {value.next_allowed_at && (
-                  <>
-                    <dt>等待至</dt>
-                    <dd>{fullTime(value.next_allowed_at)}</dd>
-                  </>
-                )}
-              </dl>
-            </>
-          )}
-          {error && (
-            <p className="bad-text" role="alert">
-              {error}
-            </p>
-          )}
-          <footer>
-            <button
-              type="button"
-              disabled={busy || loading || !online}
-              onClick={() => void read()}
-            >
-              重新读取
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={disabled || !draft}
-              onClick={() => void save()}
-            >
-              {busy && <LoaderCircle size={15} className="spin" />}保存
-            </button>
-          </footer>
-        </section>
-      </div>
+        <header>
+          <div>
+            <span className="eyebrow">
+              {account.name} #{account.id}
+            </span>
+            <h2>账号保活</h2>
+          </div>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭账号保活"
+            onClick={dismiss}
+          >
+            <X size={19} />
+          </button>
+        </header>
+        {loading && (
+          <LoaderCircle className="spin" aria-label="正在读取保活设置" />
+        )}
+        {!online && <p className="muted">连接离线，恢复连接后可查看和修改。</p>}
+        {draft && value && (
+          <>
+            <label className="switch-row">
+              <span>启用账号保活</span>
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                disabled={disabled}
+                onChange={(event) =>
+                  setDraft({ ...draft, enabled: event.target.checked })
+                }
+              />
+            </label>
+            <dl className="detection-meta">
+              <dt>状态</dt>
+              <dd>{labels[value.status]}</dd>
+              <dt>最近恢复</dt>
+              <dd>
+                {value.last_restore_at
+                  ? fullTime(value.last_restore_at)
+                  : "暂无记录"}
+              </dd>
+              <dt>近一小时</dt>
+              <dd>{value.restore_count}/5 次已确认恢复</dd>
+              {(value.reason || value.paused_reason) && (
+                <>
+                  <dt>原因</dt>
+                  <dd>{value.reason || value.paused_reason}</dd>
+                </>
+              )}
+              {value.next_allowed_at && (
+                <>
+                  <dt>等待至</dt>
+                  <dd>{fullTime(value.next_allowed_at)}</dd>
+                </>
+              )}
+            </dl>
+          </>
+        )}
+        {error && (
+          <p className="bad-text" role="alert">
+            {error}
+          </p>
+        )}
+        <footer>
+          <button
+            type="button"
+            disabled={busy || loading || !online}
+            onClick={() => void read()}
+          >
+            重新读取
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={disabled || !draft}
+            onClick={() => void save()}
+          >
+            {busy && <LoaderCircle size={15} className="spin" />}保存
+          </button>
+        </footer>
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}

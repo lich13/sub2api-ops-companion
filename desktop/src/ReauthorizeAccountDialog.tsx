@@ -5,12 +5,7 @@ import { errorMessage } from "./bridgeError";
 import type { TokenAuthorization, VerifiedAccountReply } from "./protocol";
 import { tokenIdentity, type RecordValue } from "./accountCreation";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
-import { useBackAction } from "./mobile";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import type { Account } from "./types";
 import "./reauthorize-account.css";
 
@@ -75,21 +70,12 @@ export default function ReauthorizeAccountDialog({
     [confirmDiscard, setConfirmDiscard] = useState(false);
   const alive = useRef(false),
     guard = useRef(false);
-  const dialog = useRef<HTMLElement>(null);
   const dirty = !submitted && code.trim().length > 0;
-  useDialogFocus(dialog, !confirmDiscard);
   const dismiss = () => {
     if (busy) return;
     if (dirty) setConfirmDiscard(true);
     else close();
   };
-  const backdrop = useBackdropDismiss(() => {
-    if (!busy && !dirty) close();
-  });
-  useBackAction(true, () => {
-    if (confirmDiscard) setConfirmDiscard(false);
-    else dismiss();
-  });
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -254,136 +240,129 @@ export default function ReauthorizeAccountDialog({
   }
   return (
     <>
-      <div
-        className="modal-backdrop modal-backdrop--sheet"
+      <Sheet
+        label="重新授权"
+        backdropClassName="modal-backdrop modal-backdrop--sheet"
+        className="reauthorize-dialog"
+        tabIndex={-1}
         inert={confirmDiscard}
-        {...backdrop}
+        focusActive={!confirmDiscard}
+        onEscape={() => {
+          if (confirmDiscard) setConfirmDiscard(false);
+          else if (!busy) dismiss();
+        }}
+        onBack={() => {
+          if (confirmDiscard) setConfirmDiscard(false);
+          else dismiss();
+        }}
+        onBackdrop={() => {
+          if (!busy && !dirty) close();
+        }}
       >
-        <section
-          ref={dialog}
-          className="reauthorize-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="重新授权"
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (isCleanEscape(e)) {
-              e.preventDefault();
-              e.stopPropagation();
-              if (confirmDiscard) setConfirmDiscard(false);
-              else if (!busy) dismiss();
-            }
-          }}
-        >
-          <header>
-            <div className="reauthorize-heading">
-              <Link2 size={18} />
-              <h2>重新授权</h2>
-            </div>
-            <button
-              className="icon-button"
-              aria-label="关闭重新授权"
-              disabled={busy}
-              onClick={dismiss}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <div className="reauthorize-body">
-            <div className="reauthorize-account" title={account.name}>
-              {account.name}
-            </div>
-            <button disabled={!online || busy} onClick={() => void generate()}>
-              {busy && !submitted ? (
-                <LoaderCircle size={16} className="spin" />
-              ) : (
-                <Link2 size={16} />
-              )}
-              生成授权链接
-            </button>
-            {authorization && (
-              <>
-                <label>
-                  授权链接
-                  <input
-                    readOnly
-                    value={authorization.auth_url}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </label>
-                <div className="reauthorize-links">
-                  <button
-                    disabled={!online || busy}
-                    onClick={() => void open()}
-                  >
-                    <ExternalLink size={16} />
-                    浏览器授权
-                  </button>
-                  <button disabled={busy} onClick={() => void copy()}>
-                    <Copy size={16} />
-                    {copied ? "已复制" : "复制链接"}
-                  </button>
-                </div>
-                <label>
-                  授权码或回调地址
-                  <textarea
-                    value={code}
-                    onChange={(e) => {
-                      setCode(e.target.value);
-                      setCallbackState(undefined);
-                      setError("");
-                      setInputError("");
-                    }}
-                    onBlur={() => {
-                      try {
-                        normalizeInput(code, callbackState);
-                      } catch (failure) {
-                        setCallbackState(undefined);
-                        setInputError((failure as Error).message);
-                      }
-                    }}
-                    disabled={busy || submitted}
-                    autoComplete="off"
-                    spellCheck={false}
-                    rows={3}
-                  />
-                </label>
-              </>
-            )}
-            {(error || inputError) && (
-              <p className="reauthorize-error" role="alert">
-                {error || inputError}
-              </p>
-            )}
+        <header>
+          <div className="reauthorize-heading">
+            <Link2 size={18} />
+            <h2>重新授权</h2>
           </div>
-          <footer>
-            <button disabled={busy} onClick={dismiss}>
-              取消
-            </button>
-            <button
-              className="primary"
-              disabled={
-                !online ||
-                busy ||
-                submitted ||
-                !authorization ||
-                !code.trim() ||
-                !!inputError
-              }
-              onClick={() => void submit()}
-            >
-              {busy && submitted ? (
-                <LoaderCircle size={16} className="spin" />
-              ) : (
-                <Link2 size={16} />
-              )}
-              完成授权
-            </button>
-          </footer>
-        </section>
-      </div>
+          <button
+            className="icon-button"
+            aria-label="关闭重新授权"
+            disabled={busy}
+            onClick={dismiss}
+          >
+            <X size={18} />
+          </button>
+        </header>
+        <div className="reauthorize-body">
+          <div className="reauthorize-account" title={account.name}>
+            {account.name}
+          </div>
+          <button disabled={!online || busy} onClick={() => void generate()}>
+            {busy && !submitted ? (
+              <LoaderCircle size={16} className="spin" />
+            ) : (
+              <Link2 size={16} />
+            )}
+            生成授权链接
+          </button>
+          {authorization && (
+            <>
+              <label>
+                授权链接
+                <input
+                  readOnly
+                  value={authorization.auth_url}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <div className="reauthorize-links">
+                <button disabled={!online || busy} onClick={() => void open()}>
+                  <ExternalLink size={16} />
+                  浏览器授权
+                </button>
+                <button disabled={busy} onClick={() => void copy()}>
+                  <Copy size={16} />
+                  {copied ? "已复制" : "复制链接"}
+                </button>
+              </div>
+              <label>
+                授权码或回调地址
+                <textarea
+                  value={code}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    setCallbackState(undefined);
+                    setError("");
+                    setInputError("");
+                  }}
+                  onBlur={() => {
+                    try {
+                      normalizeInput(code, callbackState);
+                    } catch (failure) {
+                      setCallbackState(undefined);
+                      setInputError((failure as Error).message);
+                    }
+                  }}
+                  disabled={busy || submitted}
+                  autoComplete="off"
+                  spellCheck={false}
+                  rows={3}
+                />
+              </label>
+            </>
+          )}
+          {(error || inputError) && (
+            <p className="reauthorize-error" role="alert">
+              {error || inputError}
+            </p>
+          )}
+        </div>
+        <footer>
+          <button disabled={busy} onClick={dismiss}>
+            取消
+          </button>
+          <button
+            className="primary"
+            disabled={
+              !online ||
+              busy ||
+              submitted ||
+              !authorization ||
+              !code.trim() ||
+              !!inputError
+            }
+            onClick={() => void submit()}
+          >
+            {busy && submitted ? (
+              <LoaderCircle size={16} className="spin" />
+            ) : (
+              <Link2 size={16} />
+            )}
+            完成授权
+          </button>
+        </footer>
+      </Sheet>
       <ConfirmDiscardDialog
         open={confirmDiscard}
         onCancel={() => setConfirmDiscard(false)}

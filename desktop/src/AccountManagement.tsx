@@ -9,13 +9,9 @@ import {
   operationTerminal,
   submitAccountBatch,
 } from "./accountOperations";
-import {
-  isCleanEscape,
-  useBackdropDismiss,
-  useDialogFocus,
-} from "./dialogFocus";
+import { isCleanEscape } from "./dialogFocus";
+import { Sheet } from "./Sheet";
 import { resolvedUsageWindows, type Account } from "./types";
-import { useBackAction } from "./mobile";
 import { resetCreditEligible } from "./AccountRecoveryButton";
 
 type DeleteResult = {
@@ -49,11 +45,9 @@ export function DeleteAccountsDialog({
   const requestId = useRef(crypto.randomUUID()),
     accepted = useRef(false);
   const [error, setError] = useState("");
-  const dialog = useRef<HTMLElement>(null);
-  useDialogFocus(dialog);
-  const backdrop = useBackdropDismiss(() => {
+  const dismiss = () => {
     if (phase !== "running") close();
-  });
+  };
   const parentIds = useMemo(
     () => new Set(accounts.map((a) => a.id)),
     [accounts],
@@ -77,9 +71,6 @@ export function DeleteAccountsDialog({
     return map;
   }, [affected]);
   connected.current = online;
-  useBackAction(true, () => {
-    if (phase !== "running") close();
-  });
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -166,87 +157,83 @@ export function DeleteAccountsDialog({
     }
   }
   return (
-    <div className="modal-backdrop" {...backdrop}>
-      <section
-        ref={dialog}
-        className="modal delete-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="delete-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Trash2 size={24} />
-        <h2 id="delete-title">
-          {phase === "confirm"
-            ? `删除 ${accounts.length} 个账号？`
-            : phase === "running"
-              ? "正在删除账号"
-              : "删除结果"}
-        </h2>
-        {phase === "confirm" && (
-          <p>
-            删除后无法撤销。
-            {!!affected.length &&
-              `母账号关联的 ${affected.length} 个账号也会被删除。`}
-          </p>
-        )}
-        <ul className="delete-list">
-          {accounts.map((a, i) => (
-            <li key={a.id}>
-              <div>
-                <strong title={a.name}>{a.name}</strong>
-                <span>#{a.id}</span>
-              </div>
-              {phase !== "confirm" && (
-                <span
-                  className={
-                    results[i].status === "failed"
-                      ? "bad-text"
-                      : results[i].status === "deleted"
-                        ? "good-text"
-                        : "muted"
-                  }
-                >
-                  {results[i].status === "running" ? (
-                    <>
-                      <LoaderCircle size={12} className="spin" />
-                      {results[i].message || "删除中"}
-                    </>
-                  ) : (
-                    results[i].message || "等待中"
-                  )}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-        {phase === "done" && (
-          <p>
-            {results.filter((r) => r.status === "deleted").length} 个已删除，
-            {results.filter((r) => r.status === "failed").length} 个失败
-          </p>
-        )}
-        {error && (
-          <p className="bad-text" role="alert">
-            {error}
-          </p>
-        )}
-        <footer>
-          <button disabled={phase === "running"} onClick={close}>
-            {phase === "confirm" ? "取消" : "关闭"}
+    <Sheet
+      labelledBy="delete-title"
+      className="modal delete-dialog"
+      onBack={dismiss}
+      onBackdrop={dismiss}
+    >
+      <Trash2 size={24} />
+      <h2 id="delete-title">
+        {phase === "confirm"
+          ? `删除 ${accounts.length} 个账号？`
+          : phase === "running"
+            ? "正在删除账号"
+            : "删除结果"}
+      </h2>
+      {phase === "confirm" && (
+        <p>
+          删除后无法撤销。
+          {!!affected.length &&
+            `母账号关联的 ${affected.length} 个账号也会被删除。`}
+        </p>
+      )}
+      <ul className="delete-list">
+        {accounts.map((a, i) => (
+          <li key={a.id}>
+            <div>
+              <strong title={a.name}>{a.name}</strong>
+              <span>#{a.id}</span>
+            </div>
+            {phase !== "confirm" && (
+              <span
+                className={
+                  results[i].status === "failed"
+                    ? "bad-text"
+                    : results[i].status === "deleted"
+                      ? "good-text"
+                      : "muted"
+                }
+              >
+                {results[i].status === "running" ? (
+                  <>
+                    <LoaderCircle size={12} className="spin" />
+                    {results[i].message || "删除中"}
+                  </>
+                ) : (
+                  results[i].message || "等待中"
+                )}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {phase === "done" && (
+        <p>
+          {results.filter((r) => r.status === "deleted").length} 个已删除，
+          {results.filter((r) => r.status === "failed").length} 个失败
+        </p>
+      )}
+      {error && (
+        <p className="bad-text" role="alert">
+          {error}
+        </p>
+      )}
+      <footer>
+        <button disabled={phase === "running"} onClick={close}>
+          {phase === "confirm" ? "取消" : "关闭"}
+        </button>
+        {phase !== "done" && (
+          <button
+            className="danger-button"
+            disabled={!online || phase === "running"}
+            onClick={() => void start()}
+          >
+            {phase === "running" ? "删除中" : "确认删除"}
           </button>
-          {phase !== "done" && (
-            <button
-              className="danger-button"
-              disabled={!online || phase === "running"}
-              onClick={() => void start()}
-            >
-              {phase === "running" ? "删除中" : "确认删除"}
-            </button>
-          )}
-        </footer>
-      </section>
-    </div>
+        )}
+      </footer>
+    </Sheet>
   );
 }
 
@@ -275,14 +262,8 @@ export function ResetCreditsDialog({
   const [phase, setPhase] = useState<"confirm" | "running" | "done">("confirm");
   const running = useRef(false),
     alive = useRef(true),
-    connected = useRef(online),
-    dialog = useRef<HTMLElement>(null);
-  useDialogFocus(dialog);
-  const backdrop = useBackdropDismiss(() => {
-    if (phase !== "running") close();
-  });
+    connected = useRef(online);
   connected.current = online;
-  useBackAction(true, close);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -368,90 +349,87 @@ export function ResetCreditsDialog({
   const count = (status: ResetCreditResult["status"]) =>
     results.filter((result) => result.status === status).length;
   return (
-    <div className="modal-backdrop" {...backdrop}>
-      <section
-        ref={dialog}
-        className="modal delete-dialog reset-credits-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reset-credits-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Ticket size={24} />
-        <h2 id="reset-credits-title">
-          {phase === "confirm"
-            ? `对 ${targets.length} 个账号使用重置卡？`
-            : phase === "running"
-              ? "正在使用重置卡"
-              : "用卡结果"}
-        </h2>
-        {phase === "confirm" && (
-          <p>
-            每个账号消耗一次重置次数并执行 Sub2API 的额度重置，无法撤销。
-            {!!skipped && `已跳过 ${skipped} 个没有可用重置卡的账号。`}
-          </p>
-        )}
-        {phase === "running" && <p>逐个执行中；关闭后不再继续后面的账号。</p>}
-        <ul className="delete-list">
-          {targets.map((account, index) => {
-            const result = results[index],
-              percent = weekly(account);
-            return (
-              <li key={account.id}>
-                <div>
-                  <strong title={account.name}>{account.name}</strong>
-                  <span>
-                    #{account.id} · 7d{" "}
-                    {percent == null ? "未知" : `${Math.round(percent)}%`} ·
-                    可用 {account.usage?.reset_credits?.available ?? 0} 张
-                  </span>
-                </div>
-                {phase !== "confirm" && (
-                  <span
-                    className={
-                      result.status === "failed" ||
-                      result.status === "uncertain"
-                        ? "bad-text"
-                        : result.status === "done"
-                          ? "good-text"
-                          : "muted"
-                    }
-                  >
-                    {result.status === "running" ? (
-                      <>
-                        <LoaderCircle size={12} className="spin" />
-                        重置中
-                      </>
-                    ) : (
-                      result.message || (phase === "done" ? "未执行" : "等待中")
-                    )}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        {phase === "done" && (
-          <p>
-            {count("done")} 个已重置，{count("failed")} 个失败，
-            {count("uncertain")} 个待核对
-          </p>
-        )}
-        <footer>
-          <button disabled={phase === "running"} onClick={close}>
-            {phase === "confirm" ? "取消" : "关闭"}
+    <Sheet
+      labelledBy="reset-credits-title"
+      className="modal delete-dialog reset-credits-dialog"
+      onBack={close}
+      onBackdrop={() => {
+        if (phase !== "running") close();
+      }}
+    >
+      <Ticket size={24} />
+      <h2 id="reset-credits-title">
+        {phase === "confirm"
+          ? `对 ${targets.length} 个账号使用重置卡？`
+          : phase === "running"
+            ? "正在使用重置卡"
+            : "用卡结果"}
+      </h2>
+      {phase === "confirm" && (
+        <p>
+          每个账号消耗一次重置次数并执行 Sub2API 的额度重置，无法撤销。
+          {!!skipped && `已跳过 ${skipped} 个没有可用重置卡的账号。`}
+        </p>
+      )}
+      {phase === "running" && <p>逐个执行中；关闭后不再继续后面的账号。</p>}
+      <ul className="delete-list">
+        {targets.map((account, index) => {
+          const result = results[index],
+            percent = weekly(account);
+          return (
+            <li key={account.id}>
+              <div>
+                <strong title={account.name}>{account.name}</strong>
+                <span>
+                  #{account.id} · 7d{" "}
+                  {percent == null ? "未知" : `${Math.round(percent)}%`} · 可用{" "}
+                  {account.usage?.reset_credits?.available ?? 0} 张
+                </span>
+              </div>
+              {phase !== "confirm" && (
+                <span
+                  className={
+                    result.status === "failed" || result.status === "uncertain"
+                      ? "bad-text"
+                      : result.status === "done"
+                        ? "good-text"
+                        : "muted"
+                  }
+                >
+                  {result.status === "running" ? (
+                    <>
+                      <LoaderCircle size={12} className="spin" />
+                      重置中
+                    </>
+                  ) : (
+                    result.message || (phase === "done" ? "未执行" : "等待中")
+                  )}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {phase === "done" && (
+        <p>
+          {count("done")} 个已重置，{count("failed")} 个失败，
+          {count("uncertain")} 个待核对
+        </p>
+      )}
+      <footer>
+        <button disabled={phase === "running"} onClick={close}>
+          {phase === "confirm" ? "取消" : "关闭"}
+        </button>
+        {phase !== "done" && (
+          <button
+            className="primary"
+            disabled={!online || phase === "running" || !targets.length}
+            onClick={() => void start()}
+          >
+            {phase === "running" ? "使用中" : "确认使用"}
           </button>
-          {phase !== "done" && (
-            <button
-              className="primary"
-              disabled={!online || phase === "running" || !targets.length}
-              onClick={() => void start()}
-            >
-              {phase === "running" ? "使用中" : "确认使用"}
-            </button>
-          )}
-        </footer>
-      </section>
-    </div>
+        )}
+      </footer>
+    </Sheet>
   );
 }
