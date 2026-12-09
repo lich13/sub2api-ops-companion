@@ -1,4 +1,4 @@
-export const adaptivePollDelaysMs = [35, 80, 180, 350, 500] as const;
+const adaptivePollDelaysMs = [35, 80, 180, 350, 500] as const;
 
 export function nextAdaptiveDelay(step: number): number {
   return adaptivePollDelaysMs[
