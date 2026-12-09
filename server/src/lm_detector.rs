@@ -482,10 +482,12 @@ impl Bank {
         self.tasks.close(seconds).await;
     }
     async fn download(&self) -> Result<()> {
+        // The API is addressed by repository id, which outlives upstream renames
+        // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
         self.download_from(
             crate::fingerprint_bank::github_sync_client(),
-            "https://api.github.com/repos/Ikaleio/lm-detector",
-            "https://raw.githubusercontent.com/Ikaleio/lm-detector",
+            "https://api.github.com/repositories/1368475153",
+            "https://raw.githubusercontent.com/Ikaleio/dubias",
             &manifest(),
         )
         .await
@@ -760,13 +762,18 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
                 },
             )
         })?;
-    if !response.status().is_success() {
+    let status = response.status();
+    if status.is_redirection() {
+        // Redirects are never followed: a moved upstream needs a release that knows its new address.
         return Err(Error::new(
             502,
-            format!(
-                "检测库下载失败（HTTP {}），当前版本已保留",
-                response.status().as_u16()
-            ),
+            "检测库上游地址已迁移，请升级服务端；当前版本已保留",
+        ));
+    }
+    if !status.is_success() {
+        return Err(Error::new(
+            502,
+            format!("检测库下载失败（HTTP {}），当前版本已保留", status.as_u16()),
         ));
     }
     if response.content_length().is_some_and(|n| n > limit as u64) {
@@ -854,10 +861,11 @@ mod tests {
                         let path = request.uri().path();
                         seen.lock().unwrap().push(path.into());
                         let (status, bytes) = responses.get(path).cloned().unwrap_or((404, vec![]));
-                        Response::builder()
-                            .status(status)
-                            .body(Body::from(bytes))
-                            .unwrap()
+                        let mut response = Response::builder().status(status);
+                        if (300..400).contains(&status) {
+                            response = response.header("location", format!("/moved{path}"));
+                        }
+                        response.body(Body::from(bytes)).unwrap()
                     }
                 }),
             );
@@ -1276,6 +1284,45 @@ mod tests {
                 bank.public().await.unwrap()["version"]["revision"],
                 REVISION
             );
+        }
+    }
+    #[tokio::test]
+    async fn moved_upstream_is_reported_apart_from_other_failures_and_never_followed() {
+        const MOVED: &str = "检测库上游地址已迁移，请升级服务端；当前版本已保留";
+        for (code, message) in [
+            (301, MOVED),
+            (302, MOVED),
+            (403, "检测库下载失败（HTTP 403），当前版本已保留"),
+            (503, "检测库下载失败（HTTP 503），当前版本已保留"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            // Following the redirect would reach a valid, already current revision.
+            let upstream = MockUpstream::serve(BTreeMap::from([
+                ("/commits/main".into(), (code, vec![])),
+                (
+                    "/moved/commits/main".into(),
+                    (200, serde_json::to_vec(&json!({"sha":REVISION})).unwrap()),
+                ),
+            ]))
+            .await;
+            let error = bank
+                .download_from(
+                    crate::fingerprint_bank::github_sync_client(),
+                    &upstream.base,
+                    &upstream.base,
+                    &manifest(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.status.as_u16(), 502, "{code}");
+            assert_eq!(error.detail, message, "{code}");
+            assert_eq!(
+                *upstream.requests.lock().unwrap(),
+                ["/commits/main"],
+                "{code}"
+            );
+            assert_eq!(bank.revision().unwrap(), REVISION, "{code}");
         }
     }
     #[tokio::test]
