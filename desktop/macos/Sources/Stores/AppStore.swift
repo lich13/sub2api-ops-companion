@@ -180,6 +180,9 @@ public final class AppStore {
     public private(set) var windowModalToken: UInt64 = 0
 
     public var config: [String: JSONValue]?
+    /// Why the last `/config` read failed; empty once one succeeds.
+    public private(set) var configError: String = ""
+    public var configLoading: Bool { configLoadingKey != nil }
     private var configGeneration: UInt64 = 0
     private var configLoadingKey: String?
     public private(set) var deletedAccountToken: UInt64 = 0
@@ -413,9 +416,6 @@ public final class AppStore {
             resetConnectionScopedState()
         }
         operations.startPollingIfNeeded(online: state.online, active: state.foreground != false)
-        if state.online && (page == .settings || page == .features) && config == nil {
-            Task { await reloadConfig() }
-        }
     }
 
     private func resetConnectionScopedState() {
@@ -431,6 +431,7 @@ public final class AppStore {
         busyScheduleAccountId = nil
         busyRecoverAccountIds.removeAll()
         config = nil
+        configError = ""
         configGeneration &+= 1
         configLoadingKey = nil
         groupChangesCount = 0
@@ -570,6 +571,8 @@ public final class AppStore {
         }
     }
 
+    /// Reads `/config` for the current connection. The Features and Settings pages call this when
+    /// they appear, when the connection changes and when it comes back online; nothing retries it.
     public func reloadConfig(force: Bool = false) async {
         guard state.online else { return }
         let key = connectionKey
@@ -579,6 +582,7 @@ public final class AppStore {
         configGeneration &+= 1
         let gen = configGeneration
         configLoadingKey = key
+        configError = ""
         defer {
             if configGeneration == gen {
                 configLoadingKey = nil
@@ -590,7 +594,10 @@ public final class AppStore {
                 config = loaded
             }
         } catch {
-            if connectionKey == key && configGeneration == gen {
+            guard connectionKey == key, configGeneration == gen, (error as? RustBridgeError)?.ignored != true else { return }
+            configError = error.localizedDescription
+            // With nothing loaded the pages show `configError` in place of the form.
+            if config != nil {
                 report(error)
             }
         }

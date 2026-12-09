@@ -208,6 +208,45 @@ struct FeaturesAndSettingsTests {
         #expect(probe.value == 1000)
     }
 
+    @Test("State events never read /config, and a failed read stays as configError until a retry succeeds")
+    @MainActor
+    func configIsReadOnRequestAndItsFailureIsKept() async throws {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            guard cmd == "api_request", payload.contains(#""/config""#) else { return "null" }
+            if reads.withLock({ $0 += 1; return $0 }) == 1 {
+                throw RustBridgeError("配置读取失败")
+            }
+            return #"{"oauth":{"revision":"r1"},"bark":{"revision":"b1"}}"#
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        store.page = .settings
+        for stamp in ["2026-11-17T09:15:00Z", "2026-11-17T09:15:02Z"] {
+            store.applyViewState(ViewState(
+                connected: true,
+                online: true,
+                snapshot: Snapshot(observed_at: stamp),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            ))
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(reads.withLock { $0 } == 0)
+
+        await store.reloadConfig()
+        #expect(store.config == nil && store.configError == "配置读取失败" && store.toast.isEmpty)
+        store.applyViewState(store.state)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(reads.withLock { $0 } == 1)
+
+        await store.reloadConfig()
+        #expect(store.config?["oauth"]?.objectValue?["revision"]?.stringValue == "r1")
+        #expect(store.configError.isEmpty)
+    }
+
     @Test("Render FeaturesAndSettings Light & Dark PNG snapshots when SUB2OPS_SNAPSHOT_DIR is set")
     @MainActor
     func renderM5Snapshots() async throws {
