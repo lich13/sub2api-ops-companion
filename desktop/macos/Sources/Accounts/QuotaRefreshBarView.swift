@@ -53,9 +53,7 @@ public struct QuotaRefreshBarView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(DS.surface)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
         }
     }
 }

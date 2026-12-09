@@ -73,7 +73,7 @@ public struct ErrorDetailDrawerView: View {
                     }
                     .padding(14)
                     .background(DS.badBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
 
                     VStack(alignment: .leading, spacing: 10) {
                         metaRow("发生时间", value: BeijingTime.fullTime(error.created_at))
@@ -124,8 +124,8 @@ public struct ErrorDetailDrawerView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(10)
                                 .background(DS.surfaceSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(DS.line, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+                                .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).stroke(DS.line, lineWidth: 1))
                         }
                     }
                 }

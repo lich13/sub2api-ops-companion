@@ -210,7 +210,7 @@ public struct AccountSettingsSheet: View {
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(DS.warnBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                     }
 
                     if isProxyMode {
@@ -244,7 +244,7 @@ public struct AccountSettingsSheet: View {
                                 .padding(.vertical, 7)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(DS.surfaceSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
 
                         if tab == .whitelist {
@@ -347,7 +347,7 @@ public struct AccountSettingsSheet: View {
                                     font: DS.fontCompact,
                                     horizontalPadding: 10,
                                     height: DS.controlHeightCompact,
-                                    cornerRadius: 6,
+                                    cornerRadius: DS.insetRadius,
                                     disabled: !writable || saving
                                 ) { trimmed in
                                     profile.setWhitelist(at: idx, trimmed)
@@ -442,9 +442,7 @@ public struct AccountSettingsSheet: View {
             }
         }
         .padding(10)
-        .background(DS.surfaceSubtle)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
     }
 
     private var mappingEditor: some View {
@@ -475,7 +473,7 @@ public struct AccountSettingsSheet: View {
                                     font: DS.fontCompact,
                                     horizontalPadding: 10,
                                     height: DS.controlHeightCompact,
-                                    cornerRadius: 6,
+                                    cornerRadius: DS.insetRadius,
                                     disabled: !writable || saving
                                 ) { trimmed in
                                     profile.setMappingSource(at: idx, trimmed)
@@ -491,7 +489,7 @@ public struct AccountSettingsSheet: View {
                                     font: DS.fontCompact,
                                     horizontalPadding: 10,
                                     height: DS.controlHeightCompact,
-                                    cornerRadius: 6,
+                                    cornerRadius: DS.insetRadius,
                                     disabled: !writable || saving
                                 ) { trimmed in
                                     profile.setMappingTarget(at: idx, trimmed)

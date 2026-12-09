@@ -116,10 +116,10 @@ public struct InstanceSwitcherPopoverContent: View {
                 .padding(.vertical, 7)
                 .background(isCurrent ? DS.accentBg : (hovered && !disabled ? DS.hover : DS.clear))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7)
+                    RoundedRectangle(cornerRadius: DS.cornerRadius)
                         .strokeBorder(isCurrent ? DS.accentBorder : (hovered && !disabled ? DS.line : DS.clear), lineWidth: 1)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)

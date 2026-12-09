@@ -665,9 +665,7 @@ public struct Sub2ApiConfigTabView: View {
                 .padding(.vertical, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
         .onAppear {
             controller.didAppear(active: active)
             bindConnectionIfNeeded()
@@ -858,7 +856,7 @@ public struct Sub2ApiConfigTabView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(isSelected ? DS.accentBg : DS.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
                         }
                         .buttonStyle(.linearPlain)
                     }
@@ -931,7 +929,7 @@ public struct Sub2ApiConfigTabView: View {
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(DS.surfaceSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
 
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -957,9 +955,7 @@ public struct Sub2ApiConfigTabView: View {
                                             .foregroundStyle(DS.muted)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
-                                            .background(DS.surfaceSubtle)
-                                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.line, lineWidth: 1))
-                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                            .linearSurface(.flat, radius: 5, background: DS.surfaceSubtle)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.linearPlain)
@@ -1062,7 +1058,7 @@ public struct Sub2ApiConfigTabView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(diffBadge.bg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     }
                 }
                 .font(DS.fontResetTime)
@@ -1113,7 +1109,7 @@ public struct Sub2ApiConfigTabView: View {
                             .padding(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(DS.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                         }
 
                         HStack(spacing: 12) {
@@ -1141,7 +1137,7 @@ public struct Sub2ApiConfigTabView: View {
                     }
                     .padding(8)
                     .background(DS.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1359,7 +1355,7 @@ public struct Sub2ApiConfigTabView: View {
             }
             .padding(10)
             .background(DS.surfaceSubtle)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
         } footer: {
             Spacer()
             Button("取消", action: dismiss)

@@ -264,9 +264,7 @@ private struct RecoveryTimeInput: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 128, height: DS.controlHeight)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+        .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
         .onChange(of: value) { _, next in
             if text != next { text = next }
         }

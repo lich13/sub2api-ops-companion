@@ -106,9 +106,7 @@ public struct DetectionLogsTableView: View {
                 }
                 .focusEffectDisabled()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
 
                 if feed.cursor != nil {
                     Button(feed.loading ? "加载中…" : "加载更早记录") {
@@ -288,7 +286,7 @@ private struct DetectionLogRowView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(bg)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 
     private func outcomeTone(_ row: DetectionLog) -> BadgeTone {
@@ -488,7 +486,7 @@ public struct DetectionLogDetailModal: View {
                         }
                         .padding(12)
                         .background(DS.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
 
                         if loading {
                             Text("正在读取任务详情")

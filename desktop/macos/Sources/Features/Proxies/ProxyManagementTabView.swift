@@ -104,9 +104,7 @@ public struct ProxyManagementTabView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
         }
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != appliedSearch else { return }
@@ -521,7 +519,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(DS.badBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     } else if let ms = row.latency_ms {
                         Text("\(ms) ms")
                             .font(DS.fontResetTimeSemibold)
@@ -530,7 +528,7 @@ public struct ProxyManagementTabView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(ms <= 1000 ? DS.goodBg : DS.warnBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     } else {
                         Text("未测试")
                             .font(DS.fontCompact)
@@ -737,7 +735,7 @@ private struct ProxyActionCellButton: View {
             .foregroundStyle(destructive ? DS.bad : (hovered && !disabled ? DS.ink : DS.muted))
             .frame(width: 33, height: 36)
             .background(hovered && !disabled ? (destructive ? DS.badBg : DS.hover) : DS.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)

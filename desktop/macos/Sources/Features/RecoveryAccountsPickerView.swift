@@ -150,9 +150,7 @@ public struct RecoveryAccountsPickerView: View {
                         }
                     }
                 }
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
             }
         }
     }

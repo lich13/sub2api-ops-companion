@@ -115,9 +115,7 @@ public struct DetectionPlatformSettingsView: View {
                         }
                     }
                     .padding(12)
-                    .background(DS.surfaceSubtle)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
                 }
             }
 

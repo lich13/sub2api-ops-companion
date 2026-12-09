@@ -171,9 +171,7 @@ public struct EventsPageView: View {
                     icon: "checkmark.shield",
                     message: feed.loading ? "正在读取错误列表…" : emptyLabel
                 )
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
@@ -187,9 +185,7 @@ public struct EventsPageView: View {
                         }
                     }
                 }
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             }
 
             if feed.cursor != nil {
@@ -227,7 +223,7 @@ private struct EventErrorRowView: View {
                     .frame(minWidth: 38, minHeight: 30)
                     .padding(.horizontal, 4)
                     .background(isWarnCode ? DS.warnBg : DS.badBg)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(err.accountNameText.isEmpty ? "账号 #\(err.account_id ?? 0)" : err.accountNameText)

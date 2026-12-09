@@ -298,9 +298,7 @@ public struct AccountCreationFieldsView: View {
                     .foregroundStyle(DS.ink)
                     .padding(.horizontal, 10)
                     .frame(height: DS.controlHeightCompact)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
                     .onAppear { text = formattedExternal }
                     .onChange(of: value) { _, _ in
                         if Self.parse(text) != (value ?? .null) {
@@ -349,9 +347,7 @@ public struct AccountCreationFieldsView: View {
                     .foregroundStyle(DS.ink)
                     .padding(.horizontal, 10)
                     .frame(height: DS.controlHeightCompact)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                    .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
 
                     if !presets.isEmpty {
                         LinearSelect(
@@ -418,9 +414,7 @@ public struct AccountCreationFieldsView: View {
                 .padding(.horizontal, 8)
                 .frame(height: DS.controlHeightDense)
                 .frame(width: width)
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .linearSurface(.flat, radius: 5, background: DS.surface)
                 .onAppear { text = value }
                 .onChange(of: value) { _, next in
                     if text != next {
@@ -450,9 +444,7 @@ public struct AccountCreationFieldsView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .linearSurface(.flat, radius: DS.insetRadius, background: DS.surface)
     }
 
     func ruleControls(index: Int, count: Int, move: @escaping (Int) -> Void, remove: @escaping () -> Void) -> some View {

@@ -172,7 +172,11 @@ public enum DS {
     public static let sidebarWidth: CGFloat = 176
     public static let sidebarCompactWidth: CGFloat = 144
     public static let topbarHeight: CGFloat = 50
+    /// Corner radii: badges, nested controls, controls, nested panels, cards, modals.
+    public static let badgeRadius: CGFloat = 4
+    public static let insetRadius: CGFloat = 6
     public static let cornerRadius: CGFloat = 7
+    public static let panelRadius: CGFloat = 8
     public static let cardRadius: CGFloat = 10
     public static let modalRadius: CGFloat = 12
     public static let quickPanelWidth: CGFloat = 420
@@ -183,6 +187,8 @@ public enum DS {
 // MARK: - Surface Elevation & Conditional Compositing Helpers
 
 public enum LinearSurfaceElevation: Sendable {
+    /// Bordered fill without a shadow, for a surface that sits inside another one.
+    case flat
     case card
     case popover
     case modal
@@ -202,10 +208,10 @@ public struct LinearSurfaceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
-        content
+        let surface = content
             .background(background)
             .overlay {
-                if colorScheme == .dark, elevation != .card {
+                if colorScheme == .dark, elevation == .popover || elevation == .modal {
                     shape
                         .strokeBorder(
                             LinearGradient(
@@ -222,33 +228,20 @@ public struct LinearSurfaceModifier: ViewModifier {
                 shape.strokeBorder(DS.line, lineWidth: 1)
             }
             .clipShape(shape)
-            .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: shadowY)
-    }
-
-    private var shadowColor: Color {
-        switch elevation {
-        case .card:
-            return colorScheme == .dark ? Color.black.opacity(0.22) : DS.shadowColor
-        case .popover:
-            return colorScheme == .dark ? Color.black.opacity(0.42) : DS.modalShadowColor
-        case .modal:
-            return colorScheme == .dark ? Color.black.opacity(0.46) : DS.modalShadowColor
+        if let shadow {
+            surface.shadow(color: shadow.color, radius: shadow.radius, x: 0, y: shadow.y)
+        } else {
+            surface
         }
     }
 
-    private var shadowRadius: CGFloat {
+    private var shadow: (color: Color, radius: CGFloat, y: CGFloat)? {
+        let dark = colorScheme == .dark
         switch elevation {
-        case .card: return 2
-        case .popover: return 16
-        case .modal: return 24
-        }
-    }
-
-    private var shadowY: CGFloat {
-        switch elevation {
-        case .card: return 1
-        case .popover: return 8
-        case .modal: return 12
+        case .flat: return nil
+        case .card: return (dark ? Color.black.opacity(0.22) : DS.shadowColor, 2, 1)
+        case .popover: return (dark ? Color.black.opacity(0.42) : DS.modalShadowColor, 16, 8)
+        case .modal: return (dark ? Color.black.opacity(0.46) : DS.modalShadowColor, 24, 12)
         }
     }
 }
@@ -443,10 +436,10 @@ public struct LinearIconButton: View {
                 .frame(width: boxSize, height: boxSize)
                 .background(backgroundFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6)
+                    RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : DS.insetRadius)
                         .strokeBorder(bordered ? (hovered && !disabled ? DS.lineStrong : DS.line) : DS.clear, lineWidth: bordered ? 1 : 0)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : 6))
+                .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : DS.insetRadius))
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
@@ -576,10 +569,10 @@ public struct LinearInlineCode: View {
             .padding(.vertical, 1.5)
             .background(DS.surfaceSubtle)
             .overlay(
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: DS.badgeRadius)
                     .strokeBorder(DS.hairline, lineWidth: 0.5)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 }
 

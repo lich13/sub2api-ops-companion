@@ -80,9 +80,7 @@ public struct KeepaliveSheet: View {
                 }
             }
             .padding(12)
-            .background(DS.surfaceSubtle)
-            .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+            .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
 
             if let state {
                 VStack(alignment: .leading, spacing: 7) {
@@ -98,9 +96,7 @@ public struct KeepaliveSheet: View {
                     }
                 }
                 .padding(12)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: DS.cornerRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
+                .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
                 .help("最小间隔 60 秒，每小时最多 5 次；达上限后自动暂停。")
             } else if loading {
                 HStack(spacing: 8) {

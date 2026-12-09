@@ -35,7 +35,7 @@ public struct OperationToolbarButton: View {
                 .padding(.horizontal, 7)
                 .frame(height: 28)
                 .background(hovered ? DS.hover : DS.clear)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)
@@ -222,7 +222,7 @@ public struct OperationPanelSheet: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(DS.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             }
 
             HStack(spacing: 8) {
@@ -277,9 +277,7 @@ public struct OperationPanelSheet: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DS.surfaceSubtle)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
     }
 
     private func canCancelBatch(_ items: [Operation]) -> Bool {

@@ -156,7 +156,7 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
                 .background(active ? DS.surface : (hovered && !disabled ? DS.hover : DS.clear))
                 .overlay {
                     if active && colorScheme == .dark {
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: DS.insetRadius)
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [Color.white.opacity(0.08), Color.white.opacity(0.0)],
@@ -169,10 +169,10 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: DS.insetRadius)
                         .strokeBorder(active ? DS.line : DS.clear, lineWidth: 0.5)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 .shadow(
                     color: active ? (colorScheme == .dark ? Color.black.opacity(0.3) : Color.black.opacity(0.06)) : DS.clear,
                     radius: active ? 2 : 0,

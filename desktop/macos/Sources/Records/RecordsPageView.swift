@@ -476,9 +476,7 @@ public struct RecordsPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+        .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
         // Attached outside the scroll view so the flag resets when the table is replaced
         // by the empty state.
         .onPreferenceChange(RecordsFooterNearKey.self) { next in
@@ -848,7 +846,7 @@ struct RecordTypeBadges: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
             .background(bg)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 
     private func requestTypeColors(_ key: String) -> (fg: Color, bg: Color) {

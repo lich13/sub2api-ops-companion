@@ -48,7 +48,7 @@ public struct UsageCellView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(DS.windowEmeraldBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     }
                 }
             }
@@ -148,7 +148,7 @@ public struct UsageCellView: View {
                     .frame(width: 32, alignment: .center)
                     .padding(.vertical, 2)
                     .background(badgeBackground(w))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
 
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -252,7 +252,7 @@ public struct UsageCellView: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(DS.usageStatBg)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 
     private var actionBar: some View {

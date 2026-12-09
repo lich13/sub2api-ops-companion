@@ -123,7 +123,7 @@ extension AccountCreationFieldsView {
                 }
                 .padding(8)
                 .background(DS.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             }
         }
     }
@@ -210,7 +210,7 @@ extension AccountCreationFieldsView {
                 }
                 .padding(8)
                 .background(DS.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             }
         }
     }
@@ -327,8 +327,6 @@ extension AccountCreationFieldsView {
             }
         }
         .padding(10)
-        .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .linearSurface(.flat, radius: DS.insetRadius, background: DS.surface)
     }
 }

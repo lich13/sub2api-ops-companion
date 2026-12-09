@@ -309,7 +309,7 @@ public struct GroupsPageView: View {
 
     private func groupHeaderColumn(id: Int, count: Int, isRight: Bool, groupById: [Int: Group]) -> some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 4)
+            RoundedRectangle(cornerRadius: DS.badgeRadius)
                 .fill(isRight ? DS.groupTeal : DS.accent)
                 .frame(width: 8, height: 28)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -495,13 +495,13 @@ public struct GroupsPageView: View {
         .padding(8)
         .background(poolDropTargeted && title == "待分组" ? DS.accentBg.opacity(0.45) : DS.clear)
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DS.cardRadius)
                 .strokeBorder(
                     poolDropTargeted && title == "待分组" ? DS.accent : DS.clear,
                     style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
         .dropDestination(for: String.self) { dropped, _ in
             guard let first = dropped.first, let id = Int(first) else { return false }
             move(accountId: id, platform: platform, to: .none)
@@ -652,8 +652,8 @@ public struct GroupsPageView: View {
         }
         .padding(14)
         .background(DS.surface)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DS.lineStrong, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.lineStrong, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
     }
 
     private func move(accountId: Int, platform: String, to zone: GroupMembershipZone) {
@@ -817,13 +817,13 @@ private struct GroupAccountCardView: View {
         .padding(.vertical, 10)
         .background(hovered ? DS.hover : DS.surface)
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DS.cardRadius)
                 .strokeBorder(
                     isDirty ? (isConflict ? DS.bad : DS.accent) : (hovered ? DS.lineStrong : DS.line),
                     lineWidth: 1
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
         .onHover { hovered = $0 }
     }
 }

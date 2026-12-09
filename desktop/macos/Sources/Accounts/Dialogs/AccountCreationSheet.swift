@@ -236,8 +236,8 @@ public struct AccountCreationSheet: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DS.warnBg)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.warn, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.warn, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                     }
 
                     if !draft.customErrorRisks.isEmpty {
@@ -259,8 +259,8 @@ public struct AccountCreationSheet: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DS.warnBg)
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.warn, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).strokeBorder(DS.warn, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                     }
 
                     if !outcomes.isEmpty {
@@ -276,7 +276,7 @@ public struct AccountCreationSheet: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DS.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                     }
                 }
             }
@@ -434,9 +434,7 @@ public struct AccountCreationSheet: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .linearSurface(.flat, radius: DS.insetRadius, background: DS.surface)
                 }
                 if draft.groupIds.isEmpty {
                     Text("未选择时采用 Sub2API 的默认分组规则")

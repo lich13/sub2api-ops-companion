@@ -119,7 +119,7 @@ public struct MainShellView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: compact ? 8 : 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: DS.panelRadius)
                         .fill(DS.accent)
                         .frame(width: 28, height: 28)
                     Image(systemName: "waveform.path.ecg")

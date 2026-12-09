@@ -70,9 +70,7 @@ public struct RecoveryHistoryView: View {
                     icon: "clock.arrow.circlepath",
                     message: feed.loading ? "正在读取恢复记录…" : "暂无自动恢复记录"
                 )
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(spacing: 0) {
@@ -89,9 +87,7 @@ public struct RecoveryHistoryView: View {
                 }
                 .focusEffectDisabled()
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-                .background(DS.surface)
-                .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             }
 
             if feed.cursor != nil {

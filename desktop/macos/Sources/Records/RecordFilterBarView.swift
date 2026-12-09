@@ -263,7 +263,7 @@ public struct RecordOptionPickerView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(status == "error" ? DS.badBg : DS.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                 }
                 if isSelected {
                     Image(systemName: "checkmark")

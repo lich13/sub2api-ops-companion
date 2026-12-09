@@ -409,10 +409,10 @@ public struct LinearCheckbox: View {
         Button(action: onToggle) {
             HStack(spacing: 6) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 4)
+                    RoundedRectangle(cornerRadius: DS.badgeRadius)
                         .fill(isChecked ? DS.accent : DS.surface)
                         .frame(width: 15, height: 15)
-                    RoundedRectangle(cornerRadius: 4)
+                    RoundedRectangle(cornerRadius: DS.badgeRadius)
                         .strokeBorder(isChecked ? DS.accent : (hovered && !disabled ? DS.accent : DS.lineStrong), lineWidth: 1.2)
                         .frame(width: 15, height: 15)
                     if isChecked {

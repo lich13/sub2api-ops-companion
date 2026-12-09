@@ -82,7 +82,7 @@ public struct KeyQuotaView: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(DS.windowIndigoBg)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
 
             if plan.unlimited {
                 Text("不限额")

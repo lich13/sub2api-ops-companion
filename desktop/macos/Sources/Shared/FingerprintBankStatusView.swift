@@ -135,7 +135,7 @@ private struct FingerprintBankRow: View {
                 }
                 .padding(10)
                 .background(DS.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
             }
         }
         .task { if online { await check(manual: false) } }

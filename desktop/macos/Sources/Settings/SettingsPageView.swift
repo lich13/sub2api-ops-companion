@@ -171,10 +171,10 @@ public struct SettingsPageView: View {
                             .padding(.vertical, 12)
                             .background(DS.surface)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8)
+                                RoundedRectangle(cornerRadius: DS.panelRadius)
                                     .strokeBorder(isCurrent ? DS.accent.opacity(0.45) : DS.line, lineWidth: 1)
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.panelRadius))
                         }
                     }
                 }

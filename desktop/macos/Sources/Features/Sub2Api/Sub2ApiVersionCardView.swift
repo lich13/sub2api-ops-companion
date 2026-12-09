@@ -80,7 +80,7 @@ public struct Sub2ApiVersionCardView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(info.has_update ? DS.accentBg : DS.goodBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                 }
 
                 Spacer()
@@ -124,9 +124,7 @@ public struct Sub2ApiVersionCardView: View {
             } else {
                 content
                     .padding(12)
-                    .background(DS.surface)
-                    .overlay(RoundedRectangle(cornerRadius: DS.cardRadius).strokeBorder(DS.line, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+                    .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             }
         }
         .onAppear {

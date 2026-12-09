@@ -26,7 +26,7 @@ public struct AccountStatusView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(DS.warnBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     Image(systemName: "questionmark.circle")
                         .font(DS.iconFont(11))
                         .foregroundStyle(DS.muted)
@@ -53,7 +53,7 @@ public struct AccountStatusView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(DS.warnBg)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
                     }
                     .buttonStyle(.linearPlain)
                     .disabled(account.last_error_id == nil)

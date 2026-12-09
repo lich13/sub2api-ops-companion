@@ -537,9 +537,7 @@ public struct TestDialogSheet: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(DS.surfaceSubtle)
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DS.line, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
                         }
                     }
                 }

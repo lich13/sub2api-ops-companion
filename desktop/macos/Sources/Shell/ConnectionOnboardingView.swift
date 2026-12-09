@@ -141,9 +141,7 @@ public struct ConnectionOnboardingView: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.surfaceSubtle)
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.line, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
             }
 
             VStack(alignment: .leading, spacing: 7) {

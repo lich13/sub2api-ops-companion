@@ -331,13 +331,13 @@ private struct PriorityParallelCardView: View {
         .frame(minHeight: 64)
         .background(isDropTarget ? DS.accentBg.opacity(0.45) : (hovered ? DS.hover : DS.surface))
         .overlay(
-            RoundedRectangle(cornerRadius: 7)
+            RoundedRectangle(cornerRadius: DS.cornerRadius)
                 .strokeBorder(
                     isDropTarget || changed ? DS.accent : (hovered ? DS.lineStrong : DS.line),
                     lineWidth: isDropTarget ? 1.5 : 1
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
         .onHover { hovered = $0 }
         .dropDestination(for: String.self) { items, _ in
             guard editing,
@@ -370,13 +370,13 @@ private struct PriorityEmptySlotView: View {
         .frame(minHeight: 64)
         .background(isDropTarget ? DS.accentBg.opacity(0.5) : DS.surfaceSubtle)
         .overlay(
-            RoundedRectangle(cornerRadius: 7)
+            RoundedRectangle(cornerRadius: DS.cornerRadius)
                 .strokeBorder(
                     isDropTarget ? DS.accent : DS.line,
                     style: StrokeStyle(lineWidth: isDropTarget ? 1.5 : 1, dash: [4, 3])
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .clipShape(RoundedRectangle(cornerRadius: DS.cornerRadius))
         .dropDestination(for: String.self) { items, _ in
             guard editing,
                   let raw = items.first, raw.hasPrefix("\(platform):"),
