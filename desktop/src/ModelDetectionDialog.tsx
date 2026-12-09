@@ -130,6 +130,8 @@ export default function ModelDetectionDialog({
   const readOnChange = useEffectEvent(read);
   useEffect(() => {
     closed.current = false;
+    // The cleanup below disowns a write in flight, so its lock ends here.
+    setBusy(false);
     if (loadedAccount.current !== account.id) {
       loadedAccount.current = account.id;
       draftRef.current = null;

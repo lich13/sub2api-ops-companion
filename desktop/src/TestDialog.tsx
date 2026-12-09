@@ -491,6 +491,7 @@ export default function TestDialog({
       label="测试连接"
       backdropClassName="modal-backdrop modal-backdrop--sheet"
       className="test-dialog"
+      tabIndex={-1}
       onEscape={dismiss}
       onBack={dismiss}
       onBackdrop={() => {

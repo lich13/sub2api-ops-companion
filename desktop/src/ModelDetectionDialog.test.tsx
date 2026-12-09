@@ -758,6 +758,41 @@ describe("scheduled model detection", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("unlocks when the connection drops while a save is in flight", async () => {
+    vi.mocked(api).mockImplementation(async (method, path) => {
+      if (method === "PUT" && path === "/accounts/42/model-detection")
+        return new Promise<Detection>(() => {}) as never;
+      if (method === "GET" && path === "/accounts/42/model-detection")
+        return baseDetection as never;
+      if (method === "GET" && path === "/accounts/42/models?purpose=model_test")
+        return models as never;
+      throw new Error("unexpected " + method + " " + path);
+    });
+    const dialog = (online: boolean) => (
+      <ModelDetectionDialog
+        account={account}
+        online={online}
+        close={vi.fn()}
+        report={vi.fn()}
+      />
+    );
+    await act(async () => root.render(dialog(true)));
+    await settle();
+    await act(async () =>
+      container
+        .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+        .click(),
+    );
+    await act(async () => button("保存").click());
+    const closeButton = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="关闭定时检测"]',
+      )!;
+    expect(closeButton().disabled).toBe(true);
+    await act(async () => root.render(dialog(false)));
+    expect(closeButton().disabled).toBe(false);
+  });
+
   it("cancels a queued task and refreshes the terminal task state", async () => {
     let cancelled = false;
     const running: Detection = {

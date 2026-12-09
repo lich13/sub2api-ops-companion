@@ -290,6 +290,8 @@ export default function App() {
     let sawState = false;
     const accept = (s: ViewState) => {
       noteIncomingState(s);
+      // Bound before the workspace of this connection mounts, so that its first read is kept.
+      bindOperationConnection(connectionIdentity(s));
       setState((prev) => mergeIncomingState(prev, s));
     };
     void (async () => {
@@ -619,7 +621,7 @@ function Workspace({
       page === "features" ||
       visitedRetained.features ||
       visitedRetained.settings,
-    state.online,
+    state.online && state.foreground !== false,
   );
   useEffect(() => {
     bindOperationConnection(connectionKey);

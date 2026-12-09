@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./bridge";
-import { errorMessage } from "./bridgeError";
+import { errorMessage, ignoredFailure } from "./bridgeError";
 import type { Config } from "./types";
 
 // Reads the settings once they are wanted; the caller remounts per connection.
@@ -18,7 +18,8 @@ export function useConfig(wanted: boolean, online: boolean) {
         setConfig(value);
       },
       (failure) => {
-        if (!disposed) setError(errorMessage(failure));
+        if (!disposed && !ignoredFailure(failure))
+          setError(errorMessage(failure));
       },
     );
     return () => {

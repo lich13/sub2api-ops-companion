@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, command, subscribe } from "./bridge";
+import { BridgeError } from "./bridgeError";
 import App from "./main";
 import type { Account, Config, ConfigSection, ViewState } from "./types";
 
@@ -585,5 +586,27 @@ it("offers a retry when settings cannot be read and rereads them once back onlin
   });
   expect(reads).toBe(3);
   expect(failure()).toBeNull();
+  expect(form("恢复、测活与模型检测")).toBeTruthy();
+});
+
+it("rereads settings after a read was cut off by going to the background", async () => {
+  const read = vi.mocked(api).getMockImplementation()!;
+  let reads = 0;
+  vi.mocked(api).mockImplementation(async (method, path, body) => {
+    if (method === "GET" && path === "/config" && reads++ < 1)
+      throw new BridgeError({ code: "background", message: "应用已进入后台" });
+    return read(method, path, body);
+  });
+  await openFeatures();
+  expect(
+    container.querySelector('[data-page="features"] > .bad-text'),
+  ).toBeNull();
+
+  await act(async () => receive({ ...initial, foreground: false }));
+  await act(async () => receive({ ...initial, foreground: true }));
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(reads).toBe(2);
   expect(form("恢复、测活与模型检测")).toBeTruthy();
 });

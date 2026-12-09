@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, command, subscribe } from "./bridge";
-import type { OperationBatch } from "./accountOperations";
+import { getOperations, type OperationBatch } from "./accountOperations";
 import App, { lazyWithPreload } from "./main";
 import type { Account, OpsError, ViewState } from "./types";
 
@@ -1017,6 +1017,47 @@ it("starts the account filters over when the connection changes", async () => {
   await act(async () => receive({ ...initial, connection_revision: 1 }));
   expect(groupFilter().value).toBe("");
   expect(container.querySelectorAll(".mobile-account")).toHaveLength(2);
+});
+
+it("reads the pending operations of the instance switched to while online", async () => {
+  const initial = state();
+  let receive!: (value: ViewState) => void;
+  vi.mocked(subscribe).mockImplementation(async (callback) => {
+    receive = callback;
+    return () => {};
+  });
+  vi.mocked(command).mockImplementation(
+    async (...[name]: Parameters<typeof command>) =>
+      name === "get_state" ? (initial as never) : (undefined as never),
+  );
+  let switched = false;
+  vi.mocked(api).mockImplementation(async (_method, path) => {
+    if (path === "/account-operations")
+      return {
+        items: switched
+          ? [
+              {
+                id: "operation-after-switch",
+                account_id: 1,
+                account_name: "账号 1",
+                action: "account_template",
+                status: "queued",
+                requested: {},
+              },
+            ]
+          : [],
+      } as never;
+    if (path.startsWith("/usage-records")) return recordPage() as never;
+    return { items: [], next_cursor: null } as never;
+  });
+  await act(async () => root.render(<App />));
+  expect(getOperations()).toEqual([]);
+
+  switched = true;
+  await act(async () => receive({ ...initial, connection_revision: 1 }));
+  expect(getOperations().map((item) => item.id)).toEqual([
+    "operation-after-switch",
+  ]);
 });
 
 it("switches saved Sub2API instances, opens prefilled modal when credentials are missing, and guards active instance deletion", async () => {
