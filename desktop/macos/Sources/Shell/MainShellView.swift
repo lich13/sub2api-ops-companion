@@ -203,6 +203,11 @@ public struct MainShellView: View {
                 Rectangle().fill(DS.hairline).frame(height: 1)
             }
 
+            if !store.stateError.isEmpty {
+                stateErrorBanner
+                Rectangle().fill(DS.hairline).frame(height: 1)
+            }
+
             mainSurface(compact: compact, mainWidth: mainWidth)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -313,6 +318,26 @@ public struct MainShellView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 9)
         .background(DS.offlineBg)
+    }
+
+    private var stateErrorBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(DS.iconFont(12, weight: .medium))
+                .foregroundStyle(DS.bad)
+            Text(store.state.snapshot == nil ? store.stateError : "\(store.stateError)，当前显示上次同步的数据")
+                .font(DS.fontPriorityMeta)
+                .foregroundStyle(DS.bad)
+            Spacer()
+            Button("重试") {
+                store.resyncState()
+            }
+            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+            .disabled(store.stateResyncing)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 5)
+        .background(DS.badBg)
     }
 
     @ViewBuilder

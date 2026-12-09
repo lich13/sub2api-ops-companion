@@ -286,6 +286,67 @@ struct BridgeAndLayoutTests {
         #expect(reader.error(for: child, accountById: lookupV2) == "暂不可用")
     }
 
+    @Test("A lightweight event after an undecodable full one keeps the accounts, reports the failure, and re-reads the state once per snapshot")
+    @MainActor
+    func undecodableSnapshotKeepsAccountsAndResyncs() async throws {
+        func event(revision: Int, online: Bool = true, snapshot: String?) -> [UInt8] {
+            let body = snapshot.map { #""snapshot":\#($0)"# } ?? #""snapshot_unchanged":true"#
+            return Array(#"{"connection_revision":1,"snapshot_revision":\#(revision),"connected":true,"online":\#(online),"error":"","preferences":{"base_url":"https://a.example.invalid","connections":[]},\#(body)}"#.utf8)
+        }
+        func snapshot(accounts: String) -> String {
+            #"{"observed_at":"2026-11-25T01:00:00Z","accounts":[\#(accounts)],"groups":[],"errors":[],"recoveries":[]}"#
+        }
+        func account(_ id: Int) -> String {
+            #"{"id":\#(id),"name":"Acc-\#(id)","priority":1,"platform":"openai","type":"oauth","status":"active","schedulable":true,"available":true,"group_ids":[],"blockers":[],"version":"v1","operation_versions":{}}"#
+        }
+        func send(_ bytes: [UInt8]) {
+            bytes.withUnsafeBufferPointer { sub2ops_macos_on_event(kind: 1, ptr: $0.baseAddress, len: $0.count) }
+        }
+        let healed = String(decoding: event(revision: 8, snapshot: snapshot(accounts: "\(account(7)),\(account(8))")), as: UTF8.self)
+        let stateReads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, _ in
+            guard cmd == "get_state" else { return "null" }
+            switch stateReads.withLock({ $0 += 1; return $0 }) {
+            case 1: return #"{"connection_revision":1,"connected":true,"online":true,"error":"","preferences":{"base_url":"https://a.example.invalid","connections":[]},"snapshot":null}"#
+            case 2: throw RustBridgeError("响应数据解析失败", code: "invalid_response")
+            default: return healed
+            }
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        store.bindBridge()
+        #expect(await waitFor { store.ready })
+
+        send(event(revision: 7, snapshot: snapshot(accounts: account(7))))
+        #expect(await waitFor { store.accounts.map(\.id) == [7] })
+
+        // Revision 8 arrives in a shape this client cannot read, then only its header changes.
+        send(event(revision: 8, snapshot: snapshot(accounts: #"{"id":"not-a-number"}"#)))
+        #expect(await waitFor { store.stateError == "云端数据解析失败" })
+        send(event(revision: 8, online: false, snapshot: nil))
+        #expect(await waitFor { stateReads.withLock { $0 } == 2 && !store.stateResyncing })
+        #expect(store.accounts.map(\.id) == [7])
+        #expect(store.state.snapshot != nil && store.state.online)
+        #expect(store.stateError == "响应数据解析失败")
+
+        // The same unreadable snapshot is not asked for again.
+        send(event(revision: 8, online: false, snapshot: nil))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(stateReads.withLock { $0 } == 2)
+
+        // Retrying reads a state that decodes; later header-only events build on it without another read.
+        store.resyncState()
+        #expect(await waitFor { store.accounts.map(\.id) == [7, 8] })
+        #expect(store.stateError.isEmpty)
+        send(event(revision: 8, online: false, snapshot: nil))
+        #expect(await waitFor { !store.state.online })
+        #expect(store.accounts.map(\.id) == [7, 8])
+        #expect(stateReads.withLock { $0 } == 3)
+    }
+
     @Test("ViewState reuses cached Snapshot on snapshot_unchanged and unchanged revision while updating observed_at and invalidating on change")
     func viewStateCachedSnapshotReuse() throws {
         let cachedSnap = Snapshot(
@@ -428,8 +489,9 @@ struct BridgeAndLayoutTests {
           "preferences":{"base_url":"https://prod.example.invalid","connections":[]}
         }
         """.utf8)
-        let mismatchedUnchanged = try decoder.decode(ViewState.self, from: mismatchedUnchangedJSON)
-        #expect(mismatchedUnchanged.snapshot == nil)
+        #expect(throws: ViewState.SnapshotCacheMiss(connectionKey: "4|https://prod.example.invalid", snapshotRevision: 9001)) {
+            try decoder.decode(ViewState.self, from: mismatchedUnchangedJSON)
+        }
 
         // 5. Disconnect `"snapshot": null` strictly clears snapshot even if revision header matches
         let nullSnapJSON = Data("""

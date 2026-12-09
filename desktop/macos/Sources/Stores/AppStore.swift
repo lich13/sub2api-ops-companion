@@ -133,6 +133,9 @@ public final class AppStore {
     public let observedClock = ObservedClock()
 
     public private(set) var state: ViewState = ViewState()
+    /// Why `state` could not be brought up to date; empty while it is current.
+    public private(set) var stateError: String = ""
+    public private(set) var stateResyncing: Bool = false
     public var ready: Bool = false
     public var page: AppPage = .accounts {
         didSet {
@@ -185,6 +188,8 @@ public final class AppStore {
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var initialStateTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var resyncTask: Task<Void, Never>?
+    @ObservationIgnored private var failedResync: ViewState.SnapshotCacheMiss?
     @ObservationIgnored nonisolated(unsafe) private var toastClearTask: Task<Void, Never>?
     public var onReopenMainWindow: (@MainActor () -> Void)?
     public var onShowQuickPanel: (@MainActor () -> Void)?
@@ -192,6 +197,7 @@ public final class AppStore {
 
     deinit {
         initialStateTask?.cancel()
+        resyncTask?.cancel()
         toastClearTask?.cancel()
         if bridgeHandlerToken != 0 {
             RustBridge.shared.clearEventHandler(token: bridgeHandlerToken)
@@ -280,6 +286,11 @@ public final class AppStore {
                 self.applyViewState(next)
             case .opsStateDecodeError(let description):
                 Self.bridgeLogger.error("Failed to decode ops-state event: \(description, privacy: .public)")
+                self.stateError = "云端数据解析失败"
+            case .opsStateResync(let miss):
+                if miss != self.failedResync {
+                    self.resyncState(after: miss)
+                }
             case .updateResult(let message):
                 self.showToast(message)
             case .trayTooltip(let tip):
@@ -310,9 +321,42 @@ public final class AppStore {
         }
     }
 
+    /// Reads the full state again after an event could not be applied. One read runs at a time, and
+    /// a snapshot whose read already failed is not asked for again until a state has been applied.
+    public func resyncState(after miss: ViewState.SnapshotCacheMiss? = nil) {
+        guard !stateResyncing else { return }
+        stateResyncing = true
+        let startSeq = lastOpsStateSeq
+        resyncTask = Task { @MainActor [weak self] in
+            let result: Result<ViewState, Error>
+            do {
+                result = .success(try await RustBridge.shared.command("get_state"))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.stateResyncing = false
+            switch result {
+            case .success(let fresh):
+                // An event applied in the meantime is newer than this reply.
+                if self.lastOpsStateSeq == startSeq {
+                    self.applyViewState(fresh)
+                }
+            case .failure(let error):
+                if let miss {
+                    self.failedResync = miss
+                }
+                self.stateError = error.localizedDescription
+            }
+        }
+    }
+
     public func stop() {
         initialStateTask?.cancel()
         initialStateTask = nil
+        resyncTask?.cancel()
+        resyncTask = nil
+        stateResyncing = false
         operations.stop()
         toastClearTask?.cancel()
         toastClearTask = nil
@@ -324,6 +368,10 @@ public final class AppStore {
     }
 
     public func applyViewState(_ next: ViewState) {
+        failedResync = nil
+        if !stateError.isEmpty {
+            stateError = ""
+        }
         let oldKey = connectionKey
         let nextKey = "\(next.preferences.base_url):\(next.connected):\(next.connection_revision ?? 0)"
         let sameSnapshotContent = oldKey == nextKey

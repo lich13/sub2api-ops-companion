@@ -65,6 +65,8 @@ public final class RustBridge: Sendable {
     public enum InboundEvent: Sendable {
         case opsState(seq: UInt64, state: ViewState)
         case opsStateDecodeError(String)
+        /// The event could not be rebuilt from the cached snapshot; the full state must be read again.
+        case opsStateResync(ViewState.SnapshotCacheMiss)
         case updateResult(String)
         case trayTooltip(String)
         case reopen
@@ -377,6 +379,10 @@ public final class RustBridge: Sendable {
                         }
                     }
                     event = .opsState(seq: seq, state: next)
+                } catch let miss as ViewState.SnapshotCacheMiss {
+                    // `get_state` only fills an empty cache, so drop the stale entry before asking for it.
+                    self.state.withLock { $0.cachedSnapshot = nil }
+                    event = .opsStateResync(miss)
                 } catch {
                     event = .opsStateDecodeError(error.localizedDescription)
                 }

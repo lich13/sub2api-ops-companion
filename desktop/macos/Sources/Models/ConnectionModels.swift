@@ -106,6 +106,17 @@ private struct SnapshotObservedHeader: Decodable {
 public struct ViewState: Codable, Sendable, Equatable {
     public static let cachedSnapshotUserInfoKey = CodingUserInfoKey(rawValue: "sub2ops.cachedSnapshot")!
 
+    /// A `snapshot_unchanged` event named a snapshot the decoder was not given.
+    public struct SnapshotCacheMiss: Error, Sendable, Equatable {
+        public let connectionKey: String
+        public let snapshotRevision: UInt64
+
+        public init(connectionKey: String, snapshotRevision: UInt64) {
+            self.connectionKey = connectionKey
+            self.snapshotRevision = snapshotRevision
+        }
+    }
+
     public var foreground: Bool?
     public var initializing: Bool?
     public var connection_revision: UInt64?
@@ -193,7 +204,7 @@ public struct ViewState: Codable, Sendable, Equatable {
                     self.snapshot = cached.snapshot
                 }
             } else {
-                self.snapshot = try container.decodeIfPresent(Snapshot.self, forKey: .snapshot)
+                throw SnapshotCacheMiss(connectionKey: connKey, snapshotRevision: self.snapshot_revision ?? 0)
             }
         } else if let rev = self.snapshot_revision,
            rev != 0,
