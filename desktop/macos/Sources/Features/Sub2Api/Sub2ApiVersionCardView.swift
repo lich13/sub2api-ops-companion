@@ -40,6 +40,29 @@ public struct Sub2ApiVersionCardView: View {
         v.hasPrefix("v") ? String(v.dropFirst()) : v
     }
 
+    nonisolated static func runtimeChanged(previous: String, current: String) -> Bool {
+        func normalize(_ v: String) -> String { v.hasPrefix("v") ? String(v.dropFirst()) : v }
+        return !previous.isEmpty && normalize(current) != normalize(previous)
+    }
+
+    /// Once the running version is confirmed current, the update offer and button go away.
+    nonisolated static func infoAfterVersionConfirmed(
+        _ info: UpdatesReply?,
+        currentVersion: String,
+        latestVersion: String? = nil
+    ) -> UpdatesReply? {
+        guard let info else { return nil }
+        return UpdatesReply(
+            current_version: currentVersion,
+            latest_version: latestVersion ?? info.latest_version,
+            has_update: false,
+            build_type: info.build_type,
+            cached: info.cached,
+            warning: info.warning,
+            release_info: info.release_info
+        )
+    }
+
     private var displayVersion: String {
         version.isEmpty ? (knownVersion.isEmpty ? "—" : knownVersion) : version
     }
@@ -74,7 +97,7 @@ public struct Sub2ApiVersionCardView: View {
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
 
                 if let info {
-                    Text(info.has_update ? "可更新至 \(info.latest_version)" : "已是最新版本")
+                    Text(info.has_update ? "可更新至 \(info.latest_version)" : "已经是最新版本")
                         .font(DS.fontResetTimeSemibold)
                         .foregroundStyle(info.has_update ? DS.accent : DS.good)
                         .padding(.horizontal, 6)
@@ -185,7 +208,7 @@ public struct Sub2ApiVersionCardView: View {
                 needRestart = false
                 waitingRestart = false
             }
-            if !prev.isEmpty && normalize(res.current_version) != normalize(prev) {
+            if Self.runtimeChanged(previous: prev, current: res.current_version) {
                 onRuntimeChanged?()
             }
         } catch {
@@ -215,19 +238,13 @@ public struct Sub2ApiVersionCardView: View {
                 needRestart = true
                 messageText = "更新已下载，重启后生效"
             } else if res.already_up_to_date == true, let cur = res.current_version {
+                let changed = Self.runtimeChanged(previous: version, current: cur)
                 version = cur
                 needRestart = false
-                messageText = "已是最新版本"
-                if let updated = info {
-                    info = UpdatesReply(
-                        current_version: cur,
-                        latest_version: res.latest_version ?? updated.latest_version,
-                        has_update: false,
-                        build_type: updated.build_type,
-                        cached: updated.cached,
-                        warning: updated.warning,
-                        release_info: updated.release_info
-                    )
+                messageText = "已经是最新版本"
+                info = Self.infoAfterVersionConfirmed(info, currentVersion: cur, latestVersion: res.latest_version)
+                if changed {
+                    onRuntimeChanged?()
                 }
             }
         } catch {
@@ -308,6 +325,7 @@ public struct Sub2ApiVersionCardView: View {
             needRestart = false
             errorText = ""
             messageText = "更新已生效"
+            info = Self.infoAfterVersionConfirmed(info, currentVersion: version.isEmpty ? target : version)
             targetVersion = ""
             onRuntimeChanged?()
         } else if waitingRestart && active {

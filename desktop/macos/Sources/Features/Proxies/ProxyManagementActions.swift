@@ -3,22 +3,64 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ProxyManagementTabView {
-    private func buildQueryString(exporting: Bool = false) -> String {
-        var comps = URLComponents()
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "sort_by", value: sortBy),
-            URLQueryItem(name: "sort_order", value: sortOrder),
-        ]
-        if !exporting {
-            items.append(URLQueryItem(name: "page", value: "\(page)"))
-            items.append(URLQueryItem(name: "page_size", value: "\(pageSize)"))
+    struct ListQuery: Equatable {
+        var sortBy: String
+        var sortOrder: String
+        var page: Int
+        var pageSize: Int
+        var search: String
+        var protocolFilter: String
+        var statusFilter: String
+
+        func encoded(exporting: Bool = false) -> String {
+            var items: [URLQueryItem] = [
+                URLQueryItem(name: "sort_by", value: sortBy),
+                URLQueryItem(name: "sort_order", value: sortOrder),
+            ]
+            if !exporting {
+                items.append(URLQueryItem(name: "page", value: "\(page)"))
+                items.append(URLQueryItem(name: "page_size", value: "\(pageSize)"))
+            }
+            let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !q.isEmpty { items.append(URLQueryItem(name: "search", value: q)) }
+            if !protocolFilter.isEmpty { items.append(URLQueryItem(name: "protocol", value: protocolFilter)) }
+            if !statusFilter.isEmpty { items.append(URLQueryItem(name: "status", value: statusFilter)) }
+            var comps = URLComponents()
+            comps.queryItems = items
+            return comps.percentEncodedQuery ?? ""
         }
-        let q = appliedSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty { items.append(URLQueryItem(name: "search", value: q)) }
-        if !protocolFilter.isEmpty { items.append(URLQueryItem(name: "protocol", value: protocolFilter)) }
-        if !statusFilter.isEmpty { items.append(URLQueryItem(name: "status", value: statusFilter)) }
-        comps.queryItems = items
-        return comps.percentEncodedQuery ?? ""
+
+        /// Exports the selected IDs when there is a selection, otherwise the current filter.
+        func exportEncoded(selectedIds: Set<Int>) -> String {
+            guard !selectedIds.isEmpty else { return encoded(exporting: true) }
+            return "ids=\(selectedIds.sorted().map(String.init).joined(separator: ","))"
+        }
+    }
+
+    private var listQuery: ListQuery {
+        ListQuery(
+            sortBy: sortBy,
+            sortOrder: sortOrder,
+            page: page,
+            pageSize: pageSize,
+            search: appliedSearch,
+            protocolFilter: protocolFilter,
+            statusFilter: statusFilter
+        )
+    }
+
+    private func buildQueryString(exporting: Bool = false) -> String {
+        listQuery.encoded(exporting: exporting)
+    }
+
+    nonisolated static func qualityResultMessage(_ q: ProxyQualityResult) -> String {
+        var lines = ["\(q.grade) · \(Int(q.score.rounded()))/100"]
+        if !q.summary.isEmpty { lines.append(q.summary) }
+        for item in q.items {
+            let http = item.http_status.map { " · HTTP \($0)" } ?? ""
+            lines.append("\(item.target) · \(item.status)\(http)\n\(item.message)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     func loadPage() async {
@@ -108,7 +150,7 @@ extension ProxyManagementTabView {
                     do {
                         if quality {
                             let q: ProxyQualityResult = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/quality-check")
-                            return (idx, row.id, row.name, true, "\(q.grade) · \(Int(q.score.rounded()))/100 \(q.summary)", q)
+                            return (idx, row.id, row.name, true, Self.qualityResultMessage(q), q)
                         } else {
                             let c: ProxyTestReply = try await RustBridge.shared.api("POST", "/proxies/\(row.id)/test")
                             let msg = c.success
@@ -189,8 +231,8 @@ extension ProxyManagementTabView {
         let capturedKey = store.connectionKey
         do {
             let cred: ProxyCredentialsDTO = try await RustBridge.shared.api("GET", "/proxy-management/\(row.id)/credentials")
-            guard store.connectionKey == capturedKey else { return }
-            presentModal(.credentials(row, cred))
+            guard store.connectionKey == capturedKey, store.state.online else { return }
+            credentialsModalToken = presentModal(.credentials(row, cred))
         } catch {
             if store.connectionKey == capturedKey {
                 errorText = error.localizedDescription
@@ -218,9 +260,27 @@ extension ProxyManagementTabView {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard store.connectionKey == capturedKey else { return }
+        errorText = ""
+        messageText = ""
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
             let val = try ProxyDataParser.parseImport(text)
+            presentModal(.confirmImport(val))
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    func submitImport(_ val: JSONValue) async {
+        guard online, busyLabel.isEmpty else { return }
+        let capturedKey = store.connectionKey
+        busyLabel = "import"
+        errorText = ""
+        messageText = ""
+        defer {
+            if store.connectionKey == capturedKey { busyLabel = "" }
+        }
+        do {
             let r: ProxyImportReply = try await RustBridge.shared.api(
                 "POST",
                 "/proxy-management/data",
@@ -248,15 +308,22 @@ extension ProxyManagementTabView {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "sub2api-proxies.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard store.connectionKey == capturedKey else { return }
+        guard store.connectionKey == capturedKey, online, busyLabel.isEmpty else { return }
+        busyLabel = "export"
+        errorText = ""
+        messageText = ""
+        defer {
+            if store.connectionKey == capturedKey { busyLabel = "" }
+        }
         do {
-            let raw: JSONValue = try await RustBridge.shared.api("GET", "/proxy-management/data?\(buildQueryString(exporting: true))")
+            let query = listQuery.exportEncoded(selectedIds: selectedIds)
+            let raw: JSONValue = try await RustBridge.shared.api("GET", "/proxy-management/data?\(query)")
             guard store.connectionKey == capturedKey else { return }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(raw)
             try data.write(to: url, options: .atomic)
-            messageText = "已导出代理 JSON"
+            messageText = "已导出"
         } catch {
             if store.connectionKey == capturedKey {
                 errorText = error.localizedDescription

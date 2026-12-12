@@ -18,13 +18,22 @@ public struct FeaturesPageView: View {
         }
     }
 
+    /// False while the page is retained but hidden behind another top-level page.
+    public var isActive: Bool
     public var padContainer: Bool
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
 
-    public init(store: AppStore, initialTab: Tab = .recovery, padContainer: Bool = false, horizontalPadding: CGFloat = 24) {
+    public init(
+        store: AppStore,
+        initialTab: Tab = .recovery,
+        isActive: Bool = true,
+        padContainer: Bool = false,
+        horizontalPadding: CGFloat = 24
+    ) {
         self.store = store
+        self.isActive = isActive
         self.padContainer = padContainer
         self.horizontalPadding = horizontalPadding
         self._selectedTab = State(initialValue: initialTab)
@@ -52,7 +61,7 @@ public struct FeaturesPageView: View {
                 if visitedTabs.contains(.recovery) {
                     LinearRetainedTabSlot(isActive: selectedTab == .recovery) {
                         scrollableTabBody {
-                            RecoveryDetectionTabView(store: store, isActive: selectedTab == .recovery)
+                            RecoveryDetectionTabView(store: store, isActive: isActive && selectedTab == .recovery)
                         }
                     }
                 }
@@ -61,7 +70,7 @@ public struct FeaturesPageView: View {
                         scrollableTabBody {
                             ProxyManagementTabView(
                                 store: store,
-                                active: selectedTab == .ip,
+                                active: isActive && selectedTab == .ip,
                                 online: store.state.online,
                                 connectionKey: store.connectionKey
                             )
@@ -72,7 +81,7 @@ public struct FeaturesPageView: View {
                     LinearRetainedTabSlot(isActive: selectedTab == .sub2api) {
                         Sub2ApiConfigTabView(
                             store: store,
-                            active: selectedTab == .sub2api && store.state.foreground != false,
+                            active: isActive && selectedTab == .sub2api && store.state.foreground != false,
                             online: store.state.online,
                             connectionKey: store.connectionKey
                         )

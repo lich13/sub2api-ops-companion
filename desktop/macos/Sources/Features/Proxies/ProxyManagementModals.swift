@@ -3,9 +3,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ProxyManagementTabView {
-    func presentModal(_ kind: ModalKind) {
+    @discardableResult
+    func presentModal(_ kind: ModalKind) -> UInt64 {
         let backdropGuard = ModalBackdropGuard()
-        store.presentWindowModal(onBackdrop: {
+        return store.presentWindowModal(onBackdrop: {
             backdropGuard.attemptDismiss(defaultClose: { store.dismissWindowModal() })
         }) {
             modalView(kind, dismiss: { store.dismissWindowModal() })
@@ -43,22 +44,73 @@ extension ProxyManagementTabView {
             )
         case .confirmDelete(let rows):
             let deleting = !busyLabel.isEmpty
-            LinearModalCard(title: "确认删除 IP", width: 440, closeDisabled: deleting, onClose: dismiss) {
-                Text("确定删除所选的 \(rows.count) 个代理节点吗？关联账号将不再保留此代理。")
+            LinearModalCard(title: "删除 \(rows.count) 个 IP", width: 440, closeDisabled: deleting, onClose: dismiss) {
+                Text("确认删除以下 IP？有关联账号或被用作备用代理的项目将由上游拒绝删除。")
                     .font(DS.fontBody)
                     .foregroundStyle(DS.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                LinearBoundedScrollView(maxHeight: 200) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(rows) { r in
+                            HStack(spacing: 6) {
+                                Text(r.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
+                                Text("#\(r.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             } footer: {
                 Spacer()
                 Button("取消", action: dismiss)
                     .buttonStyle(LinearButtonStyle(variant: .secondary))
                     .disabled(deleting)
-                Button("确认删除") {
+                Button("删除") {
                     Task { await deleteRows(rows) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .solidDanger))
-                .disabled(deleting)
+                .disabled(deleting || !online)
             }
             .sub2opsDialogFocus(canBackdropDismiss: !deleting, onEscape: { if !deleting { dismiss() } })
+
+        case .confirmExport(let selectedCount):
+            LinearModalCard(title: "导出 IP", width: 440, onClose: dismiss) {
+                Text("导出\(selectedCount > 0 ? "所选 \(selectedCount) 个 IP" : "当前筛选结果")。文件包含代理认证信息。")
+                    .font(DS.fontBody)
+                    .foregroundStyle(DS.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            } footer: {
+                Spacer()
+                Button("取消", action: dismiss)
+                    .buttonStyle(LinearButtonStyle(variant: .secondary))
+                Button("选择保存位置") {
+                    dismiss()
+                    Task { await exportJSON() }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .primary))
+                .disabled(!online)
+            }
+            .sub2opsDialogFocus(onEscape: dismiss)
+
+        case .confirmImport(let data):
+            let count = data.objectValue?["proxies"]?.arrayValue?.count ?? 0
+            LinearModalCard(title: "导入 IP", width: 440, onClose: dismiss) {
+                Text("文件包含 \(count) 个代理，将按网页端规则新增或复用已有代理。")
+                    .font(DS.fontBody)
+                    .foregroundStyle(DS.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            } footer: {
+                Spacer()
+                Button("取消", action: dismiss)
+                    .buttonStyle(LinearButtonStyle(variant: .secondary))
+                Button("导入") {
+                    dismiss()
+                    Task { await submitImport(data) }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .primary))
+                .disabled(!online)
+            }
+            .sub2opsDialogFocus(onEscape: dismiss)
 
         case .quality(let row, let q):
             LinearModalCard(

@@ -29,6 +29,78 @@ public struct RecoveryDetectionTabView: View {
         serverOAuth["revision"]?.stringValue ?? ""
     }
 
+    nonisolated static let intMinimums: [String: Int] = [
+        "oauth_early_reset_interval_seconds": 2,
+        "oauth_usage_refresh_concurrency": 1,
+        "oauth_recovery_test_concurrency": 1,
+        "connection_test_retry_interval_seconds": 1,
+        "connection_test_max_retries": 0,
+    ]
+
+    /// Returns `changes` with `key` set, or without it when `value` matches the server's (`SettingsView.tsx` `ConfigForm.set`).
+    nonisolated static func applyingChange(
+        _ changes: [String: JSONValue],
+        key: String,
+        value: JSONValue,
+        original: JSONValue?
+    ) -> [String: JSONValue] {
+        var next = changes
+        if isUnchanged(key: key, value: value, original: original) {
+            next.removeValue(forKey: key)
+        } else {
+            next[key] = value
+        }
+        return next
+    }
+
+    nonisolated static func isUnchanged(key: String, value: JSONValue, original: JSONValue?) -> Bool {
+        if value == original { return true }
+        if value == .string(""), original == nil || original == .null { return true }
+        if key.hasSuffix("_account_ids"), let next = value.arrayValue, let prev = original?.arrayValue {
+            let nextIds = next.compactMap(\.intValue)
+            let prevIds = prev.compactMap(\.intValue)
+            return nextIds.count == prevIds.count && Set(nextIds).count == prevIds.count && Set(nextIds) == Set(prevIds)
+        }
+        return false
+    }
+
+    /// Changed integer fields below their minimum; they block saving and show a hint instead of being dropped.
+    nonisolated static func belowMinimum(_ changes: [String: JSONValue], skipping: Set<String> = []) -> Set<String> {
+        var out = Set<String>()
+        for (key, minimum) in intMinimums where !skipping.contains(key) {
+            if let v = changes[key]?.intValue, v < Int64(minimum) {
+                out.insert(key)
+            }
+        }
+        return out
+    }
+
+    private var invalidKeys: Set<String> {
+        let intervalLocked = draft["oauth_early_reset_enabled"]?.boolValue != true
+        return Self.belowMinimum(changes, skipping: intervalLocked ? ["oauth_early_reset_interval_seconds"] : [])
+    }
+
+    nonisolated private static let beijingCalendar: Calendar = {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        return cal
+    }()
+
+    /// `HH:mm` (Beijing) → a date on a fixed day, for the hour-and-minute picker.
+    nonisolated static func dailyTestDate(_ hhmm: String) -> Date? {
+        let parts = hhmm.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let h = Int(parts[0]), let m = Int(parts[1]),
+              (0..<24).contains(h), (0..<60).contains(m)
+        else { return nil }
+        return beijingCalendar.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: h, minute: m))
+    }
+
+    nonisolated static func dailyTestTime(_ date: Date) -> String {
+        let c = beijingCalendar.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
     public var body: some View {
         CardSection(padding: 22) {
             VStack(alignment: .leading, spacing: 0) {
@@ -47,7 +119,7 @@ public struct RecoveryDetectionTabView: View {
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
-                    .disabled(!store.state.online || busy || changes.isEmpty || conflict || serverRevision.isEmpty)
+                    .disabled(!store.state.online || busy || changes.isEmpty || conflict || serverRevision.isEmpty || !invalidKeys.isEmpty)
                 }
                 .padding(.bottom, 14)
 
@@ -105,7 +177,7 @@ public struct RecoveryDetectionTabView: View {
             )
             boolRow(key: "oauth_auto_reset_credit_enabled", label: "7d 100% 且 429 时自动用卡")
             boolRow(key: "oauth_daily_test_enabled", label: "每日定时测活")
-            timeRow(key: "oauth_daily_test_time", label: "测活时间（北京时间）", placeholder: "05:00")
+            timeRow(key: "oauth_daily_test_time", label: "测活时间（北京时间）")
             intRow(key: "oauth_usage_refresh_concurrency", label: "额度查询并发", min: 1)
             intRow(key: "oauth_recovery_test_concurrency", label: "测活并发", min: 1)
             intRow(key: "connection_test_retry_interval_seconds", label: "连接测试重试间隔（秒）", min: 1)
@@ -176,7 +248,7 @@ public struct RecoveryDetectionTabView: View {
 
     private func setField(_ key: String, _ value: JSONValue) {
         draft[key] = value
-        changes[key] = value
+        changes = Self.applyingChange(changes, key: key, value: value, original: serverOAuth[key])
     }
 
     private func intArray(_ val: JSONValue?) -> [Int] {
@@ -192,10 +264,10 @@ public struct RecoveryDetectionTabView: View {
         }
     }
 
-    private func timeRow(key: String, label: String, placeholder: String) -> some View {
+    private func timeRow(key: String, label: String) -> some View {
         let cur = draft[key]?.stringValue ?? ""
         return LinearSettingRow(label) {
-            RecoveryTimeInput(value: cur, placeholder: placeholder) { next in
+            RecoveryTimePicker(value: cur) { next in
                 setField(key, .string(next))
             }
         }
@@ -204,15 +276,22 @@ public struct RecoveryDetectionTabView: View {
     private func intRow(key: String, label: String, min: Int, disabled: Bool = false) -> some View {
         let curInt = Int(draft[key]?.intValue ?? Int64(min))
         return LinearSettingRow(label, muted: disabled) {
-            RecoveryIntInput(value: curInt, min: min, disabled: disabled) { parsed in
-                setField(key, .int(Int64(parsed)))
+            VStack(alignment: .trailing, spacing: 4) {
+                RecoveryIntInput(value: curInt, min: min, disabled: disabled) { parsed in
+                    setField(key, .int(Int64(parsed)))
+                }
+                if invalidKeys.contains(key) {
+                    Text("不能小于 \(min)")
+                        .font(DS.fontResetTime)
+                        .foregroundStyle(DS.bad)
+                }
             }
         }
     }
 
     private func save() async {
         let rev = draft["revision"]?.stringValue ?? serverRevision
-        guard store.state.online, !busy, !changes.isEmpty, !conflict, !rev.isEmpty else { return }
+        guard store.state.online, !busy, !changes.isEmpty, !conflict, !rev.isEmpty, invalidKeys.isEmpty else { return }
         busy = true
         defer { busy = false }
         do {
@@ -238,39 +317,38 @@ public struct RecoveryDetectionTabView: View {
     }
 }
 
-private struct RecoveryTimeInput: View {
+/// Hour-and-minute picker in Beijing time; commits `HH:mm` like the web client's time input.
+private struct RecoveryTimePicker: View {
     let value: String
-    let placeholder: String
     let onCommit: (String) -> Void
-    @State private var text: String
+    @State private var date: Date
 
-    init(value: String, placeholder: String, onCommit: @escaping (String) -> Void) {
+    private static let fallback = RecoveryDetectionTabView.dailyTestDate("00:00") ?? Date(timeIntervalSince1970: 0)
+
+    init(value: String, onCommit: @escaping (String) -> Void) {
         self.value = value
-        self.placeholder = placeholder
         self.onCommit = onCommit
-        self._text = State(initialValue: value)
+        self._date = State(initialValue: RecoveryDetectionTabView.dailyTestDate(value) ?? Self.fallback)
     }
 
     var body: some View {
-        HStack(spacing: 6) {
-            TextField(text: $text, prompt: Text(verbatim: placeholder)) { EmptyView() }
-                .textFieldStyle(.plain)
-                .font(DS.fontBody)
-                .monospacedDigit()
-                .foregroundStyle(DS.ink)
-            Image(systemName: "clock")
-                .font(DS.iconFont(12, weight: .medium))
-                .foregroundStyle(DS.ink)
-        }
-        .padding(.horizontal, 12)
-        .frame(width: 128, height: DS.controlHeight)
-        .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
-        .onChange(of: value) { _, next in
-            if text != next { text = next }
-        }
-        .onChange(of: text) { _, next in
-            if next != value { onCommit(next) }
-        }
+        DatePicker(selection: $date, displayedComponents: .hourAndMinute) { EmptyView() }
+            .labelsHidden()
+            .datePickerStyle(.field)
+            .environment(\.timeZone, TimeZone(identifier: "Asia/Shanghai")!)
+            .environment(\.locale, Locale(identifier: "en_GB"))
+            .frame(width: 128, alignment: .trailing)
+            .onChange(of: value) { _, next in
+                if let parsed = RecoveryDetectionTabView.dailyTestDate(next),
+                   RecoveryDetectionTabView.dailyTestTime(date) != next
+                {
+                    date = parsed
+                }
+            }
+            .onChange(of: date) { _, next in
+                let formatted = RecoveryDetectionTabView.dailyTestTime(next)
+                if formatted != value { onCommit(formatted) }
+            }
     }
 }
 
@@ -305,7 +383,8 @@ private struct RecoveryIntInput: View {
             }
         }
         .onChange(of: text) { _, raw in
-            if let parsed = Int(raw.trimmingCharacters(in: .whitespaces)), parsed >= min, parsed != value {
+            // Values below the minimum are committed so the form can flag them and block saving.
+            if let parsed = Int(raw.trimmingCharacters(in: .whitespaces)), parsed != value {
                 onCommit(parsed)
             }
         }
