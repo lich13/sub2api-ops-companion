@@ -969,11 +969,13 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
                     .lineLimit(1)
                 DegradationBadgeView(account: account)
-                if pendingCount > 0 {
+                if pendingCount > 0,
+                   let pendingLabel = AccountsPageView.pendingBadgeLabel(store.operations.pendingByAccount[account.id] ?? [])
+                {
                     Button {
                         store.operations.isOpen = true
                     } label: {
-                        Text("\(pendingCount) 项任务进行中")
+                        Text(pendingLabel)
                             .font(DS.fontResetTimeMedium)
                             .monospacedDigit()
                             .foregroundStyle(DS.accent)
@@ -1043,7 +1045,7 @@ private struct AccountTableRowView: View {
                     store.openErrorDetail(id: errId)
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: account.last_error_code?.isEmpty == false ? account.last_error_code! : "HTTP \(account.last_error_status ?? 500)")
+                        Text(verbatim: AccountsPageView.recentErrorLabel(account))
                             .font(DS.fontResetTimeMedium)
                             .foregroundStyle(DS.bad)
                             .lineLimit(2)
@@ -1066,20 +1068,35 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
             }
 
-            if let okAt = account.last_success_at, !okAt.isEmpty {
-                let recoveredAfterErr = account.isSuccessAfterError
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("最后成功")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
-                    Text(BeijingTime.fullTime(okAt))
-                        .font(DS.fontResetTime)
-                        .monospacedDigit()
-                        .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
-                }
-                .padding(.top, 2)
-                .help(recoveredAfterErr ? "最近报错后已有成功调用" : "最后成功调用时间")
+            let recoveredAfterErr = account.isSuccessAfterError
+            VStack(alignment: .leading, spacing: 2) {
+                Text("最后成功")
+                    .font(DS.fontResetTime)
+                    .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
+                Text(BeijingTime.fullTime(account.last_success_at))
+                    .font(DS.fontResetTime)
+                    .monospacedDigit()
+                    .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
             }
+            .padding(.top, 2)
+            .help(recoveredAfterErr ? "最近报错后已有成功调用" : "最后成功调用时间")
         }
+    }
+}
+
+extension AccountsPageView {
+    public nonisolated static func recentErrorLabel(_ account: Account) -> String {
+        if let code = account.last_error_code, !code.isEmpty { return code }
+        if let status = account.last_error_status { return "HTTP \(status)" }
+        return "上游错误"
+    }
+
+    /// Mirrors `AccountOperationStatus` in `OperationPanel.tsx`.
+    public nonisolated static func pendingBadgeLabel(_ pending: [Operation]) -> String? {
+        guard !pending.isEmpty else { return nil }
+        let needsConfirmation = pending.contains {
+            $0.status == "needs_confirmation" || $0.repeat_state == "needs_confirmation"
+        }
+        return needsConfirmation ? "操作需确认" : "\(pending.count) 项待办"
     }
 }
