@@ -1,6 +1,26 @@
 import Foundation
 import Observation
 
+/// A request ID kept for as long as the submitted content stays the same, so a retry of an
+/// unchanged request is recognised by the server as the same request.
+public struct IdempotentRequest: Sendable, Equatable {
+    public let signature: String
+    public let id: String
+
+    public static func signature(of value: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    public static func reusing(_ existing: IdempotentRequest?, signature: String) -> IdempotentRequest {
+        if let existing, existing.signature == signature {
+            return existing
+        }
+        return IdempotentRequest(signature: signature, id: UUID().uuidString.lowercased())
+    }
+}
+
 @MainActor
 @Observable
 public final class OperationStore {
@@ -102,6 +122,61 @@ public final class OperationStore {
         rows.filter(Self.isPending)
     }
 
+    /// Whether the list can change without user action within the next few seconds: running or
+    /// checking work, a cycle preparing its next run, or queued work due within 15 seconds (or with
+    /// no due time). Far-off reservations do not count.
+    nonisolated public static func changeSoon(_ jobs: [Operation], now: Date = Date()) -> Bool {
+        jobs.contains { job in
+            switch job.status {
+            case "running", "checking":
+                return true
+            case "completed":
+                return job.repeat_state == "active"
+            case "queued":
+                guard let due = BeijingTime.parseISO(job.next_retry_at) ?? BeijingTime.parseISO(job.scheduled_at) else {
+                    return true
+                }
+                return due.timeIntervalSince(now) <= 15
+            default:
+                return false
+            }
+        }
+    }
+
+    nonisolated public static func sameOperation(_ a: Operation, _ b: Operation) -> Bool {
+        a.id == b.id
+            && a.account_id == b.account_id
+            && a.account_name == b.account_name
+            && a.action == b.action
+            && a.status == b.status
+            && a.batch_id == b.batch_id
+            && a.reason == b.reason
+            && a.started_at == b.started_at
+            && a.scheduled_at == b.scheduled_at
+            && a.attempt_count == b.attempt_count
+            && a.next_retry_at == b.next_retry_at
+            && a.repeat == b.repeat
+            && a.repeat_series_id == b.repeat_series_id
+            && a.repeat_state == b.repeat_state
+            && a.repeat_reason == b.repeat_reason
+            && a.next_operation_id == b.next_operation_id
+            && a.next_event == b.next_event
+    }
+
+    nonisolated public static func operationProgressed(from old: Operation, to next: Operation) -> Bool {
+        next.status != old.status
+            || (next.next_event ?? 0) != (old.next_event ?? 0)
+            || !(next.events ?? []).isEmpty
+            || next.started_at != old.started_at
+            || next.attempt_count != old.attempt_count
+    }
+
+    nonisolated public static func batchProgressed(from old: OperationBatch, to next: OperationBatch) -> Bool {
+        next.pending != old.pending
+            || next.items.count != old.items.count
+            || zip(next.items, old.items).contains { !sameOperation($0, $1) }
+    }
+
     public func stop() {
         epoch &+= 1
         pollSeq &+= 1
@@ -187,9 +262,7 @@ public final class OperationStore {
             guard let self else { return }
             while !Task.isCancelled && self.epoch == capturedEpoch {
                 await self.pollOnce(capturedEpoch: capturedEpoch)
-                let fast = self.isOpen || self.rows.contains {
-                    ["queued", "running", "checking"].contains($0.status) || $0.repeat_state == "active"
-                }
+                let fast = self.isOpen || Self.changeSoon(self.rows)
                 try? await Task.sleep(for: .seconds(fast ? 2 : 10))
             }
         }
@@ -357,9 +430,7 @@ public final class OperationStore {
             guard epoch == currentEpoch else {
                 throw RustBridgeError.connectionChanged
             }
-            let progressed = next.status != job.status
-                || next.next_event != job.next_event
-                || !(next.events ?? []).isEmpty
+            let progressed = Self.operationProgressed(from: job, to: next)
             if useLongPoll {
                 if progressed {
                     step = 0
@@ -462,9 +533,7 @@ public final class OperationStore {
                 throw RustBridgeError.connectionChanged
             }
             let nextBatch = OperationBatch(batch_id: current.batch_id, items: reply.items, pending: reply.pending)
-            let progressed = nextBatch.pending != current.pending
-                || nextBatch.items.map(\.status) != current.items.map(\.status)
-                || nextBatch.items.map(\.next_event) != current.items.map(\.next_event)
+            let progressed = Self.batchProgressed(from: current, to: nextBatch)
             if useLongPoll {
                 if progressed {
                     step = 0

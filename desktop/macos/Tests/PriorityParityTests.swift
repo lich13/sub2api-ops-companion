@@ -26,6 +26,76 @@ struct PriorityParityTests {
         )
     }
 
+    private func job(
+        _ id: String,
+        status: String,
+        scheduledAt: String? = nil,
+        nextRetryAt: String? = nil,
+        startedAt: String? = nil,
+        attempts: Int? = nil,
+        repeatState: String? = nil,
+        nextEvent: Int? = nil,
+        events: [TestEvent]? = nil
+    ) -> OperationHeader {
+        OperationHeader(
+            id: id, account_id: 1, action: "test", status: status, account_name: "A", batch_id: "b1",
+            reason: nil, started_at: startedAt, scheduled_at: scheduledAt, updated_at: nil, created_at: nil,
+            completed_at: nil, next_retry_at: nextRetryAt, repeat: nil, repeat_series_id: nil,
+            repeat_state: repeatState, repeat_reason: nil, next_operation_id: nil, previous_operation_id: nil,
+            execution_mode: nil, dispatch_id: nil, attempt_count: attempts, next_event: nextEvent,
+            parent_account_id: nil, child_account_ids: nil, native_target: nil, requested: .empty,
+            current: nil, result: nil, events: events
+        )
+    }
+
+    @Test("The operation list polls fast only for work that can change within 15 seconds")
+    func operationsChangeSoonRule() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func iso(_ offset: TimeInterval) -> String {
+            ISO8601DateFormatter().string(from: now.addingTimeInterval(offset))
+        }
+        #expect(OperationStore.changeSoon([job("r", status: "running")], now: now))
+        #expect(OperationStore.changeSoon([job("c", status: "checking")], now: now))
+        #expect(OperationStore.changeSoon([job("q", status: "queued")], now: now))
+        #expect(OperationStore.changeSoon([job("q", status: "queued", scheduledAt: iso(10))], now: now))
+        #expect(!OperationStore.changeSoon([job("q", status: "queued", scheduledAt: iso(3600))], now: now))
+        // A retry time wins over the original reservation time.
+        #expect(OperationStore.changeSoon([job("q", status: "queued", scheduledAt: iso(3600), nextRetryAt: iso(5))], now: now))
+        #expect(!OperationStore.changeSoon([job("q", status: "queued", scheduledAt: iso(5), nextRetryAt: iso(600))], now: now))
+        #expect(OperationStore.changeSoon([job("cycle", status: "completed", repeatState: "active")], now: now))
+        #expect(!OperationStore.changeSoon([job("done", status: "completed"), job("f", status: "failed")], now: now))
+    }
+
+    @Test("Following an operation or a batch counts start, retries and any summary change as progress")
+    func operationProgressDetection() {
+        let queued = job("a", status: "queued", attempts: 1, nextEvent: 0)
+        #expect(!OperationStore.operationProgressed(from: queued, to: queued))
+        #expect(!OperationStore.operationProgressed(from: queued, to: job("a", status: "queued", attempts: 1)))
+        #expect(OperationStore.operationProgressed(from: queued, to: job("a", status: "queued", startedAt: "2026-12-01T00:00:00Z", attempts: 1, nextEvent: 0)))
+        #expect(OperationStore.operationProgressed(from: queued, to: job("a", status: "queued", attempts: 2, nextEvent: 0)))
+        #expect(OperationStore.operationProgressed(from: queued, to: job("a", status: "running", attempts: 1, nextEvent: 0)))
+
+        let batch = BatchHeader(batch_id: "b1", items: [queued, job("b", status: "queued")], pending: 2)
+        #expect(!OperationStore.batchProgressed(from: batch, to: batch))
+        let retried = BatchHeader(batch_id: "b1", items: [job("a", status: "queued", nextRetryAt: "2026-12-01T00:01:00Z", attempts: 1, nextEvent: 0), job("b", status: "queued")], pending: 2)
+        #expect(OperationStore.batchProgressed(from: batch, to: retried))
+        let shrunk = BatchHeader(batch_id: "b1", items: [queued], pending: 2)
+        #expect(OperationStore.batchProgressed(from: batch, to: shrunk))
+    }
+
+    @Test("A request ID is reused while the submitted content is unchanged")
+    func idempotentRequestReuse() {
+        let signature = IdempotentRequest.signature(of: .object(["platform": .string("openai"), "ids": .array([.int(2), .int(1)])]))
+        let reordered = IdempotentRequest.signature(of: .object(["ids": .array([.int(2), .int(1)]), "platform": .string("openai")]))
+        #expect(signature == reordered)
+        let first = IdempotentRequest.reusing(nil, signature: signature)
+        #expect(IdempotentRequest.reusing(first, signature: reordered).id == first.id)
+        let changed = IdempotentRequest.signature(of: .object(["platform": .string("openai"), "ids": .array([.int(1), .int(2)])]))
+        let second = IdempotentRequest.reusing(first, signature: changed)
+        #expect(second.id != first.id)
+        #expect(second.signature == changed)
+    }
+
     @Test("Schedule toggles lock each account on its own, so different accounts run side by side")
     @MainActor
     func scheduleTogglesLockPerAccount() async throws {
