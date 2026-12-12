@@ -599,6 +599,7 @@ public struct TestDialogSheet: View {
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary))
+                    .disabled(run.cancelling || run.cancelled)
                 }
             } else {
                 Button {
