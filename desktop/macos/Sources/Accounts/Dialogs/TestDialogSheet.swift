@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -168,15 +169,7 @@ public struct TestDialogSheet: View {
     @State var cycleBusy: Bool = false
     @State var attachedFileName: String = ""
     @State var attachedDataURL: String = ""
-    @State var running: Bool = false
-    @State var cancelled: Bool = false
-    @State var operationId: String? = nil
-    @State var statusLine: String = ""
-    @State var outputText: String = ""
-    @State var mediaLinks: [String] = []
-    @State var errorText: String = ""
-    @State var durationMs: Double? = nil
-    @State var completedAt: String? = nil
+    @State var run = TestDialogRun()
 
     public init(account: Account, store: AppStore, onClose: @escaping () -> Void) {
         self.account = account
@@ -542,8 +535,8 @@ public struct TestDialogSheet: View {
                     }
                 }
 
-                let hasResultContent = !store.state.online || !modelError.isEmpty || !statusLine.isEmpty
-                    || !outputText.isEmpty || !mediaLinks.isEmpty || !errorText.isEmpty
+                let hasResultContent = !store.state.online || !modelError.isEmpty || !run.statusLine.isEmpty
+                    || !run.outputText.isEmpty || !run.media.isEmpty || !errorText.isEmpty
                 if hasResultContent {
                     VStack(alignment: .leading, spacing: 8) {
                         if !store.state.online {
@@ -556,19 +549,19 @@ public struct TestDialogSheet: View {
                                 .font(DS.fontCompact)
                                 .foregroundStyle(DS.bad)
                         }
-                        if !statusLine.isEmpty {
+                        if !run.statusLine.isEmpty {
                             HStack(spacing: 6) {
                                 if running {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     StatusDot(errorText.isEmpty ? .good : .bad)
                                 }
-                                Text(statusLine)
+                                Text(run.statusLine)
                                     .font(DS.fontCompactSemibold)
                                     .foregroundStyle(errorText.isEmpty ? DS.ink : DS.bad)
                                 Spacer()
-                                if let ms = durationMs {
-                                    let suffix = completedAt.map { " · \(BeijingTime.fullTime($0))" } ?? ""
+                                if let ms = run.durationMs {
+                                    let suffix = run.completedAt.map { " · \(BeijingTime.fullTime($0))" } ?? ""
                                     Text(String(format: "%.2f s%@", ms / 1000.0, suffix))
                                         .font(DS.fontResetTime)
                                         .monospacedDigit()
@@ -576,14 +569,11 @@ public struct TestDialogSheet: View {
                                 }
                             }
                         }
-                        if !outputText.isEmpty {
-                            DiagnosticTextView(text: outputText, monospaced: false)
+                        if !run.outputText.isEmpty {
+                            DiagnosticTextView(text: run.outputText, monospaced: false)
                         }
-                        ForEach(mediaLinks, id: \.self) { link in
-                            Text(verbatim: link)
-                                .font(DS.fontPriorityMeta)
-                                .foregroundStyle(DS.accent)
-                                .textSelection(.enabled)
+                        ForEach(run.media) { item in
+                            TestMediaOutputView(item: item)
                         }
                         if !errorText.isEmpty {
                             DiagnosticTextView(text: errorText)
@@ -635,6 +625,7 @@ public struct TestDialogSheet: View {
         )
         .onDisappear {
             lifecycle.close()
+            run.discardMedia()
         }
         .task {
             lifecycle.open(connectionKey: store.connectionKey)
@@ -644,5 +635,76 @@ public struct TestDialogSheet: View {
                 _ = await (opsPoll, modelsLoad)
             }
         }
+    }
+}
+
+/// Renders one media output like `desktop/src/TestDialog.tsx`: image, playable audio or video.
+struct TestMediaOutputView: View {
+    let item: TestMediaOutput
+
+    var body: some View {
+        switch item.source {
+        case .pending:
+            ProgressView().controlSize(.small)
+        case .image(let image):
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
+                .accessibilityLabel("测试生成图片")
+        case .remote(let url):
+            if item.kind == .image {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
+                            .accessibilityLabel("测试生成图片")
+                    case .failure:
+                        unavailable
+                    default:
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            } else {
+                TestMediaPlayerView(url: url, audio: item.kind == .audio)
+            }
+        case .file(let url):
+            TestMediaPlayerView(url: url, audio: item.kind == .audio)
+        case .invalid:
+            unavailable
+        }
+    }
+
+    private var unavailable: some View {
+        Image(systemName: "exclamationmark.triangle")
+            .font(DS.iconFont(12))
+            .foregroundStyle(DS.muted)
+            .accessibilityLabel("媒体无法显示")
+    }
+}
+
+struct TestMediaPlayerView: View {
+    let url: URL
+    let audio: Bool
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .frame(maxWidth: .infinity)
+            .frame(height: audio ? 54 : 260)
+            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius, style: .continuous))
+            .onAppear {
+                if player == nil {
+                    player = AVPlayer(url: url)
+                }
+            }
+            .onDisappear {
+                player?.pause()
+            }
     }
 }

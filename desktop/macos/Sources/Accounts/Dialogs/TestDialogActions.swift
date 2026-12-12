@@ -2,7 +2,327 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// One output of a test media event, kept in event order. `data:` audio and video are written to
+/// `TestMediaFiles`; nothing is kept beyond the open dialog.
+public struct TestMediaOutput: Identifiable {
+    public enum Kind: String, Sendable {
+        case image
+        case audio
+        case video
+    }
+
+    public enum Source {
+        case pending
+        case image(NSImage)
+        case remote(URL)
+        case file(URL)
+        case invalid
+    }
+
+    public let id: Int
+    public let kind: Kind
+    public var source: Source
+}
+
+public enum ResolvedTestMedia: Sendable, Equatable {
+    case imageData(Data)
+    case remote(URL)
+    case file(URL)
+    case invalid
+}
+
+/// Temporary directory for decoded test media of one dialog; removed on close or release.
+public final class TestMediaFiles: Sendable {
+    public let directory: URL
+
+    public init() {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sub2ops-test-media-\(UUID().uuidString.lowercased())", isDirectory: true)
+    }
+
+    public func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    deinit {
+        removeAll()
+    }
+}
+
+/// Immediate connection test run of `TestDialogSheet`, matching `start`/`cancel` in `desktop/src/TestDialog.tsx`.
+@MainActor
+@Observable
+public final class TestDialogRun {
+    public internal(set) var running: Bool = false
+    public private(set) var cancelled: Bool = false
+    public private(set) var operationId: String? = nil
+    public internal(set) var statusLine: String = ""
+    public private(set) var outputText: String = ""
+    public private(set) var media: [TestMediaOutput] = []
+    public internal(set) var errorText: String = ""
+    public private(set) var durationMs: Double? = nil
+    public private(set) var completedAt: String? = nil
+    public let mediaFiles = TestMediaFiles()
+    @ObservationIgnored private var mediaEpoch: UInt64 = 0
+
+    public init() {}
+
+    nonisolated public static func mediaURLs(in event: TestEvent) -> [(kind: TestMediaOutput.Kind, url: String)] {
+        let candidates: [(TestMediaOutput.Kind, String?)] = [
+            (.image, event.image_url), (.audio, event.audio_url), (.video, event.video_url),
+        ]
+        return candidates.compactMap { kind, url in
+            guard let url, !url.isEmpty else { return nil }
+            return (kind, url)
+        }
+    }
+
+    nonisolated public static func decodeDataURL(_ raw: String) -> (mime: String, data: Data)? {
+        guard raw.hasPrefix("data:"), let comma = raw.firstIndex(of: ",") else { return nil }
+        let header = raw[raw.index(raw.startIndex, offsetBy: 5)..<comma].split(separator: ";")
+        let mime = header.first.map { $0.lowercased() } ?? ""
+        let payload = raw[raw.index(after: comma)...]
+        let data: Data?
+        if header.dropFirst().contains("base64") {
+            data = Data(base64Encoded: Data(payload.utf8), options: .ignoreUnknownCharacters)
+        } else {
+            data = String(payload).removingPercentEncoding.map { Data($0.utf8) }
+        }
+        guard let data else { return nil }
+        return (mime, data)
+    }
+
+    nonisolated public static func resolveMedia(
+        kind: TestMediaOutput.Kind,
+        url raw: String,
+        directory: URL
+    ) -> ResolvedTestMedia {
+        if raw.hasPrefix("data:") {
+            guard let decoded = decodeDataURL(raw), decoded.mime.hasPrefix("\(kind.rawValue)/") else {
+                return .invalid
+            }
+            if kind == .image {
+                return .imageData(decoded.data)
+            }
+            let ext = UTType(mimeType: decoded.mime)?.preferredFilenameExtension ?? (kind == .audio ? "mp3" : "mp4")
+            let file = directory.appendingPathComponent("\(UUID().uuidString.lowercased()).\(ext)")
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try decoded.data.write(to: file)
+                return .file(file)
+            } catch {
+                return .invalid
+            }
+        }
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil else {
+            return .invalid
+        }
+        return .remote(url)
+    }
+
+    public func discardMedia() {
+        mediaEpoch &+= 1
+        media = []
+        mediaFiles.removeAll()
+    }
+
+    func appendMedia(from event: TestEvent) {
+        let epoch = mediaEpoch
+        let directory = mediaFiles.directory
+        for (kind, url) in Self.mediaURLs(in: event) {
+            let index = media.count
+            media.append(TestMediaOutput(id: index, kind: kind, source: .pending))
+            Task { [weak self] in
+                let resolved = await Task.detached(priority: .userInitiated) {
+                    Self.resolveMedia(kind: kind, url: url, directory: directory)
+                }.value
+                guard let self, self.mediaEpoch == epoch, self.media.indices.contains(index) else {
+                    if case .file(let file) = resolved {
+                        try? FileManager.default.removeItem(at: file)
+                    }
+                    return
+                }
+                switch resolved {
+                case .imageData(let data):
+                    self.media[index].source = NSImage(data: data).map(TestMediaOutput.Source.image) ?? .invalid
+                case .remote(let remote):
+                    self.media[index].source = .remote(remote)
+                case .file(let file):
+                    self.media[index].source = .file(file)
+                case .invalid:
+                    self.media[index].source = .invalid
+                }
+            }
+        }
+    }
+
+    /// Applies one streamed event; returns true for a terminal event.
+    func receive(_ event: TestEvent) -> Bool {
+        switch event.type {
+        case "content":
+            if let chunk = event.text {
+                outputText.append(chunk)
+                if outputText.utf8.count > 550_000 {
+                    outputText = String(outputText.suffix(500_000))
+                }
+            }
+        case "status":
+            statusLine = event.text ?? ""
+        case "test_start":
+            statusLine = event.model ?? "测试中"
+        case "image", "audio", "video":
+            appendMedia(from: event)
+        case "error", "test_complete":
+            durationMs = event.duration_ms
+            completedAt = event.completed_at
+            statusLine = (event.type == "test_complete" && event.success == true) ? "测试通过" : "测试失败"
+            if let err = event.error, !err.isEmpty {
+                errorText = err
+            }
+            return true
+        default:
+            break
+        }
+        return false
+    }
+
+    public func start(
+        account: Account,
+        payload: [String: JSONValue],
+        store: AppStore,
+        lifecycle: DialogTaskLifecycle,
+        generation activeGen: UInt64
+    ) async {
+        let capturedKey = store.connectionKey
+        operationId = nil
+        cancelled = false
+        running = true
+        outputText = ""
+        discardMedia()
+        errorText = ""
+        durationMs = nil
+        completedAt = nil
+        statusLine = "正在连接"
+        var terminalReceived = false
+
+        defer {
+            if lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) {
+                lifecycle.bindJob(nil, generation: activeGen)
+                operationId = nil
+                running = false
+                if cancelled {
+                    statusLine = "已取消，未重放请求"
+                }
+            }
+            if store.connectionKey == capturedKey {
+                store.refresh()
+            }
+        }
+
+        do {
+            let job = try await store.operations.submitOperation(
+                account: account,
+                action: "test",
+                payload: payload
+            )
+
+            // Cancel was clicked before job.id arrived: cancel the job on the server now.
+            // If that fails the dialog keeps following the submitted job; it never resubmits.
+            if cancelled {
+                if ["completed", "failed", "cancelled", "needs_confirmation"].contains(job.status) {
+                    return
+                }
+                do {
+                    _ = try await store.operations.cancelJobId(job.id)
+                    return
+                } catch {
+                    guard lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) else { return }
+                    cancelled = false
+                    errorText = error.localizedDescription
+                }
+            }
+
+            // Do not start polling if the dialog was closed or connection switched while submitOperation was in flight.
+            guard !Task.isCancelled,
+                  lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
+            else { return }
+
+            lifecycle.bindJob(job.id, generation: activeGen)
+            operationId = job.id
+            _ = try await store.operations.followOperation(
+                initial: job,
+                onEvent: { [weak self] event in
+                    guard let self, !self.cancelled,
+                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+                    else { return }
+                    if self.receive(event) {
+                        terminalReceived = true
+                    }
+                },
+                onUpdate: { [weak self] updated in
+                    guard let self,
+                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+                    else { return }
+                    if let ms = updated.result?.duration_ms {
+                        self.durationMs = Double(ms)
+                    }
+                }
+            )
+            if !terminalReceived && !cancelled
+                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+            {
+                errorText = "连接结束，未收到完成结果"
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            if !cancelled
+                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
+            {
+                errorText = error.localizedDescription
+                statusLine = "测试失败"
+            }
+        }
+    }
+
+    /// Without a job ID the submission path cancels once the ID arrives. A failed cancel request
+    /// keeps the run alive and shows the error.
+    public func cancel(store: AppStore) async {
+        let capturedKey = store.connectionKey
+        cancelled = true
+        guard let id = operationId else { return }
+        do {
+            _ = try await store.operations.cancelJobId(id)
+            if operationId == id {
+                operationId = nil
+            }
+        } catch {
+            guard store.connectionKey == capturedKey, running, operationId == id else { return }
+            cancelled = false
+            errorText = error.localizedDescription
+        }
+    }
+}
+
 extension TestDialogSheet {
+    var running: Bool {
+        get { run.running }
+        nonmutating set { run.running = newValue }
+    }
+
+    var errorText: String {
+        get { run.errorText }
+        nonmutating set { run.errorText = newValue }
+    }
+
+    /// MIME type from the file extension; nil when it does not match the required media type.
+    nonisolated public static func attachmentMIME(forPathExtension ext: String, audio: Bool) -> String? {
+        guard let mime = UTType(filenameExtension: ext.lowercased())?.preferredMIMEType?.lowercased(),
+              mime.hasPrefix(audio ? "audio/" : "image/")
+        else { return nil }
+        return mime
+    }
+
     func clearMedia() {
         attachedFileName = ""
         attachedDataURL = ""
@@ -70,6 +390,7 @@ extension TestDialogSheet {
     func handleClose() {
         lifecycle.close()
         clearMedia()
+        run.discardMedia()
         onClose()
     }
 
@@ -80,13 +401,17 @@ extension TestDialogSheet {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = isAudio ? [.audio] : [.png, .jpeg, .webP, .gif, .image]
+        panel.allowedContentTypes = isAudio ? [.audio] : [.png, .jpeg, .webP, .gif]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let mime = Self.attachmentMIME(forPathExtension: url.pathExtension, audio: isAudio) else {
+            errorText = "文件格式不支持"
+            return
+        }
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch {
-            errorText = error.localizedDescription
+            errorText = "素材读取失败，请重新选择文件"
             return
         }
         let maxBytes = (isAudio ? 6 : 4) * 1024 * 1024
@@ -94,32 +419,11 @@ extension TestDialogSheet {
             errorText = isAudio ? "音频不得超过 6 MiB" : "图片不得超过 4 MiB"
             return
         }
-        let ext = url.pathExtension.lowercased()
-        let mime: String
-        if isAudio {
-            switch ext {
-            case "wav": mime = "audio/wav"
-            case "mp3": mime = "audio/mpeg"
-            case "m4a": mime = "audio/mp4"
-            case "ogg": mime = "audio/ogg"
-            case "webm": mime = "audio/webm"
-            default: mime = "audio/mpeg"
-            }
-        } else {
-            switch ext {
-            case "png": mime = "image/png"
-            case "jpg", "jpeg": mime = "image/jpeg"
-            case "webp": mime = "image/webp"
-            case "gif": mime = "image/gif"
-            default: mime = "image/png"
-            }
-        }
         attachedFileName = url.lastPathComponent
         attachedDataURL = "data:\(mime);base64,\(data.base64EncodedString())"
     }
 
     func startRun(capturedGen: UInt64? = nil) async {
-        let capturedKey = store.connectionKey
         let activeGen = capturedGen ?? lifecycle.generation
         guard store.state.online, !running, !cycleBusy, lifecycle.isOpen else { return }
 
@@ -180,31 +484,6 @@ extension TestDialogSheet {
             return
         }
 
-        operationId = nil
-        cancelled = false
-        running = true
-        outputText = ""
-        mediaLinks = []
-        errorText = ""
-        durationMs = nil
-        completedAt = nil
-        statusLine = "正在连接"
-        var terminalReceived = false
-
-        defer {
-            if lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) {
-                lifecycle.bindJob(nil, generation: activeGen)
-                operationId = nil
-                running = false
-                if cancelled {
-                    statusLine = "已取消，未重放请求"
-                }
-            }
-            if store.connectionKey == capturedKey {
-                store.refresh()
-            }
-        }
-
         let effectivePrompt: String
         if hasPromptField {
             let fallback = isOpenAIImageModel ? (Self.defaultPrompts["image"] ?? "") : (Self.defaultPrompts[mode] ?? "")
@@ -223,104 +502,16 @@ extension TestDialogSheet {
             payload[mode == "stt" ? "audio_data_url" : "image_data_url"] = .string(attachedDataURL)
         }
 
-        do {
-            let job = try await store.operations.submitOperation(
-                account: account,
-                action: "test",
-                payload: payload
-            )
-
-            // Cancel was clicked before job.id arrived: cancel the job on the server now.
-            if cancelled {
-                if !["completed", "failed", "cancelled", "needs_confirmation"].contains(job.status) {
-                    do {
-                        _ = try await store.operations.cancelJobId(job.id)
-                    } catch {
-                        if store.connectionKey == capturedKey {
-                            store.report(error)
-                        }
-                    }
-                }
-                return
-            }
-
-            // Do not start polling if the dialog was closed or connection switched while submitOperation was in flight.
-            guard !Task.isCancelled,
-                  lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
-            else { return }
-
-            lifecycle.bindJob(job.id, generation: activeGen)
-            operationId = job.id
-            _ = try await store.operations.followOperation(
-                initial: job,
-                onEvent: { event in
-                    guard !cancelled,
-                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
-                    else { return }
-                    switch event.type {
-                    case "content":
-                        if let chunk = event.text {
-                            outputText.append(chunk)
-                            if outputText.utf8.count > 550_000 {
-                                outputText = String(outputText.suffix(500_000))
-                            }
-                        }
-                    case "status":
-                        statusLine = event.text ?? ""
-                    case "test_start":
-                        statusLine = event.model ?? "测试中"
-                    case "image", "audio", "video":
-                        for u in [event.image_url, event.audio_url, event.video_url].compactMap({ $0 }) where !u.isEmpty {
-                            if !mediaLinks.contains(u) { mediaLinks.append(u) }
-                        }
-                    case "error", "test_complete":
-                        terminalReceived = true
-                        durationMs = event.duration_ms
-                        completedAt = event.completed_at
-                        statusLine = (event.type == "test_complete" && event.success == true) ? "测试通过" : "测试失败"
-                        if let err = event.error, !err.isEmpty {
-                            errorText = err
-                        }
-                    default:
-                        break
-                    }
-                },
-                onUpdate: { updated in
-                    guard lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id) else { return }
-                    if let ms = updated.result?.duration_ms {
-                        durationMs = Double(ms)
-                    }
-                }
-            )
-            if !terminalReceived && !cancelled && errorText.isEmpty
-                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
-            {
-                statusLine = "测试通过"
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            if !cancelled
-                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
-            {
-                errorText = error.localizedDescription
-                statusLine = "测试失败"
-            }
-        }
+        await run.start(
+            account: account,
+            payload: payload,
+            store: store,
+            lifecycle: lifecycle,
+            generation: activeGen
+        )
     }
 
     func cancelRun() async {
-        let capturedKey = store.connectionKey
-        cancelled = true
-        if let id = operationId {
-            operationId = nil
-            do {
-                _ = try await store.operations.cancelJobId(id)
-            } catch {
-                if store.connectionKey == capturedKey {
-                    store.report(error)
-                }
-            }
-        }
+        await run.cancel(store: store)
     }
 }

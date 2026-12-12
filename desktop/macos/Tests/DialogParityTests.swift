@@ -121,5 +121,249 @@ struct DialogParityTests {
         #expect(runningCounter.value == 0)
         #expect(reopenedCounter.value == 0)
     }
+
+    // MARK: - Connection test dialog run
+
+    static let testAccount = Account(
+        id: 501,
+        name: "Codex-Test",
+        platform: "grok",
+        type: "oauth",
+        version: "v1",
+        operation_versions: ["test": "t1"]
+    )
+
+    static func job(_ id: String, status: String, events: String = "[]", result: String = "null") -> String {
+        #"{"id":"\#(id)","account_id":501,"account_name":"Codex-Test","action":"test","status":"\#(status)","next_event":0,"requested":{},"result":\#(result),"events":\#(events)}"#
+    }
+
+    @MainActor
+    final class RunHarness {
+        let store: AppStore
+        let lifecycle = DialogTaskLifecycle()
+        let run = TestDialogRun()
+
+        init() {
+            store = DialogParityTests.onlineStore(account: DialogParityTests.testAccount)
+            lifecycle.open(connectionKey: store.connectionKey)
+        }
+
+        func start() -> Task<Void, Never> {
+            let generation = lifecycle.generation
+            return Task { @MainActor in
+                await run.start(
+                    account: DialogParityTests.testAccount,
+                    payload: ["confirmed": .bool(true), "mode": .string("text"), "model_id": .string(""), "prompt": .string("")],
+                    store: store,
+                    lifecycle: lifecycle,
+                    generation: generation
+                )
+            }
+        }
+
+        func tearDown() {
+            lifecycle.close()
+            run.discardMedia()
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+    }
+
+    @Test("Test dialog reports a stream that ends without a terminal event instead of a pass")
+    @MainActor
+    func testDialogStreamEndWithoutTerminalEvent() async throws {
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-a", status: "running")
+            }
+            if path.hasPrefix("/account-operations/job-a") {
+                return Self.job("job-a", status: "completed", events: #"[{"type":"status","text":"测试中"}]"#, result: #"{"success":true}"#)
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer { harness.tearDown() }
+
+        await harness.start().value
+        #expect(harness.run.errorText == "连接结束，未收到完成结果")
+        #expect(harness.run.statusLine != "测试通过")
+        #expect(!harness.run.running)
+    }
+
+    @Test("Test dialog keeps following the job when cancelling an existing task fails")
+    @MainActor
+    func testDialogCancelFailureWithJobIdKeepsTracking() async throws {
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let submits = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                submits.withLock { $0 += 1 }
+                return Self.job("job-b", status: "running")
+            }
+            if method == "POST" && path == "/account-operations/job-b/cancel" {
+                throw RustBridgeError("任务已开始，无法取消")
+            }
+            if path.hasPrefix("/account-operations/job-b") {
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-b", status: "cancelled"))
+            harness.tearDown()
+        }
+
+        let task = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-b" && pollGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.errorText == "任务已开始，无法取消")
+        #expect(harness.run.running)
+
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(
+            returning: Self.job(
+                "job-b",
+                status: "completed",
+                events: #"[{"type":"test_complete","success":true,"duration_ms":820}]"#,
+                result: #"{"success":true}"#
+            )
+        )
+        await task.value
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(harness.run.durationMs == 820)
+        #expect(submits.withLock { $0 } == 1)
+    }
+
+    @Test("Test dialog follows the submitted job when the deferred cancel fails, and stops it when it succeeds")
+    @MainActor
+    func testDialogCancelBeforeJobId() async throws {
+        let submitGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let cancelFails = OSAllocatedUnfairLock(initialState: true)
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let submits = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                submits.withLock { $0 += 1 }
+                return await withCheckedContinuation { cont in
+                    submitGate.withLock { $0 = cont }
+                }
+            }
+            if method == "POST" && path == "/account-operations/job-c/cancel" {
+                if cancelFails.withLock({ $0 }) {
+                    throw RustBridgeError("取消请求失败")
+                }
+                return Self.job("job-c", status: "cancelled")
+            }
+            if path.hasPrefix("/account-operations/job-c") {
+                polls.withLock { $0 += 1 }
+                return Self.job(
+                    "job-c",
+                    status: "completed",
+                    events: #"[{"type":"test_complete","success":true}]"#,
+                    result: #"{"success":true}"#
+                )
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "cancelled"))
+            harness.tearDown()
+        }
+
+        // Cancel request fails: restore, show the error and keep following without resubmitting.
+        let first = harness.start()
+        #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        #expect(harness.run.cancelled)
+        submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
+        await first.value
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.errorText == "取消请求失败")
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(polls.withLock { $0 } >= 1)
+        #expect(submits.withLock { $0 } == 1)
+
+        // Cancel request succeeds: stop without following.
+        cancelFails.withLock { $0 = false }
+        polls.withLock { $0 = 0 }
+        let second = harness.start()
+        #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
+        await second.value
+        #expect(harness.run.statusLine == "已取消，未重放请求")
+        #expect(harness.run.errorText.isEmpty)
+        #expect(polls.withLock { $0 } == 0)
+        #expect(submits.withLock { $0 } == 2)
+    }
+
+    @Test("Test dialog renders media events in order and keeps decoded data only in a temporary directory")
+    @MainActor
+    func testDialogMediaOutputs() async throws {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        let events = """
+        [{"type":"image","image_url":"data:image/png;base64,\(png)"},\
+        {"type":"audio","audio_url":"data:audio/mpeg;base64,SUQzBAAAAAAA"},\
+        {"type":"video","video_url":"https://media.example.invalid/clip.mp4"},\
+        {"type":"test_complete","success":true}]
+        """
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-m", status: "running")
+            }
+            if path.hasPrefix("/account-operations/job-m") {
+                return Self.job("job-m", status: "completed", events: events, result: #"{"success":true}"#)
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer { harness.tearDown() }
+
+        await harness.start().value
+        #expect(harness.run.media.map(\.kind) == [.image, .audio, .video])
+        #expect(await Self.waitUntil {
+            harness.run.media.allSatisfy { if case .pending = $0.source { false } else { true } }
+        })
+        guard harness.run.media.count == 3 else { return }
+        if case .image = harness.run.media[0].source {} else { Issue.record("image data URL was not decoded") }
+        var audioFile: URL?
+        if case .file(let url) = harness.run.media[1].source { audioFile = url }
+        #expect(audioFile?.pathExtension == "mp3")
+        #expect(audioFile?.deletingLastPathComponent().standardizedFileURL == harness.run.mediaFiles.directory.standardizedFileURL)
+        #expect(audioFile.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+        if case .remote(let url) = harness.run.media[2].source {
+            #expect(url.absoluteString == "https://media.example.invalid/clip.mp4")
+        } else {
+            Issue.record("https video was not kept as a remote URL")
+        }
+
+        harness.run.discardMedia()
+        #expect(harness.run.media.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: harness.run.mediaFiles.directory.path))
+
+        #expect(TestDialogRun.resolveMedia(kind: .image, url: "data:text/plain;base64,aGk=", directory: harness.run.mediaFiles.directory) == .invalid)
+        #expect(TestDialogRun.resolveMedia(kind: .video, url: "http://media.example.invalid/clip.mp4", directory: harness.run.mediaFiles.directory) == .invalid)
+    }
+
+    @Test("Test dialog attachments take their MIME type from the file extension and reject other media")
+    func testDialogAttachmentMIME() {
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "png", audio: false) == "image/png")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "JPG", audio: false) == "image/jpeg")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "webp", audio: false) == "image/webp")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "mp3", audio: true) == "audio/mpeg")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "wav", audio: true)?.hasPrefix("audio/") == true)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "mp3", audio: false) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "png", audio: true) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "txt", audio: false) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "sub2ops-unknown", audio: true) == nil)
+    }
 }
 }
