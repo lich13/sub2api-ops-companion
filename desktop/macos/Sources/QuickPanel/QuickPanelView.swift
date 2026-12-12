@@ -180,7 +180,7 @@ public struct QuickPanelRootView: View {
                                     displayName: cname.isEmpty ? (acc?.name ?? "账号 #\(aid)") : cname,
                                     calledAt: call.called_at,
                                     online: store.state.online,
-                                    scheduleBusy: store.busyScheduleAccountId == aid,
+                                    scheduleBusy: store.busyScheduleAccountIds.contains(aid),
                                     recoverBusy: store.busyRecoverAccountIds.contains(aid),
                                     onToggleSchedulable: {
                                         if let acc {

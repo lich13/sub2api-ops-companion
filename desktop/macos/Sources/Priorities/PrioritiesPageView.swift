@@ -6,8 +6,10 @@ public struct PrioritiesPageView: View {
     @State var view: PriorityViewEnvelope? = nil
     @State var drafts: [String: PriorityPlatformDraft] = [:]
     @State var history: [String: [PriorityPlatformDraft?]] = [:]
-    @State var results: [String: String] = [:]
+    @State var results: [String: ResultNote] = [:]
     @State var notices: [String: String] = [:]
+    @State var requests: [String: IdempotentRequest] = [:]
+    @State var completedTaskIds: Set<String> = []
     @State var query: String = ""
     @State private var selectedTab: String = ""
     @State var loading: Bool = false
@@ -26,6 +28,17 @@ public struct PrioritiesPageView: View {
         "failed": "保存失败",
         "cancelled": "已停止",
     ]
+
+    struct ResultNote: Equatable {
+        let message: String
+        let completed: Bool
+    }
+
+    static func taskResultMessage(_ task: PriorityTask) -> String {
+        let label = taskLabels[task.status] ?? "待核对"
+        let reason = !task.reason.isEmpty && task.reason != label ? " · \(task.reason)" : ""
+        return "\(label) · \(task.verified_count)/\(task.total) 已确认\(reason)"
+    }
 
     public init(store: AppStore) {
         self.store = store
@@ -52,7 +65,7 @@ public struct PrioritiesPageView: View {
         view?.active_task
     }
 
-    private var isBusy: Bool {
+    var isBusy: Bool {
         !submittingPlatform.isEmpty || (activeTask?.isPending == true)
     }
 
@@ -200,8 +213,8 @@ public struct PrioritiesPageView: View {
             for t in resultTasks.values { t.cancel() }
             resultTasks = [:]
         }
-        .onChange(of: store.page) { _, next in
-            if next == .priorities && store.state.online && !loading && submittingPlatform.isEmpty {
+        .onChange(of: isPollingVisible) { _, visible in
+            if visible && store.state.online && !loading && submittingPlatform.isEmpty {
                 Task { await readPriorities() }
             }
         }
@@ -271,7 +284,7 @@ public struct PrioritiesPageView: View {
                             label: "减少\(PlatformMeta.priorityName(platform))并列值",
                             size: 10,
                             boxSize: 24,
-                            disabled: width <= 1 || draft != nil || !editing
+                            disabled: width <= 1 || draft != nil || !editing || isBusy
                         ) {
                             Task { await updateParallelism(group: group, next: width - 1) }
                         }
@@ -287,7 +300,7 @@ public struct PrioritiesPageView: View {
                             label: "增加\(PlatformMeta.priorityName(platform))并列值",
                             size: 10,
                             boxSize: 24,
-                            disabled: width >= 8 || draft != nil || !editing
+                            disabled: width >= 8 || draft != nil || !editing || isBusy
                         ) {
                             Task { await updateParallelism(group: group, next: width + 1) }
                         }
@@ -320,6 +333,7 @@ public struct PrioritiesPageView: View {
                         Task { await readPriorities(repreparePlatform: platform) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(!store.state.online || loading || isBusy)
                 }
                 .padding(12)
                 Rectangle().fill(DS.line).frame(height: 1)
@@ -406,6 +420,7 @@ public struct PrioritiesPageView: View {
                         Button("放弃全部") {
                             drafts.removeValue(forKey: platform)
                             history[platform] = []
+                            requests.removeValue(forKey: platform)
                         }
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                         .disabled(draft == nil || !editing)
@@ -483,10 +498,10 @@ public struct PrioritiesPageView: View {
                 .padding(12)
             }
 
-            if let res = results[platform], !res.isEmpty {
-                Text(res)
+            if let res = results[platform], !res.message.isEmpty {
+                Text(res.message)
                     .font(DS.fontCompact)
-                    .foregroundStyle(DS.good)
+                    .foregroundStyle(res.completed ? DS.good : DS.ink)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }

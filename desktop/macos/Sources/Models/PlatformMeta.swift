@@ -34,15 +34,31 @@ public enum PlatformMeta {
         }
     }
 
-    public static func typeLabel(_ type: String) -> String {
+    /// `full` spells out API keys, as the priority page does.
+    public static func typeLabel(_ type: String, full: Bool = false) -> String {
         switch type {
         case "oauth": return "OAuth"
-        case "apikey": return "Key"
+        case "apikey": return full ? "API Key" : "Key"
         case "setup-token": return "Setup Token"
         case "bedrock": return "Bedrock"
-        case "service_account": return "Service Account"
+        case "service_account": return "Vertex"
         default: return type
         }
+    }
+
+    private static let accountStatusLabels: [String: String] = [
+        "active": "正常",
+        "error": "异常",
+        "disabled": "已停用",
+        "inactive": "已停用",
+        "paused": "已暂停",
+        "expired": "已过期",
+        "rate_limited": "限流中",
+    ]
+
+    public static func accountStatusLabel(_ status: String?) -> String {
+        guard let status, !status.isEmpty else { return "状态未知" }
+        return accountStatusLabels[status] ?? status
     }
 
     public static func sortPlatforms(_ platforms: [String]) -> [String] {

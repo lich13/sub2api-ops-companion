@@ -25,7 +25,58 @@ public struct GroupDraftEntry: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct GroupBatchProgress: Sendable, Equatable {
+    public var drafts: [Int: GroupDraftEntry]
+    public var completedCount: Int
+    public var allCompleted: Bool
+    public var message: String
+}
+
 public enum GroupDraftLogic {
+    /// Accounts by name in Chinese collation, then by ID.
+    public static func sortCandidates(_ accounts: [Account]) -> [Account] {
+        let locale = Locale(identifier: "zh-CN")
+        return accounts.sorted { a, b in
+            let cmp = a.name.compare(b.name, locale: locale)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return a.id < b.id
+        }
+    }
+
+    /// Drops the drafts whose saves are verified (unless they were edited since) and words the progress.
+    @MainActor
+    public static func batchProgress(
+        drafts: [Int: GroupDraftEntry],
+        submitted: [GroupDraftEntry],
+        batch: OperationBatch
+    ) -> GroupBatchProgress {
+        let completed = batch.items.filter { $0.status == "completed" && $0.result?.verified == true }
+        let submittedById = Dictionary(submitted.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var next = drafts
+        for job in completed {
+            if let current = next[job.account_id], current == submittedById[job.account_id] {
+                next.removeValue(forKey: job.account_id)
+            }
+        }
+        let failed = batch.items.filter { OperationStore.isTerminal($0.status) && $0.status != "completed" }
+        let detail: String
+        if !failed.isEmpty {
+            detail = "；" + failed
+                .map { "\($0.accountNameText)：\($0.reason ?? OperationStore.statusLabel($0.status))" }
+                .joined(separator: "；")
+        } else if batch.items.allSatisfy({ OperationStore.isTerminal($0.status) }) {
+            detail = ""
+        } else {
+            detail = "；其余已排队"
+        }
+        return GroupBatchProgress(
+            drafts: next,
+            completedCount: completed.count,
+            allCompleted: completed.count == batch.items.count,
+            message: "已保存 \(completed.count) 个账号\(detail)"
+        )
+    }
+
     public static func sortedUnique(_ values: [Int]) -> [Int] {
         Array(Set(values)).sorted()
     }

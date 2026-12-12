@@ -14,6 +14,24 @@ private struct ConditionalPriorityDragModifier: ViewModifier {
     }
 }
 
+/// Arrow keys on a focused grip move the account one slot back or forward.
+private struct PriorityGripKeys: ViewModifier {
+    let enabled: Bool
+    let name: String
+    let onStep: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(enabled)
+            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { press in
+                guard enabled else { return .ignored }
+                onStep(press.key == .upArrow || press.key == .leftArrow ? -1 : 1)
+                return .handled
+            }
+            .accessibilityLabel("拖动 \(name)")
+    }
+}
+
 extension PrioritiesPageView {
     @ViewBuilder
     func singleLaneRow(
@@ -117,12 +135,7 @@ private struct PrioritySingleRowView: View {
 
     private var isSchedulable: Bool { live?.schedulable ?? acc.schedulable }
     private var changed: Bool { acc.priority != slot.priority }
-    private var warningText: String? {
-        if !acc.editable { return acc.reason.isEmpty ? "不可编辑" : acc.reason }
-        if acc.status != "active" { return acc.status }
-        if !isSchedulable { return "不可调度" }
-        return nil
-    }
+    private var warningText: String? { PriorityDraftLogic.accountHint(acc, live: live) }
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
@@ -134,6 +147,9 @@ private struct PrioritySingleRowView: View {
                     .frame(width: 20, alignment: .trailing)
 
                 SixDotGripIcon(color: hovered && editing && acc.editable ? DS.ink : DS.muted)
+                    .modifier(PriorityGripKeys(enabled: editing && acc.editable, name: acc.name) { step in
+                        _ = onMove(acc.id, slotIndex + step)
+                    })
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(acc.name)
@@ -144,7 +160,7 @@ private struct PrioritySingleRowView: View {
                     HStack(spacing: 8) {
                         Text("#\(acc.id)")
                             .font(DS.fontPriorityMeta).monospacedDigit()
-                        Text(PlatformMeta.typeLabel(acc.type))
+                        Text(PlatformMeta.typeLabel(acc.type, full: true))
                             .font(DS.fontPriorityMeta)
                     }
                     .foregroundStyle(DS.muted)
@@ -204,7 +220,7 @@ private struct PrioritySingleRowView: View {
 
             LinearSwitch(
                 isOn: isSchedulable,
-                disabled: !store.state.online || live == nil || store.busyScheduleAccountId == acc.id,
+                disabled: !store.state.online || live == nil || store.busyScheduleAccountIds.contains(acc.id),
                 label: "\(acc.name) 调度"
             ) {
                 if let live {
@@ -248,20 +264,17 @@ private struct PriorityParallelCardView: View {
     @State private var hovered: Bool = false
     @State private var isDropTarget: Bool = false
 
-    private var isSchedulable: Bool { live?.schedulable ?? acc.schedulable }
     private var changed: Bool { acc.priority != slot.priority }
-    private var warningText: String? {
-        if !acc.editable { return acc.reason.isEmpty ? "不可编辑" : acc.reason }
-        if acc.status != "active" { return acc.status }
-        if !isSchedulable { return "不可调度" }
-        return nil
-    }
+    private var warningText: String? { PriorityDraftLogic.accountHint(acc, live: live) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
                 SixDotGripIcon(color: hovered && editing && acc.editable ? DS.ink : DS.muted)
                     .padding(.top, 1)
+                    .modifier(PriorityGripKeys(enabled: editing && acc.editable, name: acc.name) { step in
+                        _ = onMove(acc.id, slotIndex + step)
+                    })
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(acc.name)
@@ -270,7 +283,7 @@ private struct PriorityParallelCardView: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text("#\(acc.id)").font(DS.fontPriorityMeta).monospacedDigit()
-                        Text(PlatformMeta.typeLabel(acc.type)).font(DS.fontPriorityMeta)
+                        Text(PlatformMeta.typeLabel(acc.type, full: true)).font(DS.fontPriorityMeta)
                         if let warningText {
                             Text(warningText)
                                 .font(DS.fontPriorityMeta)
@@ -308,7 +321,7 @@ private struct PriorityParallelCardView: View {
                 if let live {
                     LinearSwitch(
                         isOn: live.schedulable,
-                        disabled: !store.state.online || store.busyScheduleAccountId == live.id,
+                        disabled: !store.state.online || store.busyScheduleAccountIds.contains(live.id),
                         compact: true,
                         label: "\(acc.name) 调度"
                     ) {

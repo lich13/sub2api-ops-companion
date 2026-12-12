@@ -14,6 +14,7 @@ public struct GroupsPageView: View {
     @State private var statusMessage: String = ""
     @State private var hoveredZone: GroupMembershipZone? = nil
     @State private var poolDropTargeted: Bool = false
+    @State private var batchRequest: IdempotentRequest? = nil
 
     public init(store: AppStore) {
         self.store = store
@@ -52,13 +53,7 @@ public struct GroupsPageView: View {
     }
 
     private func computeCandidates(platform: String) -> [Account] {
-        store.accounts
-            .filter { $0.platform == platform }
-            .sorted { a, b in
-                let cmp = a.name.localizedStandardCompare(b.name)
-                if cmp != .orderedSame { return cmp == .orderedAscending }
-                return a.id < b.id
-            }
+        GroupDraftLogic.sortCandidates(store.accounts.filter { $0.platform == platform })
     }
 
     private func buildGroupById() -> [Int: Group] {
@@ -219,7 +214,11 @@ public struct GroupsPageView: View {
         HStack(spacing: 10) {
             LinearSegmentedTabs(
                 items: platforms.map { pid in
-                    LinearTabItem(id: pid, label: PlatformMeta.priorityName(pid))
+                    LinearTabItem(
+                        id: pid,
+                        label: PlatformMeta.priorityName(pid),
+                        dot: pid != activePlatform && !(draftsByPlatform[pid]?.isEmpty ?? true)
+                    )
                 },
                 selection: activePlatform,
                 disabled: saving,
@@ -700,39 +699,45 @@ public struct GroupsPageView: View {
                 ]),
             ]
         }
+        let request = IdempotentRequest.reusing(
+            batchRequest,
+            signature: IdempotentRequest.signature(of: .array(targets.map(JSONValue.object)))
+        )
+        batchRequest = request
+        let track: @MainActor (OperationBatch) -> Void = { batch in
+            guard store.connectionKey == capturedKey else { return }
+            let progress = GroupDraftLogic.batchProgress(
+                drafts: draftsByPlatform[platform] ?? [:],
+                submitted: snapshotPending,
+                batch: batch
+            )
+            if progress.drafts.isEmpty {
+                draftsByPlatform.removeValue(forKey: platform)
+            } else {
+                draftsByPlatform[platform] = progress.drafts
+            }
+            if progress.completedCount > 0 {
+                historyByPlatform.removeValue(forKey: platform)
+            }
+            statusMessage = progress.message
+            if progress.allCompleted {
+                expandedDraftList = false
+            }
+        }
         do {
             let initial = try await store.operations.submitBatch(
                 action: "groups",
                 accounts: targets,
-                requestId: UUID().uuidString.lowercased()
+                requestId: request.id
             )
-            let final = try await store.operations.followBatch(initial: initial)
-            guard store.connectionKey == capturedKey else { return }
-            let completed = final.items.filter { $0.status == "completed" && $0.result?.verified != false }
-            var remaining = draftsByPlatform[platform] ?? [:]
-            for job in completed {
-                remaining.removeValue(forKey: job.account_id)
-            }
-            if remaining.isEmpty {
-                draftsByPlatform.removeValue(forKey: platform)
-            } else {
-                draftsByPlatform[platform] = remaining
-            }
-            if !completed.isEmpty {
-                historyByPlatform.removeValue(forKey: platform)
-            }
-            let failed = final.items.filter { OperationStore.isTerminal($0.status) && $0.status != "completed" }
-            if failed.isEmpty {
-                statusMessage = "已保存 \(completed.count) 个账号"
-                expandedDraftList = false
-            } else {
-                statusMessage = "已保存 \(completed.count) 个账号；\(failed.map { "\($0.accountNameText)：\($0.reason ?? OperationStore.statusLabel($0.status))" }.joined(separator: "；"))"
-            }
-            store.refresh()
+            _ = try await store.operations.followBatch(initial: initial, onUpdate: track)
         } catch {
             if store.connectionKey == capturedKey {
                 statusMessage = error.localizedDescription
             }
+        }
+        if store.connectionKey == capturedKey {
+            store.refresh()
         }
     }
 }
@@ -802,7 +807,7 @@ private struct GroupAccountCardView: View {
             HStack(alignment: .center, spacing: 6) {
                 LinearSwitch(
                     isOn: account.schedulable,
-                    disabled: !store.state.online || saving || store.busyScheduleAccountId == account.id,
+                    disabled: !store.state.online || saving || store.busyScheduleAccountIds.contains(account.id),
                     label: "\(account.name) 调度"
                 ) {
                     Task { await store.toggleSchedulable(account) }

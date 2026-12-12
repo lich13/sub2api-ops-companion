@@ -51,6 +51,8 @@ public struct OperationToolbarButton: View {
 
 public struct OperationPanelSheet: View {
     @Bindable public var store: AppStore
+    /// Jobs with a retry or cancel request in flight.
+    @State private var busyJobIds: Set<String> = []
 
     private static let stateLabels: [String: String] = [
         "queued": "已排队",
@@ -245,33 +247,21 @@ public struct OperationPanelSheet: View {
                         Task { await retryJob(job) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
-                    .disabled(!store.state.online)
+                    .disabled(!store.state.online || busyJobIds.contains(job.id))
                 }
 
                 if OperationStore.isRepeating(job) {
                     Button("停止连续预约") {
-                        Task {
-                            do {
-                                _ = try await ops.cancelJob(job)
-                            } catch {
-                                store.report(error)
-                            }
-                        }
+                        Task { await cancelJob(job) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!store.state.online)
+                    .disabled(!store.state.online || busyJobIds.contains(job.id))
                 } else if canCancelSingle(job) {
                     Button("取消") {
-                        Task {
-                            do {
-                                _ = try await ops.cancelJob(job)
-                            } catch {
-                                store.report(error)
-                            }
-                        }
+                        Task { await cancelJob(job) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!store.state.online)
+                    .disabled(!store.state.online || busyJobIds.contains(job.id))
                 }
             }
         }
@@ -298,6 +288,16 @@ public struct OperationPanelSheet: View {
         return job.status == "running" && (job.action == "test" || job.action == "model_test")
     }
 
+    private func cancelJob(_ job: Operation) async {
+        guard busyJobIds.insert(job.id).inserted else { return }
+        defer { busyJobIds.remove(job.id) }
+        do {
+            _ = try await store.operations.cancelJob(job)
+        } catch {
+            store.report(error)
+        }
+    }
+
     private func retryJob(_ job: Operation) async {
         let ops = store.operations
         if job.action == "priority" {
@@ -319,6 +319,8 @@ public struct OperationPanelSheet: View {
             store.accountModal = .modelTest(account)
             return
         }
+        guard busyJobIds.insert(job.id).inserted else { return }
+        defer { busyJobIds.remove(job.id) }
         do {
             let capturedEpoch = ops.epoch
             if job.repeat_mode != nil {
