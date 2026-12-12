@@ -129,7 +129,7 @@ struct UsageParityTests {
         #expect(await waitFor { count(501) == 2 && count(502) == 2 })
         #expect(await settled())
 
-        // A failed read keeps the last quota as stale and sits out the 60-second cooldown even when due.
+        // A failed read keeps the last quota as stale and retries one interval later, with no fixed cooldown.
         reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 10, revision: "r2"))
         failing.withLock { $0 = [501] }
         reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(120))
@@ -142,11 +142,13 @@ struct UsageParityTests {
         #expect(failed?.plans.first?.remaining == 10)
         failing.withLock { $0 = [] }
         let failedAt = Date()
-        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(20))
+        let wake = reader.nextWakeDelay(accounts: accounts, now: failedAt)
+        #expect(wake > 9 && wake <= 10)
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(5))
         #expect(await settled())
         try await Task.sleep(for: .milliseconds(20))
         #expect(count(501) == 3)
-        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(61))
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(11))
         #expect(await waitFor { count(501) == 4 })
         #expect(await settled())
         #expect(reader.resolvedUsage(for: emptyBalances)?.key_quota?.state == "ok")
@@ -555,6 +557,239 @@ struct UsageParityTests {
         )
         #expect(reopened.visibleQuotaJob?.id == "qr-old-2")
         #expect(percent() == 40)
+    }
+
+    @Test("Leaving the accounts page releases its session and stops following the refresh batch")
+    @MainActor
+    func quotaPollingStopsWithThePage() async throws {
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            guard request.path == "/quota-refresh" else { return "null" }
+            if request.method == "POST" {
+                return Self.batchJSON(id: "qr-leave", status: "running", percent: 20)
+            }
+            polls.withLock { $0 += 1 }
+            return finished.withLock { $0 }
+                ? Self.batchJSON(id: "qr-leave", status: "completed", percent: 50)
+                : Self.batchJSON(id: "qr-leave", status: "running", percent: 30)
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let account = Account(
+            id: 1001,
+            name: "Codex",
+            type: "oauth",
+            operation_versions: ["usage": "u1"],
+            usage: UsageSummary(branch: "native", actions: ["query_usage"], native_read: true)
+        )
+        store.applyViewState(Self.onlineState([account], fastRead: false, host: "leave"))
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        reader.acceptSummary(account: account, summary: try Self.decode(
+            #"{"branch":"native","native_read":true,"actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":80,"reset_at":null,"status":"known","source":"native"}]}"#
+        ))
+
+        var session: AccountsPageSession? = AccountsPageSession()
+        weak var released = session
+        session?.bindConnection(store.connectionKey, liveAccountIds: [1001])
+        await session?.triggerQuotaRefresh(store: store, nativeUsage: reader, retryDelayMs: 5, autoDismissDelayMs: 20)
+        #expect(await waitFor { polls.withLock { $0 } >= 2 })
+
+        session = nil
+        #expect(await waitFor { released == nil })
+        let stopped = polls.withLock { $0 }
+        finished.withLock { $0 = true }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(polls.withLock { $0 } <= stopped + 1)
+        // Nobody followed the batch to its end on this page, so its usage is not applied behind a later page.
+        #expect(reader.resolvedUsage(for: account)?.windows.first?.used_percent == 80)
+    }
+
+    // MARK: Connections, visibility and the shared queue
+
+    @Test("Switching instances drops readings cached for the previous connection before anything reads them")
+    @MainActor
+    func connectionSwitchResetsSharedReader() throws {
+        let store = AppStore()
+        defer { store.stop() }
+        // Same account ID and usage version on both instances: usage versions do not name the instance.
+        let account = Self.apiKeyAccount(
+            1101,
+            usage: UsageSummary(branch: "apikey", actions: ["query_usage"], balances: [], native_read: true)
+        )
+        store.applyViewState(Self.onlineState([account], fastRead: true, host: "instance-a"))
+        let reader = NativeUsageReader.shared
+        reader.applyKeyQuota(account: account, accountById: store.accountById, keyQuota: try Self.decode(#"""
+        {"state":"ok","source":"newapi","checked_at":1,"success_at":1,"stale":false,"subscriptions":[],
+         "plans":[{"name":"Key 额度","remaining":42,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}]}
+        """#))
+        #expect(reader.resolvedUsage(for: account, accountById: store.accountById)?.key_quota?.plans.first?.remaining == 42)
+
+        var offlineB = Self.onlineState([account], fastRead: true, host: "instance-b")
+        offlineB.online = false
+        store.applyViewState(offlineB)
+        let usage = reader.resolvedUsage(for: account, accountById: store.accountById)
+        #expect(usage?.key_quota == nil)
+        #expect(QuickAccountStatusHelper.balanceBrief(usage).text == "未知")
+        #expect(!reader.keyQuotaSettings.loaded)
+    }
+
+    @Test("The quick panel reads API Key balances while shown even when the main app is not active")
+    @MainActor
+    func quickPanelReadsWithoutTheMainWindow() async throws {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            if request.path == "/config/key-quota" {
+                return #"{"seconds":60,"revision":"r1"}"#
+            }
+            guard request.method == "GET", Self.usageAccountId(request.path) == 1201 else { return "null" }
+            reads.withLock { $0 += 1 }
+            return #"{"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],"key_quota":{"state":"ok","source":"newapi","checked_at":1,"stale":false,"plans":[],"subscriptions":[]}}"#
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let account = Self.apiKeyAccount(
+            1201,
+            usage: UsageSummary(branch: "apikey", actions: ["query_usage"], balances: [], native_read: true)
+        )
+        var background = Self.onlineState([account], fastRead: true, host: "panel")
+        background.foreground = false
+        store.applyViewState(background)
+        let reader = NativeUsageReader()
+
+        // The accounts page waits for the main window to come to the front.
+        await reader.driveWhileVisible(store: store, resetThrottle: true) { store.accounts }
+        #expect(reads.withLock { $0 } == 0)
+
+        let panel = Task { @MainActor in
+            await reader.driveWhileVisible(store: store, resetThrottle: false, requiresForeground: false) {
+                store.accounts
+            }
+        }
+        #expect(await waitFor { reads.withLock { $0 } == 1 })
+        panel.cancel()
+        await panel.value
+    }
+
+    @Test("Queued automatic reads are dropped once nobody wants them; manual refreshes still run")
+    @MainActor
+    func queuedAutomaticReadsCheckedAtDequeue() async throws {
+        let started = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let released = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            if request.path == "/config/key-quota" {
+                return #"{"seconds":60,"revision":"r1"}"#
+            }
+            guard request.method == "GET", let id = Self.usageAccountId(request.path) else { return "null" }
+            started.withLock { $0.append(id) }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !released.withLock({ $0 }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return #"{"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],"key_quota":{"state":"ok","source":"newapi","checked_at":\#(Date().timeIntervalSince1970),"stale":false,"plans":[],"subscriptions":[]}}"#
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let accounts = (1301...1306).map {
+            Self.apiKeyAccount($0, usage: UsageSummary(branch: "apikey", actions: ["query_usage"], balances: [], native_read: true))
+        }
+        store.applyViewState(Self.onlineState(accounts, fastRead: true, host: "queue"))
+        func startedIds() -> [Int] { started.withLock { $0 } }
+
+        // Automatic refresh switched off while two reads wait: only the manual refresh still runs.
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 60, revision: "r1"))
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true)
+        #expect(await waitFor { startedIds().count == 4 })
+        reader.refresh(account: accounts[5])
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 0, revision: "r2"))
+        released.withLock { $0 = true }
+        #expect(await waitFor { startedIds().count == 5 && accounts.allSatisfy { !reader.isLoading(accountId: $0.id) } })
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(Set(startedIds()) == [1301, 1302, 1303, 1304, 1306])
+
+        // The page that queued the reads goes away: its waiting reads go with it.
+        started.withLock { $0 = [] }
+        released.withLock { $0 = false }
+        let pageReader = NativeUsageReader()
+        let page = Task { @MainActor in
+            await pageReader.driveWhileVisible(store: store, resetThrottle: true) { store.accounts }
+        }
+        #expect(await waitFor { startedIds().count == 4 })
+        page.cancel()
+        await page.value
+        released.withLock { $0 = true }
+        #expect(await waitFor { accounts.allSatisfy { !pageReader.isLoading(accountId: $0.id) } })
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(startedIds().count == 4)
+    }
+
+    @Test("Saved refresh settings win over an earlier /config/key-quota read that answers late")
+    @MainActor
+    func savedSettingsWinOverLateReads() async throws {
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard Self.route(payload).path == "/config/key-quota" else { return "null" }
+            requests.withLock { $0 += 1 }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !released.withLock({ $0 }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            if failing.withLock({ $0 }) {
+                throw RustBridgeError("设置读取超时")
+            }
+            return #"{"seconds":60,"revision":"r-old"}"#
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://parity.example.invalid:true:9")
+
+        // A late success must not switch automatic refresh back on.
+        let lateSuccess = Task { @MainActor in await reader.loadKeyQuotaSettings() }
+        #expect(await waitFor { requests.withLock { $0 } == 1 })
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 0, revision: "r-saved"))
+        released.withLock { $0 = true }
+        await lateSuccess.value
+        #expect(reader.keyQuotaSettings.seconds == 0)
+        #expect(reader.keyQuotaSettings.revision == "r-saved")
+        #expect(reader.keyQuotaSettings.ready)
+
+        // A late failure must not invalidate the saved settings.
+        released.withLock { $0 = false }
+        failing.withLock { $0 = true }
+        let lateFailure = Task { @MainActor in await reader.loadKeyQuotaSettings() }
+        #expect(await waitFor { requests.withLock { $0 } == 2 })
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 30, revision: "r-saved-2"))
+        released.withLock { $0 = true }
+        await lateFailure.value
+        #expect(reader.keyQuotaSettings.error.isEmpty)
+        #expect(reader.keyQuotaSettings.ready)
+        #expect(reader.keyQuotaSettings.seconds == 30)
+
+        // A read nobody overtook still applies.
+        failing.withLock { $0 = false }
+        await reader.loadKeyQuotaSettings()
+        #expect(reader.keyQuotaSettings.seconds == 60)
+        #expect(reader.keyQuotaSettings.revision == "r-old")
     }
 
     // MARK: Display

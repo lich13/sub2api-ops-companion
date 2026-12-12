@@ -202,9 +202,15 @@ public struct QuickPanelRootView: View {
                     }
                 }
             }
-            .task(id: "\(store.connectionKey):\(store.state.online):\(store.state.foreground != false)") {
+            .task(id: "\(store.connectionKey):\(store.state.online)") {
                 // Visible groups page: due API Key balances are read here too, sharing the accounts page's reader.
-                await NativeUsageReader.shared.driveWhileVisible(store: store, resetThrottle: false) {
+                // The panel never activates the app, so its own visibility (this view only exists while shown)
+                // gates the reads rather than the main window's foreground state.
+                await NativeUsageReader.shared.driveWhileVisible(
+                    store: store,
+                    resetThrottle: false,
+                    requiresForeground: false
+                ) {
                     quickApiKeyAccounts
                 }
             }

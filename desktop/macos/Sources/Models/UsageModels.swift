@@ -14,8 +14,6 @@ public final class AccountUsageSlot {
     public var errorIdentity: String = ""
     public var errorMessage: String?
     @ObservationIgnored fileprivate var lastIdentity: String = ""
-    @ObservationIgnored fileprivate var cooldownIdentity: String = ""
-    @ObservationIgnored fileprivate var cooldownUntil: Date?
     @ObservationIgnored fileprivate var requestSeq: UInt64 = 0
     @ObservationIgnored fileprivate var account: Account?
     // `lastRead` in `UsageCell.tsx`: snapshot-driven re-reads of non-API-Key accounts.
@@ -39,8 +37,6 @@ public final class AccountUsageSlot {
         errorIdentity = ""
         errorMessage = nil
         lastIdentity = ""
-        cooldownIdentity = ""
-        cooldownUntil = nil
         requestSeq &+= 1
         seenIdentity = nil
         seenUsage = nil
@@ -82,8 +78,13 @@ public final class NativeUsageReader {
     private var regularQueue: [Int] = []
     private var regularHead: Int = 0
     private var queuedIdentities: [Int: String] = [:]
+    // Queued reads started by `enqueueIfNeeded`; manual refreshes are never dropped.
+    private var automaticQueued: Set<Int> = []
+    // Driver loops of visible pages and the accounts each one reads (`current` in `nativeUsage.ts`).
+    private var visibleConsumers: [Int: Set<Int>] = [:]
+    private var nextConsumerId: Int = 0
+    private var settingsSeq: UInt64 = 0
     private let maxConcurrency = 4
-    private static let failureCooldown: TimeInterval = 60
     static let snapshotReadThrottle: TimeInterval = 60
     static let readFailureMessage = "用量读取失败，请重新查询"
     static let keyQuotaFailureMessage = "余额读取失败，请重新查询"
@@ -96,6 +97,19 @@ public final class NativeUsageReader {
         regularQueue.removeAll()
         regularHead = 0
         queuedIdentities.removeAll()
+        automaticQueued.removeAll()
+    }
+
+    private func dequeue(accountId: Int) {
+        queuedIdentities.removeValue(forKey: accountId)
+        automaticQueued.remove(accountId)
+    }
+
+    private func enqueueAutomatic(accountId: Int, identity: String) {
+        if queuedIdentities[accountId] == nil {
+            automaticQueued.insert(accountId)
+        }
+        enqueueRegular(accountId: accountId, identity: identity)
     }
 
     private func enqueueRegular(accountId: Int, identity: String) {
@@ -116,7 +130,7 @@ public final class NativeUsageReader {
         priorityQueue.append(accountId)
     }
 
-    private func popNextQueued() -> (accountId: Int, identity: String)? {
+    private func popNextQueued() -> (accountId: Int, identity: String, automatic: Bool)? {
         while priorityHead < priorityQueue.count {
             let id = priorityQueue[priorityHead]
             priorityHead += 1
@@ -125,7 +139,7 @@ public final class NativeUsageReader {
                 priorityHead = 0
             }
             if let identity = queuedIdentities.removeValue(forKey: id) {
-                return (id, identity)
+                return (id, identity, automaticQueued.remove(id) != nil)
             }
         }
         while regularHead < regularQueue.count {
@@ -139,7 +153,7 @@ public final class NativeUsageReader {
                 regularHead = 0
             }
             if let identity = queuedIdentities.removeValue(forKey: id) {
-                return (id, identity)
+                return (id, identity, automaticQueued.remove(id) != nil)
             }
         }
         return nil
@@ -173,6 +187,7 @@ public final class NativeUsageReader {
         }
         resetQueue()
         activeSlots = 0
+        settingsSeq &+= 1
         keyQuotaSettings.seconds = 60
         keyQuotaSettings.revision = ""
         keyQuotaSettings.loaded = false
@@ -226,7 +241,13 @@ public final class NativeUsageReader {
 
     // MARK: Key quota refresh settings
 
+    /// Saved settings win over any `/config/key-quota` read still in flight.
     public func applyKeyQuotaSettings(_ reply: KeyQuotaGlobalConfig) {
+        settingsSeq &+= 1
+        storeKeyQuotaSettings(reply)
+    }
+
+    private func storeKeyQuotaSettings(_ reply: KeyQuotaGlobalConfig) {
         keyQuotaSettings.seconds = reply.seconds
         keyQuotaSettings.revision = reply.revision
         keyQuotaSettings.loaded = true
@@ -234,15 +255,16 @@ public final class NativeUsageReader {
     }
 
     public func loadKeyQuotaSettings() async {
-        let capturedGen = generation
+        settingsSeq &+= 1
+        let seq = settingsSeq
         do {
             let reply: KeyQuotaGlobalConfig = try await RustBridge.shared.api("GET", "/config/key-quota")
-            guard generation == capturedGen else { return }
-            applyKeyQuotaSettings(reply)
+            guard settingsSeq == seq else { return }
+            storeKeyQuotaSettings(reply)
         } catch is CancellationError {
             return
         } catch {
-            guard generation == capturedGen else { return }
+            guard settingsSeq == seq else { return }
             keyQuotaSettings.error = error.localizedDescription
         }
     }
@@ -278,6 +300,7 @@ public final class NativeUsageReader {
             : accountById
         slots = slots.filter { lookup[$0.key] != nil }
         queuedIdentities = queuedIdentities.filter { lookup[$0.key] != nil }
+        automaticQueued = automaticQueued.filter { lookup[$0] != nil }
         let quotaInterval = keyQuotaActive && keyQuotaSettings.ready ? keyQuotaSettings.seconds : 0
         for account in accounts where account.usage?.native_read == true {
             let identity = usageIdentity(for: account, accountById: lookup)
@@ -287,12 +310,9 @@ public final class NativeUsageReader {
             guard !s.isLoading, !s.manualBusy else { continue }
             if account.type == "apikey" {
                 guard quotaInterval > 0 else { continue }
-                if s.cooldownIdentity == identity, let until = s.cooldownUntil, now < until {
-                    continue
-                }
                 let due = keyQuotaDue(account: account, slot: s, identity: identity, accountById: lookup, seconds: quotaInterval)
                 guard due <= now.timeIntervalSince1970 else { continue }
-                enqueueRegular(accountId: account.id, identity: identity)
+                enqueueAutomatic(accountId: account.id, identity: identity)
             } else {
                 guard s.seenIdentity != identity || s.seenUsage != account.usage else { continue }
                 s.seenIdentity = identity
@@ -302,13 +322,14 @@ public final class NativeUsageReader {
                 }
                 s.throttleIdentity = identity
                 s.throttleAt = now
-                enqueueRegular(accountId: account.id, identity: identity)
+                enqueueAutomatic(accountId: account.id, identity: identity)
             }
         }
         pumpQueue()
     }
 
-    /// `max(checked_at + seconds, retry_at)` from the `tick` loop in `UsageCell.tsx`.
+    /// `max(checked_at + seconds, retry_at)` from the `tick` loop in `UsageCell.tsx`. A failed read stores
+    /// `checked_at` = now, so failures retry on the same interval instead of a fixed cooldown.
     private func keyQuotaDue(
         account: Account,
         slot s: AccountUsageSlot,
@@ -336,28 +357,36 @@ public final class NativeUsageReader {
         var soonest = Double.infinity
         for account in accounts where account.type == "apikey" && account.usage?.native_read == true {
             let identity = usageIdentity(for: account, accountById: lookup)
-            let s = slot(for: account.id)
-            var due = keyQuotaDue(account: account, slot: s, identity: identity, accountById: lookup, seconds: keyQuotaSettings.seconds)
-            if s.cooldownIdentity == identity, let until = s.cooldownUntil {
-                due = max(due, until.timeIntervalSince1970)
-            }
+            let due = keyQuotaDue(
+                account: account,
+                slot: slot(for: account.id),
+                identity: identity,
+                accountById: lookup,
+                seconds: keyQuotaSettings.seconds
+            )
             soonest = min(soonest, due)
         }
         return min(30, max(1, soonest - now.timeIntervalSince1970))
     }
 
-    /// Foreground loop of a visible page (accounts page or quick-panel groups): loads the refresh settings,
-    /// then keeps queueing due reads until the calling task is cancelled.
+    /// Loop of a visible page (accounts page or quick-panel groups): loads the refresh settings, then keeps
+    /// queueing due reads until the calling task is cancelled. The accounts page also needs the main window
+    /// in the foreground; the quick panel only runs while it is shown.
     public func driveWhileVisible(
         store: AppStore,
         resetThrottle: Bool,
+        requiresForeground: Bool = true,
         accounts: @MainActor () -> [Account]
     ) async {
-        guard store.state.online, store.state.foreground != false else { return }
+        guard store.state.online, !requiresForeground || store.state.foreground != false else { return }
         bindConnection(store.connectionKey)
         if resetThrottle {
             resetReadThrottle()
         }
+        let consumer = nextConsumerId
+        nextConsumerId += 1
+        visibleConsumers[consumer] = Set(accounts().map(\.id))
+        defer { endConsumer(consumer) }
         var first = true
         while !Task.isCancelled {
             let hasApiKey = store.accounts.contains { $0.type == "apikey" }
@@ -367,6 +396,7 @@ public final class NativeUsageReader {
             }
             first = false
             let list = accounts()
+            visibleConsumers[consumer] = Set(list.map(\.id))
             enqueueIfNeeded(
                 accounts: list,
                 accountById: store.accountById,
@@ -376,6 +406,30 @@ public final class NativeUsageReader {
             let delay = nextWakeDelay(accounts: list, accountById: store.accountById)
             try? await Task.sleep(for: .seconds(delay))
         }
+    }
+
+    /// A page that stops being visible drops the automatic reads no other visible page still wants.
+    private func endConsumer(_ consumer: Int) {
+        guard visibleConsumers.removeValue(forKey: consumer) != nil else { return }
+        let wanted = visibleConsumers.values.reduce(into: Set<Int>()) { $0.formUnion($1) }
+        for accountId in automaticQueued where !wanted.contains(accountId) {
+            dropAutomatic(accountId: accountId)
+        }
+    }
+
+    /// An automatic read is still wanted when it dequeues: API Key reads need automatic refresh switched on.
+    private func wantsAutomaticRead(accountId: Int) -> Bool {
+        guard slots[accountId]?.account?.type == "apikey" else { return true }
+        return keyQuotaSettings.ready && keyQuotaSettings.seconds > 0
+    }
+
+    private func dropAutomatic(accountId: Int) {
+        dequeue(accountId: accountId)
+        guard let s = slots[accountId] else { return }
+        // The snapshot is read again once a page wants it.
+        s.seenIdentity = nil
+        s.seenUsage = nil
+        s.throttleIdentity = ""
     }
 
     // MARK: Accepting readings
@@ -473,7 +527,7 @@ public final class NativeUsageReader {
                 identity = fallbackIdentity
             }
         }
-        queuedIdentities.removeValue(forKey: account.id)
+        dequeue(accountId: account.id)
         let s = slot(for: account.id)
         s.requestSeq &+= 1
         s.isLoading = false
@@ -481,8 +535,6 @@ public final class NativeUsageReader {
         store(summary, identity: identity, in: s)
         s.errorIdentity = ""
         s.errorMessage = nil
-        s.cooldownIdentity = ""
-        s.cooldownUntil = nil
         s.throttleIdentity = identity
         s.throttleAt = Date()
     }
@@ -539,7 +591,7 @@ public final class NativeUsageReader {
 
     /// Drops the cached reading so the next read starts from the snapshot, as saving a token does in `UsageCell.tsx`.
     public func invalidate(accountId: Int) {
-        queuedIdentities.removeValue(forKey: accountId)
+        dequeue(accountId: accountId)
         let s = slot(for: accountId)
         s.requestSeq &+= 1
         s.isLoading = false
@@ -547,8 +599,6 @@ public final class NativeUsageReader {
         s.overrideSummary = nil
         s.errorIdentity = ""
         s.errorMessage = nil
-        s.cooldownIdentity = ""
-        s.cooldownUntil = nil
         s.keyQuotaReadIdentity = ""
     }
 
@@ -568,9 +618,8 @@ public final class NativeUsageReader {
         s.account = account
         s.errorMessage = nil
         s.errorIdentity = ""
-        s.cooldownUntil = nil
-        s.cooldownIdentity = ""
         if !s.isLoading {
+            automaticQueued.remove(account.id)
             enqueuePriority(accountId: account.id, identity: identity)
         }
         pumpQueue()
@@ -587,9 +636,8 @@ public final class NativeUsageReader {
             s.account = account
             s.errorMessage = nil
             s.errorIdentity = ""
-            s.cooldownUntil = nil
-            s.cooldownIdentity = ""
             if !s.isLoading {
+                automaticQueued.remove(account.id)
                 enqueueRegular(accountId: account.id, identity: identity)
             }
         }
@@ -602,6 +650,9 @@ public final class NativeUsageReader {
         while activeSlots < maxConcurrency, let item = popNextQueued() {
             let accountId = item.accountId
             let identity = item.identity
+            if item.automatic && !wantsAutomaticRead(accountId: accountId) {
+                continue
+            }
             let s = slot(for: accountId)
             s.requestSeq &+= 1
             let capturedSeq = s.requestSeq
@@ -637,13 +688,9 @@ public final class NativeUsageReader {
                     self.store(summary, identity: identity, in: target)
                     target.errorIdentity = ""
                     target.errorMessage = nil
-                    target.cooldownIdentity = ""
-                    target.cooldownUntil = nil
                 case .failure(let error):
                     target.errorIdentity = identity
                     target.errorMessage = error.localizedDescription
-                    target.cooldownIdentity = identity
-                    target.cooldownUntil = Date().addingTimeInterval(Self.failureCooldown)
                     if let fallback = self.failureSummary(for: target, identity: identity) {
                         self.store(fallback, identity: identity, in: target)
                     }
