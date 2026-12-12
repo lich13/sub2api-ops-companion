@@ -1,10 +1,77 @@
 import SwiftUI
 
+/// Matches the result area of `desktop/src/ModelTestDialog.tsx` and `desktop/src/ModelFingerprintResult.tsx`.
 public struct ModelFingerprintResultView: View {
     public let job: ModelTestJob
 
     public init(job: ModelTestJob) {
         self.job = job
+    }
+
+    /// Engine, planned groups and verdict mode the task ran with.
+    public static func sourceLine(_ job: ModelTestJob) -> String {
+        let verdict = job.verdict_mode == "relaxed"
+            ? "宽松模式 · \(job.degraded_model_id ?? DefaultModelId.legacyDegraded.rawValue)"
+            : "严格模式"
+        return "\(ModelTestEngine.name(for: job.engine)) · \(job.planned_groups ?? 3) 组 · \(verdict)"
+    }
+
+    /// Relaxed-mode verdict for finished non-LM Detector tasks.
+    public static func relaxedVerdict(_ job: ModelTestJob) -> String? {
+        guard job.verdict_mode == "relaxed", job.engine != "lm_detector", job.isTerminal,
+              let outcome = job.classification?.outcome
+        else { return nil }
+        switch outcome {
+        case "degraded": return "判定降智"
+        case "normal": return "未命中降智模型"
+        default: return "无法判定"
+        }
+    }
+
+    public static func fingerprintLabel(_ report: ModelFingerprintReport?) -> String {
+        switch report?.decision {
+        case "not_model": return "序列异常，无法分析"
+        case "unscorable": return "有效样本不足，无法分析"
+        default:
+            if let name = report?.prediction_name, !name.isEmpty { return name }
+            return "等待分析"
+        }
+    }
+
+    public static func fingerprintQualifier(_ report: ModelFingerprintReport?) -> String {
+        let base = report?.decision == "partial"
+            ? "初步结果"
+            : ((report?.results ?? []).isEmpty ? "" : "汇总结果")
+        return base + (report?.merged_class == true ? " · 合并类别，无法区分" : "")
+    }
+
+    public static func returnedModelsText(_ job: ModelTestJob) -> String {
+        let models = job.returned_models ?? []
+        return models.isEmpty ? "—" : models.joined(separator: "、")
+    }
+
+    public static func confidenceText(_ value: Double?) -> String {
+        value.map { String(format: "%.2f%%", $0 * 100.0) } ?? "—"
+    }
+
+    public static func scoreText(_ value: Double?) -> String {
+        value.map { String(format: "%.3f", $0) } ?? "—"
+    }
+
+    public static func diagnosticsSummary(_ diag: ModelTestGroupDiagnostics) -> String {
+        let proto = diag.response_protocol ?? diag.protocol ?? "—"
+        let http = diag.http_status.map(String.init) ?? "—"
+        let contentType = diag.content_type.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+        let firstType = diag.first_event_type.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+        let firstMs = diag.first_event_ms.map { String(format: "%.2fs", $0 / 1000.0) } ?? "—"
+        let lastType = diag.last_event_type.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+        let out = diag.output_tokens.map(String.init) ?? "—"
+        let maxOut = diag.max_output_tokens.map { " / \($0)" } ?? ""
+        let reasoning = diag.reasoning_tokens.map(String.init) ?? "—"
+        let bytes = diag.bytes ?? 0
+        let end = diag.end_reason.flatMap { $0.isEmpty ? nil : $0 } ?? "—"
+        return "\(proto) · HTTP \(http) · \(contentType) · 首事件 \(firstType) · \(firstMs) · 末事件 \(lastType)"
+            + " · 输出 Token \(out)\(maxOut) · 思考 Token \(reasoning) · 接收 \(bytes) bytes · 结束 \(end)"
     }
 
     public var body: some View {
@@ -29,11 +96,33 @@ public struct ModelFingerprintResultView: View {
                 }
             }
 
+            Text(Self.sourceLine(job))
+                .font(DS.fontResetTime)
+                .foregroundStyle(DS.muted)
+
+            if let verdict = Self.relaxedVerdict(job) {
+                Text(verdict)
+                    .font(DS.fontCompactSemibold)
+                    .foregroundStyle(job.classification?.outcome == "degraded" ? DS.bad : DS.ink)
+            }
+
+            if job.engine == "lm_detector" {
+                HStack(spacing: 8) {
+                    Text(verbatim: Self.fingerprintLabel(job.report))
+                        .font(DS.fontCompactSemibold)
+                        .foregroundStyle(DS.ink)
+                    let qualifier = Self.fingerprintQualifier(job.report)
+                    if !qualifier.isEmpty {
+                        Text(qualifier)
+                            .font(DS.fontResetTime)
+                            .foregroundStyle(DS.muted)
+                    }
+                }
+            }
+
             HStack(spacing: 12) {
-                metricPill("检测源", value: "\(ModelTestEngine.name(for: job.engine)) · \(job.planned_groups ?? 3) 组")
                 if let pred = job.report?.prediction_name ?? job.report?.prediction, !pred.isEmpty {
-                    let suffix = job.report?.merged_class == true ? "（合并类别）" : ""
-                    metricPill("汇总预测", value: pred + suffix)
+                    metricPill("指纹推测", value: pred)
                 }
                 if let prob = job.report?.probability {
                     let digits = job.engine == "lm_detector" ? 2 : 1
@@ -48,14 +137,18 @@ public struct ModelFingerprintResultView: View {
                 }
             }
 
-            if job.queued_at != nil || job.started_at != nil || job.requested_model != nil {
+            if let req = job.requested_model, !req.isEmpty {
                 HStack(spacing: 12) {
-                    if let req = job.requested_model, !req.isEmpty {
-                        metricPill("请求模型", value: req, mono: true)
-                    }
+                    metricPill("请求模型", value: req, mono: true)
                     if let fwd = job.forwarded_model, !fwd.isEmpty, fwd != job.requested_model {
                         metricPill("转发模型", value: fwd, mono: true)
                     }
+                    metricPill("返回模型", value: Self.returnedModelsText(job), mono: true)
+                }
+            }
+
+            if job.queued_at != nil || job.started_at != nil {
+                HStack(spacing: 12) {
                     if let queued = job.queued_at {
                         metricPill("排队时间", value: BeijingTime.fullTime(queued))
                     }
@@ -72,43 +165,7 @@ public struct ModelFingerprintResultView: View {
             }
 
             if let candidates = job.report?.results, !candidates.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("候选模型分布")
-                        .font(DS.fontResetTimeSemibold)
-                        .foregroundStyle(DS.muted)
-                    ForEach(Array(candidates.prefix(5).enumerated()), id: \.offset) { _, cand in
-                        let pct = cand.probability.map { min(100, max(0, $0 * 100.0)) }
-                        HStack(spacing: 8) {
-                            Text(verbatim: cand.display_name ?? cand.model)
-                                .font(DS.fontCompact)
-                                .foregroundStyle(DS.ink)
-                                .frame(width: 170, alignment: .leading)
-                                .lineLimit(1)
-                            if let pct {
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(DS.line)
-                                        Capsule()
-                                            .fill(DS.accent)
-                                            .frame(width: geo.size.width * CGFloat(pct / 100.0))
-                                    }
-                                }
-                                .frame(height: 5)
-                                Text(String(format: "%.1f%%", pct))
-                                    .font(DS.fontPriorityMeta)
-                                    .monospacedDigit()
-                                    .foregroundStyle(DS.ink)
-                                    .frame(width: 48, alignment: .trailing)
-                            } else if let sc = cand.score {
-                                Spacer()
-                                Text(String(format: "%.3f", sc))
-                                    .font(DS.fontPriorityMeta)
-                                    .monospacedDigit()
-                                    .foregroundStyle(DS.muted)
-                            }
-                        }
-                    }
-                }
+                candidateTable(candidates)
             }
 
             if let groups = job.groups, !groups.isEmpty {
@@ -151,11 +208,12 @@ public struct ModelFingerprintResultView: View {
                                 Spacer(minLength: 0)
                             }
                             if let diag = g.diagnostics {
-                                Text(diagnosticsSummary(diag))
+                                Text(Self.diagnosticsSummary(diag))
                                     .font(DS.fontUsageStat)
                                     .monospacedDigit()
                                     .foregroundStyle(DS.muted)
-                                    .lineLimit(1)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
                             }
                             if let gErr = g.error, !gErr.isEmpty {
                                 Text(verbatim: gErr)
@@ -180,12 +238,59 @@ public struct ModelFingerprintResultView: View {
                     .foregroundStyle(disp.marked == true ? DS.bad : DS.ink)
             }
 
-            if let err = job.error, !err.isEmpty, job.status != "completed" {
+            if let err = job.error, !err.isEmpty {
                 DiagnosticTextView(text: err)
             }
         }
         .padding(12)
         .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surfaceSubtle)
+    }
+
+    private func candidateTable(_ candidates: [ModelFingerprintCandidateScore]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
+            GridRow {
+                Text("候选模型")
+                Color.clear.frame(height: 1)
+                Text("排名分数")
+                Text("置信度")
+            }
+            .font(DS.fontResetTimeSemibold)
+            .foregroundStyle(DS.muted)
+            ForEach(Array(candidates.prefix(5).enumerated()), id: \.offset) { index, cand in
+                GridRow {
+                    HStack(spacing: 6) {
+                        Text("\(index + 1)")
+                            .font(DS.fontUsageStat)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.muted)
+                        Text(verbatim: cand.display_name ?? cand.model)
+                            .font(DS.fontCompact)
+                            .foregroundStyle(DS.ink)
+                            .lineLimit(1)
+                    }
+                    .frame(width: 180, alignment: .leading)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(DS.line)
+                            Capsule()
+                                .fill(DS.accent)
+                                .frame(width: geo.size.width * CGFloat(min(1, max(0, cand.probability ?? 0))))
+                        }
+                    }
+                    .frame(height: 5)
+                    Text(Self.scoreText(cand.score))
+                        .font(DS.fontPriorityMeta)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.muted)
+                        .gridColumnAlignment(.trailing)
+                    Text(Self.confidenceText(cand.probability))
+                        .font(DS.fontPriorityMeta)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.ink)
+                        .gridColumnAlignment(.trailing)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -252,16 +357,6 @@ public struct ModelFingerprintResultView: View {
         }
         .padding(8)
         .linearSurface(.flat, radius: DS.badgeRadius, background: DS.surface)
-    }
-
-    private func diagnosticsSummary(_ diag: ModelTestGroupDiagnostics) -> String {
-        let proto = diag.response_protocol ?? diag.protocol ?? "—"
-        let http = diag.http_status.map(String.init) ?? "—"
-        let out = diag.output_tokens.map(String.init) ?? "—"
-        let maxOut = diag.max_output_tokens.map { "/\($0)" } ?? ""
-        let bytes = diag.bytes ?? 0
-        let end = diag.end_reason ?? "—"
-        return "\(proto) · HTTP \(http) · 输出 \(out)\(maxOut) tok · \(bytes) B · \(end)"
     }
 
     private func dispositionSummary(_ disp: ModelTestAutomaticDisposition) -> String {

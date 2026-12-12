@@ -405,5 +405,62 @@ struct DialogParityTests {
         #expect(ModelDetectionSheet.notificationLabel(stale) == "投递失败")
         #expect(ModelDetectionSheet.notificationLabel(try Self.detection("")) == nil)
     }
+
+    // MARK: - Model test
+
+    static func modelTestJob(status: String = "completed", _ fields: String) throws -> ModelTestJob {
+        let json = #"{"id":"0123456789abcdef0123456789abcdef","status":"\#(status)""# + fields + "}"
+        return try JSONDecoder().decode(ModelTestJob.self, from: Data(json.utf8))
+    }
+
+    @Test("Model test result shows verdict mode, returned models, decision labels, diagnostics and candidate scores")
+    @MainActor
+    func modelTestResultFields() throws {
+        let relaxed = try Self.modelTestJob(#","engine":"modeltrace","planned_groups":3,"verdict_mode":"relaxed","degraded_model_id":"gpt-mini","classification":{"outcome":"normal"},"returned_models":["gpt-a","gpt-b"]"#)
+        #expect(ModelFingerprintResultView.sourceLine(relaxed) == "ModelTrace · 3 组 · 宽松模式 · gpt-mini")
+        #expect(ModelFingerprintResultView.relaxedVerdict(relaxed) == "未命中降智模型")
+        #expect(ModelFingerprintResultView.returnedModelsText(relaxed) == "gpt-a、gpt-b")
+
+        let strictLM = try Self.modelTestJob(#","engine":"lm_detector","planned_groups":1,"classification":{"outcome":"degraded"}"#)
+        #expect(ModelFingerprintResultView.sourceLine(strictLM) == "LM Detector · 1 组 · 严格模式")
+        #expect(ModelFingerprintResultView.relaxedVerdict(strictLM) == nil)
+        #expect(ModelFingerprintResultView.returnedModelsText(strictLM) == "—")
+        let runningRelaxed = try Self.modelTestJob(status: "running", #","verdict_mode":"relaxed","classification":{"outcome":"degraded"}"#)
+        #expect(ModelFingerprintResultView.relaxedVerdict(runningRelaxed) == nil)
+
+        func report(_ json: String) throws -> ModelFingerprintReport {
+            try JSONDecoder().decode(ModelFingerprintReport.self, from: Data(json.utf8))
+        }
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"not_model","prediction_name":"X"}"#)) == "序列异常，无法分析")
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"unscorable"}"#)) == "有效样本不足，无法分析")
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"partial","prediction_name":"GPT-5"}"#)) == "GPT-5")
+        #expect(ModelFingerprintResultView.fingerprintLabel(nil) == "等待分析")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"decision":"partial","merged_class":true}"#)) == "初步结果 · 合并类别，无法区分")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"results":[{"model":"m"}]}"#)) == "汇总结果")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(nil) == "")
+        #expect(ModelFingerprintResultView.scoreText(0.12345) == "0.123")
+        #expect(ModelFingerprintResultView.scoreText(nil) == "—")
+        #expect(ModelFingerprintResultView.confidenceText(0.98765) == "98.77%")
+        #expect(ModelFingerprintResultView.confidenceText(nil) == "—")
+
+        let diag = try JSONDecoder().decode(
+            ModelTestGroupDiagnostics.self,
+            from: Data(#"{"response_protocol":"responses","http_status":200,"content_type":"text/event-stream","first_event_type":"response.created","first_event_ms":1234,"last_event_type":"response.completed","output_tokens":64,"max_output_tokens":128,"reasoning_tokens":32,"bytes":2048,"end_reason":"completed"}"#.utf8)
+        )
+        #expect(
+            ModelFingerprintResultView.diagnosticsSummary(diag)
+                == "responses · HTTP 200 · text/event-stream · 首事件 response.created · 1.23s · 末事件 response.completed · 输出 Token 64 / 128 · 思考 Token 32 · 接收 2048 bytes · 结束 completed"
+        )
+    }
+
+    @Test("Model test keeps a running task's model and does not insert the global detection model")
+    func modelTestDefaultSelection() {
+        let models = [ModelOption(id: "gpt-first", display_name: nil), ModelOption(id: "gpt-override", display_name: nil)]
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: "gpt-old", latestRunning: true) == "gpt-old")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: "gpt-old") == "gpt-override")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: nil, latestRequestedModel: nil, currentSelected: "gpt-first") == "gpt-first")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: nil, currentSelected: "gpt-first", userSelected: true) == "gpt-first")
+        #expect(ModelTestSheet.resolveSelectedModel(models: [], policyModelId: nil, latestRequestedModel: nil) == "")
+    }
 }
 }
