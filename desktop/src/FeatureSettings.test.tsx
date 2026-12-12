@@ -610,3 +610,56 @@ it("rereads settings after a read was cut off by going to the background", async
   expect(reads).toBe(2);
   expect(form("恢复、测活与模型检测")).toBeTruthy();
 });
+
+it("keeps instance management and the IP and Sub2API tabs usable while settings cannot be read", async () => {
+  const read = vi.mocked(api).getMockImplementation()!;
+  vi.mocked(api).mockImplementation(async (method, path, body) => {
+    if (method === "GET" && path === "/config") throw new Error("配置读取失败");
+    if (method === "GET" && path === "/connection-status")
+      return {
+        state: "ok",
+        endpoint: "verify",
+        http_status: 200,
+        message: "连接正常",
+        retryable: false,
+        checked_at: "2026-10-07T00:00:00Z",
+      } as never;
+    return read(method, path, body);
+  });
+  await openFeatures();
+  expect(
+    container.querySelector('[data-page="features"] > .bad-text')?.textContent,
+  ).toContain("配置读取失败");
+  expect(
+    container.querySelector("#feature-panel-recovery")?.textContent,
+  ).toContain("设置读取失败，重试后可编辑");
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("#feature-tab-ip")!.click(),
+  );
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  expect(
+    container.querySelector("#feature-panel-ip")?.hasAttribute("hidden"),
+  ).toBe(false);
+  expect(
+    container.querySelector("#feature-panel-ip")?.childElementCount,
+  ).toBeGreaterThan(0);
+
+  const settings = [
+    ...container.querySelectorAll<HTMLButtonElement>(".bottom-nav button"),
+  ].find((button) => button.textContent === "设置")!;
+  await act(async () => settings.click());
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
+  const page = container.querySelector('[data-page="settings"]')!;
+  expect(page.querySelector(":scope > .bad-text")?.textContent).toContain(
+    "配置读取失败",
+  );
+  expect(page.querySelector(".instance-management-card h2")?.textContent).toBe(
+    "Sub2API 实例管理",
+  );
+  expect(page.textContent).toContain("断开连接并删除本机 Key");
+  expect(page.textContent).toContain("设置读取失败，重试后可编辑");
+});

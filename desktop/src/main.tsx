@@ -1349,37 +1349,33 @@ function Workspace({
                         <SnapshotObservedTime fallback={snap.observed_at} />
                       </span>
                     </div>
-                    {config ? (
-                      <LazySettingsView
-                        page="features"
-                        active={page === "features"}
-                        config={config}
-                        accounts={accounts}
-                        state={state}
-                        runtimeVersion={runtimeVersion}
-                        onChange={(key, value) =>
-                          setConfig((prev) =>
-                            prev ? { ...prev, [key]: value } : prev,
-                          )
-                        }
-                        onMessage={setToast}
-                        onError={report}
-                        beforeConnectionChange={beforeConnectionChange}
-                        onSwitchConnection={(item) =>
-                          void switchConnection(item)
-                        }
-                        onOpenConnectionModal={setConnectionModal}
-                        onFeatureTabChange={setFeatureSubtab}
-                        switchingUrl={switchingUrl}
-                      />
-                    ) : configError ? (
+                    {!config && configError && (
                       <p className="bad-text" role="alert">
                         {configError}{" "}
                         <button onClick={retryConfig}>重试</button>
                       </p>
-                    ) : (
-                      <Empty icon="loading" text="正在读取设置" />
                     )}
+                    <LazySettingsView
+                      page="features"
+                      active={page === "features"}
+                      config={config}
+                      configFailed={!!configError}
+                      accounts={accounts}
+                      state={state}
+                      runtimeVersion={runtimeVersion}
+                      onChange={(key, value) =>
+                        setConfig((prev) =>
+                          prev ? { ...prev, [key]: value } : prev,
+                        )
+                      }
+                      onMessage={setToast}
+                      onError={report}
+                      beforeConnectionChange={beforeConnectionChange}
+                      onSwitchConnection={(item) => void switchConnection(item)}
+                      onOpenConnectionModal={setConnectionModal}
+                      onFeatureTabChange={setFeatureSubtab}
+                      switchingUrl={switchingUrl}
+                    />
                   </div>
                 )}
                 {(page === "settings" || visitedRetained.settings) && (
@@ -1397,54 +1393,32 @@ function Workspace({
                       </span>
                     </div>
                     <ConnectionStatusCard connectionKey={connectionKey} />
-                    {config ? (
-                      <LazySettingsView
-                        page="settings"
-                        active={page === "settings"}
-                        config={config}
-                        accounts={accounts}
-                        state={state}
-                        runtimeVersion={runtimeVersion}
-                        onChange={(key, value) =>
-                          setConfig((prev) =>
-                            prev ? { ...prev, [key]: value } : prev,
-                          )
-                        }
-                        onMessage={setToast}
-                        onError={report}
-                        beforeConnectionChange={beforeConnectionChange}
-                        onSwitchConnection={(item) =>
-                          void switchConnection(item)
-                        }
-                        onOpenConnectionModal={setConnectionModal}
-                        switchingUrl={switchingUrl}
-                      />
-                    ) : (
-                      <div className="settings-stack">
-                        {configError && (
-                          <p className="bad-text" role="alert">
-                            {configError}{" "}
-                            <button onClick={retryConfig}>重试</button>
-                          </p>
-                        )}
-                        <ClientUpdateCard
-                          runtimeVersion={runtimeVersion}
-                          onError={report}
-                        />
-                        <section className="settings-card">
-                          <ConnectionView
-                            key={`${state.preferences.base_url}:${activeConnection?.name ?? ""}`}
-                            state={state}
-                            onError={report}
-                            beforeChange={beforeConnectionChange}
-                            onSwitchSaved={(item) =>
-                              void switchConnection(item)
-                            }
-                            switchingUrl={switchingUrl}
-                          />
-                        </section>
-                      </div>
+                    {!config && configError && (
+                      <p className="bad-text" role="alert">
+                        {configError}{" "}
+                        <button onClick={retryConfig}>重试</button>
+                      </p>
                     )}
+                    <LazySettingsView
+                      page="settings"
+                      active={page === "settings"}
+                      config={config}
+                      configFailed={!!configError}
+                      accounts={accounts}
+                      state={state}
+                      runtimeVersion={runtimeVersion}
+                      onChange={(key, value) =>
+                        setConfig((prev) =>
+                          prev ? { ...prev, [key]: value } : prev,
+                        )
+                      }
+                      onMessage={setToast}
+                      onError={report}
+                      beforeConnectionChange={beforeConnectionChange}
+                      onSwitchConnection={(item) => void switchConnection(item)}
+                      onOpenConnectionModal={setConnectionModal}
+                      switchingUrl={switchingUrl}
+                    />
                   </div>
                 )}
                 {(page === "accounts" ||

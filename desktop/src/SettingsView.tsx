@@ -50,6 +50,7 @@ export default function SettingsView({
   page,
   active = true,
   config,
+  configFailed = false,
   accounts,
   state,
   runtimeVersion,
@@ -64,7 +65,9 @@ export default function SettingsView({
 }: {
   page: "features" | "settings";
   active?: boolean;
-  config: Config;
+  /** Null while `/config` is unread or failed; sections that need it wait. */
+  config: Config | null;
+  configFailed?: boolean;
   accounts: Account[];
   state: ViewState;
   runtimeVersion: string | null;
@@ -103,6 +106,18 @@ export default function SettingsView({
     [state.preferences],
   );
   const activeUrl = state.preferences.base_url.trim().replace(/\/+$/, "");
+  const pendingCard = (title: string) => (
+    <section className="settings-card">
+      <div className="settings-heading">
+        <div>
+          <h2>{title}</h2>
+        </div>
+      </div>
+      <p className="muted" role="status">
+        {configFailed ? "设置读取失败，重试后可编辑" : "正在读取设置"}
+      </p>
+    </section>
+  );
   async function action(name: string) {
     try {
       const result = await api<{ message?: string }>(
@@ -180,79 +195,87 @@ export default function SettingsView({
             aria-labelledby="feature-tab-recovery"
             hidden={featureTab !== "recovery"}
           >
-            <ConfigForm
-              section="oauth"
-              title="恢复、测活与模型检测"
-              value={config.oauth}
-              online={state.online}
-              onChange={onChange}
-              onMessage={onMessage}
-              onError={onError}
-            >
-              {(draft, set) => (
-                <>
-                  {Object.entries(oauthLabels).map(([key, label]) =>
-                    key === "oauth_recovery_test_model_id" ||
-                    key === "model_detection_model_id" ? (
-                      <AccountModelField
-                        key={`${connectionKey}:${key}`}
-                        label={label}
-                        value={draft[key]}
-                        accounts={accounts}
-                        online={state.online}
-                        set={(v) => set(key, v)}
-                      />
-                    ) : (
-                      <Field
-                        key={key}
-                        label={label}
-                        value={draft[key]}
-                        type={
-                          key === "oauth_daily_test_time" ? "time" : undefined
-                        }
-                        min={
-                          key === "oauth_early_reset_interval_seconds"
-                            ? 2
-                            : undefined
-                        }
-                        disabled={
-                          key === "oauth_early_reset_interval_seconds" &&
-                          draft.oauth_early_reset_enabled !== true
-                        }
-                        set={(v) => set(key, v)}
-                      />
-                    ),
-                  )}
-                  <DetectionPlatformSettings
-                    value={draft.model_detection_platforms}
-                    set={(v) => set("model_detection_platforms", v)}
-                  />
-                  {active &&
-                    featureTab === "recovery" &&
-                    (["modeltrace", "lm_detector"] as const).map((engine) => (
-                      <FingerprintBankStatus
-                        key={connectionKey + engine}
-                        engine={engine}
-                        online={state.online}
-                      />
-                    ))}
-                  <RecoveryAccounts
-                    accounts={accounts}
-                    connection={
-                      (draft.oauth_recovery_connection_account_ids as number[]) ??
-                      []
-                    }
-                    models={
-                      (draft.oauth_recovery_model_account_ids as number[]) ?? []
-                    }
-                    change={(connection, models) => {
-                      set("oauth_recovery_connection_account_ids", connection);
-                      set("oauth_recovery_model_account_ids", models);
-                    }}
-                  />
-                </>
-              )}
-            </ConfigForm>
+            {!config ? (
+              pendingCard("恢复、测活与模型检测")
+            ) : (
+              <ConfigForm
+                section="oauth"
+                title="恢复、测活与模型检测"
+                value={config.oauth}
+                online={state.online}
+                onChange={onChange}
+                onMessage={onMessage}
+                onError={onError}
+              >
+                {(draft, set) => (
+                  <>
+                    {Object.entries(oauthLabels).map(([key, label]) =>
+                      key === "oauth_recovery_test_model_id" ||
+                      key === "model_detection_model_id" ? (
+                        <AccountModelField
+                          key={`${connectionKey}:${key}`}
+                          label={label}
+                          value={draft[key]}
+                          accounts={accounts}
+                          online={state.online}
+                          set={(v) => set(key, v)}
+                        />
+                      ) : (
+                        <Field
+                          key={key}
+                          label={label}
+                          value={draft[key]}
+                          type={
+                            key === "oauth_daily_test_time" ? "time" : undefined
+                          }
+                          min={
+                            key === "oauth_early_reset_interval_seconds"
+                              ? 2
+                              : undefined
+                          }
+                          disabled={
+                            key === "oauth_early_reset_interval_seconds" &&
+                            draft.oauth_early_reset_enabled !== true
+                          }
+                          set={(v) => set(key, v)}
+                        />
+                      ),
+                    )}
+                    <DetectionPlatformSettings
+                      value={draft.model_detection_platforms}
+                      set={(v) => set("model_detection_platforms", v)}
+                    />
+                    {active &&
+                      featureTab === "recovery" &&
+                      (["modeltrace", "lm_detector"] as const).map((engine) => (
+                        <FingerprintBankStatus
+                          key={connectionKey + engine}
+                          engine={engine}
+                          online={state.online}
+                        />
+                      ))}
+                    <RecoveryAccounts
+                      accounts={accounts}
+                      connection={
+                        (draft.oauth_recovery_connection_account_ids as number[]) ??
+                        []
+                      }
+                      models={
+                        (draft.oauth_recovery_model_account_ids as number[]) ??
+                        []
+                      }
+                      change={(connection, models) => {
+                        set(
+                          "oauth_recovery_connection_account_ids",
+                          connection,
+                        );
+                        set("oauth_recovery_model_account_ids", models);
+                      }}
+                    />
+                  </>
+                )}
+              </ConfigForm>
+            )}
           </div>
           <div
             role="tabpanel"
@@ -435,38 +458,42 @@ export default function SettingsView({
             </Sheet>
           )}
           <ClientUpdateCard runtimeVersion={runtimeVersion} onError={onError} />
-          <ConfigForm
-            section="bark"
-            title="Bark 事件推送"
-            value={config.bark}
-            online={state.online}
-            onChange={onChange}
-            onMessage={onMessage}
-            onError={onError}
-          >
-            {(draft, set) => (
-              <>
-                <Field
-                  label="启用推送"
-                  value={draft.enabled}
-                  set={(v) => set("enabled", v)}
-                />
-                <Field
-                  label={`Device Key${config.bark.device_key_set ? "（已保存，留空保留）" : ""}`}
-                  value={draft.device_key ?? ""}
-                  type="password"
-                  set={(v) => set("device_key", v)}
-                />
-                <button
-                  type="button"
-                  disabled={!state.online}
-                  onClick={() => void action("bark-test")}
-                >
-                  发送测试消息
-                </button>
-              </>
-            )}
-          </ConfigForm>
+          {!config ? (
+            pendingCard("Bark 事件推送")
+          ) : (
+            <ConfigForm
+              section="bark"
+              title="Bark 事件推送"
+              value={config.bark}
+              online={state.online}
+              onChange={onChange}
+              onMessage={onMessage}
+              onError={onError}
+            >
+              {(draft, set) => (
+                <>
+                  <Field
+                    label="启用推送"
+                    value={draft.enabled}
+                    set={(v) => set("enabled", v)}
+                  />
+                  <Field
+                    label={`Device Key${config.bark.device_key_set ? "（已保存，留空保留）" : ""}`}
+                    value={draft.device_key ?? ""}
+                    type="password"
+                    set={(v) => set("device_key", v)}
+                  />
+                  <button
+                    type="button"
+                    disabled={!state.online}
+                    onClick={() => void action("bark-test")}
+                  >
+                    发送测试消息
+                  </button>
+                </>
+              )}
+            </ConfigForm>
+          )}
           <section className="settings-card">
             <ConnectionView
               key={`${state.preferences.base_url}:${connections.find((item) => item.base_url === activeUrl)?.name ?? ""}`}
