@@ -75,8 +75,6 @@ public struct DeleteAccountsSheet: View {
             let message: String
             if let reason = job?.reason, !reason.isEmpty {
                 message = reason
-            } else if terminal {
-                message = "删除未完成"
             } else if job?.status == "queued" {
                 message = "已排队"
             } else if job?.status == "checking" {
