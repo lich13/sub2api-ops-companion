@@ -204,7 +204,7 @@ private struct PrioritySingleRowView: View {
 
             LinearSwitch(
                 isOn: isSchedulable,
-                disabled: !store.state.online || live == nil || store.busyScheduleAccountId == acc.id,
+                disabled: !store.state.online || live == nil || store.busyScheduleAccountIds.contains(acc.id),
                 label: "\(acc.name) 调度"
             ) {
                 if let live {
@@ -308,7 +308,7 @@ private struct PriorityParallelCardView: View {
                 if let live {
                     LinearSwitch(
                         isOn: live.schedulable,
-                        disabled: !store.state.online || store.busyScheduleAccountId == live.id,
+                        disabled: !store.state.online || store.busyScheduleAccountIds.contains(live.id),
                         compact: true,
                         label: "\(acc.name) 调度"
                     ) {

@@ -711,7 +711,7 @@ public struct AccountsPageView: View {
         let metrics = TableColumnMetrics(containerWidth: max(320, viewportWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > viewportWidth + 0.5
         let online = store.state.online
-        let busyScheduleId = store.busyScheduleAccountId
+        let busyScheduleIds = store.busyScheduleAccountIds
         let lastRowId = rows.last?.id
 
         let tableContent = VStack(spacing: 0) {
@@ -822,7 +822,7 @@ public struct AccountsPageView: View {
                                 checked: isBound && session.selectedIds.contains(account.id),
                                 pendingCount: pendingCountByAccount[account.id] ?? 0,
                                 online: online,
-                                scheduleBusy: busyScheduleId == account.id,
+                                scheduleBusy: busyScheduleIds.contains(account.id),
                                 nameExpanded: nameExpanded,
                                 metrics: metrics,
                                 store: store,

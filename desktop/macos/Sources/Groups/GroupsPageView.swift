@@ -802,7 +802,7 @@ private struct GroupAccountCardView: View {
             HStack(alignment: .center, spacing: 6) {
                 LinearSwitch(
                     isOn: account.schedulable,
-                    disabled: !store.state.online || saving || store.busyScheduleAccountId == account.id,
+                    disabled: !store.state.online || saving || store.busyScheduleAccountIds.contains(account.id),
                     label: "\(account.name) 调度"
                 ) {
                     Task { await store.toggleSchedulable(account) }

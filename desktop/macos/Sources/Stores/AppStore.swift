@@ -155,7 +155,7 @@ public final class AppStore {
     public var switchingUrl: String?
     public var connectionModal: ConnectionModalTarget?
     public var switcherAnchor: SwitcherAnchor?
-    public var busyScheduleAccountId: Int?
+    public var busyScheduleAccountIds: Set<Int> = []
     public var busyRecoverAccountIds: Set<Int> = []
 
     public var groupChangesCount: Int = 0
@@ -187,6 +187,8 @@ public final class AppStore {
     private var configLoadingKey: String?
     public private(set) var deletedAccountToken: UInt64 = 0
     public private(set) var lastDeletedAccountIds: Set<Int> = []
+    /// Deleted accounts kept out of `accounts` until a snapshot no longer lists them.
+    public private(set) var removedAccountIds: Set<Int> = []
     public let operations = OperationStore()
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
@@ -217,6 +219,9 @@ public final class AppStore {
         guard !ids.isEmpty else { return }
         lastDeletedAccountIds = ids
         deletedAccountToken &+= 1
+        guard !ids.isSubset(of: removedAccountIds) else { return }
+        removedAccountIds.formUnion(ids)
+        syncDerivedCollections(from: state.snapshot)
     }
 
     public var connectionKey: String {
@@ -253,7 +258,17 @@ public final class AppStore {
         if observedClock.raw != nextObserved {
             observedClock.raw = nextObserved
         }
-        let nextAccounts = snapshot?.accounts ?? []
+        var nextAccounts = snapshot?.accounts ?? []
+        if !removedAccountIds.isEmpty {
+            let listed = Set(nextAccounts.map(\.id))
+            let stillListed = removedAccountIds.intersection(listed)
+            if stillListed != removedAccountIds {
+                removedAccountIds = stillListed
+            }
+            if !stillListed.isEmpty {
+                nextAccounts.removeAll { stillListed.contains($0.id) }
+            }
+        }
         let accountsChanged = accounts != nextAccounts
         if accountsChanged {
             accounts = nextAccounts
@@ -379,6 +394,9 @@ public final class AppStore {
         }
         let oldKey = connectionKey
         let nextKey = "\(next.preferences.base_url):\(next.connected):\(next.connection_revision ?? 0)"
+        if oldKey != nextKey && !removedAccountIds.isEmpty {
+            removedAccountIds = []
+        }
         let sameSnapshotContent = oldKey == nextKey
             && state.snapshot != nil
             && next.snapshot != nil
@@ -430,7 +448,7 @@ public final class AppStore {
         accountModal = nil
         connectionModal = nil
         switcherAnchor = nil
-        busyScheduleAccountId = nil
+        busyScheduleAccountIds.removeAll()
         busyRecoverAccountIds.removeAll()
         config = nil
         configError = ""
@@ -693,12 +711,12 @@ public final class AppStore {
     }
 
     public func toggleSchedulable(_ account: Account) async {
-        guard state.online, busyScheduleAccountId == nil else { return }
+        guard state.online, !busyScheduleAccountIds.contains(account.id) else { return }
         let capturedEpoch = operations.epoch
-        busyScheduleAccountId = account.id
+        busyScheduleAccountIds.insert(account.id)
         defer {
             if operations.epoch == capturedEpoch {
-                busyScheduleAccountId = nil
+                busyScheduleAccountIds.remove(account.id)
             }
         }
         do {
