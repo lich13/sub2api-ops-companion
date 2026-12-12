@@ -919,7 +919,8 @@ struct AccountsAndActionsTests {
     @Test("UsageCellView fast-read /key-quota + fallback, deduplicated /quota-refresh, consolidated refresh, and Escape dirty/running modal guards")
     @MainActor
     func fastReadQuotaRefreshDeduplicationAndDialogEscapeGuards() async throws {
-        // 1. Pure ModelTestSheet selectedModel priority: policy.model_id -> latest.requested_model -> models.first
+        // 1. Pure ModelTestSheet selectedModel priority: policy.model_override -> latest.requested_model -> models.first;
+        //    a model outside the directory stays selected and is reported as unavailable.
         let models = [
             ModelOption(id: "gpt-first", display_name: "GPT First"),
             ModelOption(id: "gpt-latest", display_name: "GPT Latest"),
@@ -937,13 +938,20 @@ struct AccountsAndActionsTests {
                 models: models,
                 policyModelId: "missing-model",
                 latestRequestedModel: "gpt-latest"
-            ) == "gpt-latest"
+            ) == "missing-model"
         )
         #expect(
             ModelTestSheet.resolveSelectedModel(
                 models: models,
                 policyModelId: nil,
                 latestRequestedModel: "missing-latest"
+            ) == "missing-latest"
+        )
+        #expect(
+            ModelTestSheet.resolveSelectedModel(
+                models: models,
+                policyModelId: nil,
+                latestRequestedModel: nil
             ) == "gpt-first"
         )
 

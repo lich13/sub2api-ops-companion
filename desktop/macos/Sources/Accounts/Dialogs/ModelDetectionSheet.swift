@@ -36,6 +36,8 @@ public struct ModelDetectionSheet: View {
     @State private var smartMinIntervalText: String = "5"
     @State private var modelOverride: String = ""
     @State private var globalModelId: String = ""
+    /// Version of the reply the draft was read from (its model ID is `loadedModelId`); `nil` until the first read.
+    @State private var draftVersion: String? = nil
     @State private var loadedModelId: String = ""
     @State private var serverModelId: String = ""
     @State private var candidateModels: [ModelOption] = []
@@ -97,7 +99,43 @@ public struct ModelDetectionSheet: View {
     }
 
     private var modelChangedExternally: Bool {
-        !loadedModelId.isEmpty && !serverModelId.isEmpty && loadedModelId != serverModelId && !isKeyAccount
+        draftVersion != nil && serverState != nil && loadedModelId != serverModelId
+    }
+
+    public enum DraftUpdate: Equatable, Sendable {
+        /// Take every field and the version from the new reply.
+        case replaceAll
+        /// Keep the edited fields but adopt the new reply's version and model.
+        case adoptVersion
+        /// Leave the draft, including its version, untouched.
+        case keep
+    }
+
+    /// Matches `read(replaceDraft)` in `desktop/src/ModelDetectionDialog.tsx`: only an explicit
+    /// re-read replaces an existing draft, and a failed directory read keeps the edits.
+    public static func draftUpdate(hasDraft: Bool, replaceDraft: Bool, directoryLoaded: Bool) -> DraftUpdate {
+        if !hasDraft || (replaceDraft && directoryLoaded) { return .replaceAll }
+        return replaceDraft ? .adoptVersion : .keep
+    }
+
+    /// The recheck recovery only describes the current detection generation.
+    public static func currentRecovery(_ reply: ModelDetectionReply?) -> DetectionRecovery? {
+        guard let recovery = reply?.recheck_recovery, recovery.generation == reply?.generation else { return nil }
+        return recovery
+    }
+
+    public static func recoveryText(_ recovery: DetectionRecovery) -> String {
+        if recovery.status == "completed" && recovery.mark_cleared {
+            return "已取消降智标记 · 调度保持不变"
+        }
+        if let reason = recovery.reason, !reason.isEmpty { return reason }
+        return "正在核对标记"
+    }
+
+    public static func notificationLabel(_ reply: ModelDetectionReply?) -> String? {
+        let notification = currentRecovery(reply) != nil ? reply?.recovery_notification : reply?.disposition_notification
+        guard let status = notification?.status else { return nil }
+        return notificationLabels[status] ?? "—"
     }
 
     private var lastDetectionDisplay: String {
@@ -293,13 +331,15 @@ public struct ModelDetectionSheet: View {
                     {
                         metaLine("冷却至", BeijingTime.fullTime(cool))
                     }
-                    if let disp = serverState?.disposition {
+                    if let recovery = Self.currentRecovery(serverState) {
+                        metaLine("复查结果", Self.recoveryText(recovery))
+                    } else if let disp = serverState?.disposition {
                         let m = disp.marked ? "标记已保存" : "标记待保存"
                         let sv = disp.schedule_verified ? "停调度已确认" : "停调度待确认"
                         metaLine("处置", "\(m) · \(sv)")
                     }
-                    if let st = (serverState?.recovery_notification ?? serverState?.disposition_notification)?.status {
-                        metaLine("结果通知", Self.notificationLabels[st] ?? "—")
+                    if let label = Self.notificationLabel(serverState) {
+                        metaLine("结果通知", label)
                     }
                     let lastPred = serverState?.last_result?.report?.prediction_name
                         ?? (serverState?.last_result?.status.flatMap { Self.statusLabels[$0] })
@@ -307,13 +347,19 @@ public struct ModelDetectionSheet: View {
                     metaLine("最近结果", lastPred)
                 }
 
-                if !activeJobId.isEmpty && ["queued", "running", "retrying"].contains(rawStatus) {
-                    HStack {
-                        Button("取消当前检测任务") {
-                            Task { await cancelActiveJob(activeJobId) }
+                if !activeJobId.isEmpty {
+                    HStack(spacing: 8) {
+                        Button("查看任务") {
+                            store.accountModal = .modelTest(account)
                         }
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                        .disabled(saving || !store.state.online)
+                        if ["queued", "running", "retrying"].contains(rawStatus) {
+                            Button("取消任务") {
+                                Task { await cancelActiveJob(activeJobId) }
+                            }
+                            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                            .disabled(saving || !store.state.online)
+                        }
                         Spacer()
                     }
                 }
@@ -376,7 +422,7 @@ public struct ModelDetectionSheet: View {
                 loading = false
                 return
             }
-            await readAll(replaceDraft: true, refreshDirectory: false)
+            await readAll(replaceDraft: false, refreshDirectory: false)
             var hadPollError = false
             while !Task.isCancelled && store.state.online {
                 let isActive = ["queued", "running", "retrying", "handling"].contains(serverState?.status ?? "")
@@ -457,13 +503,21 @@ public struct ModelDetectionSheet: View {
             serverState = raw
             globalModelId = raw.global_model_id
             serverModelId = raw.model_id
-            if replaceDraft || loadedModelId.isEmpty {
+            let directoryLoaded = if case .success = modResult { true } else { false }
+            switch Self.draftUpdate(hasDraft: draftVersion != nil, replaceDraft: replaceDraft, directoryLoaded: directoryLoaded) {
+            case .replaceAll:
                 enabled = raw.enabled
                 scheduleMode = raw.schedule_mode.rawValue
                 fixedIntervalText = String(raw.interval_minutes)
                 smartMinIntervalText = String(raw.min_interval_minutes)
                 modelOverride = raw.model_override ?? ""
-                loadedModelId = serverModelId
+                draftVersion = raw.version
+                loadedModelId = raw.model_id
+            case .adoptVersion:
+                draftVersion = raw.version
+                loadedModelId = raw.model_id
+            case .keep:
+                break
             }
         case .failure(let err):
             self.error = err.localizedDescription
@@ -496,7 +550,7 @@ public struct ModelDetectionSheet: View {
     }
 
     private func save() async {
-        guard let serverState else { return }
+        guard let serverState, let draftVersion else { return }
         let fixedMins = parsedFixedMinutes ?? (serverState.interval_minutes)
         let smartMins = parsedSmartMinutes ?? (serverState.min_interval_minutes)
         if isSmartMode && parsedSmartMinutes == nil {
@@ -513,7 +567,7 @@ public struct ModelDetectionSheet: View {
         defer { saving = false }
 
         var body: [String: JSONValue] = [
-            "expected_version": .string(serverState.version),
+            "expected_version": .string(draftVersion),
             "enabled": .bool(enabled),
             "schedule_mode": .string(isSmartMode ? "smart" : "fixed"),
             "interval_minutes": .int(Int64(max(1, fixedMins))),

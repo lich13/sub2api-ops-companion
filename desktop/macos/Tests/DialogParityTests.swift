@@ -1,0 +1,461 @@
+import AppKit
+import Foundation
+import os
+import SwiftUI
+import Testing
+@testable import Sub2OpsMacOS
+
+extension Sub2OpsMacOSTestRoot {
+@Suite("Dialog parity", .serialized)
+struct DialogParityTests {
+    static func request(_ payload: String) -> (method: String, path: String) {
+        guard let data = payload.data(using: .utf8),
+              let json = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return ("", "") }
+        return (json["method"]?.stringValue ?? "GET", json["path"]?.stringValue ?? "")
+    }
+
+    static func operation(_ json: String) throws -> OperationHeader {
+        try JSONDecoder().decode(OperationHeader.self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    static func waitUntil(_ timeout: Duration = .seconds(3), _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    @MainActor
+    static func onlineStore(account: Account) -> AppStore {
+        let store = AppStore()
+        store.applyViewState(
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: 10,
+                connected: true,
+                online: true,
+                snapshot: Snapshot(observed_at: "2026-12-01T00:00:00Z", accounts: [account]),
+                preferences: Preferences(base_url: "https://dialogs.example.invalid/sub2ops"),
+                key_quota_fast_read: true,
+                operation_long_poll: true
+            )
+        )
+        return store
+    }
+
+    // MARK: - Batch connection test banner
+
+    @Test("Batch banner counts a completed job as passed only when the test succeeded")
+    @MainActor
+    func batchBannerPassDeterminationAndItemText() throws {
+        let passed = try Self.operation(#"{"id":"a","account_id":1,"account_name":"A","action":"test","status":"completed","requested":{},"result":{"success":true,"requested_model":"gpt-x","actual_model":"gpt-y","duration_ms":1234}}"#)
+        let failed = try Self.operation(#"{"id":"b","account_id":2,"account_name":"B","action":"test","status":"completed","requested":{"model_id":"gpt-x"},"result":{"success":false,"error":"上游 401"}}"#)
+        let running = try Self.operation(#"{"id":"c","account_id":3,"account_name":"C","action":"test","status":"running","requested":{}}"#)
+        let notRun = try Self.operation(#"{"id":"d","account_id":4,"account_name":"D","action":"test","status":"failed","reason":"账号已变化","requested":{}}"#)
+
+        #expect(ConnectionBatchBanner.isPassed(passed))
+        #expect(!ConnectionBatchBanner.isPassed(failed))
+        #expect(ConnectionBatchBanner.statusText(passed) == "测试通过")
+        #expect(ConnectionBatchBanner.statusText(failed) == "测试失败")
+        #expect(ConnectionBatchBanner.statusText(running) == "测试中")
+        #expect(ConnectionBatchBanner.statusText(notRun) == "未执行")
+        let labels = ["queued", "checking", "needs_confirmation", "cancelled", "superseded", "mystery"].map {
+            ConnectionBatchBanner.statusText(OperationHeader(id: $0, account_id: 9, account_name: "X", action: "test", status: $0))
+        }
+        #expect(labels == ["等待执行", "核对结果", "待核对", "已停止", "已替代", "待核对"])
+
+        let inFlight = OperationBatch(batch_id: "b1", items: [passed, failed, running], pending: 1)
+        #expect(ConnectionBatchBanner.progressText(inFlight) == "已完成 2/3 · 通过 1")
+        #expect(!ConnectionBatchBanner.isFinished(inFlight))
+        let done = OperationBatch(batch_id: "b1", items: [passed, failed, notRun], pending: 0)
+        #expect(ConnectionBatchBanner.progressText(done) == "已结束 3/3 · 通过 1")
+        #expect(ConnectionBatchBanner.isFinished(done))
+
+        #expect(ConnectionBatchBanner.modelText(passed) == "gpt-x → gpt-y")
+        #expect(ConnectionBatchBanner.modelText(failed) == "gpt-x → 未返回")
+        #expect(ConnectionBatchBanner.modelText(running) == "原生默认")
+        #expect(ConnectionBatchBanner.durationText(passed) == "1.23 s")
+        #expect(ConnectionBatchBanner.durationText(running) == "—")
+        #expect(ConnectionBatchBanner.feedbackText(failed) == "上游 401")
+        #expect(ConnectionBatchBanner.feedbackText(notRun) == "账号已变化")
+        #expect(ConnectionBatchBanner.feedbackText(running) == "—")
+    }
+
+    @Test("Batch banner dismisses every finished batch after the delay, including failures")
+    @MainActor
+    func batchBannerAutoDismissesAnyTerminalBatch() async throws {
+        final class Counter { var value = 0 }
+        let failed = try Self.operation(#"{"id":"f","account_id":1,"account_name":"A","action":"test","status":"completed","requested":{},"result":{"success":false}}"#)
+        let running = try Self.operation(#"{"id":"r","account_id":2,"account_name":"B","action":"test","status":"running","requested":{}}"#)
+
+        func host(_ batch: OperationBatch, counter: Counter) -> NSWindow {
+            SyntheticClick.host(
+                ConnectionBatchBanner(
+                    batch: batch,
+                    onOpenBatchDetails: { _ in },
+                    onDismiss: { counter.value += 1 },
+                    dismissDelay: .milliseconds(40)
+                ),
+                size: CGSize(width: 720, height: 120)
+            )
+        }
+
+        let finishedCounter = Counter()
+        let finishedWin = host(OperationBatch(batch_id: "done", items: [failed], pending: 0), counter: finishedCounter)
+        defer { SyntheticClick.teardown(finishedWin) }
+        let runningCounter = Counter()
+        let runningWin = host(OperationBatch(batch_id: "busy", items: [failed, running], pending: 1), counter: runningCounter)
+        defer { SyntheticClick.teardown(runningWin) }
+
+        #expect(await Self.waitUntil { finishedCounter.value == 1 })
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(finishedCounter.value == 1)
+        #expect(runningCounter.value == 0)
+    }
+
+    // MARK: - Connection test dialog run
+
+    static let testAccount = Account(
+        id: 501,
+        name: "Codex-Test",
+        platform: "grok",
+        type: "oauth",
+        version: "v1",
+        operation_versions: ["test": "t1"]
+    )
+
+    static func job(_ id: String, status: String, events: String = "[]", result: String = "null") -> String {
+        #"{"id":"\#(id)","account_id":501,"account_name":"Codex-Test","action":"test","status":"\#(status)","next_event":0,"requested":{},"result":\#(result),"events":\#(events)}"#
+    }
+
+    @MainActor
+    final class RunHarness {
+        let store: AppStore
+        let lifecycle = DialogTaskLifecycle()
+        let run = TestDialogRun()
+
+        init() {
+            store = DialogParityTests.onlineStore(account: DialogParityTests.testAccount)
+            lifecycle.open(connectionKey: store.connectionKey)
+        }
+
+        func start() -> Task<Void, Never> {
+            let generation = lifecycle.generation
+            return Task { @MainActor in
+                await run.start(
+                    account: DialogParityTests.testAccount,
+                    payload: ["confirmed": .bool(true), "mode": .string("text"), "model_id": .string(""), "prompt": .string("")],
+                    store: store,
+                    lifecycle: lifecycle,
+                    generation: generation
+                )
+            }
+        }
+
+        func tearDown() {
+            lifecycle.close()
+            run.discardMedia()
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+    }
+
+    @Test("Test dialog reports a stream that ends without a terminal event instead of a pass")
+    @MainActor
+    func testDialogStreamEndWithoutTerminalEvent() async throws {
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-a", status: "running")
+            }
+            if path.hasPrefix("/account-operations/job-a") {
+                return Self.job("job-a", status: "completed", events: #"[{"type":"status","text":"测试中"}]"#, result: #"{"success":true}"#)
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer { harness.tearDown() }
+
+        await harness.start().value
+        #expect(harness.run.errorText == "连接结束，未收到完成结果")
+        #expect(harness.run.statusLine != "测试通过")
+        #expect(!harness.run.running)
+    }
+
+    @Test("Test dialog keeps following the job when cancelling an existing task fails")
+    @MainActor
+    func testDialogCancelFailureWithJobIdKeepsTracking() async throws {
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let submits = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                submits.withLock { $0 += 1 }
+                return Self.job("job-b", status: "running")
+            }
+            if method == "POST" && path == "/account-operations/job-b/cancel" {
+                throw RustBridgeError("任务已开始，无法取消")
+            }
+            if path.hasPrefix("/account-operations/job-b") {
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-b", status: "cancelled"))
+            harness.tearDown()
+        }
+
+        let task = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-b" && pollGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.errorText == "任务已开始，无法取消")
+        #expect(harness.run.running)
+
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(
+            returning: Self.job(
+                "job-b",
+                status: "completed",
+                events: #"[{"type":"test_complete","success":true,"duration_ms":820}]"#,
+                result: #"{"success":true}"#
+            )
+        )
+        await task.value
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(harness.run.durationMs == 820)
+        #expect(submits.withLock { $0 } == 1)
+    }
+
+    @Test("Test dialog follows the submitted job when the deferred cancel fails, and stops it when it succeeds")
+    @MainActor
+    func testDialogCancelBeforeJobId() async throws {
+        let submitGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let cancelFails = OSAllocatedUnfairLock(initialState: true)
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let submits = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                submits.withLock { $0 += 1 }
+                return await withCheckedContinuation { cont in
+                    submitGate.withLock { $0 = cont }
+                }
+            }
+            if method == "POST" && path == "/account-operations/job-c/cancel" {
+                if cancelFails.withLock({ $0 }) {
+                    throw RustBridgeError("取消请求失败")
+                }
+                return Self.job("job-c", status: "cancelled")
+            }
+            if path.hasPrefix("/account-operations/job-c") {
+                polls.withLock { $0 += 1 }
+                return Self.job(
+                    "job-c",
+                    status: "completed",
+                    events: #"[{"type":"test_complete","success":true}]"#,
+                    result: #"{"success":true}"#
+                )
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "cancelled"))
+            harness.tearDown()
+        }
+
+        // Cancel request fails: restore, show the error and keep following without resubmitting.
+        let first = harness.start()
+        #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        #expect(harness.run.cancelled)
+        submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
+        await first.value
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.errorText == "取消请求失败")
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(polls.withLock { $0 } >= 1)
+        #expect(submits.withLock { $0 } == 1)
+
+        // Cancel request succeeds: stop without following.
+        cancelFails.withLock { $0 = false }
+        polls.withLock { $0 = 0 }
+        let second = harness.start()
+        #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
+        await second.value
+        #expect(harness.run.statusLine == "已取消，未重放请求")
+        #expect(harness.run.errorText.isEmpty)
+        #expect(polls.withLock { $0 } == 0)
+        #expect(submits.withLock { $0 } == 2)
+    }
+
+    @Test("Test dialog renders media events in order and keeps decoded data only in a temporary directory")
+    @MainActor
+    func testDialogMediaOutputs() async throws {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        let events = """
+        [{"type":"image","image_url":"data:image/png;base64,\(png)"},\
+        {"type":"audio","audio_url":"data:audio/mpeg;base64,SUQzBAAAAAAA"},\
+        {"type":"video","video_url":"https://media.example.invalid/clip.mp4"},\
+        {"type":"test_complete","success":true}]
+        """
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-m", status: "running")
+            }
+            if path.hasPrefix("/account-operations/job-m") {
+                return Self.job("job-m", status: "completed", events: events, result: #"{"success":true}"#)
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer { harness.tearDown() }
+
+        await harness.start().value
+        #expect(harness.run.media.map(\.kind) == [.image, .audio, .video])
+        #expect(await Self.waitUntil {
+            harness.run.media.allSatisfy { if case .pending = $0.source { false } else { true } }
+        })
+        guard harness.run.media.count == 3 else { return }
+        if case .image = harness.run.media[0].source {} else { Issue.record("image data URL was not decoded") }
+        var audioFile: URL?
+        if case .file(let url) = harness.run.media[1].source { audioFile = url }
+        #expect(audioFile?.pathExtension == "mp3")
+        #expect(audioFile?.deletingLastPathComponent().standardizedFileURL == harness.run.mediaFiles.directory.standardizedFileURL)
+        #expect(audioFile.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+        if case .remote(let url) = harness.run.media[2].source {
+            #expect(url.absoluteString == "https://media.example.invalid/clip.mp4")
+        } else {
+            Issue.record("https video was not kept as a remote URL")
+        }
+
+        harness.run.discardMedia()
+        #expect(harness.run.media.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: harness.run.mediaFiles.directory.path))
+
+        #expect(TestDialogRun.resolveMedia(kind: .image, url: "data:text/plain;base64,aGk=", directory: harness.run.mediaFiles.directory) == .invalid)
+        #expect(TestDialogRun.resolveMedia(kind: .video, url: "http://media.example.invalid/clip.mp4", directory: harness.run.mediaFiles.directory) == .invalid)
+    }
+
+    @Test("Test dialog attachments take their MIME type from the file extension and reject other media")
+    func testDialogAttachmentMIME() {
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "png", audio: false) == "image/png")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "JPG", audio: false) == "image/jpeg")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "webp", audio: false) == "image/webp")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "mp3", audio: true) == "audio/mpeg")
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "wav", audio: true)?.hasPrefix("audio/") == true)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "mp3", audio: false) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "png", audio: true) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "txt", audio: false) == nil)
+        #expect(TestDialogSheet.attachmentMIME(forPathExtension: "sub2ops-unknown", audio: true) == nil)
+    }
+
+    // MARK: - Scheduled model detection
+
+    static func detection(_ extra: String) throws -> ModelDetectionReply {
+        let json = #"{"account_id":7,"enabled":true,"schedule_mode":"smart","interval_minutes":60,"min_interval_minutes":5,"model_id":"gpt-a","global_model_id":"gpt-a","model_source":"global","version":"det-2","status":"waiting","generation":4"# + extra + "}"
+        return try JSONDecoder().decode(ModelDetectionReply.self, from: Data(json.utf8))
+    }
+
+    @Test("Model detection keeps an unsaved draft and its read version across reconnects and polling")
+    @MainActor
+    func modelDetectionDraftVersionSelection() {
+        // First read fills the draft; a reconnect read keeps it, so saving still sends the version that was read.
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: false, replaceDraft: false, directoryLoaded: true) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: false, replaceDraft: false, directoryLoaded: false) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: false, directoryLoaded: true) == .keep)
+        // An explicit re-read replaces the draft, but keeps the edits when the directory read failed.
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: true, directoryLoaded: true) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: true, directoryLoaded: false) == .adoptVersion)
+    }
+
+    @Test("Model detection shows the recheck recovery and its notification only for the current generation")
+    @MainActor
+    func modelDetectionRecoveryGeneration() throws {
+        let cleared = try Self.detection(#","disposition":{"marked":true,"schedule_verified":true},"disposition_notification":{"status":"delivered"},"recheck_recovery":{"status":"completed","generation":4,"mark_cleared":true},"recovery_notification":{"status":"queued"}"#)
+        #expect(ModelDetectionSheet.currentRecovery(cleared) != nil)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(cleared))) == "已取消降智标记 · 调度保持不变")
+        #expect(ModelDetectionSheet.notificationLabel(cleared) == "待推送")
+
+        let pending = try Self.detection(#","recheck_recovery":{"status":"pending","generation":4,"mark_cleared":false,"reason":"等待复查结果"},"recovery_notification":{"status":"retry"}"#)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(pending))) == "等待复查结果")
+        #expect(ModelDetectionSheet.notificationLabel(pending) == "待重试")
+        let noReason = try Self.detection(#","recheck_recovery":{"status":"pending","generation":4,"mark_cleared":false}"#)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(noReason))) == "正在核对标记")
+
+        // A recovery from an older generation is ignored; the disposition notification applies.
+        let stale = try Self.detection(#","disposition":{"marked":true,"schedule_verified":false},"disposition_notification":{"status":"failed"},"recheck_recovery":{"status":"completed","generation":3,"mark_cleared":true},"recovery_notification":{"status":"delivered"}"#)
+        #expect(ModelDetectionSheet.currentRecovery(stale) == nil)
+        #expect(ModelDetectionSheet.notificationLabel(stale) == "投递失败")
+        #expect(ModelDetectionSheet.notificationLabel(try Self.detection("")) == nil)
+    }
+
+    // MARK: - Model test
+
+    static func modelTestJob(status: String = "completed", _ fields: String) throws -> ModelTestJob {
+        let json = #"{"id":"0123456789abcdef0123456789abcdef","status":"\#(status)""# + fields + "}"
+        return try JSONDecoder().decode(ModelTestJob.self, from: Data(json.utf8))
+    }
+
+    @Test("Model test result shows verdict mode, returned models, decision labels, diagnostics and candidate scores")
+    @MainActor
+    func modelTestResultFields() throws {
+        let relaxed = try Self.modelTestJob(#","engine":"modeltrace","planned_groups":3,"verdict_mode":"relaxed","degraded_model_id":"gpt-mini","classification":{"outcome":"normal"},"returned_models":["gpt-a","gpt-b"]"#)
+        #expect(ModelFingerprintResultView.sourceLine(relaxed) == "ModelTrace · 3 组 · 宽松模式 · gpt-mini")
+        #expect(ModelFingerprintResultView.relaxedVerdict(relaxed) == "未命中降智模型")
+        #expect(ModelFingerprintResultView.returnedModelsText(relaxed) == "gpt-a、gpt-b")
+
+        let strictLM = try Self.modelTestJob(#","engine":"lm_detector","planned_groups":1,"classification":{"outcome":"degraded"}"#)
+        #expect(ModelFingerprintResultView.sourceLine(strictLM) == "LM Detector · 1 组 · 严格模式")
+        #expect(ModelFingerprintResultView.relaxedVerdict(strictLM) == nil)
+        #expect(ModelFingerprintResultView.returnedModelsText(strictLM) == "—")
+        let runningRelaxed = try Self.modelTestJob(status: "running", #","verdict_mode":"relaxed","classification":{"outcome":"degraded"}"#)
+        #expect(ModelFingerprintResultView.relaxedVerdict(runningRelaxed) == nil)
+
+        func report(_ json: String) throws -> ModelFingerprintReport {
+            try JSONDecoder().decode(ModelFingerprintReport.self, from: Data(json.utf8))
+        }
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"not_model","prediction_name":"X"}"#)) == "序列异常，无法分析")
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"unscorable"}"#)) == "有效样本不足，无法分析")
+        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"partial","prediction_name":"GPT-5"}"#)) == "GPT-5")
+        #expect(ModelFingerprintResultView.fingerprintLabel(nil) == "等待分析")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"decision":"partial","merged_class":true}"#)) == "初步结果 · 合并类别，无法区分")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"results":[{"model":"m"}]}"#)) == "汇总结果")
+        #expect(ModelFingerprintResultView.fingerprintQualifier(nil) == "")
+        #expect(ModelFingerprintResultView.scoreText(0.12345) == "0.123")
+        #expect(ModelFingerprintResultView.scoreText(nil) == "—")
+        #expect(ModelFingerprintResultView.confidenceText(0.98765) == "98.77%")
+        #expect(ModelFingerprintResultView.confidenceText(nil) == "—")
+
+        let diag = try JSONDecoder().decode(
+            ModelTestGroupDiagnostics.self,
+            from: Data(#"{"response_protocol":"responses","http_status":200,"content_type":"text/event-stream","first_event_type":"response.created","first_event_ms":1234,"last_event_type":"response.completed","output_tokens":64,"max_output_tokens":128,"reasoning_tokens":32,"bytes":2048,"end_reason":"completed"}"#.utf8)
+        )
+        #expect(
+            ModelFingerprintResultView.diagnosticsSummary(diag)
+                == "responses · HTTP 200 · text/event-stream · 首事件 response.created · 1.23s · 末事件 response.completed · 输出 Token 64 / 128 · 思考 Token 32 · 接收 2048 bytes · 结束 completed"
+        )
+    }
+
+    @Test("Model test keeps a running task's model and does not insert the global detection model")
+    func modelTestDefaultSelection() {
+        let models = [ModelOption(id: "gpt-first", display_name: nil), ModelOption(id: "gpt-override", display_name: nil)]
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: "gpt-old", latestRunning: true) == "gpt-old")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: "gpt-old") == "gpt-override")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: nil, latestRequestedModel: nil, currentSelected: "gpt-first") == "gpt-first")
+        #expect(ModelTestSheet.resolveSelectedModel(models: models, policyModelId: "gpt-override", latestRequestedModel: nil, currentSelected: "gpt-first", userSelected: true) == "gpt-first")
+        #expect(ModelTestSheet.resolveSelectedModel(models: [], policyModelId: nil, latestRequestedModel: nil) == "")
+    }
+}
+}

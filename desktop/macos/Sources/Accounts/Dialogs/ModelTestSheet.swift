@@ -80,23 +80,26 @@ public struct ModelTestSheet: View {
             || (verdictMode == "relaxed" && degradedTarget.trimmingCharacters(in: .whitespacesAndNewlines) != savedDegradedTarget)
     }
 
+    /// Matches the default selection in `desktop/src/ModelTestDialog.tsx`: a running task's model,
+    /// then the account's `model_override`, then the latest task's model, then the first directory entry.
+    /// A model outside the directory stays selected and is reported as unavailable.
     nonisolated public static func resolveSelectedModel(
         models: [ModelOption],
         policyModelId: String?,
         latestRequestedModel: String?,
+        latestRunning: Bool = false,
         currentSelected: String = "",
         userSelected: Bool = false
     ) -> String {
-        if userSelected, !currentSelected.isEmpty, models.contains(where: { $0.id == currentSelected }) {
+        if userSelected, !currentSelected.isEmpty {
             return currentSelected
         }
-        for candidate in [policyModelId, latestRequestedModel] {
-            if let candidate, !candidate.isEmpty, models.contains(where: { $0.id == candidate }) {
-                return candidate
-            }
+        let latest = latestRequestedModel ?? ""
+        if latestRunning, !latest.isEmpty {
+            return latest
         }
-        if !currentSelected.isEmpty, models.contains(where: { $0.id == currentSelected }) {
-            return currentSelected
+        for candidate in [policyModelId ?? "", latest, currentSelected] where !candidate.isEmpty {
+            return candidate
         }
         return models.first?.id ?? ""
     }
@@ -188,6 +191,11 @@ public struct ModelTestSheet: View {
                                 .font(DS.fontCompact)
                                 .foregroundStyle(DS.muted)
                         }
+                        if selectedModelUnavailable {
+                            Text("所选模型不在当前账号上游模型目录中。")
+                                .font(DS.fontCompact)
+                                .foregroundStyle(DS.bad)
+                        }
                     }
 
                     // Row 2: Engine | Samples | Concurrency (3-column grid matching .model-test-controls)
@@ -209,7 +217,6 @@ public struct ModelTestSheet: View {
                                         checked: engine == eng
                                     ) {
                                         engine = eng
-                                        persistPreference()
                                     }
                                 }
                             )
@@ -230,7 +237,6 @@ public struct ModelTestSheet: View {
                                 entries: [1, 3].map { count in
                                     LinearMenuEntry(id: "\(count)", title: "\(count) 组", checked: effectiveSamples == count) {
                                         sampleCount = count
-                                        persistPreference()
                                     }
                                 }
                             )
@@ -450,7 +456,15 @@ public struct ModelTestSheet: View {
         if let found = models.first(where: { $0.id == selectedModel }) {
             return found.titleText
         }
-        return selectedModel.isEmpty ? (loadingModels ? "正在读取模型…" : "暂无可用模型") : selectedModel
+        if selectedModel.isEmpty {
+            return loadingModels ? "正在读取模型…" : "暂无可用模型"
+        }
+        return !loadingModels && modelError.isEmpty && store.state.online ? "\(selectedModel)（当前不可用）" : selectedModel
+    }
+
+    private var selectedModelUnavailable: Bool {
+        !loadingModels && store.state.online && modelError.isEmpty && !selectedModel.isEmpty
+            && !models.contains(where: { $0.id == selectedModel })
     }
 
     private func initializeFromPreferences() {
@@ -483,7 +497,7 @@ public struct ModelTestSheet: View {
             online: store.state.online,
             connectionKey: store.connectionKey
         ) else { return nil }
-        if selectedModel.isEmpty || !list.contains(where: { $0.id == selectedModel }) {
+        if selectedModel.isEmpty {
             selectedModel = list.first?.id ?? ""
         }
         return list
@@ -558,16 +572,20 @@ public struct ModelTestSheet: View {
         guard !Task.isCancelled,
               lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
         else { return }
-        let list = loadedModels ?? models
-        guard !list.isEmpty else { return }
-        let policyPreferred = (policy?.model_override?.isEmpty == false) ? policy?.model_override : policy?.model_id
+        guard !userSelectedModel else { return }
+        let latestRunning = latest.map { !$0.isTerminal } ?? false
         selectedModel = Self.resolveSelectedModel(
-            models: list,
-            policyModelId: policyPreferred,
+            models: loadedModels ?? models,
+            policyModelId: policy?.model_override,
             latestRequestedModel: latest?.requested_model,
-            currentSelected: selectedModel,
-            userSelected: userSelectedModel
+            latestRunning: latestRunning,
+            currentSelected: selectedModel
         )
+        if let latest, latestRunning {
+            engine = ModelTestEngine(rawValue: latest.engine ?? "") ?? .modeltrace
+            sampleCount = latest.planned_groups == 3 ? 3 : 1
+            concurrency = latest.concurrency ?? 1
+        }
     }
 
     private func startPollingJob(id: String, connectionKey: String) {
@@ -678,6 +696,7 @@ public struct ModelTestSheet: View {
             }
             submitting = false
             job = created
+            persistPreference()
             if !created.isTerminal {
                 startPollingJob(id: created.id, connectionKey: capturedKey)
             } else {
