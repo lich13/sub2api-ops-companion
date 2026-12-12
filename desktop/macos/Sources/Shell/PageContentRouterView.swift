@@ -32,6 +32,9 @@ public struct PageContentRouterView: View {
         let contentWidth = max(320, mainWidth - hPad * 2)
         let retainGroups = store.page == .groups || visitedPages.contains(.groups)
         let retainPriorities = store.page == .priorities || visitedPages.contains(.priorities)
+        // Like the web client, features and settings stay alive once visited so unsaved drafts survive page switches.
+        let retainFeatures = store.page == .features || visitedPages.contains(.features)
+        let retainSettings = store.page == .settings || visitedPages.contains(.settings)
 
         ZStack(alignment: .topLeading) {
             switch store.page {
@@ -46,14 +49,10 @@ public struct PageContentRouterView: View {
                 EventsPageView(store: store, padContainer: true, horizontalPadding: hPad)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            case .features:
-                FeaturesPageView(store: store, padContainer: true, horizontalPadding: hPad)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
             case .accounts:
                 VStack(alignment: .leading, spacing: 16) {
                     accountsHeading
-                    // The connection-keyed `.id` here and on the two retained slots below is the only
+                    // The connection-keyed `.id` here and on the retained slots below is the only
                     // reset of connection-scoped page state; the pages do not reset themselves.
                     AccountsPageView(store: store, viewportWidth: contentWidth)
                         .id("accounts:\(store.connectionKey)")
@@ -64,17 +63,34 @@ public struct PageContentRouterView: View {
                 .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            case .groups, .priorities:
+            case .groups, .priorities, .features, .settings:
                 EmptyView()
+            }
 
-            case .settings:
-                ScrollView {
-                    SettingsPageView(store: store)
-                        .padding(.horizontal, hPad)
-                        .padding(.vertical, 18)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+            if retainFeatures {
+                LinearRetainedTabSlot(isActive: store.page == .features) {
+                    FeaturesPageView(
+                        store: store,
+                        isActive: store.page == .features,
+                        padContainer: true,
+                        horizontalPadding: hPad
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .id("features:\(store.connectionKey)")
+            }
+
+            if retainSettings {
+                LinearRetainedTabSlot(isActive: store.page == .settings) {
+                    ScrollView {
+                        SettingsPageView(store: store)
+                            .padding(.horizontal, hPad)
+                            .padding(.vertical, 18)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .id("settings:\(store.connectionKey)")
             }
 
             if retainGroups {

@@ -268,5 +268,122 @@ struct FeaturesParityTests {
         #expect(!Sub2ApiVersionCardView.runtimeChanged(previous: "v0.2.1", current: "0.2.1"))
         #expect(!Sub2ApiVersionCardView.runtimeChanged(previous: "", current: "0.2.1"))
     }
+
+    @Test("Deleting a saved instance asks first and only removes the local key after confirmation")
+    @MainActor
+    func savedInstanceRemovalWaitsForConfirmation() async {
+        let commands = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let failRemoval = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            commands.withLock { $0.append("\(cmd) \(payload)") }
+            if cmd == "remove_connection", failRemoval.withLock({ $0 }) {
+                throw RustBridgeError("实例删除失败")
+            }
+            return "null"
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        func removals() -> [String] {
+            commands.withLock { $0 }.filter { $0.hasPrefix("remove_connection") }
+        }
+        let item = SavedConnection(name: "旧实例", base_url: "https://old.example.invalid/sub2ops")
+
+        SettingsPageView(store: store).requestRemoveInstance(item)
+        #expect(store.windowModalView != nil)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(removals().isEmpty)
+
+        #expect(await SettingsPageView.removeInstance(item, store: store))
+        #expect(removals().count == 1 && removals()[0].contains("https://old.example.invalid/sub2ops"))
+        #expect(store.toast == "已删除实例 旧实例")
+
+        failRemoval.withLock { $0 = true }
+        #expect(await SettingsPageView.removeInstance(item, store: store) == false)
+        #expect(store.toast == "实例删除失败")
+    }
+
+    @Test("Recovery form drops edits that return to the saved value and flags numbers below their minimum")
+    func recoveryFormTracksRealChangesOnly() {
+        var changes: [String: JSONValue] = [:]
+        changes = RecoveryDetectionTabView.applyingChange(changes, key: "oauth_usage_refresh_concurrency", value: .int(5), original: .int(3))
+        #expect(changes["oauth_usage_refresh_concurrency"] == .int(5))
+        changes = RecoveryDetectionTabView.applyingChange(changes, key: "oauth_usage_refresh_concurrency", value: .int(3), original: .int(3))
+        #expect(changes.isEmpty)
+
+        changes = RecoveryDetectionTabView.applyingChange(changes, key: "model_detection_model_id", value: .string(""), original: nil)
+        #expect(changes.isEmpty)
+        changes = RecoveryDetectionTabView.applyingChange(
+            changes,
+            key: "oauth_recovery_connection_account_ids",
+            value: .array([.int(3), .int(1)]),
+            original: .array([.int(1), .int(3)])
+        )
+        #expect(changes.isEmpty)
+        changes = RecoveryDetectionTabView.applyingChange(
+            changes,
+            key: "oauth_recovery_connection_account_ids",
+            value: .array([.int(1)]),
+            original: .array([.int(1), .int(3)])
+        )
+        #expect(changes.keys.sorted() == ["oauth_recovery_connection_account_ids"])
+
+        let tooLow: [String: JSONValue] = [
+            "oauth_early_reset_interval_seconds": .int(1),
+            "oauth_recovery_test_concurrency": .int(0),
+            "connection_test_max_retries": .int(0),
+        ]
+        #expect(RecoveryDetectionTabView.belowMinimum(tooLow) == ["oauth_early_reset_interval_seconds", "oauth_recovery_test_concurrency"])
+        #expect(RecoveryDetectionTabView.belowMinimum(tooLow, skipping: ["oauth_early_reset_interval_seconds"]) == ["oauth_recovery_test_concurrency"])
+    }
+
+    @Test("Daily test time picker reads and writes HH:mm in Beijing time regardless of the Mac's time zone")
+    func dailyTestTimeIsBeijingHourMinute() throws {
+        let date = try #require(RecoveryDetectionTabView.dailyTestDate("05:30"))
+        // 2000-01-01 05:30 +08:00
+        #expect(date.timeIntervalSince1970 == 946_675_800)
+        #expect(RecoveryDetectionTabView.dailyTestTime(date) == "05:30")
+        #expect(RecoveryDetectionTabView.dailyTestTime(Date(timeIntervalSince1970: 946_684_800)) == "08:00")
+        #expect(RecoveryDetectionTabView.dailyTestDate("24:00") == nil)
+        #expect(RecoveryDetectionTabView.dailyTestDate("5") == nil)
+    }
+
+    @Test("Settings stays alive across top-level page switches instead of being rebuilt")
+    @MainActor
+    func settingsPageIsRetainedAcrossPageSwitches() async throws {
+        let statusReads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "api_request", payload.contains("/connection-status") {
+                statusReads.withLock { $0 += 1 }
+                return #"{"state":"ok","endpoint":"https://a.example.invalid","http_status":200,"message":"","retryable":false,"checked_at":null}"#
+            }
+            return "null"
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        store.page = .settings
+        let window = SyntheticClick.host(
+            PageContentRouterView(store: store, mainWidth: 1000),
+            size: CGSize(width: 1000, height: 700)
+        )
+        defer { SyntheticClick.teardown(window) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while statusReads.withLock({ $0 }) == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(statusReads.withLock { $0 } == 1)
+
+        store.page = .groups
+        try await Task.sleep(for: .milliseconds(200))
+        store.page = .settings
+        try await Task.sleep(for: .milliseconds(300))
+        // A rebuilt settings page would read the connection status again on appear.
+        #expect(statusReads.withLock { $0 } == 1)
+    }
 }
 }
