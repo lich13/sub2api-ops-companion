@@ -151,6 +151,85 @@ struct ManageParityTests {
         #expect(result.errors == [3: "账号不存在", 4: "账号配置读取失败"])
     }
 
+    @Test("A finished template apply closes the dialog only when nothing is unsaved")
+    func templateApplyKeepsUnsavedWork() throws {
+        func batch(_ status: String) throws -> OperationBatch {
+            OperationBatch(batch_id: "b1", pending: status == "completed" ? 0 : 1, items: [
+                try Self.operation(#"{"id":"j1","account_id":1,"action":"model_template","status":"\#(status)","requested":{}}"#),
+            ])
+        }
+        let done = try batch("completed")
+        #expect(AccountTemplatesSheet.closesAfterApply(done, busy: false, hasUnsavedChanges: false))
+        #expect(!AccountTemplatesSheet.closesAfterApply(done, busy: false, hasUnsavedChanges: true))
+        #expect(!AccountTemplatesSheet.closesAfterApply(done, busy: true, hasUnsavedChanges: false))
+        #expect(!AccountTemplatesSheet.closesAfterApply(try batch("running"), busy: false, hasUnsavedChanges: false))
+        #expect(!AccountTemplatesSheet.closesAfterApply(
+            OperationBatch(batch_id: "b1", pending: 0, items: []), busy: false, hasUnsavedChanges: false
+        ))
+    }
+
+    @Test("A cancelled batch follow stops when the long poll returns")
+    func cancelledBatchFollowStops() async throws {
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        store.applyViewState(
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: 10,
+                connected: true,
+                online: true,
+                snapshot: Snapshot(observed_at: "2026-11-30T00:00:00Z", accounts: []),
+                preferences: Preferences(base_url: "https://fast.example.invalid/sub2ops"),
+                key_quota_fast_read: true,
+                operation_long_poll: true
+            )
+        )
+        #expect(store.operations.operationLongPoll)
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard let req = try? JSONDecoder().decode([String: JSONValue].self, from: Data(payload.utf8)),
+                  let path = req["path"]?.stringValue,
+                  path.hasPrefix("/account-operations?batch_id=b1")
+            else { return "{}" }
+            polls.withLock { $0 += 1 }
+            try? await Task.sleep(for: .milliseconds(500))
+            return #"{"pending":0,"items":[{"id":"j1","account_id":1,"action":"model_template","status":"completed","requested":{}}]}"#
+        }
+        let running = OperationBatch(batch_id: "b1", pending: 1, items: [
+            try Self.operation(#"{"id":"j1","account_id":1,"action":"model_template","status":"running","requested":{}}"#),
+        ])
+        let updates = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let follow = Task { @MainActor in
+            try await store.operations.followBatch(initial: running) { batch in
+                updates.withLock { $0.append(batch.items.first?.status ?? "") }
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while polls.withLock({ $0 }) == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        follow.cancel()
+        let result = await follow.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(polls.withLock { $0 } == 1)
+        #expect(updates.withLock { $0 } == ["running"])
+    }
+
+    @Test("A late close from a replaced dialog leaves the new dialog open")
+    func lateCloseKeepsNewDialog() {
+        let store = AppStore()
+        defer { store.stop() }
+        let other = Account(id: 5, name: "Other")
+        store.accountModal = .modelTest(other)
+        MainShellView.closeAccountModal(.templates(nil), in: store)
+        #expect(store.accountModal == .modelTest(other))
+        MainShellView.closeAccountModal(.modelTest(other), in: store)
+        #expect(store.accountModal == nil)
+    }
+
     // MARK: Live account snapshot
 
     @Test("Single-account dialogs open on the live account while batch dialogs keep their snapshot")

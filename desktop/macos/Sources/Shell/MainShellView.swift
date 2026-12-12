@@ -7,6 +7,13 @@ public struct MainShellView: View {
         self.store = store
     }
 
+    /// A dialog closes only itself; a late close from one already replaced leaves the new one open.
+    static func closeAccountModal(_ modal: AccountModalDestination, in store: AppStore) {
+        if store.accountModal == modal {
+            store.accountModal = nil
+        }
+    }
+
     private var detailAccount: Account? {
         guard let aid = store.detailError?.account_id else { return nil }
         return store.accountById[aid]
@@ -66,7 +73,7 @@ public struct MainShellView: View {
                         onDeletedIds: { ids in
                             store.notifyDeletedAccounts(ids)
                         },
-                        onClose: { store.accountModal = nil }
+                        onClose: { Self.closeAccountModal(modal, in: store) }
                     )
                 }
 
