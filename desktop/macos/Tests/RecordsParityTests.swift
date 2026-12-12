@@ -137,6 +137,18 @@ struct RecordsParityTests {
         #expect(merged.map(\.recordId) == [5, 4, 3])
         #expect(merged[1].model_id == "new")
         #expect(RecoveryHistoryView.mergedItems(feed: [], latest: latest).map(\.recordId) == [5, 4])
+
+        let owned = try decode([Recovery].self, #"[{"id":7,"account_id":1},{"id":6,"account_id":2},{"id":5}]"#)
+        #expect(RecoveryHistoryView.mergedItems(feed: owned, latest: [], accountIds: [1]).map(\.recordId) == [7])
+        #expect(RecoveryHistoryView.mergedItems(feed: owned, latest: []).map(\.recordId) == [7, 6, 5])
+    }
+
+    @Test("Error detail HTTP status prefers the upstream code and reads 未知 when neither code is set")
+    func errorDetailHTTPStatus() {
+        #expect(ErrorDetailDrawerView.httpStatusText(upstream: 429, status: 502) == "429")
+        #expect(ErrorDetailDrawerView.httpStatusText(upstream: 0, status: 502) == "502")
+        #expect(ErrorDetailDrawerView.httpStatusText(upstream: nil, status: nil) == "未知")
+        #expect(ErrorDetailDrawerView.httpStatusText(upstream: nil, status: 0) == "未知")
     }
 
     @Test("Recovery and log tabs reload from the top each time they become active again")

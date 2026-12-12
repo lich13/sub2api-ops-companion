@@ -81,7 +81,8 @@ public struct EventsPageView: View {
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
                                 initialItems: store.state.snapshot?.recoveries ?? [],
-                                active: selectedTab == .recoveries
+                                active: selectedTab == .recoveries,
+                                accountIds: Set(store.accountById.keys)
                             )
                         }
                     }

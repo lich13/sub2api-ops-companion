@@ -726,7 +726,7 @@ public struct AccountsPageView: View {
                     online: store.state.online,
                     busy: session.batchBusy,
                     onBatchTest: { Task { await session.startBatchConnectionTest(selectedAccounts, store: store) } },
-                    onBatchRecover: { Task { await session.runBatchRecover(selectedAccounts.filter { $0.recoverable == true }, store: store) } },
+                    onBatchRecover: { Task { await session.runBatchRecover(selectedAccounts, store: store) } },
                     onBatchCredits: { store.accountModal = .batchCredits(selectedAccounts) },
                     onBatchProxy: { store.accountModal = .batchProxy(selectedAccounts) },
                     onBatchTemplate: { store.accountModal = .batchTemplates(selectedAccounts) },

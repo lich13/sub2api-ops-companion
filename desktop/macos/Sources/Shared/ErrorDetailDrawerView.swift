@@ -79,11 +79,9 @@ public struct ErrorDetailDrawerView: View {
                         metaRow("发生时间", value: BeijingTime.fullTime(error.created_at))
                         metaRow("关联账号", value: error.accountNameText.isEmpty ? (error.account_id.map { "#\($0)" } ?? "—") : "\(error.accountNameText)\(error.account_id.map { " #\($0)" } ?? "")")
                         metaRow("所属分组", value: error.groupNameText.isEmpty ? (error.group_id.map { "#\($0)" } ?? "—") : "\(error.groupNameText)\(error.group_id.map { " #\($0)" } ?? "")")
-                        metaRow("HTTP 状态", value: "\(error.statusCodeValue)\(error.upstream_status_code.map { "（上游 \($0)）" } ?? "")")
+                        metaRow("HTTP 状态", value: Self.httpStatusText(upstream: error.upstream_status_code, status: error.status_code))
                         metaRow("请求模型", value: error.requestedModelText.isEmpty ? (error.modelText.isEmpty ? "—" : error.modelText) : error.requestedModelText, code: true)
-                        if !error.upstreamModelText.isEmpty {
-                            metaRow("转发模型", value: error.upstreamModelText, code: true)
-                        }
+                        metaRow("上游模型", value: error.upstreamModelText.isEmpty ? "未知" : error.upstreamModelText, code: !error.upstreamModelText.isEmpty)
                         metaRow("来源", value: error.sourceLabel)
                         metaRow("阶段", value: error.phaseLabel)
                         if !error.requestIdText.isEmpty {
@@ -116,7 +114,7 @@ public struct ErrorDetailDrawerView: View {
                                 .foregroundStyle(DS.ink)
                             Spacer()
                             if error.content_limited == true {
-                                Text("内容较长已截断")
+                                Text("内容已截断")
                                     .font(DS.fontResetTime)
                                     .foregroundStyle(DS.warn)
                             }
@@ -157,6 +155,13 @@ public struct ErrorDetailDrawerView: View {
                 }
             }
         }
+    }
+
+    /// `upstream_status_code || status_code || "未知"` from the web drawer.
+    nonisolated static func httpStatusText(upstream: Int?, status: Int?) -> String {
+        if let upstream, upstream != 0 { return String(upstream) }
+        if let status, status != 0 { return String(status) }
+        return "未知"
     }
 
     /// "查看记录" in the web drawer: switch to the events page and close the drawer.

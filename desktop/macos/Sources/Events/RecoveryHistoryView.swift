@@ -24,29 +24,43 @@ public struct RecoveryHistoryView: View {
     public let connectionKey: String
     public var initialItems: [Recovery]
     public var active: Bool
+    /// IDs of the accounts still listed; like `RecoveryHistory.tsx`, rows of other accounts are hidden.
+    public var accountIds: Set<Int>?
 
     @State private var feed = RecoveryFeedStore()
     @State private var viewportWidth: CGFloat = 1100
 
-    public init(online: Bool, connectionKey: String, initialItems: [Recovery] = [], active: Bool = true) {
+    public init(
+        online: Bool,
+        connectionKey: String,
+        initialItems: [Recovery] = [],
+        active: Bool = true,
+        accountIds: Set<Int>? = nil
+    ) {
         self.online = online
         self.connectionKey = connectionKey
         self.initialItems = initialItems
         self.active = active
+        self.accountIds = accountIds
     }
 
     /// The loaded history plus the snapshot's latest recoveries, newest first; a snapshot
     /// row replaces the loaded copy with the same id.
-    nonisolated static func mergedItems(feed: [Recovery], latest: [Recovery]) -> [Recovery] {
+    nonisolated static func mergedItems(
+        feed: [Recovery],
+        latest: [Recovery],
+        accountIds: Set<Int>? = nil
+    ) -> [Recovery] {
         var byId: [Int: Recovery] = [:]
         for row in feed + latest {
+            if let accountIds, !accountIds.contains(row.account_id ?? -1) { continue }
             byId[row.recordId] = row
         }
         return byId.values.sorted { $0.recordId > $1.recordId }
     }
 
     private var displayItems: [Recovery] {
-        Self.mergedItems(feed: feed.items, latest: initialItems)
+        Self.mergedItems(feed: feed.items, latest: initialItems, accountIds: accountIds)
     }
 
     public var body: some View {
@@ -198,7 +212,7 @@ private struct RecoveryHistoryRowView: View {
         }()
 
         let testTime: String = {
-            guard let completed = row.test_completed_at, !completed.isEmpty else { return "—" }
+            guard let completed = row.test_completed_at, !completed.isEmpty else { return "时间未知" }
             return BeijingTime.fullTime(completed)
         }()
 
@@ -221,7 +235,7 @@ private struct RecoveryHistoryRowView: View {
                 .foregroundStyle(verificationLabel == "—" ? DS.muted : DS.ink)
                 .frame(width: 84, alignment: .leading)
 
-            Text(verbatim: row.modelIdText.isEmpty ? "—" : row.modelIdText)
+            Text(verbatim: row.modelIdText.isEmpty ? "未知" : row.modelIdText)
                 .font(DS.fontCompact)
                 .foregroundStyle(row.modelIdText.isEmpty ? DS.muted : DS.ink)
                 .lineLimit(1)

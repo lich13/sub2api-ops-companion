@@ -136,7 +136,7 @@ public struct AccountCreationSheet: View {
         if draft.platform == "antigravity" && raw == "apikey" {
             return "Upstream"
         }
-        return PlatformMeta.typeLabel(raw)
+        return PlatformMeta.typeLabel(raw, full: true)
     }
 
     public var body: some View {
