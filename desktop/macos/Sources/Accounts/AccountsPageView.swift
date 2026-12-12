@@ -313,10 +313,11 @@ public final class AccountsPageSession {
         initialFailures: Int = 0
     ) {
         quotaPollTask?.cancel()
+        // The loop only holds the session between awaits: leaving the page releases it, `deinit` cancels
+        // this task, and a later session is the only one following (and applying) the batch.
         quotaPollTask = Task { @MainActor [weak self] in
-            guard let self else { return }
             defer {
-                if self.quotaSeq == capturedQuotaSeq {
+                if let self, self.quotaSeq == capturedQuotaSeq {
                     self.quotaPollTask = nil
                     if !store.state.online && self.isServerQuotaJobActive {
                         self.syncedQuotaOnlineKey = nil
@@ -324,63 +325,65 @@ public final class AccountsPageSession {
                 }
             }
             var failures = initialFailures
-            while !Task.isCancelled
-                && self.quotaSeq == capturedQuotaSeq
-                && self.connectionKey == capturedKey
-                && store.connectionKey == capturedKey
-                && store.state.online
-                && self.isServerQuotaJobActive
-            {
+            while self?.keepsPollingQuota(capturedQuotaSeq: capturedQuotaSeq, capturedKey: capturedKey, store: store) == true {
                 let baseDelay = max(1, retryDelayMs)
                 let delay = failures == 0
                     ? baseDelay
                     : min(10_000, baseDelay * (1 << min(failures, 4)))
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard !Task.isCancelled,
-                      self.quotaSeq == capturedQuotaSeq,
-                      self.connectionKey == capturedKey,
-                      store.connectionKey == capturedKey,
-                      store.state.online
+                guard store.state.online,
+                      self?.isCurrentQuotaPoll(capturedQuotaSeq: capturedQuotaSeq, capturedKey: capturedKey, store: store) == true
                 else { return }
+                let result: Result<QuotaRefreshHeader, Error>
                 do {
-                    let polled: QuotaRefreshHeader = try await RustBridge.shared.api("GET", "/quota-refresh")
-                    guard !Task.isCancelled,
-                          self.quotaSeq == capturedQuotaSeq,
-                          self.connectionKey == capturedKey,
-                          store.connectionKey == capturedKey
-                    else { return }
+                    result = .success(try await RustBridge.shared.api("GET", "/quota-refresh"))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    result = .failure(error)
+                }
+                guard let session = self,
+                      session.isCurrentQuotaPoll(capturedQuotaSeq: capturedQuotaSeq, capturedKey: capturedKey, store: store)
+                else { return }
+                switch result {
+                case .success(let polled):
                     failures = 0
-                    self.quotaQueryError = ""
-                    self.quotaJob = polled
+                    session.quotaQueryError = ""
+                    session.quotaJob = polled
                     if polled.status != "running" && polled.status != "queued" {
-                        Self.applyFinishedBatch(polled, store: store, nativeUsage: nativeUsage)
-                        self.scheduleQuotaAutoDismissIfFinished(
+                        AccountsPageSession.applyFinishedBatch(polled, store: store, nativeUsage: nativeUsage)
+                        session.scheduleQuotaAutoDismissIfFinished(
                             polled,
                             capturedQuotaSeq: capturedQuotaSeq,
                             delayMs: autoDismissDelayMs
                         )
                         store.refresh()
                         return
-                    } else {
-                        self.dismissedQuotaJobKey = nil
                     }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled,
-                          self.quotaSeq == capturedQuotaSeq,
-                          self.connectionKey == capturedKey,
-                          store.connectionKey == capturedKey
-                    else { return }
+                    session.dismissedQuotaJobKey = nil
+                case .failure(let error):
                     let firstFailure = (failures == 0)
                     failures += 1
-                    self.quotaQueryError = error.localizedDescription
+                    session.quotaQueryError = error.localizedDescription
                     if firstFailure {
                         store.report(error)
                     }
                 }
             }
         }
+    }
+
+    private func isCurrentQuotaPoll(capturedQuotaSeq: UInt64, capturedKey: String, store: AppStore) -> Bool {
+        !Task.isCancelled
+            && quotaSeq == capturedQuotaSeq
+            && connectionKey == capturedKey
+            && store.connectionKey == capturedKey
+    }
+
+    private func keepsPollingQuota(capturedQuotaSeq: UInt64, capturedKey: String, store: AppStore) -> Bool {
+        isCurrentQuotaPoll(capturedQuotaSeq: capturedQuotaSeq, capturedKey: capturedKey, store: store)
+            && store.state.online
+            && isServerQuotaJobActive
     }
 
     // MARK: Batch connection test (`ConnectionBatch.tsx`)

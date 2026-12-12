@@ -272,7 +272,7 @@ struct BridgeAndLayoutTests {
         let lookupV2 = [1: parentV2, 2: child]
         #expect(reader.resolvedUsage(for: child, accountById: lookupV2)?.windows.isEmpty == true)
 
-        // Trigger invalidated re-read -> fails on callIndex == 2 -> 60s failure cooldown suppresses immediate retry storm
+        // Trigger invalidated re-read -> fails on callIndex == 2 -> the failed quota waits one interval, no retry storm
         reader.enqueueIfNeeded(accounts: [parentV2, child], accountById: lookupV2, online: true, keyQuotaActive: true)
         #expect(await waitFor { reader.error(for: child, accountById: lookupV2) == "暂不可用" })
         #expect(usageCalls.withLock { $0 } == 2)

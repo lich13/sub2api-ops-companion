@@ -432,6 +432,8 @@ public final class AppStore {
         operations.bindConnection(newKey)
         operations.operationLongPoll = state.connected && state.online ? state.operation_long_poll : false
         ModelDirectoryStore.shared.bindConnection(newKey)
+        // Usage versions do not name the instance, so cached readings must not survive a connection switch.
+        NativeUsageReader.shared.bindConnection(newKey)
         if oldKey != newKey {
             resetConnectionScopedState()
         }
