@@ -203,9 +203,29 @@ public enum PriorityDraftLogic {
             )
         }
         let width = group.parallelism ?? 1
-        var slots = previous?.slots
-        if slots == nil, width > 1, let items = task?.items {
-            let targetById = Dictionary(items.map { ($0.account_id, $0.target_priority) }, uniquingKeysWith: { _, last in last })
+        var ids = target
+        var slots: [PrioritySlot]?
+        var targetById: [Int: Int]?
+        if let previous {
+            if max(1, min(8, previous.parallelism)) == max(1, min(8, width)) {
+                slots = previous.slots
+            } else if let previousSlots = previous.slots {
+                // The tie width changed elsewhere: keep the draft's target order, laid out for the new width.
+                ids = previousSlots.compactMap(\.id)
+                targetById = Dictionary(
+                    previousSlots.compactMap { slot in slot.id.map { ($0, slot.priority) } },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            } else {
+                targetById = Dictionary(
+                    previous.ids.enumerated().map { ($1, $0 + 1) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+            }
+        } else if let items = task?.items {
+            targetById = Dictionary(items.map { ($0.account_id, $0.target_priority) }, uniquingKeysWith: { _, last in last })
+        }
+        if slots == nil, width > 1, let targetById {
             let retargeted = group.items.map { acc in
                 PriorityAccount(
                     id: acc.id,
@@ -220,10 +240,12 @@ public enum PriorityDraftLogic {
                     schedulable: acc.schedulable
                 )
             }
-            slots = prioritySlots(accounts: retargeted, width: width)
+            let rebuilt = prioritySlots(accounts: retargeted, width: width)
+            slots = rebuilt
+            ids = rebuilt.compactMap(\.id)
         }
         return PriorityReprepareResult(
-            draft: PriorityPlatformDraft(ids: target, version: group.version, accounts: group.items, parallelism: width, slots: slots),
+            draft: PriorityPlatformDraft(ids: ids, version: group.version, accounts: group.items, parallelism: width, slots: slots),
             notice: "已重新读取实际优先级，请核对后应用"
         )
     }

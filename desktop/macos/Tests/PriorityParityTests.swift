@@ -237,6 +237,41 @@ struct PriorityParityTests {
         #expect(nothing.notice == checked)
     }
 
+    @Test("Re-checking after the tie width dropped from 2 to 1 renumbers the draft's order one account per level")
+    func reprepareAfterTieWidthDropped() {
+        let tiedSlots = [
+            PrioritySlot(priority: 1, id: 3), PrioritySlot(priority: 1, id: 1),
+            PrioritySlot(priority: 2, id: 2), PrioritySlot(priority: 2, id: nil),
+            PrioritySlot(priority: 3, id: nil), PrioritySlot(priority: 3, id: nil),
+        ]
+        let draft = PriorityPlatformDraft(ids: [3, 1, 2], version: "v1", accounts: accounts, parallelism: 2, slots: tiedSlots)
+
+        let sameWidth = PriorityPlatformGroup(platform: "openai", items: accounts, version: "v2", parallelism: 2)
+        #expect(PriorityDraftLogic.reprepare(previous: draft, group: sameWidth, task: nil).draft?.slots == tiedSlots)
+
+        let single = PriorityPlatformGroup(platform: "openai", items: accounts, version: "v2", parallelism: 1)
+        let rebuilt = PriorityDraftLogic.reprepare(previous: draft, group: single, task: nil).draft
+        #expect(rebuilt?.parallelism == 1)
+        #expect(rebuilt?.slots == nil)
+        #expect(rebuilt?.ids == [3, 1, 2])
+        #expect(rebuilt?.version == "v2")
+    }
+
+    @Test("Re-checking after the tie width rose from 1 to 2 lays the draft's order out in tie slots")
+    func reprepareAfterTieWidthRose() {
+        let draft = PriorityPlatformDraft(ids: [3, 1, 2], version: "v1", accounts: accounts, parallelism: 1)
+        let tied = PriorityPlatformGroup(platform: "openai", items: accounts, version: "v2", parallelism: 2)
+        let rebuilt = PriorityDraftLogic.reprepare(previous: draft, group: tied, task: nil).draft
+        #expect(rebuilt?.parallelism == 2)
+        #expect(rebuilt?.ids == [3, 1, 2])
+        #expect(rebuilt?.slots == [
+            PrioritySlot(priority: 1, id: 3), PrioritySlot(priority: 1, id: nil),
+            PrioritySlot(priority: 2, id: 1), PrioritySlot(priority: 2, id: nil),
+            PrioritySlot(priority: 3, id: 2), PrioritySlot(priority: 3, id: nil),
+            PrioritySlot(priority: 4, id: nil), PrioritySlot(priority: 4, id: nil),
+        ])
+    }
+
     @Test("A finished task's result names its status and the server's reason")
     func taskResultMessages() {
         #expect(PrioritiesPageView.taskResultMessage(task("t", status: "completed", verified: 3)) == "全部已确认 · 3/3 已确认")
