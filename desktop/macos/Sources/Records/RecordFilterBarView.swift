@@ -339,9 +339,8 @@ final class RecordOptionDirectory {
 
     private func load(debounce: Bool) {
         let next = cursor
-        var url = URLComponents()
-        url.queryItems = filters + (next.map { [.init(name: "cursor", value: $0)] } ?? [])
-        let path = "/usage-record-options?\(url.percentEncodedQuery ?? "")"
+        let query = RecordQuery.encode(filters + (next.map { [.init(name: "cursor", value: $0)] } ?? []))
+        let path = "/usage-record-options?\(query)"
         loading = true
         error = ""
         request = Task { @MainActor [weak self] in

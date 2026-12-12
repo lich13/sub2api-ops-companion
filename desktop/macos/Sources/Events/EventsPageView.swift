@@ -23,8 +23,6 @@ public struct EventsPageView: View {
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
-    @State private var loadedErrorCategories: Set<Tab> = []
-    @State private var lastLoadedScope: String = ""
     @State private var degradationFeed = ErrorFeedStore(category: .degradation)
     @State private var otherFeed = ErrorFeedStore(category: .other)
 
@@ -82,7 +80,8 @@ public struct EventsPageView: View {
                             RecoveryHistoryView(
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
-                                initialItems: store.state.snapshot?.recoveries ?? []
+                                initialItems: store.state.snapshot?.recoveries ?? [],
+                                active: selectedTab == .recoveries
                             )
                         }
                     }
@@ -93,6 +92,7 @@ public struct EventsPageView: View {
                             DetectionLogsTableView(
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
+                                active: selectedTab == .logs,
                                 onSelectLog: { store.selectedDetectionLog = $0 }
                             )
                         }
@@ -102,22 +102,14 @@ public struct EventsPageView: View {
             .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+        // Like the web feeds, a tab reloads from the top each time it becomes active again.
         .task(id: "\(store.connectionKey):\(selectedTab.rawValue):\(store.state.online)") {
-            let scope = "\(store.connectionKey):\(store.state.online)"
-            if scope != lastLoadedScope {
-                lastLoadedScope = scope
-                loadedErrorCategories.removeAll()
-            }
             degradationFeed.bind(connectionKey: store.connectionKey)
             otherFeed.bind(connectionKey: store.connectionKey)
             switch selectedTab {
             case .degradation:
-                guard !loadedErrorCategories.contains(.degradation) else { return }
-                loadedErrorCategories.insert(.degradation)
                 await degradationFeed.load(replace: true, online: store.state.online)
             case .other:
-                guard !loadedErrorCategories.contains(.other) else { return }
-                loadedErrorCategories.insert(.other)
                 await otherFeed.load(replace: true, online: store.state.online)
             case .recoveries, .logs:
                 break
@@ -175,7 +167,7 @@ public struct EventsPageView: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
-                        EventErrorRowView(err: err) {
+                        EventErrorRowView(err: err, account: err.account_id.flatMap { store.accountById[$0] }) {
                             if let errId = err.id {
                                 store.openErrorDetail(id: errId, category: category)
                             }
@@ -201,22 +193,18 @@ public struct EventsPageView: View {
 
 private struct EventErrorRowView: View {
     let err: OpsError
+    let account: Account?
     let onTap: () -> Void
     @State private var isHovered: Bool = false
 
     var body: some View {
-        let isWarnCode = err.statusCodeValue == 429 || err.statusCodeValue == 529
-        let detailSummary: String = {
-            var parts: [String] = []
-            if !err.modelText.isEmpty { parts.append(err.modelText) }
-            let msg = err.providerErrorCodeText.isEmpty ? err.messageText : err.providerErrorCodeText
-            if !msg.isEmpty { parts.append(msg) }
-            return parts.isEmpty ? err.messageText : parts.joined(separator: " · ")
-        }()
+        let isWarnCode = err.upstream_status_code == 429
+        let stateLabel = err.eventStateLabel(account: account)
+        let isCurrent = stateLabel == "当前"
 
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 14) {
-                Text("\(err.statusCodeValue)")
+                Text(err.statusCodeLabel)
                     .font(DS.fontCompactSemibold)
                     .monospacedDigit()
                     .foregroundStyle(isWarnCode ? DS.warn : DS.bad)
@@ -226,17 +214,17 @@ private struct EventErrorRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(err.accountNameText.isEmpty ? "账号 #\(err.account_id ?? 0)" : err.accountNameText)
+                    Text(err.accountTitle)
                         .font(DS.fontBodySemibold)
                         .foregroundStyle(DS.ink)
                         .lineLimit(1)
 
                     HStack(spacing: 6) {
-                        Text(err.isResolved ? "历史" : "当前")
+                        Text(stateLabel)
                             .font(DS.fontResetTimeSemibold)
-                            .foregroundStyle(err.isResolved ? DS.muted : DS.warn)
+                            .foregroundStyle(isCurrent ? DS.warn : DS.muted)
 
-                        Text(verbatim: detailSummary)
+                        Text(verbatim: "\(err.eventModelLabel) · \(err.eventSummary)")
                             .font(DS.fontCompact)
                             .foregroundStyle(DS.muted)
                             .lineLimit(1)

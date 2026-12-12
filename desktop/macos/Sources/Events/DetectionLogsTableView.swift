@@ -38,15 +38,17 @@ private enum DetectionLogLabels {
 public struct DetectionLogsTableView: View {
     public let online: Bool
     public let connectionKey: String
+    public var active: Bool
     public var onSelectLog: ((DetectionLog) -> Void)?
 
     @State private var feed = DetectionLogStore()
     @State private var fallbackSelectedRow: DetectionLog? = nil
     @State private var viewportWidth: CGFloat = 1100
 
-    public init(online: Bool, connectionKey: String, onSelectLog: ((DetectionLog) -> Void)? = nil) {
+    public init(online: Bool, connectionKey: String, active: Bool = true, onSelectLog: ((DetectionLog) -> Void)? = nil) {
         self.online = online
         self.connectionKey = connectionKey
+        self.active = active
         self.onSelectLog = onSelectLog
     }
 
@@ -123,8 +125,9 @@ public struct DetectionLogsTableView: View {
                 }
             }
         }
-        .task(id: "\(connectionKey):\(online)") {
+        .task(id: "\(connectionKey):\(online):\(active)") {
             feed.bind(connectionKey: connectionKey)
+            guard active else { return }
             await feed.load(replace: true, online: online)
         }
     }
@@ -354,12 +357,39 @@ private struct DetectionLogRowView: View {
     }
 }
 
+/// Only the parts of `/model-tests/:id` the log detail shows, as `DetectionLogs.tsx` reads them,
+/// so an unrelated field of the full job does not hide the group list.
+struct DetectionLogJobGroups: Decodable, Sendable {
+    struct Group: Decodable, Sendable, Identifiable {
+        let index: Int
+        let status: String
+        let duration_ms: Double?
+        var id: Int { index }
+    }
+
+    let id: String
+    let groups: [Group]?
+
+    /// The job's groups, or an empty list and the reason the detail could not be read.
+    @MainActor
+    static func load(jobId: String) async -> (groups: [Group], note: String) {
+        do {
+            let job: DetectionLogJobGroups = try await RustBridge.shared.api("GET", "/model-tests/\(jobId)")
+            guard job.id == jobId else { throw RustBridgeError("任务详情不匹配") }
+            return (job.groups ?? [], "")
+        } catch {
+            let detail = error.localizedDescription
+            return ([], detail.isEmpty ? "任务详情暂不可用，已保留结果摘要。" : "任务详情暂不可用，已保留结果摘要（\(detail)）")
+        }
+    }
+}
+
 public struct DetectionLogDetailModal: View {
     public let row: DetectionLog
     public let online: Bool
     public let onClose: () -> Void
 
-    @State private var groups: [ModelTestGroupStatus] = []
+    @State private var groups: [DetectionLogJobGroups.Group] = []
     @State private var loading: Bool = false
     @State private var note: String = ""
 
@@ -533,16 +563,10 @@ public struct DetectionLogDetailModal: View {
                 }
                 loading = true
                 defer { loading = false }
-                do {
-                    let job: ModelTestJob = try await RustBridge.shared.api("GET", "/model-tests/\(row.job_id)")
-                    guard job.id == row.job_id else {
-                        note = "任务详情暂不可用，已保留结果摘要。"
-                        return
-                    }
-                    groups = job.groups ?? []
-                } catch {
-                    note = "任务详情暂不可用，已保留结果摘要。"
-                }
+                let detail = await DetectionLogJobGroups.load(jobId: row.job_id)
+                guard !Task.isCancelled else { return }
+                groups = detail.groups
+                note = detail.note
             }
         }
     }

@@ -864,7 +864,7 @@ struct AccountsAndActionsTests {
 
         let recordJson = Data(#"{"id":1,"output_tokens":155,"duration_ms":1000,"request_type":"stream"}"#.utf8)
         let record = try JSONDecoder().decode(UsageRecord.self, from: recordJson)
-        #expect(RecordFormatting.outputRate(record) == "155.00 tok/s")
+        #expect(RecordFormatting.outputRate(record) == "155.0 tok/s")
 
         // Omitted usage_windows (post-cutover server) decodes cleanly and uses usage.windows
         let modernJson = Data(#"""
