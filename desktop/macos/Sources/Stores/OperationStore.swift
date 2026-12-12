@@ -427,6 +427,8 @@ public final class OperationStore {
             let startedAt = ContinuousClock.now
             let next: Operation = try await RustBridge.shared.api("GET", "/account-operations/\(job.id)\(suffix)")
             let elapsed = ContinuousClock.now - startedAt
+            // Bridge requests do not observe cancellation, so a closed caller is caught when the reply lands.
+            try Task.checkCancellation()
             guard epoch == currentEpoch else {
                 throw RustBridgeError.connectionChanged
             }
@@ -514,6 +516,7 @@ public final class OperationStore {
         var needsBackoffSleep = !operationLongPoll
         onUpdate?(current)
         while !current.items.allSatisfy({ Self.isTerminal($0.status) }) {
+            try Task.checkCancellation()
             let useLongPoll = operationLongPoll
             if !useLongPoll || needsBackoffSleep {
                 let delayMs = Self.adaptivePollDelaysMs[min(step, Self.adaptivePollDelaysMs.count - 1)]
@@ -529,6 +532,7 @@ public final class OperationStore {
             let startedAt = ContinuousClock.now
             let reply: OperationListReply = try await RustBridge.shared.api("GET", path)
             let elapsed = ContinuousClock.now - startedAt
+            try Task.checkCancellation()
             guard epoch == currentEpoch else {
                 throw RustBridgeError.connectionChanged
             }

@@ -264,6 +264,7 @@ extension AccountTemplatesSheet {
         do {
             let initial: OperationBatch = try await RustBridge.shared.api("POST", "/account-templates/apply", body: .object(body))
             guard store.connectionKey == capturedKey else { return }
+            busy = false
             batchError = ""
             acceptBatch(initial)
         } catch {
@@ -279,10 +280,21 @@ extension AccountTemplatesSheet {
         if !Self.isRunning(value) {
             store.refresh()
         }
-        if !value.items.isEmpty && value.items.allSatisfy({ $0.status == "completed" }) {
+        if Self.allCompleted(value) {
             store.showToast("模板已应用")
-            onClose()
+            // Edits made while the batch ran stay on screen with the result instead of closing with the dialog.
+            if Self.closesAfterApply(value, busy: busy, hasUnsavedChanges: dirtyAny) {
+                onClose()
+            }
         }
+    }
+
+    static func allCompleted(_ batch: OperationBatch) -> Bool {
+        !batch.items.isEmpty && batch.items.allSatisfy { $0.status == "completed" }
+    }
+
+    static func closesAfterApply(_ batch: OperationBatch, busy: Bool, hasUnsavedChanges: Bool) -> Bool {
+        allCompleted(batch) && !busy && !hasUnsavedChanges
     }
 
     /// Follows a running batch until it settles; a failed read stops here and waits for a retry.
@@ -291,7 +303,7 @@ extension AccountTemplatesSheet {
         let capturedKey = store.connectionKey
         do {
             _ = try await store.operations.followBatch(initial: current) { updated in
-                guard store.connectionKey == capturedKey, batch?.batch_id == updated.batch_id else { return }
+                guard !Task.isCancelled, store.connectionKey == capturedKey, batch?.batch_id == updated.batch_id else { return }
                 acceptBatch(updated)
             }
         } catch is CancellationError {
