@@ -54,6 +54,9 @@ public final class TestMediaFiles: Sendable {
 @Observable
 public final class TestDialogRun {
     public internal(set) var running: Bool = false
+    /// A cancel request is in flight; events keep being applied until the server reports the outcome.
+    public private(set) var cancelling: Bool = false
+    /// The server reported the job of this run as cancelled.
     public private(set) var cancelled: Bool = false
     public private(set) var operationId: String? = nil
     public internal(set) var statusLine: String = ""
@@ -64,6 +67,7 @@ public final class TestDialogRun {
     public private(set) var completedAt: String? = nil
     public let mediaFiles = TestMediaFiles()
     @ObservationIgnored private var mediaEpoch: UInt64 = 0
+    @ObservationIgnored private var runSerial: UInt64 = 0
 
     public init() {}
 
@@ -194,7 +198,9 @@ public final class TestDialogRun {
         generation activeGen: UInt64
     ) async {
         let capturedKey = store.connectionKey
+        runSerial &+= 1
         operationId = nil
+        cancelling = false
         cancelled = false
         running = true
         outputText = ""
@@ -204,6 +210,7 @@ public final class TestDialogRun {
         completedAt = nil
         statusLine = "正在连接"
         var terminalReceived = false
+        var lastStatus = ""
 
         defer {
             if lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) {
@@ -220,26 +227,27 @@ public final class TestDialogRun {
         }
 
         do {
-            let job = try await store.operations.submitOperation(
+            var job = try await store.operations.submitOperation(
                 account: account,
                 action: "test",
                 payload: payload
             )
 
-            // Cancel was clicked before job.id arrived: cancel the job on the server now.
-            // If that fails the dialog keeps following the submitted job; it never resubmits.
-            if cancelled {
-                if ["completed", "failed", "cancelled", "needs_confirmation"].contains(job.status) {
-                    return
+            // Cancel was clicked before job.id arrived: cancel the job on the server now and follow
+            // what it returns, so a test that already started or finished shows its own result.
+            // If the request fails the dialog keeps following the submitted job; it never resubmits.
+            if cancelling {
+                if !OperationStore.isTerminal(job.status) {
+                    do {
+                        job = try await store.operations.cancelJobId(job.id)
+                    } catch {
+                        if lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) {
+                            errorText = error.localizedDescription
+                        }
+                    }
                 }
-                do {
-                    _ = try await store.operations.cancelJobId(job.id)
-                    return
-                } catch {
-                    guard lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) else { return }
-                    cancelled = false
-                    errorText = error.localizedDescription
-                }
+                cancelling = false
+                cancelled = job.status == "cancelled"
             }
 
             // Do not start polling if the dialog was closed or connection switched while submitOperation was in flight.
@@ -247,13 +255,14 @@ public final class TestDialogRun {
                   lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
             else { return }
 
-            lifecycle.bindJob(job.id, generation: activeGen)
-            operationId = job.id
+            let jobId = job.id
+            lifecycle.bindJob(jobId, generation: activeGen)
+            operationId = jobId
             _ = try await store.operations.followOperation(
                 initial: job,
                 onEvent: { [weak self] event in
-                    guard let self, !self.cancelled,
-                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+                    guard let self,
+                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: jobId)
                     else { return }
                     if self.receive(event) {
                         terminalReceived = true
@@ -261,44 +270,55 @@ public final class TestDialogRun {
                 },
                 onUpdate: { [weak self] updated in
                     guard let self,
-                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+                          lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: jobId)
                     else { return }
+                    lastStatus = updated.status
                     if let ms = updated.result?.duration_ms {
                         self.durationMs = Double(ms)
                     }
                 }
             )
             if !terminalReceived && !cancelled
-                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: job.id)
+                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey, jobId: jobId)
             {
                 errorText = "连接结束，未收到完成结果"
             }
         } catch is CancellationError {
             return
         } catch {
-            if !cancelled
-                && lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey)
-            {
+            guard lifecycle.canContinue(generation: activeGen, connectionKey: store.connectionKey) else { return }
+            if cancelled || (cancelling && lastStatus == "cancelled") {
+                cancelled = true
+            } else {
                 errorText = error.localizedDescription
                 statusLine = "测试失败"
             }
         }
     }
 
-    /// Without a job ID the submission path cancels once the ID arrives. A failed cancel request
-    /// keeps the run alive and shows the error.
+    /// Without a job ID the submission path sends the cancel request once the ID arrives. The run
+    /// keeps applying events while the request is in flight and ends with the server's outcome: a
+    /// started test may still complete. A failed request is shown even after the run has ended.
     public func cancel(store: AppStore) async {
+        guard running, !cancelling, !cancelled else { return }
         let capturedKey = store.connectionKey
-        cancelled = true
+        let serial = runSerial
+        cancelling = true
         guard let id = operationId else { return }
         do {
-            _ = try await store.operations.cancelJobId(id)
-            if operationId == id {
-                operationId = nil
+            let stopped = try await store.operations.cancelJobId(id)
+            guard runSerial == serial, store.connectionKey == capturedKey else { return }
+            cancelling = false
+            if stopped.status == "cancelled" {
+                cancelled = true
+                if !running {
+                    statusLine = "已取消，未重放请求"
+                    errorText = ""
+                }
             }
         } catch {
-            guard store.connectionKey == capturedKey, running, operationId == id else { return }
-            cancelled = false
+            guard runSerial == serial, store.connectionKey == capturedKey else { return }
+            cancelling = false
             errorText = error.localizedDescription
         }
     }

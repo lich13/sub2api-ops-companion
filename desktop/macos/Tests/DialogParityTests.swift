@@ -216,6 +216,7 @@ struct DialogParityTests {
         let task = harness.start()
         #expect(await Self.waitUntil { harness.run.operationId == "job-b" && pollGate.withLock { $0 != nil } })
         await harness.run.cancel(store: harness.store)
+        #expect(!harness.run.cancelling)
         #expect(!harness.run.cancelled)
         #expect(harness.run.errorText == "任务已开始，无法取消")
         #expect(harness.run.running)
@@ -234,11 +235,11 @@ struct DialogParityTests {
         #expect(submits.withLock { $0 } == 1)
     }
 
-    @Test("Test dialog follows the submitted job when the deferred cancel fails, and stops it when it succeeds")
+    @Test("Test dialog follows the submitted job when the deferred cancel fails or the test already started, and stops it when cancelled")
     @MainActor
     func testDialogCancelBeforeJobId() async throws {
         let submitGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
-        let cancelFails = OSAllocatedUnfairLock(initialState: true)
+        let cancelReply = OSAllocatedUnfairLock<String?>(initialState: nil)
         let polls = OSAllocatedUnfairLock(initialState: 0)
         let submits = OSAllocatedUnfairLock(initialState: 0)
         RustBridge.shared.setMockHandler { _, payload in
@@ -250,10 +251,10 @@ struct DialogParityTests {
                 }
             }
             if method == "POST" && path == "/account-operations/job-c/cancel" {
-                if cancelFails.withLock({ $0 }) {
+                guard let reply = cancelReply.withLock({ $0 }) else {
                     throw RustBridgeError("取消请求失败")
                 }
-                return Self.job("job-c", status: "cancelled")
+                return reply
             }
             if path.hasPrefix("/account-operations/job-c") {
                 polls.withLock { $0 += 1 }
@@ -276,27 +277,176 @@ struct DialogParityTests {
         let first = harness.start()
         #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
         await harness.run.cancel(store: harness.store)
-        #expect(harness.run.cancelled)
+        #expect(harness.run.cancelling)
+        #expect(!harness.run.cancelled)
         submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
         await first.value
+        #expect(!harness.run.cancelling)
         #expect(!harness.run.cancelled)
         #expect(harness.run.errorText == "取消请求失败")
         #expect(harness.run.statusLine == "测试通过")
         #expect(polls.withLock { $0 } >= 1)
         #expect(submits.withLock { $0 } == 1)
 
-        // Cancel request succeeds: stop without following.
-        cancelFails.withLock { $0 = false }
+        // The server cancels the job: stop without following.
+        cancelReply.withLock { $0 = Self.job("job-c", status: "cancelled") }
         polls.withLock { $0 = 0 }
         let second = harness.start()
         #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
         await harness.run.cancel(store: harness.store)
         submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
         await second.value
+        #expect(harness.run.cancelled)
         #expect(harness.run.statusLine == "已取消，未重放请求")
         #expect(harness.run.errorText.isEmpty)
         #expect(polls.withLock { $0 } == 0)
         #expect(submits.withLock { $0 } == 2)
+
+        // The test already started and the server leaves it running: follow it to its own result.
+        cancelReply.withLock { $0 = Self.job("job-c", status: "running") }
+        polls.withLock { $0 = 0 }
+        let third = harness.start()
+        #expect(await Self.waitUntil { submitGate.withLock { $0 != nil } })
+        await harness.run.cancel(store: harness.store)
+        submitGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-c", status: "running"))
+        await third.value
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(harness.run.errorText.isEmpty)
+        #expect(polls.withLock { $0 } >= 1)
+        #expect(submits.withLock { $0 } == 3)
+    }
+
+    @Test("Test dialog keeps applying events while a cancel is pending, shows the finished result and surfaces a late cancel failure")
+    @MainActor
+    func testDialogCancelRacingCompletion() async throws {
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let cancelGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-d", status: "running")
+            }
+            if method == "POST" && path == "/account-operations/job-d/cancel" {
+                let reply: String = await withCheckedContinuation { cont in
+                    cancelGate.withLock { $0 = cont }
+                }
+                if reply == "FAIL" {
+                    throw RustBridgeError("取消请求失败")
+                }
+                return reply
+            }
+            if path.hasPrefix("/account-operations/job-d") {
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-d", status: "cancelled"))
+            cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-d", status: "cancelled"))
+            harness.tearDown()
+        }
+        let finished = Self.job(
+            "job-d",
+            status: "completed",
+            events: #"[{"type":"content","text":"pong"},{"type":"test_complete","success":true,"duration_ms":640}]"#,
+            result: #"{"success":true}"#
+        )
+
+        // The test finishes while the cancel request is in flight; the server then returns the completed job.
+        let first = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-d" && pollGate.withLock { $0 != nil } })
+        let firstCancel = Task { @MainActor in await harness.run.cancel(store: harness.store) }
+        #expect(await Self.waitUntil { cancelGate.withLock { $0 != nil } })
+        #expect(harness.run.cancelling)
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: finished)
+        await first.value
+        #expect(harness.run.outputText == "pong")
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(harness.run.durationMs == 640)
+        cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: finished)
+        await firstCancel.value
+        #expect(!harness.run.cancelling)
+        #expect(!harness.run.cancelled)
+        #expect(harness.run.statusLine == "测试通过")
+        #expect(harness.run.errorText.isEmpty)
+
+        // The cancel request fails only after the run has ended: the error still shows.
+        let second = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-d" && pollGate.withLock { $0 != nil } })
+        let secondCancel = Task { @MainActor in await harness.run.cancel(store: harness.store) }
+        #expect(await Self.waitUntil { cancelGate.withLock { $0 != nil } })
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: finished)
+        await second.value
+        #expect(!harness.run.running)
+        cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: "FAIL")
+        await secondCancel.value
+        #expect(!harness.run.cancelling)
+        #expect(harness.run.errorText == "取消请求失败")
+        #expect(harness.run.statusLine == "测试通过")
+    }
+
+    @Test("Test dialog shows the cancelled state only when the server reports the job cancelled")
+    @MainActor
+    func testDialogCancelConfirmedByServer() async throws {
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        let cancelGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            if method == "POST" && path == "/accounts/501/operations" {
+                return Self.job("job-e", status: "running")
+            }
+            if method == "POST" && path == "/account-operations/job-e/cancel" {
+                return await withCheckedContinuation { cont in
+                    cancelGate.withLock { $0 = cont }
+                }
+            }
+            if path.hasPrefix("/account-operations/job-e") {
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+            return "null"
+        }
+        let harness = RunHarness()
+        defer {
+            pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-e", status: "cancelled"))
+            cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.job("job-e", status: "cancelled"))
+            harness.tearDown()
+        }
+        let stopped = Self.job("job-e", status: "cancelled")
+
+        // The cancel reply confirms the cancellation before polling sees it.
+        let first = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-e" && pollGate.withLock { $0 != nil } })
+        let firstCancel = Task { @MainActor in await harness.run.cancel(store: harness.store) }
+        #expect(await Self.waitUntil { cancelGate.withLock { $0 != nil } })
+        cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: stopped)
+        await firstCancel.value
+        #expect(harness.run.cancelled)
+        #expect(harness.run.running)
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: stopped)
+        await first.value
+        #expect(harness.run.statusLine == "已取消，未重放请求")
+        #expect(harness.run.errorText.isEmpty)
+
+        // Polling sees the cancelled job while the cancel request is still in flight.
+        let second = harness.start()
+        #expect(await Self.waitUntil { harness.run.operationId == "job-e" && pollGate.withLock { $0 != nil } })
+        #expect(!harness.run.cancelled)
+        let secondCancel = Task { @MainActor in await harness.run.cancel(store: harness.store) }
+        #expect(await Self.waitUntil { cancelGate.withLock { $0 != nil } })
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: stopped)
+        await second.value
+        #expect(harness.run.statusLine == "已取消，未重放请求")
+        #expect(harness.run.errorText.isEmpty)
+        cancelGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: stopped)
+        await secondCancel.value
+        #expect(harness.run.cancelled)
+        #expect(!harness.run.cancelling)
     }
 
     @Test("Test dialog renders media events in order and keeps decoded data only in a temporary directory")
