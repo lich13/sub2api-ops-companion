@@ -85,7 +85,7 @@ public struct AccountTemplatesSheet: View {
         return draft.name != meta.name || draft.profile != orig
     }
 
-    private var dirtyAny: Bool {
+    var dirtyAny: Bool {
         creating != nil || drafts.keys.contains(where: isDirty)
     }
 
