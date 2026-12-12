@@ -53,7 +53,7 @@ public struct SchedulingParametersView: View {
                 .popover(isPresented: $editingConcurrency, arrowEdge: .bottom) {
                     NumericParameterPopover(
                         title: "编辑并发",
-                        fieldLabel: "并发",
+                        action: "concurrency",
                         initialValue: account.concurrency,
                         supportsAuto: false,
                         onSave: { nextVal in
@@ -80,7 +80,7 @@ public struct SchedulingParametersView: View {
                 .popover(isPresented: $editingLoadFactor, arrowEdge: .bottom) {
                     NumericParameterPopover(
                         title: "编辑负载因子",
-                        fieldLabel: "负载因子",
+                        action: "load_factor",
                         initialValue: account.load_factor,
                         supportsAuto: true,
                         onSave: { nextVal in
@@ -101,9 +101,34 @@ public struct SchedulingParametersView: View {
             action: action,
             payload: [key: payloadVal]
         )
-        if res?.verified == false {
-            throw RustBridgeError("\(action == "concurrency" ? "并发" : "负载因子")写入未确认，请刷新核对")
+        if let error = Self.unconfirmedWriteError(res, action: action) {
+            throw error
         }
+    }
+
+    /// Upper bounds follow `SchedulingParameters.tsx` and the server's `validation.rs`.
+    public nonisolated static func maximum(for action: String) -> Int {
+        action == "load_factor" ? 10_000 : Int(Int32.max)
+    }
+
+    /// Returns the parsed value, or the inline error shown in the editor.
+    public nonisolated static func parseParameter(_ raw: String, action: String) -> Result<Int, RustBridgeError> {
+        let label = action == "concurrency" ? "并发" : "负载因子"
+        let max = maximum(for: action)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
+              let value = Int(trimmed), value >= 1, value <= max
+        else {
+            return .failure(RustBridgeError("\(label)必须是 1–\(max) 的整数"))
+        }
+        return .success(value)
+    }
+
+    /// Anything short of an explicit `verified: true` is reported as unconfirmed.
+    public nonisolated static func unconfirmedWriteError(_ receipt: OperationReceipt?, action: String) -> RustBridgeError? {
+        guard receipt?.verified != true else { return nil }
+        return RustBridgeError("\(action == "concurrency" ? "并发" : "负载因子")写入未确认，请刷新核对")
     }
 }
 
@@ -143,7 +168,7 @@ private struct EditableParameterSlotButton: View {
 
 private struct NumericParameterPopover: View {
     let title: String
-    let fieldLabel: String
+    let action: String
     let initialValue: Int?
     let supportsAuto: Bool
     let onSave: @MainActor (Int?) async throws -> Void
@@ -222,12 +247,13 @@ private struct NumericParameterPopover: View {
         if supportsAuto && isAuto {
             parsed = nil
         } else {
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let n = Int(trimmed), n >= 1 else {
-                error = "请输入大于等于 1 的\(fieldLabel)整数"
+            switch SchedulingParametersView.parseParameter(text, action: action) {
+            case .success(let value):
+                parsed = value
+            case .failure(let failure):
+                error = failure.message
                 return
             }
-            parsed = n
         }
         busy = true
         error = ""

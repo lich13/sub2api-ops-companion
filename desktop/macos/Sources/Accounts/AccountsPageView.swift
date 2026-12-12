@@ -1,5 +1,41 @@
 import SwiftUI
 
+/// A batch-test submission kept until the server confirms it, so the same `request_id` can be resent.
+public struct ConnectionBatchSubmission: Codable, Equatable, Sendable {
+    public struct Target: Codable, Equatable, Sendable {
+        public var account_id: Int
+        public var expected_version: String
+
+        public init(account_id: Int, expected_version: String) {
+            self.account_id = account_id
+            self.expected_version = expected_version
+        }
+    }
+
+    public var action: String
+    public var accounts: [Target]
+    public var request_id: String
+
+    public init(accounts: [Target], request_id: String) {
+        self.action = "test"
+        self.accounts = accounts
+        self.request_id = request_id
+    }
+}
+
+/// Per-instance batch-test state persisted across restarts (`ConnectionBatch.tsx` `Saved`).
+public struct SavedConnectionBatch: Codable, Equatable, Sendable {
+    public var batchId: String?
+    public var request: ConnectionBatchSubmission?
+    public var visible: Bool?
+
+    public init(batchId: String? = nil, request: ConnectionBatchSubmission? = nil, visible: Bool? = nil) {
+        self.batchId = batchId
+        self.request = request
+        self.visible = visible
+    }
+}
+
 @MainActor
 @Observable
 public final class AccountsPageSession {
@@ -7,13 +43,24 @@ public final class AccountsPageSession {
     public private(set) var quotaSeq: UInt64 = 0
     public var selectedIds: Set<Int> = []
     public var connectionBatch: OperationBatch? = nil
-    public var batchBusy: Bool = false
+    public private(set) var connectionBatchScope: String? = nil
+    public private(set) var connectionBatchId: String? = nil
+    public private(set) var connectionBatchSubmission: ConnectionBatchSubmission? = nil
+    public private(set) var connectionBatchVisible: Bool = true
+    public private(set) var connectionBatchError: String = ""
+    public private(set) var connectionBatchStarting: Bool = false
+    public private(set) var connectionBatchReadSeq: UInt64 = 0
+    public private(set) var recoverBusy: Bool = false
     public private(set) var quotaJob: QuotaRefreshHeader? = nil
     public private(set) var quotaStarting: Bool = false
     public private(set) var quotaQueryError: String = ""
 
     private var syncedQuotaOnlineKey: String? = nil
     private var dismissedQuotaJobKey: String? = nil
+    private var connectionBatchStorageKey: String = ""
+    private var connectionBatchRestoring: Bool = false
+    private var connectionBatchGeneration: UInt64 = 0
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored nonisolated(unsafe) private var quotaPollTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var quotaDismissTask: Task<Void, Never>?
 
@@ -22,7 +69,9 @@ public final class AccountsPageSession {
         quotaDismissTask?.cancel()
     }
 
-    public init() {}
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     private static func quotaJobIdentity(_ job: QuotaRefreshHeader?) -> String? {
         guard let job, job.status != "idle", (job.total ?? 0) > 0 else { return nil }
@@ -334,56 +383,263 @@ public final class AccountsPageSession {
         }
     }
 
-    public func startBatchConnectionTest(_ targets: [Account], store: AppStore) async {
-        bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
-        guard store.state.online, !targets.isEmpty, !batchBusy else { return }
-        let capturedKey = store.connectionKey
-        batchBusy = true
-        defer {
-            if connectionKey == capturedKey {
-                batchBusy = false
-            }
+    // MARK: Batch connection test (`ConnectionBatch.tsx`)
+
+    public nonisolated static let connectionBatchLimit = 1000
+
+    public var batchBusy: Bool { recoverBusy || connectionBatchBusy }
+
+    public var connectionBatchBusy: Bool {
+        connectionBatchStarting
+            || Self.isBatchRunning(connectionBatch)
+            || (connectionBatchId != nil && connectionBatch == nil)
+            || connectionBatchSubmission != nil
+    }
+
+    /// The batch the banner may show; submission and read states are rendered separately.
+    public func bannerBatch(for key: String) -> OperationBatch? {
+        guard connectionBatchScope == key,
+              connectionBatchVisible,
+              !connectionBatchStarting,
+              connectionBatchSubmission == nil
+        else { return nil }
+        return connectionBatch
+    }
+
+    /// Text for the submission / read row, or nil when the banner alone covers the state.
+    public var connectionBatchStatusText: String? {
+        guard connectionBatchVisible else { return nil }
+        if !connectionBatchError.isEmpty { return connectionBatchError }
+        if connectionBatchStarting { return "正在提交" }
+        if connectionBatchSubmission != nil { return "提交结果待确认" }
+        if connectionBatchId != nil && connectionBatch == nil { return "等待读取结果" }
+        return nil
+    }
+
+    public var connectionBatchRetryLabel: String? {
+        guard !connectionBatchError.isEmpty else { return nil }
+        if connectionBatchSubmission != nil { return "恢复提交结果" }
+        return connectionBatchId != nil ? "重新读取" : nil
+    }
+
+    /// Closing stays blocked while a submission or a retryable read is unresolved.
+    public var canDismissConnectionBatch: Bool {
+        !connectionBatchStarting
+            && connectionBatchSubmission == nil
+            && (connectionBatchError.isEmpty || connectionBatchId == nil)
+    }
+
+    public nonisolated static func isBatchRunning(_ batch: OperationBatch?) -> Bool {
+        batch?.items.contains { ["queued", "running", "checking"].contains($0.status) } ?? false
+    }
+
+    /// Same FNV-1a key as `storageName` in `ConnectionBatch.tsx`, scoped to the instance address.
+    public nonisolated static func connectionBatchStorageKey(baseURL: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for scalar in baseURL.unicodeScalars {
+            hash = (hash ^ UInt64(scalar.value)) &* 1_099_511_628_211
         }
-        let items: [[String: JSONValue]] = targets.map { acc in
-            [
-                "account_id": .int(Int64(acc.id)),
-                "expected_version": .string(acc.operation_versions["test"] ?? acc.version),
-            ]
+        return "sub2ops-connection-batch-\(String(hash, radix: 16))"
+    }
+
+    /// Unreadable or out-of-contract data is dropped so it can never resend an operation.
+    public nonisolated static func decodeSavedConnectionBatch(_ data: Data?) -> SavedConnectionBatch {
+        guard let data, let value = try? JSONDecoder().decode(SavedConnectionBatch.self, from: data) else {
+            return SavedConnectionBatch()
         }
-        do {
-            let initial = try await store.operations.submitBatch(
-                action: "test",
-                accounts: items,
-                requestId: UUID().uuidString.lowercased()
-            )
-            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
-            connectionBatch = initial
-            _ = try await store.operations.followBatch(initial: initial) { [weak self] updated in
-                guard let self,
-                      self.connectionKey == capturedKey,
-                      store.connectionKey == capturedKey
-                else { return }
-                self.connectionBatch = updated
-            }
-            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
-            store.refresh()
-        } catch {
-            guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
-            store.report(error)
+        let visible = value.visible != false
+        if let batchId = value.batchId, matches(batchId, #"^[a-f0-9]{32}$"#) {
+            return SavedConnectionBatch(batchId: batchId, visible: visible)
+        }
+        if let request = value.request,
+           request.action == "test",
+           matches(request.request_id, #"^[A-Za-z0-9-]{16,64}$"#),
+           (1...connectionBatchLimit).contains(request.accounts.count),
+           request.accounts.allSatisfy({ $0.account_id > 0 && matches($0.expected_version, #"^[a-f0-9]{64}$"#) })
+        {
+            return SavedConnectionBatch(request: request, visible: visible)
+        }
+        return SavedConnectionBatch()
+    }
+
+    private nonisolated static func matches(_ value: String, _ pattern: String) -> Bool {
+        value.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private func rememberConnectionBatch(visible: Bool) {
+        let saved = connectionBatchSubmission.map { SavedConnectionBatch(request: $0, visible: visible) }
+            ?? SavedConnectionBatch(batchId: connectionBatchId, visible: visible)
+        if let data = try? JSONEncoder().encode(saved) {
+            defaults.set(data, forKey: connectionBatchStorageKey)
         }
     }
 
-    public func runBatchRecover(_ targets: [Account], store: AppStore) async {
+    /// Loads the saved batch of the current instance; another connection never sees it.
+    public func bindConnectionBatch(store: AppStore) {
+        let scope = store.connectionKey
+        guard connectionBatchScope != scope else { return }
+        connectionBatchScope = scope
+        connectionBatchGeneration &+= 1
+        connectionBatchStorageKey = Self.connectionBatchStorageKey(baseURL: store.activeUrl)
+        let saved = Self.decodeSavedConnectionBatch(defaults.data(forKey: connectionBatchStorageKey))
+        connectionBatch = nil
+        connectionBatchId = saved.batchId
+        connectionBatchSubmission = saved.request
+        connectionBatchRestoring = saved.batchId != nil
+        connectionBatchVisible = saved.request != nil || saved.batchId == nil
+        connectionBatchStarting = false
+        connectionBatchError = saved.request != nil ? "上次提交结果未确认，请恢复提交结果" : ""
+    }
+
+    /// Reads and follows the saved batch; the page reruns it per connection, online state and `connectionBatchReadSeq`.
+    public func syncConnectionBatch(store: AppStore) async {
+        bindConnectionBatch(store: store)
+        guard store.state.online, let batchId = connectionBatchId, connectionBatchSubmission == nil else { return }
+        if let batch = connectionBatch, batch.batch_id == batchId, !Self.isBatchRunning(batch) { return }
+        let generation = connectionBatchGeneration
+        let current = { [weak self] in
+            !Task.isCancelled && self?.connectionBatchGeneration == generation
+        }
+        do {
+            var batch: OperationBatch
+            if let known = connectionBatch, known.batch_id == batchId {
+                batch = known
+            } else {
+                let reply: OperationListReply = try await RustBridge.shared.api(
+                    "GET",
+                    "/account-operations?batch_id=\(batchId)"
+                )
+                guard current() else { return }
+                batch = OperationBatch(batch_id: batchId, items: reply.items, pending: reply.pending)
+                let ids = Set(batch.items.map(\.id))
+                store.operations.setOperations(batch.items + store.operations.rows.filter { !ids.contains($0.id) })
+                if connectionBatchRestoring {
+                    connectionBatchRestoring = false
+                    let savedVisible = Self.decodeSavedConnectionBatch(defaults.data(forKey: connectionBatchStorageKey)).visible != false
+                    connectionBatchVisible = Self.isBatchRunning(batch) && savedVisible
+                    if !Self.isBatchRunning(batch) {
+                        rememberConnectionBatch(visible: false)
+                    }
+                }
+                connectionBatch = batch
+                connectionBatchError = ""
+            }
+            guard Self.isBatchRunning(batch) else { return }
+            batch = try await store.operations.followBatch(initial: batch) { [weak self] updated in
+                guard let self, current() else { return }
+                self.connectionBatch = updated
+                self.connectionBatchError = ""
+            }
+            guard current() else { return }
+            connectionBatch = batch
+            store.refresh()
+        } catch {
+            guard current(), !(error is CancellationError), (error as? RustBridgeError)?.ignored != true else { return }
+            connectionBatchError = error.localizedDescription
+            connectionBatchVisible = true
+        }
+    }
+
+    public func startBatchConnectionTest(_ targets: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
+        bindConnectionBatch(store: store)
         guard store.state.online, !targets.isEmpty, !batchBusy else { return }
-        let capturedKey = store.connectionKey
-        batchBusy = true
+        connectionBatchVisible = true
+        guard targets.count <= Self.connectionBatchLimit else {
+            connectionBatchError = "每批最多测试 \(Self.connectionBatchLimit) 个账号"
+            return
+        }
+        let submission = ConnectionBatchSubmission(
+            accounts: targets.map {
+                .init(account_id: $0.id, expected_version: $0.operation_versions["test"] ?? $0.version)
+            },
+            request_id: UUID().uuidString.lowercased()
+        )
+        await sendConnectionBatch(submission, visible: true, store: store)
+    }
+
+    private func sendConnectionBatch(_ submission: ConnectionBatchSubmission, visible: Bool, store: AppStore) async {
+        guard store.state.online, !connectionBatchStarting else { return }
+        let generation = connectionBatchGeneration
+        connectionBatchStarting = true
+        connectionBatchError = ""
+        connectionBatchSubmission = submission
+        rememberConnectionBatch(visible: visible)
         defer {
-            if connectionKey == capturedKey {
-                batchBusy = false
+            if connectionBatchGeneration == generation {
+                connectionBatchStarting = false
             }
         }
-        let items: [[String: JSONValue]] = targets.map { acc in
+        do {
+            let next = try await store.operations.submitBatch(
+                action: "test",
+                accounts: submission.accounts.map {
+                    ["account_id": .int(Int64($0.account_id)), "expected_version": .string($0.expected_version)]
+                },
+                requestId: submission.request_id
+            )
+            guard connectionBatchGeneration == generation else { return }
+            connectionBatchSubmission = nil
+            connectionBatchRestoring = false
+            connectionBatch = next
+            connectionBatchId = next.batch_id
+            rememberConnectionBatch(visible: visible)
+            connectionBatchReadSeq &+= 1
+        } catch {
+            guard connectionBatchGeneration == generation else { return }
+            connectionBatchError = error.localizedDescription
+            connectionBatchVisible = true
+        }
+    }
+
+    /// Resends an unconfirmed submission with its original `request_id`, otherwise rereads the batch.
+    public func retryConnectionBatch(store: AppStore) async {
+        guard store.state.online else { return }
+        if let submission = connectionBatchSubmission {
+            await sendConnectionBatch(submission, visible: connectionBatchVisible, store: store)
+        } else {
+            connectionBatchReadSeq &+= 1
+        }
+    }
+
+    /// Hides the result until the next batch starts; the batch itself is kept.
+    public func dismissConnectionBatch() {
+        guard canDismissConnectionBatch else { return }
+        connectionBatchVisible = false
+        if connectionBatchId == nil {
+            connectionBatchError = ""
+        }
+        rememberConnectionBatch(visible: false)
+    }
+
+    // MARK: Batch recover (`AccountRecoveryButton.tsx`)
+
+    public nonisolated static func recoverSummary(_ items: [Operation], skipped: Int) -> String {
+        let restored = items.filter {
+            $0.status == "completed" && $0.result?.verified == true && $0.result?.unchanged != true
+        }.count
+        let unchanged = skipped + items.filter {
+            $0.status == "completed" && $0.result?.verified == true && $0.result?.unchanged == true
+        }.count
+        let uncertain = items.filter { $0.status == "needs_confirmation" }.count
+        let failed = items.count + skipped - restored - unchanged - uncertain
+        return "已恢复 \(restored) 个 · 无需恢复 \(unchanged) 个 · 失败 \(failed) 个 · 待核对 \(uncertain) 个"
+    }
+
+    /// Submits only recoverable accounts; the rest of the selection counts as 无需恢复.
+    public func runBatchRecover(_ selected: [Account], store: AppStore) async {
+        bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
+        let eligible = selected.filter { $0.recoverable == true }
+        guard store.state.online, !eligible.isEmpty, !batchBusy else { return }
+        let capturedKey = store.connectionKey
+        let skipped = selected.count - eligible.count
+        recoverBusy = true
+        defer {
+            if connectionKey == capturedKey {
+                recoverBusy = false
+            }
+        }
+        let items: [[String: JSONValue]] = eligible.sorted { $0.id < $1.id }.map { acc in
             [
                 "account_id": .int(Int64(acc.id)),
                 "expected_version": .string(acc.operation_versions["recover"] ?? acc.version),
@@ -397,9 +653,8 @@ public final class AccountsPageSession {
             )
             let final = try await store.operations.followBatch(initial: initial)
             guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
-            let ok = final.items.filter { $0.status == "completed" }.count
             store.refresh()
-            store.showToast("已恢复 \(ok)/\(final.items.count) 个账号状态")
+            store.showToast(Self.recoverSummary(final.items, skipped: skipped))
         } catch {
             guard connectionKey == capturedKey, store.connectionKey == capturedKey else { return }
             store.report(error)
@@ -479,8 +734,10 @@ public struct AccountsPageView: View {
                 )
             }
 
+            connectionBatchStatusRow
+
             ConnectionBatchBanner(
-                batch: session.connectionKey == store.connectionKey ? session.connectionBatch : nil,
+                batch: session.bannerBatch(for: store.connectionKey),
                 online: store.state.online,
                 onOpenBatchDetails: { batchId in
                     store.operations.batchItems = []
@@ -504,7 +761,9 @@ public struct AccountsPageView: View {
                         }
                     }
                 },
-                onDismiss: { session.connectionBatch = nil }
+                onDismiss: {
+                    session.dismissConnectionBatch()
+                }
             )
 
             QuotaRefreshBarView(
@@ -516,6 +775,9 @@ public struct AccountsPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: "\(store.connectionKey):\(store.state.online):\(session.connectionBatchReadSeq)") {
+            await session.syncConnectionBatch(store: store)
+        }
         .onChange(of: store.deletedAccountToken) { _, _ in
             session.selectedIds.subtract(store.lastDeletedAccountIds)
         }
@@ -1013,11 +1275,13 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
                     .lineLimit(1)
                 DegradationBadgeView(account: account)
-                if pendingCount > 0 {
+                if pendingCount > 0,
+                   let pendingLabel = AccountsPageView.pendingBadgeLabel(store.operations.pendingByAccount[account.id] ?? [])
+                {
                     Button {
                         store.operations.isOpen = true
                     } label: {
-                        Text("\(pendingCount) 项任务进行中")
+                        Text(pendingLabel)
                             .font(DS.fontResetTimeMedium)
                             .monospacedDigit()
                             .foregroundStyle(DS.accent)
@@ -1087,7 +1351,7 @@ private struct AccountTableRowView: View {
                     store.openErrorDetail(id: errId)
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: account.last_error_code?.isEmpty == false ? account.last_error_code! : "HTTP \(account.last_error_status ?? 500)")
+                        Text(verbatim: AccountsPageView.recentErrorLabel(account))
                             .font(DS.fontResetTimeMedium)
                             .foregroundStyle(DS.bad)
                             .lineLimit(2)
@@ -1110,20 +1374,75 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
             }
 
-            if let okAt = account.last_success_at, !okAt.isEmpty {
-                let recoveredAfterErr = account.isSuccessAfterError
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("最后成功")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
-                    Text(BeijingTime.fullTime(okAt))
-                        .font(DS.fontResetTime)
-                        .monospacedDigit()
-                        .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
-                }
-                .padding(.top, 2)
-                .help(recoveredAfterErr ? "最近报错后已有成功调用" : "最后成功调用时间")
+            let recoveredAfterErr = account.isSuccessAfterError
+            VStack(alignment: .leading, spacing: 2) {
+                Text("最后成功")
+                    .font(DS.fontResetTime)
+                    .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
+                Text(BeijingTime.fullTime(account.last_success_at))
+                    .font(DS.fontResetTime)
+                    .monospacedDigit()
+                    .foregroundStyle(recoveredAfterErr ? DS.good : DS.muted)
             }
+            .padding(.top, 2)
+            .help(recoveredAfterErr ? "最近报错后已有成功调用" : "最后成功调用时间")
         }
+    }
+}
+
+extension AccountsPageView {
+    @ViewBuilder
+    private var connectionBatchStatusRow: some View {
+        if session.connectionBatchScope == store.connectionKey, let text = session.connectionBatchStatusText {
+            let failed = !session.connectionBatchError.isEmpty
+            HStack(spacing: 10) {
+                if failed {
+                    StatusDot(.bad)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text("测试连接")
+                    .font(DS.fontCompactSemibold)
+                    .foregroundStyle(DS.ink)
+                Text(text)
+                    .font(DS.fontCompactMedium)
+                    .foregroundStyle(failed ? DS.bad : DS.muted)
+                    .lineLimit(2)
+
+                Spacer()
+
+                if let retryLabel = session.connectionBatchRetryLabel {
+                    Button(retryLabel) {
+                        Task { await session.retryConnectionBatch(store: store) }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(!store.state.online || session.connectionBatchStarting)
+                }
+
+                if session.canDismissConnectionBatch {
+                    LinearIconButton(systemName: "xmark", label: "收起测活状态", size: 11, boxSize: 24) {
+                        session.dismissConnectionBatch()
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
+        }
+    }
+
+    public nonisolated static func recentErrorLabel(_ account: Account) -> String {
+        if let code = account.last_error_code, !code.isEmpty { return code }
+        if let status = account.last_error_status { return "HTTP \(status)" }
+        return "上游错误"
+    }
+
+    /// Mirrors `AccountOperationStatus` in `OperationPanel.tsx`.
+    public nonisolated static func pendingBadgeLabel(_ pending: [Operation]) -> String? {
+        guard !pending.isEmpty else { return nil }
+        let needsConfirmation = pending.contains {
+            $0.status == "needs_confirmation" || $0.repeat_state == "needs_confirmation"
+        }
+        return needsConfirmation ? "操作需确认" : "\(pending.count) 项待办"
     }
 }
