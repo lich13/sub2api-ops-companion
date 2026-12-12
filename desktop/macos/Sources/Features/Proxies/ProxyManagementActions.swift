@@ -37,6 +37,31 @@ extension ProxyManagementTabView {
         }
     }
 
+    /// What the export confirmation showed; the request uses exactly this, not the live selection.
+    struct ExportScope: Equatable {
+        let selectedCount: Int
+        let request: String
+
+        init(query: ListQuery, selectedIds: Set<Int>) {
+            selectedCount = selectedIds.count
+            request = query.exportEncoded(selectedIds: selectedIds)
+        }
+
+        var prompt: String {
+            "导出\(selectedCount > 0 ? "所选 \(selectedCount) 个 IP" : "当前筛选结果")。文件包含代理认证信息。"
+        }
+
+        /// Non-nil when the selection or filter changed after confirmation (for example a late list reload
+        /// pruned the selection), so the export stops instead of writing a different set of credentials.
+        func staleReason(current: ExportScope) -> String? {
+            current == self ? nil : "导出范围已变化，请重新确认后导出"
+        }
+    }
+
+    var exportScope: ExportScope {
+        ExportScope(query: listQuery, selectedIds: selectedIds)
+    }
+
     private var listQuery: ListQuery {
         ListQuery(
             sortBy: sortBy,
@@ -302,13 +327,21 @@ extension ProxyManagementTabView {
         }
     }
 
-    func exportJSON() async {
+    func exportJSON(_ scope: ExportScope) async {
         let capturedKey = store.connectionKey
+        if let reason = scope.staleReason(current: exportScope) {
+            errorText = reason
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "sub2api-proxies.json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard store.connectionKey == capturedKey, online, busyLabel.isEmpty else { return }
+        if let reason = scope.staleReason(current: exportScope) {
+            errorText = reason
+            return
+        }
         busyLabel = "export"
         errorText = ""
         messageText = ""
@@ -316,8 +349,7 @@ extension ProxyManagementTabView {
             if store.connectionKey == capturedKey { busyLabel = "" }
         }
         do {
-            let query = listQuery.exportEncoded(selectedIds: selectedIds)
-            let raw: JSONValue = try await RustBridge.shared.api("GET", "/proxy-management/data?\(query)")
+            let raw: JSONValue = try await RustBridge.shared.api("GET", "/proxy-management/data?\(scope.request)")
             guard store.connectionKey == capturedKey else { return }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

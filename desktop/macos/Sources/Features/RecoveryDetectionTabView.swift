@@ -65,9 +65,9 @@ public struct RecoveryDetectionTabView: View {
     }
 
     /// Changed integer fields below their minimum; they block saving and show a hint instead of being dropped.
-    nonisolated static func belowMinimum(_ changes: [String: JSONValue], skipping: Set<String> = []) -> Set<String> {
+    nonisolated static func belowMinimum(_ changes: [String: JSONValue]) -> Set<String> {
         var out = Set<String>()
-        for (key, minimum) in intMinimums where !skipping.contains(key) {
+        for (key, minimum) in intMinimums {
             if let v = changes[key]?.intValue, v < Int64(minimum) {
                 out.insert(key)
             }
@@ -75,9 +75,28 @@ public struct RecoveryDetectionTabView: View {
         return out
     }
 
+    /// Applies one edit to the draft and change set. Turning early reset off locks the interval field, so an
+    /// invalid interval edit goes back to the saved value instead of being submitted (the server checks it either way).
+    nonisolated static func applyingEdit(
+        draft: [String: JSONValue],
+        changes: [String: JSONValue],
+        key: String,
+        value: JSONValue,
+        server: [String: JSONValue]
+    ) -> (draft: [String: JSONValue], changes: [String: JSONValue]) {
+        var draft = draft
+        draft[key] = value
+        var changes = applyingChange(changes, key: key, value: value, original: server[key])
+        let interval = "oauth_early_reset_interval_seconds"
+        if key == "oauth_early_reset_enabled", value.boolValue != true, belowMinimum(changes).contains(interval) {
+            draft[interval] = server[interval]
+            changes.removeValue(forKey: interval)
+        }
+        return (draft, changes)
+    }
+
     private var invalidKeys: Set<String> {
-        let intervalLocked = draft["oauth_early_reset_enabled"]?.boolValue != true
-        return Self.belowMinimum(changes, skipping: intervalLocked ? ["oauth_early_reset_interval_seconds"] : [])
+        Self.belowMinimum(changes)
     }
 
     nonisolated private static let beijingCalendar: Calendar = {
@@ -247,8 +266,7 @@ public struct RecoveryDetectionTabView: View {
     }
 
     private func setField(_ key: String, _ value: JSONValue) {
-        draft[key] = value
-        changes = Self.applyingChange(changes, key: key, value: value, original: serverOAuth[key])
+        (draft, changes) = Self.applyingEdit(draft: draft, changes: changes, key: key, value: value, server: serverOAuth)
     }
 
     private func intArray(_ val: JSONValue?) -> [Int] {
