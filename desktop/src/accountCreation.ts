@@ -397,6 +397,12 @@ export function reuseDraft(
     result.extra.openai_image_size_tiers = ["1K", "2K", "4K"];
   return result;
 }
+// The keyword input keeps raw comma-split pieces while typing; trim them on use.
+function pauseKeywords(value: unknown) {
+  return Array.isArray(value)
+    ? value.map((x) => String(x).trim()).filter(Boolean)
+    : [];
+}
 function listNumbers(value: unknown) {
   if (typeof value === "string")
     return value.trim()
@@ -463,6 +469,11 @@ export function buildPayload(
           ...(accepted.length > 1 ? { protocols: accepted } : {}),
         };
       });
+    if (f.kind === "pause-rules" && Array.isArray(v))
+      v = v.map((rule: RecordValue) => ({
+        ...rule,
+        keywords: pauseKeywords(rule.keywords),
+      }));
     if (f.kind === "stringbool" && typeof v === "boolean") v = String(v);
     value = setField(value, f.path, structuredClone(v));
   }
@@ -691,9 +702,7 @@ export function validateDraft(
             Number(r.error_code) > 599 ||
             !Number.isInteger(r.duration_minutes) ||
             Number(r.duration_minutes) <= 0 ||
-            !Array.isArray(r.keywords) ||
-            !r.keywords.length ||
-            r.keywords.some((x) => !String(x).trim()) ||
+            !pauseKeywords(r.keywords).length ||
             (r.scope !== undefined &&
               !["model", "account"].includes(String(r.scope))),
         )

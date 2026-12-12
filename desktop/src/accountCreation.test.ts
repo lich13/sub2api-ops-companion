@@ -15,6 +15,7 @@ import {
   setField,
   validateDraft,
   withProtocolDefaults,
+  type RecordValue,
 } from "./accountCreation";
 import { tokenIdentity } from "./tokenIdentity";
 
@@ -411,6 +412,32 @@ it("preserves edited protocol defaults, accepts multi-protocol rules and retains
   ];
   expect(buildPayload(legacy).credentials.temp_unschedulable_rules).toEqual(
     legacy.credentials.temp_unschedulable_rules,
+  );
+});
+
+it("trims pause rule keywords and ignores empty pieces like the native client", () => {
+  const draft = newDraft("openai", "apikey");
+  draft.name = "Fixture";
+  draft.credentials.api_key = "sk-fixture";
+  draft.credentials.temp_unschedulable_enabled = true;
+  draft.credentials.temp_unschedulable_rules = [
+    {
+      error_code: 429,
+      keywords: "rate limit, overloaded,，".split(/[,，]/),
+      duration_minutes: 5,
+    },
+  ];
+  expect(validateDraft(draft)).toBe("");
+  expect(
+    (
+      buildPayload(draft).credentials.temp_unschedulable_rules as RecordValue[]
+    )[0].keywords,
+  ).toEqual(["rate limit", "overloaded"]);
+  draft.credentials.temp_unschedulable_rules = [
+    { error_code: 429, keywords: [" ", ""], duration_minutes: 5 },
+  ];
+  expect(validateDraft(draft)).toBe(
+    "临时不可调度规则需包含状态码、关键词和正整数分钟",
   );
 });
 
