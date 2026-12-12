@@ -16,6 +16,25 @@ public enum AccountModalDestination: Equatable, Sendable {
     case batchProxy([Account])
 }
 
+extension AccountModalDestination {
+    /// Single-account dialogs read the live snapshot so a submit carries the current versions;
+    /// batch dialogs keep the accounts and versions they were opened with.
+    public func refreshed(from accountById: [Int: Account]) -> AccountModalDestination {
+        func live(_ account: Account) -> Account { accountById[account.id] ?? account }
+        switch self {
+        case .templates(let target): return .templates(target.map(live))
+        case .testConnection(let acc): return .testConnection(live(acc))
+        case .modelTest(let acc): return .modelTest(live(acc))
+        case .modelDetection(let acc): return .modelDetection(live(acc))
+        case .keepalive(let acc): return .keepalive(live(acc))
+        case .reauthorize(let acc): return .reauthorize(live(acc))
+        case .accountSettings(let acc, let tab): return .accountSettings(live(acc), tab)
+        case .addAccount, .keyQuotaSettings, .batchTemplates, .deleteAccounts, .batchCredits, .batchProxy:
+            return self
+        }
+    }
+}
+
 public struct AccountModalHostView: View {
     @Bindable public var store: AppStore
     public let destination: AccountModalDestination
@@ -69,7 +88,7 @@ public struct AccountModalHostView: View {
 
     @ViewBuilder
     private var modalDestinationView: some View {
-        switch destination {
+        switch destination.refreshed(from: store.accountById) {
         case .addAccount:
             AccountCreationSheet(store: store, onClose: onClose)
         case .keyQuotaSettings(let target):
