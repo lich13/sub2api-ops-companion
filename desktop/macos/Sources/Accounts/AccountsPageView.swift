@@ -387,8 +387,7 @@ public final class AccountsPageSession {
 
     public nonisolated static let connectionBatchLimit = 1000
 
-    public var batchBusy: Bool { recoverBusy || connectionBatchBusy }
-
+    /// Blocks only 测试连接, as in `main.tsx`; the other batch actions stay available.
     public var connectionBatchBusy: Bool {
         connectionBatchStarting
             || Self.isBatchRunning(connectionBatch)
@@ -535,6 +534,17 @@ public final class AccountsPageSession {
             store.refresh()
         } catch {
             guard current(), !(error is CancellationError), (error as? RustBridgeError)?.ignored != true else { return }
+            if (error as? RustBridgeError)?.failure.status == 404 {
+                // The server pruned this batch: forget it so a new test can start.
+                defaults.removeObject(forKey: connectionBatchStorageKey)
+                connectionBatch = nil
+                connectionBatchId = nil
+                connectionBatchSubmission = nil
+                connectionBatchRestoring = false
+                connectionBatchError = ""
+                connectionBatchVisible = true
+                return
+            }
             connectionBatchError = error.localizedDescription
             connectionBatchVisible = true
         }
@@ -543,7 +553,7 @@ public final class AccountsPageSession {
     public func startBatchConnectionTest(_ targets: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         bindConnectionBatch(store: store)
-        guard store.state.online, !targets.isEmpty, !batchBusy else { return }
+        guard store.state.online, !targets.isEmpty, !connectionBatchBusy else { return }
         connectionBatchVisible = true
         guard targets.count <= Self.connectionBatchLimit else {
             connectionBatchError = "每批最多测试 \(Self.connectionBatchLimit) 个账号"
@@ -630,7 +640,7 @@ public final class AccountsPageSession {
     public func runBatchRecover(_ selected: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         let eligible = selected.filter { $0.recoverable == true }
-        guard store.state.online, !eligible.isEmpty, !batchBusy else { return }
+        guard store.state.online, !eligible.isEmpty, !recoverBusy else { return }
         let capturedKey = store.connectionKey
         let skipped = selected.count - eligible.count
         recoverBusy = true
@@ -724,7 +734,8 @@ public struct AccountsPageView: View {
                 BatchToolbarView(
                     selectedAccounts: selectedAccounts,
                     online: store.state.online,
-                    busy: session.batchBusy,
+                    testBusy: session.connectionBatchBusy,
+                    recoverBusy: session.recoverBusy,
                     onBatchTest: { Task { await session.startBatchConnectionTest(selectedAccounts, store: store) } },
                     onBatchRecover: { Task { await session.runBatchRecover(selectedAccounts, store: store) } },
                     onBatchCredits: { store.accountModal = .batchCredits(selectedAccounts) },

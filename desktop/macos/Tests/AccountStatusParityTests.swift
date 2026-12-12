@@ -192,7 +192,7 @@ struct AccountStatusParityTests {
         #expect(sent.first?.contains(#""account_id":21"#) == true)
         #expect(sent.first?.contains(#""account_id":22"#) == false)
         #expect(store.toast == "已恢复 1 个 · 无需恢复 1 个 · 失败 0 个 · 待核对 0 个")
-        #expect(!session.batchBusy)
+        #expect(!session.recoverBusy)
     }
 
     @Test("Saved batch state uses the React storage key and drops data outside the contract")
@@ -270,7 +270,7 @@ struct AccountStatusParityTests {
         #expect(request.accounts == [.init(account_id: 11, expected_version: version)])
         #expect(session.connectionBatchError == "网络中断")
         #expect(session.connectionBatchRetryLabel == "恢复提交结果")
-        #expect(session.batchBusy)
+        #expect(session.connectionBatchBusy)
         #expect(!session.canDismissConnectionBatch)
         #expect(session.bannerBatch(for: key) == nil)
 
@@ -290,7 +290,7 @@ struct AccountStatusParityTests {
         await restarted.syncConnectionBatch(store: store)
         #expect(restarted.connectionBatch?.items.first?.status == "completed")
         #expect(restarted.bannerBatch(for: key)?.batch_id == batchId)
-        #expect(!restarted.batchBusy)
+        #expect(!restarted.connectionBatchBusy)
 
         // Closing only hides the result and is remembered; the batch itself stays.
         restarted.dismissConnectionBatch()
@@ -365,6 +365,76 @@ struct AccountStatusParityTests {
         session.dismissConnectionBatch()
         #expect(session.connectionBatchError.isEmpty)
         #expect(session.connectionBatchStatusText == nil)
+    }
+
+    @Test("A pruned batch (HTTP 404) is forgotten, a transient read error stays retryable and only blocks 测试连接")
+    @MainActor
+    func prunedConnectionBatchIsForgotten() async throws {
+        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let version = String(repeating: "a", count: 64)
+        let account = Account(id: 31, name: "Codex", recoverable: true, operation_versions: ["test": version, "recover": "rv"])
+        let store = Self.onlineStore(baseURL: "https://a.example.invalid", revision: 1, accounts: [account])
+        let prunedId = String(repeating: "e", count: 32)
+        let freshId = String(repeating: "f", count: 32)
+        let storageKey = AccountsPageSession.connectionBatchStorageKey(baseURL: "https://a.example.invalid")
+        defaults.set(try JSONEncoder().encode(SavedConnectionBatch(batchId: prunedId, visible: false)), forKey: storageKey)
+        let pruned = OSAllocatedUnfairLock(initialState: false)
+        let testPosts = OSAllocatedUnfairLock(initialState: 0)
+        let recoverPosts = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            guard cmd == "api_request" else { return "null" }
+            if payload.contains("batch_id=\(prunedId)") {
+                if pruned.withLock({ $0 }) {
+                    throw RustBridgeError(failure: BridgeFailure(code: "http_error", status: 404, message: "批量操作不存在", request_id: nil))
+                }
+                throw RustBridgeError("网络中断")
+            }
+            if payload.contains("/account-operations/batch"), payload.contains(#""action":"recover""#) {
+                recoverPosts.withLock { $0 += 1 }
+                return #"{"batch_id":"r-batch","pending":0,"items":[{"id":"r-31","account_id":31,"action":"recover","status":"completed","requested":{},"result":{"verified":true}}]}"#
+            }
+            if payload.contains("/account-operations/batch") {
+                testPosts.withLock { $0 += 1 }
+                return #"{"batch_id":"\#(freshId)","pending":1,"items":[{"id":"t-31","account_id":31,"action":"test","status":"running","requested":{}}]}"#
+            }
+            return #"{"pending":0,"items":[]}"#
+        }
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        // A transient failure keeps the saved batch and offers 重新读取; recover still runs.
+        let session = AccountsPageSession(defaults: defaults)
+        await session.syncConnectionBatch(store: store)
+        #expect(session.connectionBatchError == "网络中断")
+        #expect(session.connectionBatchRetryLabel == "重新读取")
+        #expect(session.connectionBatchBusy)
+        #expect(!session.canDismissConnectionBatch)
+        #expect(defaults.data(forKey: storageKey) != nil)
+        await session.runBatchRecover([account], store: store)
+        #expect(recoverPosts.withLock { $0 } == 1)
+        #expect(!session.recoverBusy)
+
+        // The server no longer has the batch: drop it and allow a new test.
+        pruned.withLock { $0 = true }
+        await session.retryConnectionBatch(store: store)
+        await session.syncConnectionBatch(store: store)
+        #expect(session.connectionBatchId == nil)
+        #expect(session.connectionBatchError.isEmpty)
+        #expect(session.connectionBatchStatusText == nil)
+        #expect(!session.connectionBatchBusy)
+        #expect(defaults.data(forKey: storageKey) == nil)
+        await session.startBatchConnectionTest([account], store: store)
+        #expect(testPosts.withLock { $0 } == 1)
+        #expect(session.connectionBatchId == freshId)
+
+        // A restart restores the new batch, not the pruned one.
+        let relaunched = AccountsPageSession(defaults: defaults)
+        relaunched.bindConnectionBatch(store: store)
+        #expect(relaunched.connectionBatchId == freshId)
     }
 }
 }

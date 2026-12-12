@@ -4,7 +4,9 @@ import SwiftUI
 public struct BatchToolbarView: View {
     public let selectedAccounts: [Account]
     public let online: Bool
-    public let busy: Bool
+    /// Each busy flag only disables its own action, as in `main.tsx`.
+    public let testBusy: Bool
+    public let recoverBusy: Bool
     public let onBatchTest: () -> Void
     public let onBatchRecover: () -> Void
     public let onBatchCredits: () -> Void
@@ -16,7 +18,8 @@ public struct BatchToolbarView: View {
     public init(
         selectedAccounts: [Account],
         online: Bool,
-        busy: Bool,
+        testBusy: Bool,
+        recoverBusy: Bool,
         onBatchTest: @escaping () -> Void,
         onBatchRecover: @escaping () -> Void,
         onBatchCredits: @escaping () -> Void,
@@ -27,7 +30,8 @@ public struct BatchToolbarView: View {
     ) {
         self.selectedAccounts = selectedAccounts
         self.online = online
-        self.busy = busy
+        self.testBusy = testBusy
+        self.recoverBusy = recoverBusy
         self.onBatchTest = onBatchTest
         self.onBatchRecover = onBatchRecover
         self.onBatchCredits = onBatchCredits
@@ -62,7 +66,6 @@ public struct BatchToolbarView: View {
                     .font(DS.fontPriorityMeta)
                     .foregroundStyle(DS.muted)
                     .buttonStyle(.linearPlain)
-                    .disabled(busy)
             }
 
             Spacer(minLength: 8)
@@ -76,7 +79,7 @@ public struct BatchToolbarView: View {
                     }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!online || busy)
+                .disabled(!online || testBusy)
 
                 if !recoverableSelected.isEmpty {
                     Button(action: onBatchRecover) {
@@ -87,7 +90,7 @@ public struct BatchToolbarView: View {
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!online || busy)
+                    .disabled(!online || recoverBusy)
                 }
 
                 if !creditEligibleSelected.isEmpty {
@@ -99,7 +102,7 @@ public struct BatchToolbarView: View {
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!online || busy)
+                    .disabled(!online)
                 }
 
                 Button(action: onBatchProxy) {
@@ -110,7 +113,7 @@ public struct BatchToolbarView: View {
                     }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!online || busy)
+                .disabled(!online)
 
                 Button(action: onBatchTemplate) {
                     HStack(spacing: 4) {
@@ -130,7 +133,7 @@ public struct BatchToolbarView: View {
                     }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-                .disabled(!online || busy)
+                .disabled(!online)
             }
         }
         .padding(.horizontal, 12)
