@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import os
 import Testing
@@ -232,6 +231,7 @@ struct AccountStatusParityTests {
         let batchId = String(repeating: "b", count: 32)
         let posts = OSAllocatedUnfairLock<[String]>(initialState: [])
         let postFails = OSAllocatedUnfairLock(initialState: true)
+        let runningReads = OSAllocatedUnfairLock(initialState: 0)
         RustBridge.shared.setMockHandler { cmd, payload in
             guard cmd == "api_request" else { return "null" }
             if payload.contains("/account-operations/batch") {
@@ -240,6 +240,14 @@ struct AccountStatusParityTests {
                 return #"{"batch_id":"\#(batchId)","pending":1,"items":[{"id":"t-1","account_id":11,"account_name":"Codex","action":"test","status":"running","requested":{}}]}"#
             }
             if payload.contains("batch_id=\(batchId)") {
+                let running = runningReads.withLock { reads -> Bool in
+                    guard reads > 0 else { return false }
+                    reads -= 1
+                    return true
+                }
+                if running {
+                    return #"{"pending":1,"items":[{"id":"t-1","account_id":11,"account_name":"Codex","action":"test","status":"running","requested":{}}]}"#
+                }
                 return #"{"pending":0,"items":[{"id":"t-1","account_id":11,"account_name":"Codex","action":"test","status":"completed","requested":{},"result":{"success":true}}]}"#
             }
             return #"{"pending":0,"items":[]}"#
@@ -284,25 +292,36 @@ struct AccountStatusParityTests {
         #expect(restarted.bannerBatch(for: key)?.batch_id == batchId)
         #expect(!restarted.batchBusy)
 
-        // The timed collapse only hides; a manual reopen ignores the next timed collapse.
-        restarted.dismissConnectionBatch(userInitiated: false)
+        // Closing only hides the result and is remembered; the batch itself stays.
+        restarted.dismissConnectionBatch()
+        #expect(!restarted.connectionBatchVisible)
         #expect(restarted.bannerBatch(for: key) == nil)
         #expect(restarted.connectionBatch?.batch_id == batchId)
-        #expect(restarted.showsConnectionBatchReopen(for: key))
-        #expect(saved().visible == false)
-        restarted.reopenConnectionBatch()
-        #expect(restarted.bannerBatch(for: key)?.batch_id == batchId)
-        restarted.dismissConnectionBatch(userInitiated: false)
-        #expect(restarted.connectionBatchVisible)
-        restarted.dismissConnectionBatch(userInitiated: true)
-        #expect(!restarted.connectionBatchVisible)
+        #expect(saved() == SavedConnectionBatch(batchId: batchId, visible: false))
 
-        // A later launch restores the finished batch collapsed, still reopenable.
+        // A later launch keeps the finished batch hidden; only a new batch shows again.
         let relaunched = AccountsPageSession(defaults: defaults)
         await relaunched.syncConnectionBatch(store: store)
         #expect(relaunched.connectionBatch?.batch_id == batchId)
         #expect(!relaunched.connectionBatchVisible)
-        #expect(relaunched.showsConnectionBatchReopen(for: key))
+        #expect(relaunched.bannerBatch(for: key) == nil)
+        await relaunched.startBatchConnectionTest([account], store: store)
+        #expect(relaunched.connectionBatchVisible)
+        #expect(relaunched.bannerBatch(for: key)?.batch_id == batchId)
+        #expect(saved() == SavedConnectionBatch(batchId: batchId, visible: true))
+
+        // Restoring shows a batch only while it still runs and was not closed.
+        runningReads.withLock { $0 = 1 }
+        let whileRunning = AccountsPageSession(defaults: defaults)
+        await whileRunning.syncConnectionBatch(store: store)
+        #expect(whileRunning.connectionBatchVisible)
+        #expect(whileRunning.connectionBatch?.items.first?.status == "completed")
+        whileRunning.dismissConnectionBatch()
+        runningReads.withLock { $0 = 1 }
+        let closedWhileRunning = AccountsPageSession(defaults: defaults)
+        await closedWhileRunning.syncConnectionBatch(store: store)
+        #expect(!closedWhileRunning.connectionBatchVisible)
+        #expect(closedWhileRunning.connectionBatch?.items.first?.status == "completed")
 
         // Another instance sees nothing from this one.
         store.applyViewState(ViewState(
@@ -312,10 +331,11 @@ struct AccountStatusParityTests {
             snapshot: Snapshot(observed_at: "2026-12-12T00:01:00Z", accounts: [account]),
             preferences: Preferences(base_url: "https://b.example.invalid")
         ))
-        #expect(!relaunched.showsConnectionBatchReopen(for: store.connectionKey))
+        #expect(relaunched.bannerBatch(for: store.connectionKey) == nil)
         relaunched.bindConnectionBatch(store: store)
         #expect(relaunched.connectionBatch == nil)
-        #expect(!relaunched.hasConnectionBatchResult)
+        #expect(relaunched.connectionBatchId == nil)
+        #expect(relaunched.connectionBatchSubmission == nil)
     }
 
     @Test("Batch connection test refuses more than 1000 accounts before submitting")
@@ -342,31 +362,9 @@ struct AccountStatusParityTests {
         #expect(session.connectionBatchError == "每批最多测试 1000 个账号")
         #expect(posts.withLock { $0 } == 0)
         #expect(session.connectionBatchRetryLabel == nil)
-        session.dismissConnectionBatch(userInitiated: true)
+        session.dismissConnectionBatch()
         #expect(session.connectionBatchError.isEmpty)
-        #expect(!session.hasConnectionBatchResult)
-    }
-
-    @Test("Only a fresh click or key press counts as closing the banner by hand")
-    @MainActor
-    func bannerDismissInputDetection() throws {
-        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(
-                with: type,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 100,
-                windowNumber: 0,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 1,
-                pressure: 0
-            ))
-        }
-        #expect(AccountsPageView.isUserInputEvent(try mouse(.leftMouseUp), now: 100.2))
-        #expect(!AccountsPageView.isUserInputEvent(try mouse(.leftMouseUp), now: 103))
-        #expect(!AccountsPageView.isUserInputEvent(try mouse(.mouseMoved), now: 100.1))
-        #expect(!AccountsPageView.isUserInputEvent(nil))
+        #expect(session.connectionBatchStatusText == nil)
     }
 }
 }

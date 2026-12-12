@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// A batch-test submission kept until the server confirms it, so the same `request_id` can be resent.
@@ -60,7 +59,6 @@ public final class AccountsPageSession {
     private var dismissedQuotaJobKey: String? = nil
     private var connectionBatchStorageKey: String = ""
     private var connectionBatchRestoring: Bool = false
-    private var connectionBatchPinned: Bool = false
     private var connectionBatchGeneration: UInt64 = 0
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored nonisolated(unsafe) private var quotaPollTask: Task<Void, Never>?
@@ -383,14 +381,6 @@ public final class AccountsPageSession {
             || connectionBatchSubmission != nil
     }
 
-    public var hasConnectionBatchResult: Bool {
-        connectionBatchId != nil
-            || connectionBatchSubmission != nil
-            || connectionBatch != nil
-            || connectionBatchStarting
-            || !connectionBatchError.isEmpty
-    }
-
     /// The batch the banner may show; submission and read states are rendered separately.
     public func bannerBatch(for key: String) -> OperationBatch? {
         guard connectionBatchScope == key,
@@ -399,10 +389,6 @@ public final class AccountsPageSession {
               connectionBatchSubmission == nil
         else { return nil }
         return connectionBatch
-    }
-
-    public func showsConnectionBatchReopen(for key: String) -> Bool {
-        connectionBatchScope == key && !connectionBatchVisible && hasConnectionBatchResult
     }
 
     /// Text for the submission / read row, or nil when the banner alone covers the state.
@@ -486,7 +472,6 @@ public final class AccountsPageSession {
         connectionBatchSubmission = saved.request
         connectionBatchRestoring = saved.batchId != nil
         connectionBatchVisible = saved.request != nil || saved.batchId == nil
-        connectionBatchPinned = false
         connectionBatchStarting = false
         connectionBatchError = saved.request != nil ? "上次提交结果未确认，请恢复提交结果" : ""
     }
@@ -544,7 +529,6 @@ public final class AccountsPageSession {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
         bindConnectionBatch(store: store)
         guard store.state.online, !targets.isEmpty, !batchBusy else { return }
-        connectionBatchPinned = false
         connectionBatchVisible = true
         guard targets.count <= Self.connectionBatchLimit else {
             connectionBatchError = "每批最多测试 \(Self.connectionBatchLimit) 个账号"
@@ -603,22 +587,9 @@ public final class AccountsPageSession {
         }
     }
 
-    /// A manual reopen stays open: the next automatic collapse is ignored.
-    public func reopenConnectionBatch() {
-        guard hasConnectionBatchResult else { return }
-        connectionBatchVisible = true
-        connectionBatchPinned = true
-        rememberConnectionBatch(visible: true)
-    }
-
-    /// Only hides the result; the batch stays available for the reopen entry.
-    public func dismissConnectionBatch(userInitiated: Bool) {
-        if connectionBatchPinned && !userInitiated {
-            connectionBatchPinned = false
-            return
-        }
+    /// Hides the result until the next batch starts; the batch itself is kept.
+    public func dismissConnectionBatch() {
         guard canDismissConnectionBatch else { return }
-        connectionBatchPinned = false
         connectionBatchVisible = false
         if connectionBatchId == nil {
             connectionBatchError = ""
@@ -776,7 +747,7 @@ public struct AccountsPageView: View {
                     }
                 },
                 onDismiss: {
-                    session.dismissConnectionBatch(userInitiated: Self.isUserInputEvent(NSApp.currentEvent))
+                    session.dismissConnectionBatch()
                 }
             )
 
@@ -855,7 +826,6 @@ public struct AccountsPageView: View {
             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
             .disabled(session.isQuotaRefreshDisabled(online: store.state.online))
 
-            connectionBatchReopenButton
             Spacer(minLength: 12)
 
             HStack(spacing: 8) {
@@ -1377,33 +1347,6 @@ private struct AccountTableRowView: View {
 }
 
 extension AccountsPageView {
-    /// Tells the banner's close button apart from its timed collapse, which runs outside any input event.
-    static func isUserInputEvent(_ event: NSEvent?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        guard let event else { return false }
-        let inputTypes: [NSEvent.EventType] = [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp]
-        return inputTypes.contains(event.type) && now - event.timestamp < 0.5
-    }
-
-    @ViewBuilder
-    private var connectionBatchReopenButton: some View {
-        if session.showsConnectionBatchReopen(for: store.connectionKey) {
-            Button {
-                session.reopenConnectionBatch()
-            } label: {
-                HStack(spacing: 5) {
-                    if session.connectionBatchBusy {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "checkmark.circle")
-                            .font(DS.iconFont(12))
-                    }
-                    Text("测活结果")
-                }
-            }
-            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-        }
-    }
-
     @ViewBuilder
     private var connectionBatchStatusRow: some View {
         if session.connectionBatchScope == store.connectionKey, let text = session.connectionBatchStatusText {
@@ -1434,7 +1377,7 @@ extension AccountsPageView {
 
                 if session.canDismissConnectionBatch {
                     LinearIconButton(systemName: "xmark", label: "收起测活状态", size: 11, boxSize: 24) {
-                        session.dismissConnectionBatch(userInitiated: true)
+                        session.dismissConnectionBatch()
                     }
                 }
             }
