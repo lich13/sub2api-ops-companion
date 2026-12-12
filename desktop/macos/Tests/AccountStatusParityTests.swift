@@ -109,5 +109,31 @@ struct AccountStatusParityTests {
         #expect(AccountsPageView.pendingBadgeLabel([queued, confirm]) == "操作需确认")
         #expect(AccountsPageView.pendingBadgeLabel([repeatConfirm]) == "操作需确认")
     }
+
+    @Test("Scheduling parameters accept the server ranges and only explicit verification")
+    func schedulingParameterRangesAndVerification() throws {
+        func parsed(_ raw: String, _ action: String) -> Int? {
+            try? SchedulingParametersView.parseParameter(raw, action: action).get()
+        }
+        #expect(parsed("10000", "load_factor") == 10_000)
+        #expect(parsed("10001", "load_factor") == nil)
+        #expect(parsed(" 2147483647 ", "concurrency") == 2_147_483_647)
+        #expect(parsed("2147483648", "concurrency") == nil)
+        #expect(parsed("0", "concurrency") == nil)
+        #expect(parsed("+5", "concurrency") == nil)
+        if case .failure(let error) = SchedulingParametersView.parseParameter("abc", action: "load_factor") {
+            #expect(error.message == "负载因子必须是 1–10000 的整数")
+        } else {
+            Issue.record("non-numeric input must be rejected")
+        }
+
+        func receipt(_ json: String) throws -> OperationReceipt {
+            try JSONDecoder().decode(OperationReceipt.self, from: Data(json.utf8))
+        }
+        #expect(SchedulingParametersView.unconfirmedWriteError(try receipt(#"{"verified":true}"#), action: "concurrency") == nil)
+        #expect(SchedulingParametersView.unconfirmedWriteError(try receipt(#"{"verified":false}"#), action: "concurrency")?.message == "并发写入未确认，请刷新核对")
+        #expect(SchedulingParametersView.unconfirmedWriteError(try receipt("{}"), action: "load_factor")?.message == "负载因子写入未确认，请刷新核对")
+        #expect(SchedulingParametersView.unconfirmedWriteError(nil, action: "load_factor") != nil)
+    }
 }
 }
