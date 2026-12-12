@@ -19,7 +19,7 @@ public struct PrioritiesPageView: View {
     @State private var surfaceWidth: CGFloat = 1133
     @State var resultTasks: [String: Task<Void, Never>] = [:]
 
-    static let taskLabels: [String: String] = [
+    nonisolated static let taskLabels: [String: String] = [
         "queued": "等待执行",
         "running": "正在保存",
         "checking": "正在核对",
@@ -34,7 +34,7 @@ public struct PrioritiesPageView: View {
         let completed: Bool
     }
 
-    static func taskResultMessage(_ task: PriorityTask) -> String {
+    nonisolated static func taskResultMessage(_ task: PriorityTask) -> String {
         let label = taskLabels[task.status] ?? "待核对"
         let reason = !task.reason.isEmpty && task.reason != label ? " · \(task.reason)" : ""
         return "\(label) · \(task.verified_count)/\(task.total) 已确认\(reason)"
