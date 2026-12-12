@@ -229,7 +229,7 @@ struct AccountsAndActionsTests {
         #expect(!controller.isPanelOrAttachedWindowActive())
     }
 
-    @Test("KeyQuotaView formats today.requests without float decimals and renders Light/Dark glyphs")
+    @Test("KeyQuotaView formats statistics without float decimals or invented zeros and renders Light/Dark glyphs")
     @MainActor
     func keyQuotaTodayRequestsFormattingAndRendering() throws {
         let quotaJSON = """
@@ -275,23 +275,27 @@ struct AccountsAndActionsTests {
         """
         let decoded = try JSONDecoder().decode(KeyQuota.self, from: Data(quotaJSON.utf8))
         #expect(decoded.today?.requests == 2.0)
-        #expect(KeyQuotaView.todayRequestsLabel(decoded.today?.requests) == "今日 2 req")
-        #expect(KeyQuotaView.todayRequestsLabel(nil) == "今日 0 req")
-        #expect(KeyQuotaView.todayRequestsLabel(0.0) == "今日 0 req")
-        #expect(KeyQuotaView.todayRequestsLabel(999.0) == "今日 999 req")
-        #expect(KeyQuotaView.todayRequestsLabel(999.6) == "今日 1.0K req")
-        #expect(KeyQuotaView.todayRequestsLabel(1_500.0) == "今日 1.5K req")
+        // Upstream statistics (`compact` in KeyQuota.tsx): a missing value stays "—", a real zero is "0".
+        #expect(KeyQuotaView.compact(decoded.today?.requests) == "2")
+        #expect(KeyQuotaView.compact(nil) == "—")
+        #expect(KeyQuotaView.compact(0.0) == "0")
+        #expect(KeyQuotaView.compact(999.0) == "999")
+        #expect(KeyQuotaView.compact(1_500.0) == "1.5K")
+        #expect(KeyQuotaView.compact(2_500_000.0) == "2.5M")
+        #expect(KeyQuotaView.number(0.07) == "0.07")
+        // Unlimited plans read 无限制 / ∞ rather than a number.
+        let unlimitedPlan = QuotaPlan(name: "月额度", remaining: nil, used: 0, total: nil, unit: "USD", unlimited: true, reset_at: nil)
+        #expect(KeyQuotaView.planRemaining(unlimitedPlan, sharedUnit: "USD") == "无限制")
+        #expect(KeyQuotaView.planUsage(unlimitedPlan, sharedUnit: "USD") == "0 / ∞")
         #expect(UsageFormatting.compactTokens(999_949) == "999.9K")
         #expect(UsageFormatting.compactTokens(999_950) == "1.0M")
         #expect(UsageFormatting.compactTokens(999_960) == "1.0M")
-        #expect(KeyQuotaView.todayRequestsLabel(2_500_000.0) == "今日 2.5M req")
         #expect(UsageFormatting.compactTokens(999_949_999) == "999.9M")
         #expect(UsageFormatting.compactTokens(999_950_000) == "1.0B")
         #expect(UsageFormatting.compactTokens(1_500_000_000) == "1.5B")
-        #expect(KeyQuotaView.todayRequestsLabel(-3.0) == "今日 0 req")
-        #expect(KeyQuotaView.todayRequestsLabel(.nan) == "今日 0 req")
-        #expect(KeyQuotaView.todayRequestsLabel(.infinity) == "今日 0 req")
-        #expect(KeyQuotaView.todayRequestsLabel(-.infinity) == "今日 0 req")
+        #expect(UsageFormatting.compactTokens(-3.0) == "0")
+        #expect(UsageFormatting.compactTokens(.nan) == "0")
+        #expect(UsageFormatting.compactTokens(.infinity) == "0")
 
         let account = Account(
             id: 301,
@@ -383,7 +387,7 @@ struct AccountsAndActionsTests {
             }
             #expect(foregroundPixels > 500)
 
-            // Rasterized glyph span check: "今日 2 req" alone fits well under 75pt (vs >95pt for "今日 2.000000 req")
+            // A quota with only upstream statistics still draws its heading row and the collapsed statistics toggle
             let lineOnlyQuota = KeyQuota(
                 state: "ok",
                 source: "sub2api",
@@ -403,7 +407,7 @@ struct AccountsAndActionsTests {
                 version: nil,
                 error_code: nil
             )
-            let lineSize = CGSize(width: 180, height: 28)
+            let lineSize = CGSize(width: 180, height: 56)
             let lineHosting = NSHostingView(
                 rootView: ZStack(alignment: .topLeading) {
                     DS.surface
@@ -431,8 +435,7 @@ struct AccountsAndActionsTests {
             let lBgR = Int(lineBytes[lineCorner])
             let lBgG = Int(lineBytes[lineCorner + 1])
             let lBgB = Int(lineBytes[lineCorner + 2])
-            let xScale = Double(lineRep.pixelsWide) / Double(lineSize.width)
-            var maxGlyphXPt = 0.0
+            var lineForeground = 0
             for y in 0..<lineRep.pixelsHigh {
                 let rowStart = y * lineBpr
                 for x in 0..<lineRep.pixelsWide {
@@ -441,11 +444,11 @@ struct AccountsAndActionsTests {
                         + abs(Int(lineBytes[off + 1]) - lBgG)
                         + abs(Int(lineBytes[off + 2]) - lBgB)
                     if diff > 20 {
-                        maxGlyphXPt = max(maxGlyphXPt, Double(x) / xScale)
+                        lineForeground += 1
                     }
                 }
             }
-            #expect(maxGlyphXPt > 30 && maxGlyphXPt < 75)
+            #expect(lineForeground > 100)
 
             // Free-tier / zero-cost today summary with tokens > 0 and requests == nil still renders
             let tokensOnlyQuota = KeyQuota(

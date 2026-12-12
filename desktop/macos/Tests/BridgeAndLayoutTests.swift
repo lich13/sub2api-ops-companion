@@ -259,7 +259,8 @@ struct BridgeAndLayoutTests {
             )
         )
         let lookupV1 = [1: parentV1, 2: child]
-        reader.enqueueIfNeeded(accounts: [parentV1, child], accountById: lookupV1, online: true)
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 60, revision: "r1"))
+        reader.enqueueIfNeeded(accounts: [parentV1, child], accountById: lookupV1, online: true, keyQuotaActive: true)
         #expect(await waitFor { reader.resolvedUsage(for: child, accountById: lookupV1)?.windows.count == 1 })
         let merged = reader.resolvedUsage(for: child, accountById: lookupV1)
         #expect(merged?.windows.count == 1)
@@ -272,13 +273,14 @@ struct BridgeAndLayoutTests {
         #expect(reader.resolvedUsage(for: child, accountById: lookupV2)?.windows.isEmpty == true)
 
         // Trigger invalidated re-read -> fails on callIndex == 2 -> 60s failure cooldown suppresses immediate retry storm
-        reader.enqueueIfNeeded(accounts: [parentV2, child], accountById: lookupV2, online: true)
+        reader.enqueueIfNeeded(accounts: [parentV2, child], accountById: lookupV2, online: true, keyQuotaActive: true)
         #expect(await waitFor { reader.error(for: child, accountById: lookupV2) == "暂不可用" })
         #expect(usageCalls.withLock { $0 } == 2)
         reader.enqueueIfNeeded(
             accounts: [parentV2, child],
             accountById: lookupV2,
             online: true,
+            keyQuotaActive: true,
             now: Date().addingTimeInterval(5)
         )
         try await Task.sleep(for: .milliseconds(30))
@@ -817,9 +819,10 @@ struct BridgeAndLayoutTests {
         )
         let reader = NativeUsageReader()
         reader.bindConnection("https://a.example.invalid/sub2ops:0")
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 60, revision: "r1"))
 
         // 1. Start slow auto-read, then apply fresh manual result via acceptSummary before slow read resolves
-        reader.enqueueIfNeeded(accounts: [account], online: true)
+        reader.enqueueIfNeeded(accounts: [account], online: true, keyQuotaActive: true)
         let deadline = ContinuousClock.now + .seconds(2)
         while usageGate.withLock({ $0 == nil }) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))

@@ -45,7 +45,60 @@ extension UsageWindowRecord {
     }
 }
 
+extension UsageWindowRecord {
+    func withStatus(_ status: String) -> UsageWindowRecord {
+        UsageWindowRecord(
+            window_minutes: window_minutes,
+            estimated: estimated,
+            key: key,
+            label: label,
+            used_percent: used_percent,
+            reset_at: reset_at,
+            observed_at: observed_at,
+            status: status,
+            source: source,
+            used: used,
+            limit: limit,
+            remaining: remaining,
+            color: color,
+            stats: stats,
+            estimated_total_cost: estimated_total_cost
+        )
+    }
+}
+
+extension UsageBalanceRecord {
+    func withStatus(_ status: String) -> UsageBalanceRecord {
+        UsageBalanceRecord(currency: currency, balance: balance, observed_at: observed_at, status: status)
+    }
+}
+
 extension UsageSummaryRecord {
+    func with(
+        status: String?,
+        message: String?,
+        balances: [UsageBalanceRecord]?,
+        windows: [UsageWindowRecord],
+        keyQuota: KeyQuotaRecord?
+    ) -> UsageSummaryRecord {
+        UsageSummaryRecord(
+            stats_status: stats_status,
+            key_quota: keyQuota,
+            branch: branch,
+            native_read: native_read,
+            status: status,
+            message: message,
+            balances: balances,
+            windows: windows,
+            today: today,
+            actions: actions,
+            reset_credits: reset_credits,
+            prepaid_balance: prepaid_balance,
+            monthly_limit: monthly_limit,
+            monthly_used: monthly_used
+        )
+    }
+
     public init(
         branch: String,
         windows: [UsageWindowRecord] = [],
