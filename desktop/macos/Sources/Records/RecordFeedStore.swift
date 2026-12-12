@@ -33,7 +33,10 @@ public final class RecordFeedStore {
     public private(set) var pageError: String = ""
 
     public var holding = false
-    private var autoRefreshAllowed: Bool { !holding && !LinearMenuTracking.isTracking }
+    /// More than the first page is loaded: new records and a new day only raise a prompt
+    /// instead of replacing the list, as in `useRecordFeed.ts`.
+    public var pagedPastHead: Bool { items.count > 50 }
+    private var autoRefreshAllowed: Bool { !holding && !pagedPastHead && !LinearMenuTracking.isTracking }
     private var activeConnectionKey: String = ""
     private var activeQuery: String = ""
     private var epoch: UInt64 = 0

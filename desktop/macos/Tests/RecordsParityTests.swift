@@ -184,6 +184,86 @@ struct RecordsParityTests {
         let failed = await DetectionLogJobGroups.load(jobId: "job-1")
         #expect(failed.groups.isEmpty && failed.note == "任务详情暂不可用，已保留结果摘要（网络中断）")
     }
+
+    @Test("Record queries encode a literal plus sign instead of sending it as a space")
+    @MainActor
+    func recordQueriesEncodePlus() async {
+        let query = RecordQuery.encode([
+            URLQueryItem(name: "model", value: "gpt-4o+mini"),
+            URLQueryItem(name: "q", value: "a b&c=d"),
+            URLQueryItem(name: "limit", value: "50"),
+        ])
+        #expect(query == "model=gpt-4o%2Bmini&q=a%20b%26c%3Dd&limit=50")
+
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        RustBridge.shared.setMockHandler { _, payload in
+            paths.withLock { $0.append(payload) }
+            return #"{"items":[],"next_cursor":null}"#
+        }
+        let directory = RecordOptionDirectory()
+        defer { directory.stop(); RustBridge.shared.setMockHandler(nil) }
+        directory.search(kind: .users, query: "a+b", userId: nil)
+        #expect(await waitFor { paths.withLock { $0.contains { $0.contains("q=a%2Bb") } } })
+    }
+
+    @Test("Once more than one page is loaded, new records only raise the prompt until a manual refresh")
+    @MainActor
+    func pagedRecordsKeepTheirListOnNewRecords() async {
+        let heads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("after_id=") { return #"{"new_count":2,"latest_id":102}"# }
+            let head = heads.withLock { $0 += 1; return $0 }
+            let top = head == 1 ? 100 : 102
+            let items = (0..<51).map { #"{"id":\#(top - $0)}"# }.joined(separator: ",")
+            return #"{"items":[\#(items)],"next_cursor":null,"latest_id":\#(top),"observed_at":"2026-11-20T00:01:00Z"}"#
+        }
+        let feed = RecordFeedStore()
+        defer { feed.stop(); RustBridge.shared.setMockHandler(nil) }
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { feed.items.count == 51 })
+        #expect(feed.pagedPastHead)
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { feed.newCount == 2 })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(heads.withLock { $0 } == 1 && feed.items.first?.id == 100)
+        await feed.refresh()
+        #expect(feed.items.first?.id == 102 && feed.newCount == 0)
+    }
+
+    @Test("A removed account clears the account filter, but an account entered by ID stays")
+    func removedAccountClearsFilter() {
+        let listed = RecordOption(id: 7, name: "Main", status: "active", platform: "openai")
+        let byId = RecordOption(id: 9, name: nil)
+        #expect(RecordQuery.retainedAccountFilter(listed, accountIds: [7, 8], online: true) == listed)
+        #expect(RecordQuery.retainedAccountFilter(listed, accountIds: [8], online: true) == nil)
+        #expect(RecordQuery.retainedAccountFilter(listed, accountIds: [], online: false) == listed)
+        #expect(RecordQuery.retainedAccountFilter(byId, accountIds: [8], online: true) == byId)
+        #expect(RecordQuery.retainedAccountFilter(nil, accountIds: [8], online: true) == nil)
+    }
+
+    @Test("Records decode empty text as missing and accept a video duration sent as decimal text")
+    func lenientRecordDecoding() throws {
+        let empty = try decode(UsageRecord.self, #"""
+        {"id":1,"user_name":"","user_email":"u@example.invalid","api_key_name":"","account_name":"","group_name":"",
+         "user_agent":"","ip_address":"","inbound_endpoint":"","upstream_endpoint":"","request_id":"",
+         "reasoning_effort":"","requested_reasoning_effort":"","requested_model":"","model":"gpt-5",
+         "video_duration_seconds":"12.50"}
+        """#)
+        #expect(empty.user_name == nil && empty.user_email == "u@example.invalid")
+        #expect(empty.api_key_name == nil && empty.account_name == nil && empty.group_name == nil)
+        #expect(empty.user_agent == nil && empty.ip_address == nil && empty.inbound_endpoint == nil)
+        #expect(empty.upstream_endpoint == nil && empty.request_id == nil)
+        #expect(empty.reasoning_effort == nil && empty.requested_reasoning_effort == nil)
+        #expect(RecordFormatting.modelRoute(empty).first?.model == "gpt-5")
+        #expect(empty.video_duration_seconds == 12.5)
+
+        let numeric = try decode(UsageRecord.self, #"{"id":2,"video_duration_seconds":3}"#)
+        #expect(numeric.video_duration_seconds == 3)
+        let invalid = try decode(UsageRecord.self, #"{"id":3,"video_duration_seconds":"n/a"}"#)
+        #expect(invalid.video_duration_seconds == nil)
+        let missing = try decode(UsageRecord.self, #"{"id":4,"video_duration_seconds":null}"#)
+        #expect(missing.video_duration_seconds == nil)
+    }
 }
 }
 

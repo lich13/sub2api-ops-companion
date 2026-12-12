@@ -63,27 +63,31 @@ public struct UsageRecord: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Empty text counts as missing, as the web table's `||` fallbacks treat it.
+        func text(_ key: CodingKeys) throws -> String? {
+            try c.decodeIfPresent(String.self, forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+        }
         id = try c.decode(Int.self, forKey: .id)
         created_at = try c.decodeIfPresent(String.self, forKey: .created_at) ?? ""
         user_id = try c.decodeIfPresent(Int.self, forKey: .user_id) ?? 0
-        user_name = try c.decodeIfPresent(String.self, forKey: .user_name)
-        user_email = try c.decodeIfPresent(String.self, forKey: .user_email)
+        user_name = try text(.user_name)
+        user_email = try text(.user_email)
         api_key_id = try c.decodeIfPresent(Int.self, forKey: .api_key_id) ?? 0
-        api_key_name = try c.decodeIfPresent(String.self, forKey: .api_key_name)
+        api_key_name = try text(.api_key_name)
         account_id = try c.decodeIfPresent(Int.self, forKey: .account_id) ?? 0
-        account_name = try c.decodeIfPresent(String.self, forKey: .account_name)
+        account_name = try text(.account_name)
         group_id = try c.decodeIfPresent(Int.self, forKey: .group_id)
-        group_name = try c.decodeIfPresent(String.self, forKey: .group_name)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        requested_model = try c.decodeIfPresent(String.self, forKey: .requested_model)
-        upstream_model = try c.decodeIfPresent(String.self, forKey: .upstream_model)
-        upstream_response_model = try c.decodeIfPresent(String.self, forKey: .upstream_response_model)
-        model_mapping_chain = try c.decodeIfPresent(String.self, forKey: .model_mapping_chain)
+        group_name = try text(.group_name)
+        model = try text(.model)
+        requested_model = try text(.requested_model)
+        upstream_model = try text(.upstream_model)
+        upstream_response_model = try text(.upstream_response_model)
+        model_mapping_chain = try text(.model_mapping_chain)
         upstream_model_mismatch = try c.decodeIfPresent(Bool.self, forKey: .upstream_model_mismatch) ?? false
-        reasoning_effort = try c.decodeIfPresent(String.self, forKey: .reasoning_effort)
-        requested_reasoning_effort = try c.decodeIfPresent(String.self, forKey: .requested_reasoning_effort)
-        request_type = try c.decodeIfPresent(String.self, forKey: .request_type)
-        native_request_type = try c.decodeIfPresent(String.self, forKey: .native_request_type)
+        reasoning_effort = try text(.reasoning_effort)
+        requested_reasoning_effort = try text(.requested_reasoning_effort)
+        request_type = try text(.request_type)
+        native_request_type = try text(.native_request_type)
         stream = try c.decodeIfPresent(Bool.self, forKey: .stream)
         openai_ws_mode = try c.decodeIfPresent(Bool.self, forKey: .openai_ws_mode)
         native_compaction_v2 = try c.decodeIfPresent(Bool.self, forKey: .native_compaction_v2)
@@ -105,23 +109,29 @@ public struct UsageRecord: Codable, Sendable, Equatable, Identifiable {
         rate_multiplier = try c.decodeIfPresent(String.self, forKey: .rate_multiplier)
         first_token_ms = try c.decodeIfPresent(Int.self, forKey: .first_token_ms)
         duration_ms = try c.decodeIfPresent(Int.self, forKey: .duration_ms)
-        user_agent = try c.decodeIfPresent(String.self, forKey: .user_agent)
-        ip_address = try c.decodeIfPresent(String.self, forKey: .ip_address)
-        inbound_endpoint = try c.decodeIfPresent(String.self, forKey: .inbound_endpoint)
-        upstream_endpoint = try c.decodeIfPresent(String.self, forKey: .upstream_endpoint)
-        request_id = try c.decodeIfPresent(String.self, forKey: .request_id)
-        upstream_request_id = try c.decodeIfPresent(String.self, forKey: .upstream_request_id)
+        user_agent = try text(.user_agent)
+        ip_address = try text(.ip_address)
+        inbound_endpoint = try text(.inbound_endpoint)
+        upstream_endpoint = try text(.upstream_endpoint)
+        request_id = try text(.request_id)
+        upstream_request_id = try text(.upstream_request_id)
         billing_type = try c.decodeIfPresent(Int.self, forKey: .billing_type)
-        billing_mode = try c.decodeIfPresent(String.self, forKey: .billing_mode)
-        service_tier = try c.decodeIfPresent(String.self, forKey: .service_tier)
+        billing_mode = try text(.billing_mode)
+        service_tier = try text(.service_tier)
         image_count = try c.decodeIfPresent(Int.self, forKey: .image_count)
         image_output_tokens = try c.decodeIfPresent(Int.self, forKey: .image_output_tokens)
         image_output_cost = try c.decodeIfPresent(String.self, forKey: .image_output_cost)
         image_input_tokens = try c.decodeIfPresent(Int.self, forKey: .image_input_tokens)
         image_input_cost = try c.decodeIfPresent(String.self, forKey: .image_input_cost)
         video_count = try c.decodeIfPresent(Int.self, forKey: .video_count)
-        video_duration_seconds = try c.decodeIfPresent(Double.self, forKey: .video_duration_seconds)
-        video_resolution = try c.decodeIfPresent(String.self, forKey: .video_resolution)
+        // PostgreSQL NUMERIC columns arrive as decimal text.
+        if let seconds = try? c.decodeIfPresent(Double.self, forKey: .video_duration_seconds) {
+            video_duration_seconds = seconds
+        } else {
+            video_duration_seconds = (try? c.decodeIfPresent(String.self, forKey: .video_duration_seconds))
+                .flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        }
+        video_resolution = try text(.video_resolution)
     }
 }
 
@@ -388,6 +398,21 @@ public enum RecordFormatting {
         guard let out = row.output_tokens, out > 0, let total = row.duration_ms, total > 0 else {
             return "—"
         }
-        return String(format: "%.2f tok/s", Double(out) * 1000.0 / Double(total))
+        return String(format: "%.1f tok/s", Double(out) * 1000.0 / Double(total))
+    }
+}
+
+/// Query strings of the record requests. Every value is RFC 3986 encoded, so a literal "+"
+/// reaches the server as `%2B` rather than as a space.
+enum RecordQuery {
+    static func encode(_ items: [URLQueryItem]) -> String {
+        items.map { "\($0.name)=\(($0.value ?? "").rfc3986QueryEncoded)" }.joined(separator: "&")
+    }
+
+    /// Clears an account filter picked from the account list once that account is gone while
+    /// online; an account entered by ID carries no platform and is kept.
+    static func retainedAccountFilter(_ filter: RecordOption?, accountIds: Set<Int>, online: Bool) -> RecordOption? {
+        guard online, let filter, filter.platform != nil, !accountIds.contains(filter.id) else { return filter }
+        return nil
     }
 }

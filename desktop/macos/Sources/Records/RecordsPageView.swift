@@ -51,7 +51,6 @@ public struct RecordsPageView: View {
     }
 
     private var queryString: String {
-        var comps = URLComponents()
         var items: [URLQueryItem] = [
             URLQueryItem(name: "limit", value: "50"),
             URLQueryItem(name: "start_date", value: range.start),
@@ -63,8 +62,7 @@ public struct RecordsPageView: View {
         if let key = keyFilter { items.append(URLQueryItem(name: "api_key_id", value: String(key.id))) }
         if !appliedModel.isEmpty { items.append(URLQueryItem(name: "model", value: appliedModel)) }
         if mismatchOnly { items.append(URLQueryItem(name: "mismatch_only", value: "true")) }
-        comps.queryItems = items
-        return comps.percentEncodedQuery ?? ""
+        return RecordQuery.encode(items)
     }
 
     public var body: some View {
@@ -117,6 +115,13 @@ public struct RecordsPageView: View {
             keyFilter = nil
             scrollOffset.x = 0
         }
+        .onChange(of: "\(store.state.online):\(store.accounts.map(\.id))") {
+            accountFilter = RecordQuery.retainedAccountFilter(
+                accountFilter,
+                accountIds: Set(store.accounts.map(\.id)),
+                online: store.state.online
+            )
+        }
         .onChange(of: "\(store.connectionKey):\(queryString)") {
             scrolled = false
             scrollReset += 1
@@ -125,7 +130,7 @@ public struct RecordsPageView: View {
             guard active, range.preset != nil else { return }
             while !Task.isCancelled {
                 let now = Date()
-                datePending = range.refreshPreset(at: now, holding: holding || LinearMenuTracking.isTracking)
+                datePending = range.refreshPreset(at: now, holding: holding || feed.pagedPastHead || LinearMenuTracking.isTracking)
                 var calendar = Calendar(identifier: .gregorian)
                 calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
                 guard let midnight = calendar.dateInterval(of: .day, for: now)?.end else { return }
