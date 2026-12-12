@@ -182,11 +182,7 @@ extension AccountCreationSheet {
                                     .foregroundStyle(DS.ink)
                                 Spacer()
                                 Button("添加所选模型") {
-                                    for m in previewModels where previewSelected.contains(m) {
-                                        if !draft.mappings.contains(where: { $0.key == m }) {
-                                            draft.mappings.append(KeyValuePairDraft(key: m, value: m))
-                                        }
-                                    }
+                                    draft.addPreviewModels(previewModels.filter { previewSelected.contains($0) })
                                     previewModels = []
                                 }
                                 .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))

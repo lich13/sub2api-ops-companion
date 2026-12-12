@@ -25,6 +25,7 @@ public struct ProxyBatchSheet: View {
     @State private var error: String = ""
     @State private var refreshNonce: Int = 0
     @State private var confirmDiscard: Bool = false
+    @State private var pendingRequest = PendingBatchRequest()
 
     public init(accounts: [Account], store: AppStore, onClose: @escaping () -> Void) {
         self.accounts = accounts
@@ -42,6 +43,35 @@ public struct ProxyBatchSheet: View {
 
     private var isDirty: Bool {
         hasChosenTarget && batch == nil
+    }
+
+    /// Clearing the proxy is always allowed; a proxy target must be active.
+    static func targetValid(chosen: Bool, proxyId: Int?, proxies: [ProxyOptionItem]) -> Bool {
+        guard chosen else { return false }
+        guard let proxyId else { return true }
+        return proxies.first(where: { $0.id == proxyId }).map(ProxyOptionsPickerView.isSelectable) ?? false
+    }
+
+    /// Every account whose settings were read is sent; the server reports the ones it cannot change.
+    static func submitContent(
+        proxyId: Int?,
+        accounts: [Account],
+        expectedVersions: [Int: String],
+        clientId: String
+    ) -> JSONValue {
+        .object([
+            "action": .string("proxy"),
+            "payload": .object(["proxy_id": proxyId.map { .int(Int64($0)) } ?? .null]),
+            "client_id": .string(clientId),
+            "accounts": .array(accounts.compactMap { acc in
+                expectedVersions[acc.id].map { version in
+                    .object([
+                        "account_id": .int(Int64(acc.id)),
+                        "expected_version": .string(version),
+                    ])
+                }
+            }),
+        ])
     }
 
     private func requestDismiss() {
@@ -158,6 +188,13 @@ public struct ProxyBatchSheet: View {
                                         .font(DS.fontResetTime)
                                         .foregroundStyle(job?.status == "failed" || job?.status == "needs_confirmation" ? DS.bad : DS.muted)
                                 }
+                                if let job, job.status == "queued" {
+                                    Button("取消") {
+                                        Task { await cancelQueued(job.id) }
+                                    }
+                                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                                    .disabled(!store.state.online)
+                                }
                             }
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,7 +234,13 @@ public struct ProxyBatchSheet: View {
                     Task { await submit() }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary))
-                .disabled(!store.state.online || busy || loading || !hasChosenTarget || editableAccounts.isEmpty || !accountErrors.isEmpty)
+                .disabled(
+                    !store.state.online || busy || loading
+                        || !Self.targetValid(chosen: hasChosenTarget, proxyId: selectedProxyId, proxies: proxies)
+                        || editableAccounts.isEmpty
+                        || (!error.isEmpty && pendingRequest.requestId.isEmpty)
+                        || !accountErrors.isEmpty
+                )
             }
             }
 
@@ -233,6 +276,7 @@ public struct ProxyBatchSheet: View {
         accountErrors = [:]
         hasChosenTarget = false
         selectedProxyId = nil
+        pendingRequest.reset()
         refreshNonce &+= 1
         let capturedNonce = refreshNonce
         defer {
@@ -315,24 +359,26 @@ public struct ProxyBatchSheet: View {
     }
 
     private func submit() async {
-        guard store.state.online, !busy, !loading, hasChosenTarget, !editableAccounts.isEmpty else { return }
+        guard store.state.online, !busy, !loading, !editableAccounts.isEmpty,
+              Self.targetValid(chosen: hasChosenTarget, proxyId: selectedProxyId, proxies: proxies)
+        else { return }
         busy = true
         error = ""
         defer { busy = false }
-        let proxyValue: JSONValue = selectedProxyId.map { .int(Int64($0)) } ?? .null
-        let targets: [[String: JSONValue]] = editableAccounts.compactMap { acc in
-            guard let prev = previews[acc.id] else { return nil }
-            return [
-                "account_id": .int(Int64(acc.id)),
-                "expected_version": .string(prev.expectedVersion),
-            ]
-        }
+        let content = Self.submitContent(
+            proxyId: selectedProxyId,
+            accounts: accounts,
+            expectedVersions: previews.mapValues(\.expectedVersion),
+            clientId: store.operations.clientId()
+        )
+        let requestId = pendingRequest.requestId(for: content)
+        let targets: [[String: JSONValue]] = (content["accounts"]?.arrayValue ?? []).compactMap(\.objectValue)
         do {
             let initial = try await store.operations.submitBatch(
                 action: "proxy",
                 accounts: targets,
-                requestId: UUID().uuidString.lowercased(),
-                customPayload: ["proxy_id": proxyValue]
+                requestId: requestId,
+                customPayload: content["payload"]?.objectValue
             )
             batch = initial
             let final = try await store.operations.followBatch(initial: initial) { updated in
@@ -346,6 +392,22 @@ public struct ProxyBatchSheet: View {
             }
         } catch {
             self.error = error.localizedDescription
+            store.report(error)
+        }
+    }
+
+    private func cancelQueued(_ jobId: String) async {
+        let capturedKey = store.connectionKey
+        do {
+            let next = try await store.operations.cancelJobId(jobId)
+            guard store.connectionKey == capturedKey, let current = batch else { return }
+            batch = OperationBatch(
+                batch_id: current.batch_id,
+                items: current.items.map { $0.id == next.id ? next : $0 },
+                pending: current.pending
+            )
+        } catch {
+            guard store.connectionKey == capturedKey else { return }
             store.report(error)
         }
     }

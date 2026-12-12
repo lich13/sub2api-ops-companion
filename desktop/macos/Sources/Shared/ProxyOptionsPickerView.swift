@@ -80,6 +80,17 @@ public struct ProxyOptionsPickerView: View {
             LinearBoundedScrollView(maxHeight: 240) {
                 VStack(alignment: .leading, spacing: 6) {
                     directOptionRow
+                    if !loading, let notice = Self.missingCurrentNotice(
+                        selectedProxyId: selectedProxyId,
+                        hasSelection: hasSelection,
+                        proxies: proxies
+                    ) {
+                        Text(notice)
+                            .font(DS.fontCompact)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.muted)
+                            .padding(.horizontal, 10)
+                    }
                     ForEach(filteredProxies) { item in
                         proxyRow(item)
                     }
@@ -177,7 +188,7 @@ public struct ProxyOptionsPickerView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(DS.muted)
                             }
-                            Text(verbatim: item.addressSummary)
+                            Text(verbatim: "\(item.addressSummary) · \(Self.isSelectable(item) ? "可用" : "不可用")")
                                 .font(DS.fontPriorityMeta)
                                 .monospacedDigit()
                                 .foregroundStyle(DS.muted)
@@ -188,6 +199,7 @@ public struct ProxyOptionsPickerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.linearPlain)
+                .disabled(!Self.isSelectable(item))
 
                 HStack(spacing: 6) {
                     Button(testingIds.contains(item.id) ? "测试中" : "测试连接") {
@@ -205,22 +217,41 @@ public struct ProxyOptionsPickerView: View {
             }
 
             if let tResult {
-                let ipSuffix = tResult.ip_address.isEmpty ? "" : " · \(tResult.ip_address)"
-                let latencySuffix = tResult.latency_ms.map { " · \(Int($0.rounded())) ms" } ?? ""
-                Text(
-                    tResult.success
-                        ? "连接成功\(ipSuffix)\(latencySuffix)"
-                        : (tResult.message.isEmpty ? "连接失败" : tResult.message)
-                )
-                .font(DS.fontResetTime)
-                .monospacedDigit()
-                .foregroundStyle(tResult.success ? DS.good : DS.bad)
+                let lines = Self.connectionLines(tResult)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                        Text(verbatim: line)
+                            .font(DS.fontResetTime)
+                            .monospacedDigit()
+                            .foregroundStyle(index == 0 ? (tResult.success ? DS.good : DS.bad) : DS.muted)
+                    }
+                }
             }
             if let qResult {
-                Text("\(Int(qResult.score.rounded())) 分 · \(qResult.grade) · \(qResult.summary)")
-                    .font(DS.fontResetTime)
-                    .monospacedDigit()
-                    .foregroundStyle(DS.ink)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(Int(qResult.score.rounded())) 分 · \(qResult.grade)")
+                        .font(DS.fontResetTime)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.ink)
+                    if !qResult.summary.isEmpty {
+                        Text(verbatim: qResult.summary)
+                            .font(DS.fontResetTime)
+                            .foregroundStyle(DS.muted)
+                    }
+                    let exit = Self.joinedParts([qResult.exit_ip, qResult.country])
+                    if !exit.isEmpty {
+                        Text(verbatim: exit)
+                            .font(DS.fontResetTime)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.muted)
+                    }
+                    ForEach(Array(qResult.items.enumerated()), id: \.offset) { _, check in
+                        Text(verbatim: Self.qualityItemLine(check))
+                            .font(DS.fontResetTime)
+                            .monospacedDigit()
+                            .foregroundStyle(check.status == "fail" ? DS.bad : DS.muted)
+                    }
+                }
             }
             if let dError, !dError.isEmpty {
                 Text(dError)
@@ -263,6 +294,43 @@ public struct ProxyOptionsPickerView: View {
         } catch {
             diagErrors[id] = error.localizedDescription
         }
+    }
+
+    /// Only active proxies can be bound; the rest stay listed for diagnosis.
+    static func isSelectable(_ item: ProxyOptionItem) -> Bool {
+        item.status == "active"
+    }
+
+    static func missingCurrentNotice(selectedProxyId: Int?, hasSelection: Bool, proxies: [ProxyOptionItem]) -> String? {
+        guard hasSelection, let id = selectedProxyId, !proxies.contains(where: { $0.id == id }) else { return nil }
+        return "当前代理 #\(id) · 不在可用列表中"
+    }
+
+    static func joinedParts(_ parts: [String]) -> String {
+        parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Headline with latency, then exit location, then the server message.
+    static func connectionLines(_ result: ProxyTestReply) -> [String] {
+        let latency = result.latency_ms.map { " · \(Int($0.rounded())) ms" } ?? ""
+        var lines = ["\(result.success ? "连接成功" : "连接失败")\(latency)"]
+        let location = joinedParts([result.ip_address, result.country, result.region, result.city])
+        if !location.isEmpty { lines.append(location) }
+        if !result.message.isEmpty { lines.append(result.message) }
+        return lines
+    }
+
+    static func qualityItemLine(_ check: ProxyQualityCheck) -> String {
+        let state: String
+        switch check.status {
+        case "pass": state = "通过"
+        case "warn": state = "警告"
+        case "fail": state = "失败"
+        case "challenge": state = "挑战"
+        default: state = check.status
+        }
+        let latency = check.latency_ms.map { "\(Int($0.rounded())) ms" } ?? "—"
+        return joinedParts([check.target, state, latency, check.message])
     }
 
     private func runQualityCheck(_ id: Int) async {

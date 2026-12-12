@@ -117,6 +117,8 @@ public struct AccountSettingsSheet: View {
     @State private var profile = ModelProfileReply.empty
     @State private var selectedProxyId: Int? = nil
     @State private var proxyRefreshNonce: Int = 0
+    @State private var proxies: [ProxyOptionItem] = []
+    @State private var proxyReady: Bool = false
     @State private var catalog: SyncedModelCatalog?
     @State private var query: String = ""
     @State private var selectedCatalogModels: Set<String> = []
@@ -202,8 +204,9 @@ public struct AccountSettingsSheet: View {
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                     }
                 } else {
-                    if !writable, let reason = settings?.capabilities[currentAction]?.reason, !reason.isEmpty {
-                        Text(reason)
+                    if !writable {
+                        let reason = settings?.capabilities[currentAction]?.reason ?? ""
+                        Text(reason.isEmpty ? "该账号不支持此项修改" : reason)
                             .font(DS.fontCompact)
                             .foregroundStyle(DS.warn)
                             .padding(.horizontal, 10)
@@ -232,9 +235,16 @@ public struct AccountSettingsSheet: View {
                         ProxyOptionsPickerView(
                             selectedProxyId: $selectedProxyId,
                             online: store.state.online,
-                            connectionKey: "\(store.connectionKey):\(proxyRefreshNonce)"
+                            connectionKey: "\(store.connectionKey):\(proxyRefreshNonce)",
+                            preloadedProxies: proxies
                         )
                         .disabled(!writable || saving)
+
+                        if !proxyReady {
+                            Text("代理列表尚未读取完成")
+                                .font(DS.fontCompact)
+                                .foregroundStyle(DS.muted)
+                        }
                     } else {
                         if profile.whitelist.isEmpty && profile.mappings.isEmpty {
                             Text("当前不限制模型（上游支持的全部模型均可调度）")
@@ -292,7 +302,10 @@ public struct AccountSettingsSheet: View {
                     Label(saving ? "保存中…" : "保存", systemImage: "checkmark")
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary))
-                .disabled(!store.state.online || loading || saving || !writable || !isDirty || !validationMessage.isEmpty)
+                .disabled(
+                    !store.state.online || loading || saving || !writable || !isDirty || !validationMessage.isEmpty
+                        || proxyListPending
+                )
             }
             if confirmDiscard {
                 LinearDiscardConfirmOverlay(
@@ -308,6 +321,53 @@ public struct AccountSettingsSheet: View {
         )
         .task(id: "\(store.connectionKey):\(account.id)") {
             await load()
+        }
+        .task(id: "\(store.connectionKey):\(store.state.online):\(isProxyMode):\(proxyRefreshNonce)") {
+            await loadProxies()
+        }
+    }
+
+    /// A proxy can only be saved once the list it was picked from has been read.
+    private var proxyListPending: Bool {
+        isProxyMode && selectedProxyId != nil && !proxyReady
+    }
+
+    static func operationLabel(_ job: Operation) -> String {
+        switch job.status {
+        case "queued":
+            if let reason = job.reason, !reason.isEmpty { return reason }
+            return "已排队，等待执行"
+        case "running": return "正在保存"
+        case "checking": return "正在核对实际值"
+        case "completed": return "已确认生效"
+        case "needs_confirmation": return "相关字段已变化，请在待办中核对"
+        case "failed": return "保存失败"
+        case "cancelled": return "已取消"
+        case "superseded": return "已由新请求替代"
+        default: return job.status
+        }
+    }
+
+    static func syncLabel(_ job: Operation) -> String {
+        switch job.status {
+        case "queued": return "同步已排队"
+        case "running": return "正在同步上游模型"
+        default: return operationLabel(job)
+        }
+    }
+
+    private func loadProxies() async {
+        guard isProxyMode, store.state.online else { return }
+        let capturedKey = store.connectionKey
+        proxyReady = false
+        do {
+            let list: [ProxyOptionItem] = try await RustBridge.shared.api("GET", "/proxies")
+            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+            proxies = list
+            proxyReady = true
+        } catch {
+            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+            self.error = error.localizedDescription
         }
     }
 
@@ -561,7 +621,9 @@ public struct AccountSettingsSheet: View {
                 action: "sync_models",
                 payload: [:],
                 expectedVersion: settings.versions["sync_models"]
-            )
+            ) { job in
+                notice = Self.syncLabel(job)
+            }
             catalog = SyncedModelCatalog(
                 models: result?.models ?? [],
                 warnings: result?.warnings ?? [],
@@ -575,7 +637,7 @@ public struct AccountSettingsSheet: View {
     }
 
     private func save() async {
-        guard let settings, store.state.online, writable, isDirty, validationMessage.isEmpty, !saving else { return }
+        guard let settings, store.state.online, writable, isDirty, validationMessage.isEmpty, !saving, !proxyListPending else { return }
         saving = true
         error = ""
         notice = "正在保存…"
@@ -597,8 +659,10 @@ public struct AccountSettingsSheet: View {
                 action: currentAction,
                 payload: payload,
                 expectedVersion: settings.versions[currentAction]
-            )
-            if result?.verified == false {
+            ) { job in
+                notice = Self.operationLabel(job)
+            }
+            if result?.verified != true {
                 throw RustBridgeError("保存尚未确认，请在待办中查看")
             }
             store.showToast("已保存 \(account.name) 设置")

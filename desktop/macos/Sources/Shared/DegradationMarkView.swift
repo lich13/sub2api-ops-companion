@@ -46,9 +46,15 @@ public struct DegradationBadgeView: View {
 }
 
 public enum DegradationMarkActions {
+    /// Marks being saved, keyed by connection and account, so repeated clicks submit once.
+    @MainActor private static var inFlight: Set<String> = []
+
     @MainActor
     public static func toggle(account: Account, store: AppStore) async {
         guard store.state.online, let expectedVersion = account.degradation_mark?.version, !expectedVersion.isEmpty else { return }
+        let key = "\(store.connectionKey):\(account.id)"
+        guard inFlight.insert(key).inserted else { return }
+        defer { inFlight.remove(key) }
         let targetMarked = !(account.degradation_mark?.marked == true)
         do {
             let res = try await store.operations.accountOperation(
@@ -57,7 +63,7 @@ public enum DegradationMarkActions {
                 payload: ["marked": .bool(targetMarked)],
                 expectedVersion: expectedVersion
             )
-            if res?.verified == false {
+            if res?.verified != true {
                 throw RustBridgeError("降智标记保存未确认")
             }
             store.showToast("\(account.name)：\(targetMarked ? "已标记降智" : "已取消降智标记")")

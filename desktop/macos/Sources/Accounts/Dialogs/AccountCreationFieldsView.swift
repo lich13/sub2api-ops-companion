@@ -204,7 +204,7 @@ public struct AccountCreationFieldsView: View {
                 : (spec.choices ?? []).filter {
                     spec.path != "credentials.api_protocol" || $0 == "adaptive" || draft.protocolNames.contains($0)
                 }
-            let allowUnset = !choices.contains("") && spec.defaultValue == nil && spec.kind != "tier"
+            let allowUnset = !choices.contains("") && spec.defaultValue == nil
             let currentRaw = draft.values[spec.path]?.stringValue ?? spec.defaultValue?.stringValue
                 ?? (allowUnset ? "" : choices.first ?? "")
             let currentLabel = (currentRaw.isEmpty && allowUnset) ? "未设置" : AccountCreationCatalog.choiceLabel(currentRaw)
@@ -271,15 +271,11 @@ public struct AccountCreationFieldsView: View {
         private var formattedExternal: String {
             if let i = value?.intValue { return String(i) }
             if let d = value?.doubleValue { return String(d) }
-            return ""
+            return value?.stringValue ?? ""
         }
 
         private static func parse(_ raw: String) -> JSONValue {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return .null }
-            if let i = Int64(trimmed) { return .int(i) }
-            if let d = Double(trimmed) { return .double(d) }
-            return .null
+            AccountCreationFormDraft.parseNumberInput(raw)
         }
 
         var body: some View {

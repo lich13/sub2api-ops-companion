@@ -178,6 +178,11 @@ public struct AccountModelFieldView: View {
                             },
                         ] + candidateAccounts.map { acc in
                             LinearMenuEntry(id: "\(acc.id)", title: "\(acc.name) · \(PlatformMeta.priorityName(acc.platform)) #\(acc.id)", checked: selectedAccountId == acc.id) {
+                                if selectedAccountId != acc.id {
+                                    models = []
+                                    errorText = ""
+                                    pickerOpen = false
+                                }
                                 selectedAccountId = acc.id
                             }
                         }
@@ -205,6 +210,13 @@ public struct AccountModelFieldView: View {
             guard online, selectedAccountId > 0 else { return }
             await loadModels(accountId: selectedAccountId, refresh: false)
         }
+        .onChange(of: candidateAccounts.map(\.id)) { _, ids in
+            guard selectedAccountId != 0, !ids.contains(selectedAccountId) else { return }
+            selectedAccountId = 0
+            models = []
+            errorText = ""
+            pickerOpen = false
+        }
     }
 
     private func loadModels(accountId: Int, refresh: Bool) async {
@@ -222,6 +234,7 @@ public struct AccountModelFieldView: View {
         } catch {
             guard !Task.isCancelled, lastConnectionKey == capturedKey, selectedAccountId == accountId else { return }
             if ModelDirectoryStore.isRevoked(error) {
+                models = []
                 errorText = "所选账号认证已失效，请切换其他账号或直接输入模型 ID"
             } else {
                 errorText = error.localizedDescription

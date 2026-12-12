@@ -4,6 +4,7 @@ public enum AccountModalDestination: Equatable, Sendable {
     case addAccount
     case keyQuotaSettings(Account?)
     case templates(Account?)
+    case batchTemplates([Account])
     case testConnection(Account)
     case modelTest(Account)
     case modelDetection(Account)
@@ -13,6 +14,25 @@ public enum AccountModalDestination: Equatable, Sendable {
     case deleteAccounts([Account])
     case batchCredits([Account])
     case batchProxy([Account])
+}
+
+extension AccountModalDestination {
+    /// Single-account dialogs read the live snapshot so a submit carries the current versions;
+    /// batch dialogs keep the accounts and versions they were opened with.
+    public func refreshed(from accountById: [Int: Account]) -> AccountModalDestination {
+        func live(_ account: Account) -> Account { accountById[account.id] ?? account }
+        switch self {
+        case .templates(let target): return .templates(target.map(live))
+        case .testConnection(let acc): return .testConnection(live(acc))
+        case .modelTest(let acc): return .modelTest(live(acc))
+        case .modelDetection(let acc): return .modelDetection(live(acc))
+        case .keepalive(let acc): return .keepalive(live(acc))
+        case .reauthorize(let acc): return .reauthorize(live(acc))
+        case .accountSettings(let acc, let tab): return .accountSettings(live(acc), tab)
+        case .addAccount, .keyQuotaSettings, .batchTemplates, .deleteAccounts, .batchCredits, .batchProxy:
+            return self
+        }
+    }
 }
 
 public struct AccountModalHostView: View {
@@ -53,6 +73,7 @@ public struct AccountModalHostView: View {
         case .addAccount: return "addAccount"
         case .keyQuotaSettings(let target): return "keyQuota-\(target?.id ?? 0)"
         case .templates(let target): return "templates-\(target?.id ?? 0)"
+        case .batchTemplates(let accs): return "batchTemplates-\(accs.map(\.id))"
         case .testConnection(let acc): return "testConnection-\(acc.id)"
         case .modelTest(let acc): return "modelTest-\(acc.id)"
         case .modelDetection(let acc): return "modelDetection-\(acc.id)"
@@ -67,13 +88,15 @@ public struct AccountModalHostView: View {
 
     @ViewBuilder
     private var modalDestinationView: some View {
-        switch destination {
+        switch destination.refreshed(from: store.accountById) {
         case .addAccount:
             AccountCreationSheet(store: store, onClose: onClose)
         case .keyQuotaSettings(let target):
             KeyQuotaSettingsSheet(store: store, targetAccount: target, onClose: onClose)
         case .templates(let target):
             AccountTemplatesSheet(store: store, targetAccount: target, onClose: onClose)
+        case .batchTemplates(let accs):
+            AccountTemplatesSheet(store: store, targetAccount: nil, targetAccounts: accs, onClose: onClose)
         case .testConnection(let acc):
             TestDialogSheet(account: acc, store: store, onClose: onClose)
         case .modelTest(let acc):
