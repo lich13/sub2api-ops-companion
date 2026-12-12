@@ -144,7 +144,7 @@ public struct ReauthorizeAccountSheet: View {
                                         args: .object(["url": .string(session.auth_url)])
                                     )
                                 } catch {
-                                    self.error = error.localizedDescription
+                                    self.error = "无法打开浏览器，请复制授权链接后打开"
                                 }
                             }
                         }
@@ -237,11 +237,31 @@ public struct ReauthorizeAccountSheet: View {
             )
             let urlStr = raw.auth_url
             let sid = raw.session_id
-            let st = raw.state ?? URLComponents(string: urlStr)?.queryItems?.first(where: { $0.name == "state" })?.value
+            let st = Self.authorizationState(raw.state, authURL: urlStr)
             session = AuthSessionInfo(auth_url: urlStr, session_id: sid, state: st, proxy_id: pid)
         } catch {
-            self.error = error.localizedDescription
+            self.error = "无法生成授权链接，请重新尝试"
         }
+    }
+
+    /// The reply's state, or the one inside the authorization URL when the reply leaves it empty.
+    static func authorizationState(_ reply: String?, authURL: String) -> String? {
+        if let reply, !reply.isEmpty { return reply }
+        let fromURL = URLComponents(string: authURL)?.queryItems?.first(where: { $0.name == "state" })?.value
+        return fromURL?.isEmpty == false ? fromURL : nil
+    }
+
+    static let saveErrors = [
+        "授权保存被拒绝，请重新生成链接后授权",
+        "授权保存结果未确认，请刷新账号核对；未重放请求",
+        "授权结果已变化或未确认，请刷新账号核对；未重放请求",
+        "仅 OpenAI OAuth 账号支持重新授权，请刷新账号核对",
+    ]
+
+    /// Fixed wording for a failed authorization; raw codes such as `missing_token` never reach the user.
+    static func submitErrorMessage(_ message: String, applying: Bool) -> String {
+        guard applying else { return "授权码交换失败，请重新生成链接后授权" }
+        return saveErrors.first { message.hasPrefix($0) } ?? saveErrors[1]
     }
 
     private func submitExchange() async {
@@ -253,6 +273,7 @@ public struct ReauthorizeAccountSheet: View {
         busy = true
         submitted = true
         error = ""
+        var applying = false
         defer {
             session = nil
             busy = false
@@ -277,6 +298,7 @@ public struct ReauthorizeAccountSheet: View {
             guard identity.credentials["access_token"]?.stringValue?.isEmpty == false else {
                 throw RustBridgeError("missing_token")
             }
+            applying = true
             let applied: VerifiedAccountReply = try await RustBridge.shared.api(
                 "POST",
                 "/accounts/\(account.id)/apply-oauth-credentials",
@@ -293,7 +315,7 @@ public struct ReauthorizeAccountSheet: View {
             store.showToast(status == "active" ? "\(account.name)：重新授权完成" : "\(account.name)：授权已保存，账号状态 \(status)")
             onClose()
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.submitErrorMessage(error.localizedDescription, applying: applying)
         }
     }
 }
