@@ -5,7 +5,6 @@ import SwiftUI
 public struct SettingsPageView: View {
     @Bindable public var store: AppStore
 
-    @State private var removingUrl: String? = nil
     /// The server's values with local edits applied; empty until the section has been read.
     @State private var barkDraft: [String: JSONValue]
     @State private var barkDeviceKey: String
@@ -61,7 +60,6 @@ public struct SettingsPageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: store.connectionKey) { _, _ in
-            removingUrl = nil
             barkDraft = [:]
             barkDeviceKey = ""
             barkChanges = [:]
@@ -112,7 +110,6 @@ public struct SettingsPageView: View {
                         ForEach(connections, id: \.base_url) { item in
                             let isCurrent = store.state.connected && item.base_url == store.activeUrl
                             let isSwitching = store.switchingUrl == item.base_url
-                            let isRemoving = removingUrl == item.base_url
 
                             HStack(spacing: 10) {
                                 StatusDot(isCurrent ? (store.state.online ? .good : .warning) : .muted)
@@ -141,7 +138,7 @@ public struct SettingsPageView: View {
                                             Task { await store.switchConnection(item) }
                                         }
                                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                                        .disabled(store.switchingUrl != nil || isRemoving)
+                                        .disabled(store.switchingUrl != nil)
                                     }
 
                                     Button("更新 Key / 重命名") {
@@ -154,7 +151,7 @@ public struct SettingsPageView: View {
                                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
 
                                     Button {
-                                        Task { await removeInstance(item) }
+                                        requestRemoveInstance(item)
                                     } label: {
                                         HStack(spacing: 4) {
                                             Image(systemName: "trash")
@@ -163,7 +160,7 @@ public struct SettingsPageView: View {
                                         }
                                     }
                                     .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-                                    .disabled(isCurrent || store.switchingUrl != nil || isRemoving)
+                                    .disabled(isCurrent || store.switchingUrl != nil)
                                     .help(isCurrent ? "当前实例正在使用中，请先切换到其他实例或断开连接后再删除" : "删除此实例并清除对应的本机 Key")
                                 }
                             }
@@ -399,18 +396,71 @@ public struct SettingsPageView: View {
         }
     }
 
-    private func removeInstance(_ item: SavedConnection) async {
-        guard removingUrl == nil else { return }
-        removingUrl = item.base_url
-        defer { removingUrl = nil }
+    /// Removing a saved instance also deletes its local admin key, so it waits for confirmation.
+    func requestRemoveInstance(_ item: SavedConnection) {
+        let store = store
+        let backdropGuard = ModalBackdropGuard()
+        store.presentWindowModal(onBackdrop: {
+            backdropGuard.attemptDismiss(defaultClose: { store.dismissWindowModal() })
+        }) {
+            RemoveInstanceConfirmCard(item: item, store: store)
+                .environment(\.modalBackdropGuard, backdropGuard)
+        }
+    }
+
+    @discardableResult
+    static func removeInstance(_ item: SavedConnection, store: AppStore) async -> Bool {
         do {
             try await RustBridge.shared.commandVoid(
                 "remove_connection",
                 args: .object(["baseUrl": .string(item.base_url)])
             )
             store.showToast("已删除实例 \(item.name)")
+            return true
         } catch {
             store.report(error)
+            return false
+        }
+    }
+}
+
+private struct RemoveInstanceConfirmCard: View {
+    let item: SavedConnection
+    let store: AppStore
+    @State private var removing = false
+
+    var body: some View {
+        LinearModalCard(title: "删除实例「\(item.name)」？", width: 440, closeDisabled: removing, onClose: cancel) {
+            Text(verbatim: "将从本机移除 \(item.base_url) 及其保存的管理员 Key。")
+                .font(DS.fontBody)
+                .foregroundStyle(DS.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        } footer: {
+            Spacer()
+            Button("取消", action: cancel)
+                .buttonStyle(LinearButtonStyle(variant: .secondary))
+                .disabled(removing)
+            Button(removing ? "删除中…" : "确认删除") {
+                Task { await confirm() }
+            }
+            .buttonStyle(LinearButtonStyle(variant: .solidDanger))
+            .disabled(removing)
+        }
+        .sub2opsDialogFocus(canBackdropDismiss: !removing, onEscape: cancel)
+    }
+
+    private func cancel() {
+        guard !removing else { return }
+        store.dismissWindowModal()
+    }
+
+    private func confirm() async {
+        guard !removing else { return }
+        removing = true
+        let removed = await SettingsPageView.removeInstance(item, store: store)
+        removing = false
+        if removed {
+            store.dismissWindowModal()
         }
     }
 }
