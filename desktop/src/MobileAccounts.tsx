@@ -96,7 +96,7 @@ const MobileAccountCard = memo(function MobileAccountCard({
         <div className="mobile-identity">
           <strong title={a.name}>{a.name}</strong>
           <span>
-            {platformLabel(a.platform)} · {accountTypeLabel(a.type)}
+            {platformLabel(a.platform)} · {accountTypeLabel(a.type)} · #{a.id}
           </span>
         </div>
         {schedule(a, false, isSchedulingBusy, effectiveSchedulable)}
