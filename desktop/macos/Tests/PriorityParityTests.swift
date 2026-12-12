@@ -293,5 +293,70 @@ struct PriorityParityTests {
         #expect(PriorityDraftLogic.accountHint(PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1, status: "custom"), live: nil) == "custom")
         #expect(PlatformMeta.accountStatusLabel(nil) == "状态未知")
     }
+
+    @Test("Group candidates sort by Chinese collation, then by ID")
+    func groupCandidateOrder() {
+        let sorted = GroupDraftLogic.sortCandidates([
+            Account(id: 4, name: "北京"),
+            Account(id: 3, name: "账号2"),
+            Account(id: 2, name: "账号10"),
+            Account(id: 5, name: "安徽"),
+            Account(id: 1, name: "安徽"),
+        ])
+        #expect(sorted.map(\.id) == [1, 5, 4, 2, 3])
+    }
+
+    @Test("Saving groups clears verified drafts as they finish and reports the rest as queued")
+    @MainActor
+    func groupBatchProgress() {
+        func entry(_ id: Int, target: [Int]) -> GroupDraftEntry {
+            GroupDraftEntry(id: id, name: "#\(id)", version: "v1", original: [1], target: target, scope: [1, 2])
+        }
+        func item(_ id: Int, status: String, verified: Bool? = nil, reason: String? = nil) -> OperationHeader {
+            let receipt = verified.flatMap {
+                try? JSONDecoder().decode(OperationReceipt.self, from: Data(#"{"verified":\#($0)}"#.utf8))
+            }
+            return OperationHeader(
+                id: "op-\(id)", account_id: id, account_name: "账号\(id)", action: "groups", status: status,
+                reason: reason, result: receipt
+            )
+        }
+        let submitted = [entry(1, target: [2]), entry(2, target: [1, 2]), entry(3, target: [])]
+        let drafts = Dictionary(uniqueKeysWithValues: submitted.map { ($0.id, $0) })
+
+        let midway = GroupDraftLogic.batchProgress(
+            drafts: drafts,
+            submitted: submitted,
+            batch: BatchHeader(batch_id: "b", items: [item(1, status: "completed", verified: true), item(2, status: "running"), item(3, status: "queued")], pending: 2)
+        )
+        #expect(midway.drafts.keys.sorted() == [2, 3])
+        #expect(midway.completedCount == 1)
+        #expect(!midway.allCompleted)
+        #expect(midway.message == "已保存 1 个账号；其余已排队")
+
+        // An unverified completion keeps its draft, a failure is named.
+        var edited = drafts
+        edited[1] = entry(1, target: [1, 2])
+        let ended = GroupDraftLogic.batchProgress(
+            drafts: edited,
+            submitted: submitted,
+            batch: BatchHeader(batch_id: "b", items: [
+                item(1, status: "completed", verified: true),
+                item(2, status: "completed", verified: false),
+                item(3, status: "failed", reason: "分组已删除"),
+            ], pending: 0)
+        )
+        #expect(ended.drafts.keys.sorted() == [1, 2, 3])
+        #expect(ended.message == "已保存 1 个账号；账号3：分组已删除")
+
+        let done = GroupDraftLogic.batchProgress(
+            drafts: drafts,
+            submitted: submitted,
+            batch: BatchHeader(batch_id: "b", items: [1, 2, 3].map { item($0, status: "completed", verified: true) }, pending: 0)
+        )
+        #expect(done.drafts.isEmpty)
+        #expect(done.allCompleted)
+        #expect(done.message == "已保存 3 个账号")
+    }
 }
 }
