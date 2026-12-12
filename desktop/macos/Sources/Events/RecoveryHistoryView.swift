@@ -23,18 +23,30 @@ public struct RecoveryHistoryView: View {
     public let online: Bool
     public let connectionKey: String
     public var initialItems: [Recovery]
+    public var active: Bool
 
     @State private var feed = RecoveryFeedStore()
     @State private var viewportWidth: CGFloat = 1100
 
-    public init(online: Bool, connectionKey: String, initialItems: [Recovery] = []) {
+    public init(online: Bool, connectionKey: String, initialItems: [Recovery] = [], active: Bool = true) {
         self.online = online
         self.connectionKey = connectionKey
         self.initialItems = initialItems
+        self.active = active
+    }
+
+    /// The loaded history plus the snapshot's latest recoveries, newest first; a snapshot
+    /// row replaces the loaded copy with the same id.
+    nonisolated static func mergedItems(feed: [Recovery], latest: [Recovery]) -> [Recovery] {
+        var byId: [Int: Recovery] = [:]
+        for row in feed + latest {
+            byId[row.recordId] = row
+        }
+        return byId.values.sorted { $0.recordId > $1.recordId }
     }
 
     private var displayItems: [Recovery] {
-        feed.items.isEmpty ? initialItems : feed.items
+        Self.mergedItems(feed: feed.items, latest: initialItems)
     }
 
     public var body: some View {
@@ -98,8 +110,9 @@ public struct RecoveryHistoryView: View {
                 .disabled(!online || feed.loading)
             }
         }
-        .task(id: "\(connectionKey):\(online)") {
+        .task(id: "\(connectionKey):\(online):\(active)") {
             feed.bind(connectionKey: connectionKey)
+            guard active else { return }
             await feed.load(replace: true, online: online)
         }
     }
@@ -132,29 +145,55 @@ public struct RecoveryHistoryView: View {
     }
 }
 
+/// Column rules of `desktop/src/RecoveryHistory.tsx`.
+enum RecoveryHistoryLabels {
+    private static let scheduledResults = [
+        "completed": "已完成",
+        "failed": "失败",
+        "cancelled": "已取消",
+        "interrupted": "已中断",
+        "needs_confirmation": "需确认",
+    ]
+
+    static func isScheduled(_ row: Recovery) -> Bool { row.kind == "connection_test" }
+
+    /// The reset-credit receipt, only for a non-legacy card recovery whose receipt and times are complete.
+    static func card(_ row: Recovery) -> RecoveryResetCreditRecord? {
+        guard row.kind == "reset_credit", row.legacy != true, let card = row.reset_credit,
+              ["connection", "model"].contains(card.verification_method),
+              [card.completed_at, row.test_completed_at, row.recovered_at].allSatisfy({ BeijingTime.parseISO($0) != nil })
+        else { return nil }
+        return card
+    }
+
+    static func kind(_ row: Recovery) -> String {
+        if isScheduled(row) { return "预约测试" }
+        return card(row) == nil ? "额度恢复" : "用卡恢复"
+    }
+
+    static func verification(_ row: Recovery) -> String {
+        if isScheduled(row) { return "测试连接" }
+        guard let card = card(row) else { return "—" }
+        return card.verification_method == "model" ? "模型测试" : "测试连接"
+    }
+
+    static func result(_ row: Recovery) -> String {
+        if isScheduled(row) { return scheduledResults[row.result_status ?? ""] ?? "已记录" }
+        guard let recovered = row.recovered_at, !recovered.isEmpty else { return "时间未知" }
+        return BeijingTime.fullTime(recovered)
+    }
+}
+
 private struct RecoveryHistoryRowView: View {
     let row: Recovery
     @State private var isHovered: Bool = false
 
     var body: some View {
-        let kindLabel: String = {
-            if row.kind == "connection_test" { return "预约测试" }
-            if row.kind == "reset_credit" || row.reset_credit != nil { return "用卡恢复" }
-            return "额度恢复"
-        }()
-
-        let verificationLabel: String = {
-            if row.kind == "connection_test" { return "测试连接" }
-            if let method = row.reset_credit?.verification_method {
-                if method == "connection_test" { return "测试连接" }
-                if method == "model_test" { return "模型测试" }
-                return method
-            }
-            return "—"
-        }()
+        let kindLabel = RecoveryHistoryLabels.kind(row)
+        let verificationLabel = RecoveryHistoryLabels.verification(row)
 
         let cardTime: String = {
-            guard let completed = row.reset_credit?.completed_at, !completed.isEmpty else { return "—" }
+            guard let completed = RecoveryHistoryLabels.card(row)?.completed_at else { return "—" }
             return BeijingTime.fullTime(completed)
         }()
 
@@ -163,17 +202,7 @@ private struct RecoveryHistoryRowView: View {
             return BeijingTime.fullTime(completed)
         }()
 
-        let resultOrRecovered: String = {
-            if let rec = row.recovered_at, !rec.isEmpty {
-                return BeijingTime.fullTime(rec)
-            }
-            switch row.result_status {
-            case "completed": return "已完成"
-            case "failed": return "失败"
-            case "cancelled": return "已取消"
-            default: return "—"
-            }
-        }()
+        let resultOrRecovered = RecoveryHistoryLabels.result(row)
 
         HStack(alignment: .center, spacing: 12) {
             Text(row.accountNameText.isEmpty ? "账号 #\(row.account_id ?? 0)" : row.accountNameText)

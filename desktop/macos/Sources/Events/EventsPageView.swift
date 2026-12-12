@@ -23,8 +23,6 @@ public struct EventsPageView: View {
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
-    @State private var loadedErrorCategories: Set<Tab> = []
-    @State private var lastLoadedScope: String = ""
     @State private var degradationFeed = ErrorFeedStore(category: .degradation)
     @State private var otherFeed = ErrorFeedStore(category: .other)
 
@@ -82,7 +80,8 @@ public struct EventsPageView: View {
                             RecoveryHistoryView(
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
-                                initialItems: store.state.snapshot?.recoveries ?? []
+                                initialItems: store.state.snapshot?.recoveries ?? [],
+                                active: selectedTab == .recoveries
                             )
                         }
                     }
@@ -93,6 +92,7 @@ public struct EventsPageView: View {
                             DetectionLogsTableView(
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
+                                active: selectedTab == .logs,
                                 onSelectLog: { store.selectedDetectionLog = $0 }
                             )
                         }
@@ -102,22 +102,14 @@ public struct EventsPageView: View {
             .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+        // Like the web feeds, a tab reloads from the top each time it becomes active again.
         .task(id: "\(store.connectionKey):\(selectedTab.rawValue):\(store.state.online)") {
-            let scope = "\(store.connectionKey):\(store.state.online)"
-            if scope != lastLoadedScope {
-                lastLoadedScope = scope
-                loadedErrorCategories.removeAll()
-            }
             degradationFeed.bind(connectionKey: store.connectionKey)
             otherFeed.bind(connectionKey: store.connectionKey)
             switch selectedTab {
             case .degradation:
-                guard !loadedErrorCategories.contains(.degradation) else { return }
-                loadedErrorCategories.insert(.degradation)
                 await degradationFeed.load(replace: true, online: store.state.online)
             case .other:
-                guard !loadedErrorCategories.contains(.other) else { return }
-                loadedErrorCategories.insert(.other)
                 await otherFeed.load(replace: true, online: store.state.online)
             case .recoveries, .logs:
                 break
