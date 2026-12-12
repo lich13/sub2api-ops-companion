@@ -25,6 +25,7 @@ public struct ProxyEditorSheet: View {
     @State private var fallbackMode: String
     @State private var backupProxyId: Int = 0
     @State private var backupOptions: [ProxyManagedRow] = []
+    @State private var backupError: String = ""
     @State private var busy: Bool = false
     @State private var errorText: String = ""
     @State private var confirmDiscard: Bool = false
@@ -38,11 +39,34 @@ public struct ProxyEditorSheet: View {
         self._proto = State(initialValue: row?.protocolName ?? "socks5")
         self._host = State(initialValue: row?.host ?? "")
         self._port = State(initialValue: "\(row?.port ?? 1080)")
-        self._status = State(initialValue: row?.status == "inactive" ? "inactive" : "active")
+        self._status = State(initialValue: Self.initialStatus(row))
         self._expiryText = State(initialValue: Self.formatBeijingExpiry(row?.expires_at))
         self._warnDays = State(initialValue: "\(row?.expiry_warn_days ?? 7)")
         self._fallbackMode = State(initialValue: row?.fallback_mode ?? "none")
         self._backupProxyId = State(initialValue: row?.backup_proxy_id ?? 0)
+    }
+
+    /// Only an `active` row starts as active, so saving an `expired` or status-less row never re-enables it.
+    nonisolated static func initialStatus(_ row: ProxyManagedRow?) -> String {
+        row?.status == "active" ? "active" : "inactive"
+    }
+
+    /// Reads every page of active proxies (at most 50 × 200) as backup candidates.
+    nonisolated static func loadBackupOptions(excluding rowId: Int?) async throws -> [ProxyManagedRow] {
+        var items: [ProxyManagedRow] = []
+        var page = 1
+        var pages = 1
+        repeat {
+            let p: ProxyManagedPage = try await RustBridge.shared.api(
+                "GET",
+                "/proxy-management?page=\(page)&page_size=200&status=active"
+            )
+            try Task.checkCancellation()
+            items.append(contentsOf: p.items)
+            pages = min(p.pages, 50)
+            page += 1
+        } while page <= pages
+        return items.filter { $0.id != rowId }
     }
 
     private static func formatBeijingExpiry(_ raw: String?) -> String {
@@ -59,7 +83,7 @@ public struct ProxyEditorSheet: View {
         let initialProto = row?.protocolName ?? "socks5"
         let initialHost = row?.host ?? ""
         let initialPort = "\(row?.port ?? 1080)"
-        let initialStatus = row?.status == "inactive" ? "inactive" : "active"
+        let initialStatus = Self.initialStatus(row)
         let initialExpiry = Self.formatBeijingExpiry(row?.expires_at)
         let initialWarn = "\(row?.expiry_warn_days ?? 7)"
         let initialFallback = row?.fallback_mode ?? "none"
@@ -220,15 +244,21 @@ public struct ProxyEditorSheet: View {
 
                 if fallbackMode == "proxy" {
                     let cur = backupOptions.first(where: { $0.id == backupProxyId })
+                    // A saved backup that is no longer listed (inactive, expired, or past the read cap) stays selectable.
+                    let missingSaved = backupProxyId > 0 && cur == nil
                     VStack(alignment: .leading, spacing: 5) {
                         Text("备用代理").font(DS.fontCompactMedium).foregroundStyle(DS.muted)
                         LinearSelect(
-                            label: cur.map { "\($0.name) (\($0.formattedAddress))" } ?? "请选择备用代理",
+                            label: cur.map { "\($0.name) (\($0.formattedAddress))" }
+                                ?? (missingSaved ? "当前代理 #\(backupProxyId)" : "请选择备用代理"),
                             accessibilityTitle: "备用代理",
                             height: DS.controlHeight,
                             expandWidth: true,
-                            mutedLabel: cur == nil,
-                            entries: backupOptions.map { opt in
+                            mutedLabel: cur == nil && !missingSaved,
+                            entries: (missingSaved
+                                ? [LinearMenuEntry(id: "\(backupProxyId)", title: "当前代理 #\(backupProxyId)", checked: true) {}]
+                                : []
+                            ) + backupOptions.map { opt in
                                 LinearMenuEntry(
                                     id: "\(opt.id)",
                                     title: "\(opt.name) (\(opt.formattedAddress))",
@@ -238,6 +268,9 @@ public struct ProxyEditorSheet: View {
                                 }
                             }
                         )
+                        if !backupError.isEmpty {
+                            Text(backupError).font(DS.fontResetTime).foregroundStyle(DS.bad)
+                        }
                     }
                 }
             }
@@ -272,13 +305,13 @@ public struct ProxyEditorSheet: View {
         )
         .task(id: fallbackMode) {
             guard fallbackMode == "proxy", online else { return }
+            backupError = ""
             do {
-                let p: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?page=1&page_size=200&status=active")
-                backupOptions = p.items.filter { $0.id != row?.id }
+                backupOptions = try await Self.loadBackupOptions(excluding: row?.id)
             } catch {
                 Self.logger.error("Failed to load backup proxies: \(error.localizedDescription, privacy: .public)")
                 if !Task.isCancelled {
-                    errorText = error.localizedDescription
+                    backupError = "备用代理读取失败，请重新选择到期处理方式后重试"
                 }
             }
         }
@@ -378,6 +411,7 @@ public struct ProxyBatchAddSheet: View {
     @State private var parsed: ProxyLineParseOutput = ProxyDataParser.parseProxyLines("")
     @State private var busy: Bool = false
     @State private var results: [BatchResultItem] = []
+    @State private var confirmDiscard: Bool = false
 
     public init(online: Bool, onSaved: @escaping (String) -> Void, onClose: @escaping () -> Void) {
         self.online = online
@@ -385,21 +419,52 @@ public struct ProxyBatchAddSheet: View {
         self.onClose = onClose
     }
 
+    /// One submitted line's outcome. A failure without an HTTP status may still have been applied upstream, so it is never retried.
+    nonisolated static func lineOutcome(_ result: Result<CreateProxyBatchReply, Error>) -> (ok: Bool, message: String) {
+        switch result {
+        case .success(let r):
+            return r.created == 1 ? (true, "已添加") : (false, "已存在或未添加，请核对")
+        case .failure(let error):
+            if let bridgeError = error as? RustBridgeError, bridgeError.failure.status != nil {
+                return (false, bridgeError.message)
+            }
+            return (false, "结果未确认，请刷新核对；未重试")
+        }
+    }
+
+    nonisolated static func doneMessage(okCount: Int, total: Int) -> String {
+        "添加完成：\(okCount) 个成功，\(total - okCount) 个需核对"
+    }
+
     private var completedResults: [BatchResultItem] {
         results.filter { $0.ok != nil }
+    }
+
+    private var isDirty: Bool {
+        results.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func handleDismiss() {
         guard !busy else { return }
         if !completedResults.isEmpty {
             let okCount = results.filter { $0.ok == true }.count
-            onSaved("批量添加完成：成功 \(okCount) / \(results.count)")
-        } else {
+            onSaved(Self.doneMessage(okCount: okCount, total: results.count))
+            return
+        }
+        switch LinearModalDismissPolicy.resolve(busy: busy, confirmDiscard: confirmDiscard, isDirty: isDirty) {
+        case .ignore:
+            return
+        case .cancelConfirmOverlay:
+            confirmDiscard = false
+        case .showConfirmOverlay:
+            confirmDiscard = true
+        case .close:
             onClose()
         }
     }
 
     public var body: some View {
+        ZStack {
         LinearModalCard(
             title: "批量添加 IP",
             width: 540,
@@ -425,6 +490,10 @@ public struct ProxyBatchAddSheet: View {
                     .foregroundStyle(DS.muted)
                 if !parsed.errors.isEmpty {
                     Text("第 \(parsed.errors.prefix(8).map(String.init).joined(separator: "、")) 行格式无效")
+                        .foregroundStyle(DS.bad)
+                }
+                if parsed.proxies.count > 1000 {
+                    Text("单次最多添加 1000 个")
                         .foregroundStyle(DS.bad)
                 }
             }
@@ -455,21 +524,35 @@ public struct ProxyBatchAddSheet: View {
                 }
             }
         } footer: {
+            if busy {
+                Text("\(completedResults.count) / \(results.count)")
+                    .font(DS.fontCompact)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.muted)
+            }
             Spacer()
             Button(results.isEmpty ? "取消" : "完成", action: handleDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
                 .disabled(busy)
 
             if results.isEmpty {
-                Button(busy ? "提交中…" : "开始添加") {
+                Button(busy ? "提交中…" : "添加 \(parsed.proxies.count) 个") {
                     Task { await runBatch() }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(!online || busy || parsed.proxies.isEmpty || !parsed.errors.isEmpty || parsed.proxies.count > 1000)
             }
         }
+
+            if confirmDiscard {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { confirmDiscard = false },
+                    onDiscard: onClose
+                )
+            }
+        }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !busy && (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !results.isEmpty),
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
             onBackdrop: handleDismiss,
             onEscape: handleDismiss
         )
@@ -493,17 +576,18 @@ public struct ProxyBatchAddSheet: View {
                 let payload = items[idx].json
                 nextIndex += 1
                 group.addTask {
+                    let outcome: (ok: Bool, message: String)
                     do {
                         let r: CreateProxyBatchReply = try await RustBridge.shared.api(
                             "POST",
                             "/proxy-management/batch",
                             body: .object(["proxies": .array([payload])])
                         )
-                        let ok = r.created == 1
-                        return (idx, ok, ok ? "已添加" : "已存在或未添加")
+                        outcome = Self.lineOutcome(.success(r))
                     } catch {
-                        return (idx, false, error.localizedDescription)
+                        outcome = Self.lineOutcome(.failure(error))
                     }
+                    return (idx, outcome.ok, outcome.message)
                 }
             }
             for _ in 0 ..< min(maxConcurrency, items.count) {
@@ -518,6 +602,11 @@ public struct ProxyBatchAddSheet: View {
         for idx in results.indices where results[idx].ok == nil {
             results[idx].ok = false
             results[idx].message = "连接已断开，未提交"
+        }
+        let okCount = results.filter { $0.ok == true }.count
+        if okCount == items.count {
+            busy = false
+            onSaved("已添加 \(okCount) 个 IP")
         }
     }
 }

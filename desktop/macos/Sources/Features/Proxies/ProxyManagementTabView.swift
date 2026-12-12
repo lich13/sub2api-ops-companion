@@ -17,6 +17,8 @@ public struct ProxyManagementTabView: View {
         case credentials(ProxyManagedRow, ProxyCredentialsDTO)
         case accounts(ProxyManagedRow, [AccountIdentity])
         case results(String, [(name: String, ok: Bool, message: String)])
+        case confirmExport(selectedCount: Int)
+        case confirmImport(JSONValue)
 
         var id: String {
             switch self {
@@ -27,8 +29,29 @@ public struct ProxyManagementTabView: View {
             case .credentials(let r, _): return "cred-\(r.id)"
             case .accounts(let r, _): return "acc-\(r.id)"
             case .results(let t, _): return "res-\(t)"
+            case .confirmExport(let n): return "export-\(n)"
+            case .confirmImport: return "import"
             }
         }
+    }
+
+    /// The list endpoint only sorts by `id`, `name`, `protocol` and `account_count`.
+    nonisolated static let sortChoices: [(value: String, label: String)] = [
+        ("id:desc", "最新添加"),
+        ("id:asc", "最早添加"),
+        ("name:asc", "名称 ↑"),
+        ("name:desc", "名称 ↓"),
+        ("protocol:asc", "协议 ↑"),
+        ("protocol:desc", "协议 ↓"),
+        ("account_count:desc", "账号数 ↓"),
+        ("account_count:asc", "账号数 ↑"),
+    ]
+    nonisolated static let pageSizes = [20, 50, 100, 200]
+
+    nonisolated static func emptyListMessage(loading: Bool, failed: Bool, filtered: Bool) -> String {
+        if loading { return "正在读取 IP" }
+        if failed { return "IP 列表暂不可用" }
+        return filtered ? "没有符合条件的 IP" : "暂无 IP"
     }
 
     @State var pageData: ProxyManagedPage = .empty
@@ -46,6 +69,7 @@ public struct ProxyManagementTabView: View {
     @State var errorText: String = ""
     @State var messageText: String = ""
     @State var qualityById: [Int: ProxyQualityResult] = [:]
+    @State var credentialsModalToken: UInt64?
     @State private var viewportWidth: CGFloat = 1100
     @State private var hoverCoordinator = ProxyRowHoverCoordinator()
     @State private var lastConnectionKey: String = ""
@@ -80,13 +104,20 @@ public struct ProxyManagementTabView: View {
             toolbarView
                 .padding(16)
 
-            if !messageText.isEmpty || !errorText.isEmpty {
+            if !messageText.isEmpty || !errorText.isEmpty || !online {
                 VStack(alignment: .leading, spacing: 4) {
                     if !messageText.isEmpty {
                         Text(messageText).font(DS.fontCompactMedium).foregroundStyle(DS.good)
                     }
                     if !errorText.isEmpty {
-                        Text(errorText).font(DS.fontCompact).foregroundStyle(DS.bad)
+                        HStack(spacing: 8) {
+                            Text(errorText).font(DS.fontCompact).foregroundStyle(DS.bad)
+                            Button("刷新核对") { Task { await loadPage() } }
+                                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                                .disabled(!online || loading || !busyLabel.isEmpty)
+                        }
+                    } else if !online {
+                        Text("连接已断开").font(DS.fontCompact).foregroundStyle(DS.muted)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -105,6 +136,11 @@ public struct ProxyManagementTabView: View {
                 .padding(.vertical, 12)
         }
         .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
+        .onChange(of: online) { _, isOnline in
+            guard !isOnline, let token = credentialsModalToken else { return }
+            credentialsModalToken = nil
+            store.dismissWindowModal(matching: token)
+        }
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != appliedSearch else { return }
@@ -177,6 +213,25 @@ public struct ProxyManagementTabView: View {
                     }
                 )
 
+                let sortValue = "\(sortBy):\(sortOrder)"
+                LinearSelect(
+                    label: Self.sortChoices.first(where: { $0.value == sortValue })?.label ?? "最新添加",
+                    accessibilityTitle: "IP 排序",
+                    height: DS.controlHeightCompact,
+                    minWidth: 112,
+                    compactFont: true,
+                    disabled: !busyLabel.isEmpty,
+                    entries: Self.sortChoices.map { opt in
+                        LinearMenuEntry(id: opt.value, title: opt.label, checked: sortValue == opt.value) {
+                            let parts = opt.value.split(separator: ":").map(String.init)
+                            sortBy = parts[0]
+                            sortOrder = parts[1]
+                            page = 1
+                            selectedIds.removeAll()
+                        }
+                    }
+                )
+
                 Spacer()
 
                 Text("\(pageData.total) 个 IP")
@@ -226,7 +281,9 @@ public struct ProxyManagementTabView: View {
                     entries: [
                         LinearMenuEntry(id: "batch", title: "批量添加") { presentModal(.batchAdd) },
                         LinearMenuEntry(id: "import", title: "导入 JSON") { Task { await importJSON() } },
-                        LinearMenuEntry(id: "export", title: "导出 JSON") { Task { await exportJSON() } },
+                        LinearMenuEntry(id: "export", title: selectedIds.isEmpty ? "导出筛选结果" : "导出所选") {
+                            presentModal(.confirmExport(selectedCount: selectedIds.count))
+                        },
                     ]
                 )
 
@@ -279,8 +336,12 @@ public struct ProxyManagementTabView: View {
                 Rectangle().fill(DS.line).frame(height: 1)
 
                 LinearEmptyState(
-                    icon: "network",
-                    message: loading ? "正在读取 IP 列表…" : "暂无匹配的代理 IP"
+                    icon: errorText.isEmpty ? "network" : "exclamationmark.triangle",
+                    message: Self.emptyListMessage(
+                        loading: loading,
+                        failed: !errorText.isEmpty,
+                        filtered: !appliedSearch.isEmpty || !protocolFilter.isEmpty || !statusFilter.isEmpty
+                    )
                 )
             }
         } else {
@@ -363,7 +424,7 @@ public struct ProxyManagementTabView: View {
             colHead("认证", width: 76)
             colHead("地理位置", width: 108 + round(extraWidth * 0.32))
             sortHead("账号数", key: "account_count", width: 74)
-            sortHead("延迟与质量", key: "latency_ms", width: 112 + round(extraWidth * 0.24))
+            colHead("延迟与质量", width: 112 + round(extraWidth * 0.24))
             colHead("有效期", width: 88 + round(extraWidth * 0.16))
             colHead("状态", width: 52)
             Spacer(minLength: 0)
@@ -628,7 +689,7 @@ public struct ProxyManagementTabView: View {
                 height: 32,
                 width: 68,
                 compactFont: true,
-                entries: [20, 50, 100].map { sz in
+                entries: Self.pageSizes.map { sz in
                     LinearMenuEntry(id: "\(sz)", title: "\(sz)", checked: pageSize == sz) {
                         pageSize = sz
                         page = 1
