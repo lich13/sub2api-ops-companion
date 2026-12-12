@@ -7,7 +7,6 @@ public struct ConnectionBatchBanner: View {
     public let onOpenBatchDetails: (String) -> Void
     public var onCancelBatch: ((String) -> Void)?
     public let onDismiss: () -> Void
-    public var autoDismiss: Bool
     public var dismissDelay: Duration
 
     @State private var expanded: Bool = false
@@ -18,7 +17,6 @@ public struct ConnectionBatchBanner: View {
         onOpenBatchDetails: @escaping (String) -> Void,
         onCancelBatch: ((String) -> Void)? = nil,
         onDismiss: @escaping () -> Void,
-        autoDismiss: Bool = true,
         dismissDelay: Duration = .seconds(3)
     ) {
         self.batch = batch
@@ -26,7 +24,6 @@ public struct ConnectionBatchBanner: View {
         self.onOpenBatchDetails = onOpenBatchDetails
         self.onCancelBatch = onCancelBatch
         self.onDismiss = onDismiss
-        self.autoDismiss = autoDismiss
         self.dismissDelay = dismissDelay
     }
 
@@ -154,8 +151,8 @@ public struct ConnectionBatchBanner: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
-            .task(id: "\(batch.batch_id):\(finished):\(autoDismiss)") {
-                guard finished && autoDismiss else { return }
+            .task(id: "\(batch.batch_id):\(finished)") {
+                guard finished else { return }
                 try? await Task.sleep(for: dismissDelay)
                 guard !Task.isCancelled else { return }
                 onDismiss()

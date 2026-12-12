@@ -92,13 +92,12 @@ struct DialogParityTests {
         let failed = try Self.operation(#"{"id":"f","account_id":1,"account_name":"A","action":"test","status":"completed","requested":{},"result":{"success":false}}"#)
         let running = try Self.operation(#"{"id":"r","account_id":2,"account_name":"B","action":"test","status":"running","requested":{}}"#)
 
-        func host(_ batch: OperationBatch, autoDismiss: Bool, counter: Counter) -> NSWindow {
+        func host(_ batch: OperationBatch, counter: Counter) -> NSWindow {
             SyntheticClick.host(
                 ConnectionBatchBanner(
                     batch: batch,
                     onOpenBatchDetails: { _ in },
                     onDismiss: { counter.value += 1 },
-                    autoDismiss: autoDismiss,
                     dismissDelay: .milliseconds(40)
                 ),
                 size: CGSize(width: 720, height: 120)
@@ -106,20 +105,16 @@ struct DialogParityTests {
         }
 
         let finishedCounter = Counter()
-        let finishedWin = host(OperationBatch(batch_id: "done", items: [failed], pending: 0), autoDismiss: true, counter: finishedCounter)
+        let finishedWin = host(OperationBatch(batch_id: "done", items: [failed], pending: 0), counter: finishedCounter)
         defer { SyntheticClick.teardown(finishedWin) }
         let runningCounter = Counter()
-        let runningWin = host(OperationBatch(batch_id: "busy", items: [failed, running], pending: 1), autoDismiss: true, counter: runningCounter)
+        let runningWin = host(OperationBatch(batch_id: "busy", items: [failed, running], pending: 1), counter: runningCounter)
         defer { SyntheticClick.teardown(runningWin) }
-        let reopenedCounter = Counter()
-        let reopenedWin = host(OperationBatch(batch_id: "again", items: [failed], pending: 0), autoDismiss: false, counter: reopenedCounter)
-        defer { SyntheticClick.teardown(reopenedWin) }
 
         #expect(await Self.waitUntil { finishedCounter.value == 1 })
         try await Task.sleep(for: .milliseconds(150))
         #expect(finishedCounter.value == 1)
         #expect(runningCounter.value == 0)
-        #expect(reopenedCounter.value == 0)
     }
 
     // MARK: - Connection test dialog run
