@@ -459,6 +459,7 @@ public struct AccountsPageView: View {
                     onBatchRecover: { Task { await session.runBatchRecover(selectedAccounts.filter { $0.recoverable == true }, store: store) } },
                     onBatchCredits: { store.accountModal = .batchCredits(selectedAccounts) },
                     onBatchProxy: { store.accountModal = .batchProxy(selectedAccounts) },
+                    onBatchTemplate: { store.accountModal = .batchTemplates(selectedAccounts) },
                     onBatchDelete: { store.accountModal = .deleteAccounts(selectedAccounts) },
                     onClear: { session.selectedIds.removeAll() }
                 )

@@ -4,6 +4,7 @@ public enum AccountModalDestination: Equatable, Sendable {
     case addAccount
     case keyQuotaSettings(Account?)
     case templates(Account?)
+    case batchTemplates([Account])
     case testConnection(Account)
     case modelTest(Account)
     case modelDetection(Account)
@@ -53,6 +54,7 @@ public struct AccountModalHostView: View {
         case .addAccount: return "addAccount"
         case .keyQuotaSettings(let target): return "keyQuota-\(target?.id ?? 0)"
         case .templates(let target): return "templates-\(target?.id ?? 0)"
+        case .batchTemplates(let accs): return "batchTemplates-\(accs.map(\.id))"
         case .testConnection(let acc): return "testConnection-\(acc.id)"
         case .modelTest(let acc): return "modelTest-\(acc.id)"
         case .modelDetection(let acc): return "modelDetection-\(acc.id)"
@@ -74,6 +76,8 @@ public struct AccountModalHostView: View {
             KeyQuotaSettingsSheet(store: store, targetAccount: target, onClose: onClose)
         case .templates(let target):
             AccountTemplatesSheet(store: store, targetAccount: target, onClose: onClose)
+        case .batchTemplates(let accs):
+            AccountTemplatesSheet(store: store, targetAccount: nil, targetAccounts: accs, onClose: onClose)
         case .testConnection(let acc):
             TestDialogSheet(account: acc, store: store, onClose: onClose)
         case .modelTest(let acc):

@@ -9,6 +9,7 @@ public struct BatchToolbarView: View {
     public let onBatchRecover: () -> Void
     public let onBatchCredits: () -> Void
     public let onBatchProxy: () -> Void
+    public let onBatchTemplate: () -> Void
     public let onBatchDelete: () -> Void
     public let onClear: () -> Void
 
@@ -20,6 +21,7 @@ public struct BatchToolbarView: View {
         onBatchRecover: @escaping () -> Void,
         onBatchCredits: @escaping () -> Void,
         onBatchProxy: @escaping () -> Void,
+        onBatchTemplate: @escaping () -> Void,
         onBatchDelete: @escaping () -> Void,
         onClear: @escaping () -> Void
     ) {
@@ -30,6 +32,7 @@ public struct BatchToolbarView: View {
         self.onBatchRecover = onBatchRecover
         self.onBatchCredits = onBatchCredits
         self.onBatchProxy = onBatchProxy
+        self.onBatchTemplate = onBatchTemplate
         self.onBatchDelete = onBatchDelete
         self.onClear = onClear
     }
@@ -108,6 +111,16 @@ public struct BatchToolbarView: View {
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                 .disabled(!online || busy)
+
+                Button(action: onBatchTemplate) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(DS.iconFont(11, weight: .medium))
+                        Text("应用模板")
+                    }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                .disabled(!online || selectedAccounts.isEmpty)
 
                 Button(action: onBatchDelete) {
                     HStack(spacing: 4) {

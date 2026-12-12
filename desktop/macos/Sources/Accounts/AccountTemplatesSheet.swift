@@ -26,6 +26,8 @@ struct TemplateDraft: Sendable, Equatable {
 public struct AccountTemplatesSheet: View {
     @Bindable public var store: AppStore
     public let targetAccount: Account?
+    /// Set when opened from the batch toolbar; the template then applies to every one of them.
+    public let targetAccounts: [Account]?
     public let onClose: () -> Void
 
     @State var saved: TemplatesHeader?
@@ -34,13 +36,12 @@ public struct AccountTemplatesSheet: View {
     @State var deleteId: String?
     @State var selectedTemplateId: String = ""
     @State var selectedAccountId: Int = 0
-    @State var preview: AccountTemplateTargetPreview.AccountEntry?
-    @State var previewError: String = ""
+    @State var previews: [Int: AccountTemplateTargetPreview.AccountEntry] = [:]
+    @State var previewErrors: [Int: String] = [:]
     @State var previewSeq: UInt64 = 0
     @State var batch: OperationBatch?
     @State var batchError: String = ""
-    @State var pendingSignature: String = ""
-    @State var pendingRequestId: String = ""
+    @State var pendingRequest = PendingBatchRequest()
     @State var busy: Bool = false
     @State var error: String = ""
     @State private var confirmDiscard: Bool = false
@@ -48,18 +49,31 @@ public struct AccountTemplatesSheet: View {
     public init(
         store: AppStore,
         targetAccount: Account?,
+        targetAccounts: [Account]? = nil,
         onClose: @escaping () -> Void
     ) {
         self.store = store
         self.targetAccount = targetAccount
+        self.targetAccounts = targetAccounts
         self.onClose = onClose
         let eligible = store.accounts.filter { $0.platform == "openai" && ["oauth", "apikey"].contains($0.type) }
-        let seedId = targetAccount?.id ?? eligible.first?.id ?? 0
+        let seedId = targetAccount?.id ?? targetAccounts?.first?.id ?? eligible.first?.id ?? 0
         self._selectedAccountId = State(initialValue: seedId)
     }
 
     private var eligibleAccounts: [Account] {
         store.accounts.filter { $0.platform == "openai" && ["oauth", "apikey"].contains($0.type) }
+    }
+
+    var targetIds: [Int] {
+        Self.targetIds(targetAccounts: targetAccounts, selectedAccountId: selectedAccountId)
+    }
+
+    private func targetName(_ id: Int) -> String {
+        store.accountById[id]?.name
+            ?? targetAccounts?.first(where: { $0.id == id })?.name
+            ?? targetAccount?.name
+            ?? "账号"
     }
 
     private func isDirty(_ id: String) -> Bool {
@@ -76,14 +90,20 @@ public struct AccountTemplatesSheet: View {
     }
 
     private var isBatchRunning: Bool {
-        batch?.items.contains { ["queued", "running", "checking"].contains($0.status) } ?? false
+        Self.isRunning(batch)
     }
 
     var readyToApply: Bool {
-        guard selectedAccountId > 0, let entry = preview, entry.id == selectedAccountId else {
-            return false
-        }
-        return entry.eligible && !entry.passthrough
+        Self.isReady(targetIds: targetIds, previews: previews)
+    }
+
+    private var followKey: String {
+        "\(store.connectionKey):\(batch?.batch_id ?? ""):\(store.state.online):\(batchError.isEmpty)"
+    }
+
+    private var failure: String {
+        if !error.isEmpty { return error }
+        return targetIds.lazy.compactMap { previewErrors[$0] }.first ?? ""
     }
 
     public var body: some View {
@@ -156,7 +176,7 @@ public struct AccountTemplatesSheet: View {
                     }
                 }
 
-                let alertMsg = !error.isEmpty ? error : previewError
+                let alertMsg = failure
                 if !alertMsg.isEmpty && saved != nil {
                     HStack(spacing: 8) {
                         Text(alertMsg)
@@ -192,11 +212,14 @@ public struct AccountTemplatesSheet: View {
         )
         .task(id: "\(store.connectionKey):\(store.state.online)") {
             guard store.state.online else { return }
-            await reloadAll()
+            await readTemplates()
         }
-        .onChange(of: selectedAccountId) { _, _ in
+        .task(id: "\(store.connectionKey):\(store.state.online):\(targetIds)") {
             guard store.state.online else { return }
-            Task { await readAccountPreview() }
+            await readAccountPreviews()
+        }
+        .task(id: followKey) {
+            await followBatch()
         }
     }
 
@@ -449,7 +472,11 @@ public struct AccountTemplatesSheet: View {
 
     private func applySection(saved: TemplatesHeader) -> some View {
         let selectedProfile = saved.templates[selectedTemplateId]
+        let ids = targetIds
         let accountMenuLabel: String = {
+            if targetAccounts != nil {
+                return "已选择 \(ids.count) 个账号"
+            }
             if let acc = eligibleAccounts.first(where: { $0.id == selectedAccountId }) ?? targetAccount {
                 return "\(acc.name) #\(acc.id)"
             }
@@ -470,8 +497,7 @@ public struct AccountTemplatesSheet: View {
                     bordered: true,
                     disabled: busy || !store.state.online || isBatchRunning
                 ) {
-                    pendingSignature = ""
-                    pendingRequestId = ""
+                    pendingRequest.reset()
                     batch = nil
                     batchError = ""
                     Task { await reloadAll() }
@@ -485,7 +511,7 @@ public struct AccountTemplatesSheet: View {
                     height: DS.controlHeightCompact,
                     expandWidth: true,
                     compactFont: true,
-                    disabled: busy || !store.state.online || targetAccount != nil || isBatchRunning,
+                    disabled: busy || !store.state.online || targetAccount != nil || targetAccounts != nil || isBatchRunning,
                     entries: [
                         LinearMenuEntry(id: "0", title: "选择 OpenAI OAuth 或 Key 账号", checked: selectedAccountId == 0) {
                             selectedAccountId = 0
@@ -533,59 +559,69 @@ public struct AccountTemplatesSheet: View {
                 )
             }
 
-            if selectedAccountId > 0 {
-                let id = selectedAccountId
-                let accName = store.accountById[id]?.name ?? targetAccount?.name ?? "账号"
-                let entry = preview?.id == id ? preview : nil
-                let job = batch?.items.first(where: { $0.account_id == id })
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("\(accName) #\(id)")
-                            .font(DS.fontCompactSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.ink)
-                        Spacer()
-                        if let job {
-                            Text(OperationStore.statusLabel(job.status))
-                                .font(DS.fontPriorityMeta)
-                                .foregroundStyle(job.status == "failed" ? DS.bad : DS.muted)
-                        }
-                    }
-                    if let entry {
-                        if let selectedProfile {
-                            let unchanged = entry.config == selectedProfile ? "（无变化）" : ""
-                            Text("当前：\(entry.config.policySummary)\n目标：\(selectedProfile.policySummary)\(unchanged)")
-                                .font(DS.fontResetTime)
-                                .foregroundStyle(DS.muted)
-                        }
-                        if !entry.eligible || entry.passthrough {
-                            Text(entry.reason ?? (entry.passthrough ? "透传模式会绕过模型限制，不能自动修改。" : "此账号不支持独立应用模板。"))
-                                .font(DS.fontResetTime)
-                                .foregroundStyle(DS.bad)
-                        }
-                    } else {
-                        Text(previewError.isEmpty ? "正在读取当前策略…" : previewError)
-                            .font(DS.fontResetTime)
-                            .foregroundStyle(previewError.isEmpty ? DS.muted : DS.bad)
-                    }
-                    if let reason = job?.reason, !reason.isEmpty {
-                        Text(reason)
-                            .font(DS.fontResetTime)
-                            .foregroundStyle(job?.status == "failed" || job?.status == "needs_confirmation" ? DS.bad : DS.muted)
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
+            ForEach(ids, id: \.self) { id in
+                targetPreviewRow(id: id, selectedProfile: selectedProfile)
             }
 
             if !batchError.isEmpty {
-                Text(batchError)
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.bad)
+                HStack(spacing: 8) {
+                    Text(batchError)
+                        .font(DS.fontCompact)
+                        .foregroundStyle(DS.bad)
+                    Spacer()
+                    Button("重试读取") {
+                        Task { await readBatch() }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(busy || !store.state.online)
+                }
             }
         }
+    }
+
+    private func targetPreviewRow(id: Int, selectedProfile: ModelProfileReply?) -> some View {
+        let entry = previews[id]
+        let job = batch?.items.first(where: { $0.account_id == id })
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("\(targetName(id)) #\(id)")
+                    .font(DS.fontCompactSemibold)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.ink)
+                Spacer()
+                if let job {
+                    Text(OperationStore.statusLabel(job.status))
+                        .font(DS.fontPriorityMeta)
+                        .foregroundStyle(job.status == "failed" ? DS.bad : DS.muted)
+                }
+            }
+            if let entry {
+                if let selectedProfile {
+                    let unchanged = entry.config == selectedProfile ? "\n无变化" : ""
+                    Text("当前：\(entry.config.policySummary)\n目标：\(selectedProfile.policySummary)\(unchanged)")
+                        .font(DS.fontResetTime)
+                        .foregroundStyle(DS.muted)
+                }
+                if !entry.eligible || entry.passthrough {
+                    Text(entry.reason ?? (entry.passthrough ? "透传模式会绕过模型限制，不能自动修改。" : "此账号不支持独立应用模板。"))
+                        .font(DS.fontResetTime)
+                        .foregroundStyle(DS.bad)
+                }
+            } else {
+                let failed = previewErrors[id]
+                Text(failed ?? "读取中…")
+                    .font(DS.fontResetTime)
+                    .foregroundStyle(failed == nil ? DS.muted : DS.bad)
+            }
+            if let reason = job?.reason, !reason.isEmpty {
+                Text(reason)
+                    .font(DS.fontResetTime)
+                    .foregroundStyle(job?.status == "failed" || job?.status == "needs_confirmation" ? DS.bad : DS.muted)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .linearSurface(.flat, radius: DS.insetRadius, background: DS.surfaceSubtle)
     }
 
     private func requestClose(fromEscape: Bool) {
@@ -606,13 +642,7 @@ public struct AccountTemplatesSheet: View {
     }
 
     func resetDrafts(from value: TemplatesHeader) {
-        var map: [String: TemplateDraft] = [:]
-        for id in value.orderList {
-            if let meta = value.metaMap[id], let prof = value.templates[id] {
-                map[id] = TemplateDraft(name: meta.name, profile: prof)
-            }
-        }
-        drafts = map
+        drafts = Self.draftsOf(value)
         if value.templates[selectedTemplateId] == nil {
             selectedTemplateId = value.orderList.first ?? ""
         }
