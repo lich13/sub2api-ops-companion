@@ -222,10 +222,23 @@ public struct AccountCreationFormDraft: Sendable, Equatable {
 
     // MARK: Defaults
 
+    /// A new platform starts from its first account type, like a fresh draft.
     public mutating func selectPlatform(_ nextPlatform: String) {
         let spec = AccountCreationCatalog.shared.platforms.first(where: { $0.id == nextPlatform })
-        let nextType = spec?.types.contains(type) == true ? type : (spec?.types.first ?? "apikey")
-        applyPlatformDefaults(for: nextPlatform, authType: nextType)
+        applyPlatformDefaults(for: nextPlatform, authType: spec?.types.first ?? "apikey")
+    }
+
+    /// Adds upstream models as `model → model` mappings; an existing mapping of the same model is replaced.
+    public mutating func addPreviewModels(_ models: [String]) {
+        for model in models {
+            if mappings.contains(where: { $0.key == model }) {
+                for index in mappings.indices where mappings[index].key == model {
+                    mappings[index].value = model
+                }
+            } else {
+                mappings.append(KeyValuePairDraft(key: model, value: model))
+            }
+        }
     }
 
     /// Resets everything except name and notes to the catalog defaults of a platform/type.

@@ -52,9 +52,21 @@ extension AccountCreationFormDraft {
         return true
     }
 
+    /// Text that is not a number stays as typed, so validation reports it instead of dropping it.
+    public static func parseNumberInput(_ raw: String) -> JSONValue {
+        let text = Self.trimmed(raw)
+        if text.isEmpty { return .null }
+        if let i = Int64(text) { return .int(i) }
+        if let d = Double(text), d.isFinite { return .double(d) }
+        return .string(text)
+    }
+
     public func validateStepOne(requireName: Bool = true) -> String {
         if requireName && Self.trimmed(name).isEmpty {
             return "请输入账号名称"
+        }
+        if name.utf16.count > 100 {
+            return "账号名称最多 100 个字符"
         }
         guard let conc = Int(Self.trimmed(concurrency)), conc >= 1 else {
             return "并发数需为正整数"
