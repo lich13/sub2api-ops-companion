@@ -32,31 +32,23 @@ public struct UsageCellView: View {
         summary?.windows ?? account.usage_windows ?? []
     }
 
+    /// API Key accounts refresh from the balance row instead of a generic 查询 button.
     private var actions: [String] {
-        summary?.actions ?? []
+        (summary?.actions ?? []).filter { account.type != "apikey" || $0 != "query_usage" }
     }
 
     public var body: some View {
+        let summary = self.summary
         VStack(alignment: .leading, spacing: 4) {
-            if let balances = summary?.balances, !balances.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(balances, id: \.currency) { bal in
-                        Text("\(bal.currency) \(String(format: "%.2f", bal.balance))")
-                            .font(DS.fontResetTimeSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.windowEmerald)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(DS.windowEmeraldBg)
-                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
-                    }
-                }
-            }
-
-            if let keyQuota = summary?.key_quota {
-                KeyQuotaView(quota: keyQuota) {
-                    onOpenKeyQuotaSettings(account)
-                }
+            if account.type == "apikey" {
+                KeyQuotaView(
+                    quota: summary?.key_quota,
+                    busy: !actionBusy.isEmpty || nativeUsage.isManualBusy(accountId: account.id),
+                    autoBusy: nativeUsage.isLoading(accountId: account.id),
+                    online: store.state.online,
+                    onRefresh: { Task { await queryUsage() } },
+                    onOpenSettings: { onOpenKeyQuotaSettings(account) }
+                )
             }
 
             if summary?.stats_status == "error" {
@@ -77,75 +69,230 @@ public struct UsageCellView: View {
                 windowBlock(w)
             }
 
+            if let prepaid = Self.prepaidLabel(summary) {
+                moneyChip(prepaid)
+            }
+            if let monthly = Self.monthlyLabel(summary) {
+                statChip(monthly)
+            }
+
+            if let balances = summary?.balances, !balances.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(balances.enumerated()), id: \.offset) { _, balance in
+                        moneyChip(Self.balanceLabel(balance))
+                            .help("采集 \(BeijingTime.fullTime(balance.observed_at))")
+                    }
+                }
+            }
+
             if let msg = summary?.message, !msg.isEmpty {
                 Text(msg)
                     .font(DS.fontResetTime)
-                    .foregroundStyle(DS.muted)
+                    .foregroundStyle(summary?.status == "error" ? DS.warn : DS.muted)
                     .lineLimit(2)
             }
 
-            if windows.isEmpty && summary?.key_quota == nil && (summary?.balances ?? []).isEmpty
+            if windows.isEmpty && (summary?.balances ?? []).isEmpty
                 && summary?.today == nil && summary?.branch != "apikey" && (summary?.message ?? "").isEmpty
+                && (summary?.prepaid_balance ?? 0) == 0
             {
                 Text(nativeUsage.isLoading(accountId: account.id) ? "正在读取额度…" : "未知")
                     .font(DS.fontResetTime)
                     .foregroundStyle(DS.muted)
             }
 
-            if let nativeErr = nativeUsage.error(for: account, accountById: store.accountById), !nativeErr.isEmpty {
-                Text(nativeErr)
-                    .font(DS.fontResetTime)
-                    .foregroundStyle(DS.bad)
-                    .lineLimit(2)
-            }
-
             if !actions.isEmpty {
                 actionBar
             }
 
-            if let expList = summary?.reset_credits?.expires_at, !expList.isEmpty {
-                HStack(spacing: 4) {
-                    ForEach(expList.prefix(2), id: \.self) { exp in
+            if let credits = summary?.reset_credits, !credits.expires_at.isEmpty {
+                FlowLayout(horizontalSpacing: 4, verticalSpacing: 3) {
+                    ForEach(Array(credits.expires_at.enumerated()), id: \.offset) { _, exp in
                         statChip("到期 \(BeijingTime.fullTime(exp))")
                     }
                 }
+                .help("次数采集 \(BeijingTime.fullTime(credits.observed_at))")
             }
 
-            if let monitor = account.recovery_monitor {
-                HStack(spacing: 4) {
-                    StatusDot(monitor.status == "failed" ? .bad : .warning, size: 5)
-                    Text(monitor.label)
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
-                    if let next = monitor.next_retry_at ?? monitor.next_at, !next.isEmpty {
-                        Text(BeijingTime.fullTime(next))
+            if let monitor = account.recovery_monitor, Self.showsRecoveryMonitor(account) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        StatusDot(monitor.status == "failed" ? .bad : .warning, size: 5)
+                        Text(monitor.label)
                             .font(DS.fontResetTime)
+                            .foregroundStyle(DS.muted)
+                    }
+                    let details = Self.recoveryMonitorDetails(monitor)
+                    if !details.isEmpty {
+                        Text(details.joined(separator: " · "))
+                            .font(DS.fontUsageStat)
                             .monospacedDigit()
                             .foregroundStyle(DS.muted)
+                            .padding(.leading, 9)
                     }
                 }
             }
 
-            if let autoCredit = account.auto_reset_credit {
+            if let autoCredit = account.auto_reset_credit, Self.showsAutoResetCredit(autoCredit) {
                 autoResetCreditBlock(autoCredit)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    // MARK: Labels (UsageCell.tsx)
+
+    static func windowStatusLabel(_ status: String) -> String {
+        switch status {
+        case "unknown": return "未知"
+        case "stale": return "历史"
+        case "error": return "异常"
+        default: return ""
+        }
+    }
+
+    /// `compactNumber` in `UsageCell.tsx`.
+    static func compactNumber(_ value: Double) -> String {
+        func scaled(_ v: Double, _ suffix: String) -> String {
+            var text = String(format: "%.1f", v)
+            if text.hasSuffix(".0") { text.removeLast(2) }
+            return text + suffix
+        }
+        if value >= 1e9 { return scaled(value / 1e9, "B") }
+        if value >= 1e6 { return scaled(value / 1e6, "M") }
+        if value >= 1e3 { return scaled(value / 1e3, "K") }
+        return value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
+    }
+
+    static func windowTooltip(_ w: UsageWindow) -> String {
+        var parts = [
+            windowStatusLabel(w.status),
+            "采集 \(BeijingTime.fullTime(w.observed_at))",
+            w.reset_at?.isEmpty == false ? "重置 \(BeijingTime.fullTime(w.reset_at))" : "",
+        ]
+        if w.key == "grok_24h", let limit = w.limit, limit != 0 {
+            parts.append("24h Token 上限 \(compactNumber(limit))")
+        }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    static func windowBadgeText(_ w: UsageWindow) -> String {
+        w.estimated == true ? "\(w.label)（估算）" : w.label
+    }
+
+    static func prepaidLabel(_ usage: UsageSummary?) -> String? {
+        guard let prepaid = usage?.prepaid_balance, prepaid > 0 else { return nil }
+        return "预付 \(UsageFormatting.money(prepaid))"
+    }
+
+    static func monthlyLabel(_ usage: UsageSummary?) -> String? {
+        guard let limit = usage?.monthly_limit, limit > 0 else { return nil }
+        let used = usage?.monthly_used.map(UsageFormatting.money) ?? "未知"
+        return "已用 \(used) / \(UsageFormatting.money(limit))"
+    }
+
+    static func balanceLabel(_ balance: UsageBalanceRecord) -> String {
+        let currency = balance.currency.isEmpty ? "币种未提供" : balance.currency
+        var text = "余额 \(currency) \(String(format: "%.2f", balance.balance))"
+        let suffix: String? = switch balance.status ?? "" {
+        case "stale": "历史"
+        case "error": "异常"
+        case "unknown": "采集时间未知"
+        default: nil
+        }
+        if let suffix {
+            text += " · \(suffix)"
+        }
+        return text
+    }
+
+    static func showsRecoveryMonitor(_ account: Account) -> Bool {
+        guard let monitor = account.recovery_monitor,
+              monitor.status != "cancelled",
+              monitor.status != "recovered"
+        else { return false }
+        guard let credit = account.auto_reset_credit else { return true }
+        return credit.outcome?.isEmpty == false
+    }
+
+    static func recoveryMonitorDetails(_ monitor: RecoveryMonitorStateRecord) -> [String] {
+        var details: [String] = []
+        if let attempts = monitor.attempt_count {
+            details.append("已尝试 \(attempts) 次")
+        }
+        if let next = monitor.next_at, !next.isEmpty {
+            details.append("下次 \(BeijingTime.fullTime(next))")
+        }
+        return details
+    }
+
+    static func showsAutoResetCredit(_ state: AutoResetCreditStateRecord) -> Bool {
+        !["manual", "recovered", "closed"].contains(state.stage) || state.outcome?.isEmpty == false
+    }
+
+    static func autoResetCreditSummary(_ state: AutoResetCreditStateRecord) -> String {
+        state.outcome?.isEmpty == false ? "最近用卡结果" : state.label
+    }
+
+    /// Detail lines of the auto reset-credit block; `isError` lines carry the server error.
+    static func autoResetCreditDetails(_ state: AutoResetCreditStateRecord) -> [(text: String, isError: Bool)] {
+        func present(_ value: String?) -> String? {
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }
+        let hasOutcome = state.outcome?.isEmpty == false
+        var lines: [(text: String, isError: Bool)] = []
+        if hasOutcome {
+            lines.append((state.label, false))
+        }
+        if !hasOutcome, let deadline = present(state.verification_deadline_at) ?? present(state.consume_deadline_at) {
+            lines.append(("截止 \(BeijingTime.fullTime(deadline))", false))
+        }
+        let notification: String? = switch state.notification_status ?? "" {
+        case "pending": "结果通知待发送"
+        case "delivered": "结果通知已发送"
+        case "failed": "通知发送失败"
+        case "suppressed": "Bark 已关闭"
+        default: nil
+        }
+        if let notification {
+            lines.append((notification, false))
+        }
+        if let source = present(state.evidence_source) {
+            lines.append(("依据：\(source == "account_rate_limit" ? "账号限流状态" : "上游 429 记录")", false))
+        }
+        if !state.error.isEmpty {
+            lines.append((state.error, true))
+        }
+        if let next = present(state.next_at) {
+            lines.append(("下次 \(BeijingTime.fullTime(next))", false))
+        }
+        if let attempt = present(state.attempt_at) {
+            lines.append(("用卡 \(BeijingTime.fullTime(attempt))", false))
+        }
+        if let tested = present(state.test_completed_at) {
+            lines.append(("测活 \(BeijingTime.fullTime(tested))", false))
+        }
+        return lines
+    }
+
+    // MARK: Pieces
+
     private func windowBlock(_ w: UsageWindow) -> some View {
         let isDimmed = w.status == "stale" || w.status == "error"
+        let status = Self.windowStatusLabel(w.status)
         return VStack(alignment: .leading, spacing: 2) {
             if let st = w.stats, st.requests > 0 || st.tokens > 0 {
                 statsChipLine(st, estimated: w.estimated_total_cost)
             }
 
             HStack(spacing: 4) {
-                Text(w.label)
+                Text(Self.windowBadgeText(w))
                     .font(DS.fontResetTimeMedium)
                     .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(badgeForeground(w))
-                    .frame(width: 32, alignment: .center)
+                    .frame(minWidth: 32, alignment: .center)
                     .padding(.vertical, 2)
                     .background(badgeBackground(w))
                     .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
@@ -185,30 +332,22 @@ public struct UsageCellView: View {
                         .lineLimit(1)
                 }
 
-                if w.status == "stale" {
-                    Text("历史")
+                if !status.isEmpty {
+                    Text(status)
                         .font(DS.fontResetTime)
                         .foregroundStyle(DS.warn)
-                } else if w.status == "error" {
-                    Text("异常")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.warn)
-                } else if w.status == "unknown" {
-                    Text("未知")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.warn)
-                } else if w.estimated == true {
-                    Text("估算")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
                 }
             }
-            .help("采集 \(BeijingTime.fullTime(w.observed_at)) · 重置 \(BeijingTime.fullTime(w.reset_at))")
+            .help(Self.windowTooltip(w))
         }
     }
 
+    private func badgeColorKey(_ w: UsageWindow) -> String {
+        w.color ?? (w.label == "7d" ? "emerald" : "indigo")
+    }
+
     private func badgeForeground(_ w: UsageWindow) -> Color {
-        switch w.color {
+        switch badgeColorKey(w) {
         case "emerald": return DS.windowEmerald
         case "purple": return DS.windowPurple
         default: return DS.windowIndigo
@@ -216,7 +355,7 @@ public struct UsageCellView: View {
     }
 
     private func badgeBackground(_ w: UsageWindow) -> Color {
-        switch w.color {
+        switch badgeColorKey(w) {
         case "emerald": return DS.windowEmeraldBg
         case "purple": return DS.windowPurpleBg
         default: return DS.windowIndigoBg
@@ -252,6 +391,18 @@ public struct UsageCellView: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(DS.usageStatBg)
+            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
+    }
+
+    private func moneyChip(_ text: String) -> some View {
+        Text(text)
+            .font(DS.fontResetTimeSemibold)
+            .monospacedDigit()
+            .foregroundStyle(DS.windowEmerald)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(DS.windowEmeraldBg)
             .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 
@@ -316,16 +467,6 @@ public struct UsageCellView: View {
                     }
                 }
             }
-            if account.type == "apikey" && summary?.key_quota != nil {
-                LinearIconButton(
-                    systemName: "key",
-                    label: "配置余额查询访问令牌",
-                    size: 11,
-                    boxSize: 24
-                ) {
-                    onOpenKeyQuotaSettings(account)
-                }
-            }
         }
         .padding(.vertical, 3)
     }
@@ -370,7 +511,7 @@ public struct UsageCellView: View {
             } label: {
                 HStack(spacing: 4) {
                     StatusDot(state.error.isEmpty ? .good : .warning, size: 5)
-                    Text(state.label)
+                    Text(Self.autoResetCreditSummary(state))
                         .font(DS.fontResetTimeMedium)
                         .foregroundStyle(DS.muted)
                     Image(systemName: creditExpanded ? "chevron.down" : "chevron.right")
@@ -382,27 +523,19 @@ public struct UsageCellView: View {
 
             if creditExpanded {
                 VStack(alignment: .leading, spacing: 2) {
-                    if let source = state.evidence_source, !source.isEmpty {
-                        Text("依据：\(source == "upstream_error" ? "上游 7d 429 日志" : "账号限流状态")")
-                            .font(DS.fontUsageStat)
-                            .foregroundStyle(DS.muted)
-                    }
-                    if !state.error.isEmpty {
-                        Text(state.error)
-                            .font(DS.fontUsageStat)
-                            .foregroundStyle(DS.bad)
-                    }
-                    if let next = state.next_at, !next.isEmpty {
-                        Text("下次检查：\(BeijingTime.fullTime(next))")
+                    ForEach(Array(Self.autoResetCreditDetails(state).enumerated()), id: \.offset) { _, line in
+                        Text(line.text)
                             .font(DS.fontUsageStat)
                             .monospacedDigit()
-                            .foregroundStyle(DS.muted)
+                            .foregroundStyle(line.isError ? DS.bad : DS.muted)
                     }
                 }
                 .padding(.leading, 9)
             }
         }
     }
+
+    // MARK: Actions
 
     /// Server contract for `usage` / `reset_quota`: `{action, confirmed}` only.
     static func usagePayload(_ action: String, confirmed: Bool = false) -> [String: JSONValue] {
@@ -417,12 +550,30 @@ public struct UsageCellView: View {
     ) async throws {
         let capturedKey = store.connectionKey
         let capturedEpoch = store.operations.epoch
-        let receipt = try await store.operations.accountOperation(
-            account: account,
-            action: "usage",
-            payload: usagePayload("query_usage")
-        )
-        guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
+        func isCurrent() -> Bool {
+            store.connectionKey == capturedKey && store.operations.epoch == capturedEpoch
+        }
+        nativeUsage.beginManualQuery(accountId: account.id)
+        defer { nativeUsage.endManualQuery(accountId: account.id) }
+        let receipt: OperationReceipt?
+        do {
+            receipt = try await store.operations.accountOperation(
+                account: account,
+                action: "usage",
+                payload: usagePayload("query_usage")
+            )
+        } catch {
+            // The server updates the Key quota before a native balance failure; show it without replaying the action.
+            if account.type == "apikey", store.state.key_quota_fast_read, isCurrent(),
+               let reply: AccountKeyQuotaReply = try? await RustBridge.shared.api("GET", "/accounts/\(account.id)/key-quota"),
+               isCurrent(),
+               let quota = reply.key_quota
+            {
+                nativeUsage.applyKeyQuota(account: account, accountById: store.accountById, keyQuota: quota)
+            }
+            throw error
+        }
+        guard isCurrent() else { return }
         let effectiveAccount = receipt?.account ?? account
         if account.type == "apikey" {
             if store.state.key_quota_fast_read {
@@ -431,20 +582,26 @@ public struct UsageCellView: View {
                         "GET",
                         "/accounts/\(account.id)/key-quota"
                     )
-                    guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
+                    guard isCurrent() else { return }
                     nativeUsage.applyKeyQuota(
                         account: effectiveAccount,
                         fallbackAccount: account,
                         accountById: store.accountById,
                         keyQuota: reply.key_quota
                     )
+                    return
                 } catch let bridgeErr as RustBridgeError where bridgeErr.failure.status == 404 || bridgeErr.failure.status == 405 {
-                    guard store.connectionKey == capturedKey, store.operations.epoch == capturedEpoch else { return }
-                    nativeUsage.refresh(account: effectiveAccount, accountById: store.accountById)
+                    guard isCurrent() else { return }
                 }
-            } else {
-                nativeUsage.refresh(account: effectiveAccount, accountById: store.accountById)
             }
+            let summary: UsageSummary = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/usage")
+            guard isCurrent() else { return }
+            nativeUsage.acceptSummary(
+                account: effectiveAccount,
+                fallbackAccount: account,
+                accountById: store.accountById,
+                summary: summary
+            )
         } else if let returnedUsage = receipt?.account?.usage, returnedUsage.native_read == true {
             nativeUsage.acceptSummary(
                 account: effectiveAccount,

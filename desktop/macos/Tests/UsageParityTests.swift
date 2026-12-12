@@ -1,0 +1,721 @@
+import Foundation
+import os
+import Testing
+@testable import Sub2OpsMacOS
+
+extension Sub2OpsMacOSTestRoot {
+@Suite("Usage parity", .serialized)
+struct UsageParityTests {
+    @MainActor
+    private func waitFor(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition() && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
+    }
+
+    private static func route(_ payload: String) -> (method: String, path: String) {
+        guard let data = payload.data(using: .utf8),
+              let request = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else { return ("", "") }
+        return (request["method"]?.stringValue ?? "GET", request["path"]?.stringValue ?? "")
+    }
+
+    private static func usageAccountId(_ path: String) -> Int? {
+        let parts = path.split(separator: "/")
+        guard parts.count == 3, parts[0] == "accounts", parts[2] == "usage" else { return nil }
+        return Int(parts[1])
+    }
+
+    private static func decode<T: Decodable>(_ json: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    private static func apiKeyAccount(_ id: Int, usage: UsageSummary) -> Account {
+        Account(
+            id: id,
+            name: "Key-\(id)",
+            platform: "deepseek",
+            type: "apikey",
+            version: "v1",
+            operation_versions: ["usage": "u1"],
+            usage: usage
+        )
+    }
+
+    private static func onlineState(_ accounts: [Account], fastRead: Bool, host: String) -> ViewState {
+        ViewState(
+            connection_revision: 1,
+            snapshot_revision: 1,
+            connected: true,
+            online: true,
+            snapshot: Snapshot(observed_at: "2026-12-01T00:00:00Z", accounts: accounts),
+            preferences: Preferences(base_url: "https://\(host).example.invalid/sub2ops"),
+            key_quota_fast_read: fastRead,
+            operation_long_poll: true
+        )
+    }
+
+    // MARK: Automatic reads
+
+    @Test("API Key balances are read on the refresh interval whatever the snapshot balances or windows hold")
+    @MainActor
+    func apiKeyBalanceSchedule() async throws {
+        let base = 1_900_000_000.0
+        let reads = OSAllocatedUnfairLock<[Int]>(initialState: [])
+        let failing = OSAllocatedUnfairLock<Set<Int>>(initialState: [])
+        RustBridge.shared.setMockHandler { _, payload in
+            let request = Self.route(payload)
+            guard request.method == "GET", let id = Self.usageAccountId(request.path) else { return "null" }
+            reads.withLock { $0.append(id) }
+            if failing.withLock({ $0.contains(id) }) {
+                throw RustBridgeError("上游超时")
+            }
+            return """
+            {"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],"balances":[],"key_quota":{"state":"ok","source":"newapi","checked_at":\(base),"success_at":\(base),"stale":false,"plans":[{"name":"Key 额度","remaining":10,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}}
+            """
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://parity.example.invalid:true:1")
+        // A DeepSeek-platform Key on a New API upstream whose snapshot carries `balances: []`; the other has configured quota windows.
+        let emptyBalances = Self.apiKeyAccount(
+            501,
+            usage: UsageSummary(branch: "apikey", actions: ["query_usage"], balances: [], native_read: true)
+        )
+        let configuredWindows = Self.apiKeyAccount(
+            502,
+            usage: UsageSummary(
+                branch: "apikey",
+                windows: [UsageWindow(key: "daily", label: "日", used_percent: 12, reset_at: nil, source: "configured_quota")],
+                actions: ["query_usage"],
+                native_read: true
+            )
+        )
+        let accounts = [emptyBalances, configuredWindows]
+        func at(_ offset: Double) -> Date { Date(timeIntervalSince1970: base + offset) }
+        func count(_ id: Int) -> Int { reads.withLock { $0.filter { $0 == id }.count } }
+        func settled() async -> Bool {
+            await waitFor { !reader.isLoading(accountId: 501) && !reader.isLoading(accountId: 502) }
+        }
+
+        // Settings not read yet, then automatic refresh switched off: nothing is read automatically.
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(1))
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 0, revision: "r0"))
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(1))
+        #expect(reader.nextWakeDelay(accounts: accounts, now: at(1)) == 30)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(reads.withLock { $0 }.isEmpty)
+
+        // Switched back on: both accounts are read, but only for a visible page.
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 60, revision: "r1"))
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: false, now: at(1))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(reads.withLock { $0 }.isEmpty)
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(1))
+        #expect(await waitFor { count(501) == 1 && count(502) == 1 })
+        #expect(await settled())
+        let first = reader.resolvedUsage(for: emptyBalances)?.key_quota
+        #expect(KeyQuotaView.headline(first, busy: false) == "Key 剩余 10 USD")
+
+        // Not due before checked_at + 60, due from then on.
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(45))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(reads.withLock { $0.count } == 2)
+        #expect(reader.nextWakeDelay(accounts: accounts, now: at(45)) == 15)
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(60))
+        #expect(await waitFor { count(501) == 2 && count(502) == 2 })
+        #expect(await settled())
+
+        // A failed read keeps the last quota as stale and sits out the 60-second cooldown even when due.
+        reader.applyKeyQuotaSettings(KeyQuotaGlobalConfig(seconds: 10, revision: "r2"))
+        failing.withLock { $0 = [501] }
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: at(120))
+        #expect(await waitFor { count(501) == 3 && count(502) == 3 })
+        #expect(await settled())
+        let failed = reader.resolvedUsage(for: emptyBalances)?.key_quota
+        #expect(failed?.state == "error")
+        #expect(failed?.stale == true)
+        #expect(failed?.error == "余额读取失败，请重新查询")
+        #expect(failed?.plans.first?.remaining == 10)
+        failing.withLock { $0 = [] }
+        let failedAt = Date()
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(20))
+        #expect(await settled())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(count(501) == 3)
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: failedAt.addingTimeInterval(61))
+        #expect(await waitFor { count(501) == 4 })
+        #expect(await settled())
+        #expect(reader.resolvedUsage(for: emptyBalances)?.key_quota?.state == "ok")
+
+        // A fast read that found no cached quota (`key_quota: null`) is followed by another read.
+        let before = count(502)
+        reader.applyKeyQuota(account: configuredWindows, keyQuota: nil)
+        #expect(reader.resolvedUsage(for: configuredWindows)?.key_quota == nil)
+        reader.enqueueIfNeeded(accounts: accounts, online: true, keyQuotaActive: true, now: Date().addingTimeInterval(11))
+        #expect(await waitFor { count(502) == before + 1 })
+        #expect(await settled())
+    }
+
+    @Test("Non-API-Key reads follow snapshot changes at most once a minute and repeat on return to the foreground")
+    @MainActor
+    func snapshotDrivenReads() async throws {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            let request = Self.route(payload)
+            guard request.method == "GET", Self.usageAccountId(request.path) == 601 else { return "null" }
+            reads.withLock { $0 += 1 }
+            return #"{"branch":"native","native_read":true,"actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":40,"reset_at":null,"status":"known","source":"native"}]}"#
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://parity.example.invalid:true:2")
+        func account(_ percent: Double) -> Account {
+            Account(
+                id: 601,
+                name: "Gemini",
+                platform: "gemini",
+                type: "oauth",
+                operation_versions: ["usage": "u1"],
+                usage: UsageSummary(
+                    branch: "native",
+                    windows: [UsageWindow(key: "5h", label: "5h", used_percent: percent, reset_at: nil, source: "native")],
+                    actions: ["query_usage"],
+                    native_read: true
+                )
+            )
+        }
+        let t0 = Date()
+        func readCount() -> Int { reads.withLock { $0 } }
+
+        reader.enqueueIfNeeded(accounts: [account(10)], online: true, now: t0)
+        #expect(await waitFor { readCount() == 1 && !reader.isLoading(accountId: 601) })
+        #expect(reader.resolvedUsage(for: account(10))?.windows.first?.used_percent == 40)
+
+        // Unchanged snapshot, a change within 60 seconds, then the same snapshot later: no reads.
+        reader.enqueueIfNeeded(accounts: [account(10)], online: true, now: t0.addingTimeInterval(5))
+        reader.enqueueIfNeeded(accounts: [account(20)], online: true, now: t0.addingTimeInterval(30))
+        reader.enqueueIfNeeded(accounts: [account(20)], online: true, now: t0.addingTimeInterval(90))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(readCount() == 1)
+
+        // A change at least 60 seconds after the last read is read.
+        reader.enqueueIfNeeded(accounts: [account(30)], online: true, now: t0.addingTimeInterval(90))
+        #expect(await waitFor { readCount() == 2 && !reader.isLoading(accountId: 601) })
+
+        // Back in the foreground with the same snapshot: read again right away.
+        reader.resetReadThrottle()
+        reader.enqueueIfNeeded(accounts: [account(30)], online: true, now: t0.addingTimeInterval(91))
+        #expect(await waitFor { readCount() == 3 && !reader.isLoading(accountId: 601) })
+    }
+
+    // MARK: Merging readings
+
+    @Test("Error replies keep earlier native windows and balances the same way through every entry point")
+    @MainActor
+    func mergeRulesAcrossEntryPoints() async throws {
+        let reply = OSAllocatedUnfairLock(initialState: "{}")
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            if request.method == "POST" && request.path == "/accounts/701/operations" {
+                return #"{"id":"op-701","account_id":701,"account_name":"Key-701","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok"}}"#
+            }
+            if request.method == "GET" && request.path == "/accounts/701/usage" {
+                return reply.withLock { $0 }
+            }
+            return "null"
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let account = Self.apiKeyAccount(701, usage: UsageSummary(branch: "apikey", actions: ["query_usage"], native_read: true))
+        store.applyViewState(Self.onlineState([account], fastRead: false, host: "merge"))
+
+        let previous: UsageSummary = try Self.decode(#"""
+        {"branch":"apikey","native_read":true,"status":"known","actions":["query_usage"],
+         "windows":[{"key":"daily","label":"日","used_percent":5,"reset_at":null,"status":"known","source":"configured_quota"},
+                    {"key":"5h","label":"5h","used_percent":30,"reset_at":null,"status":"known","source":"native"}],
+         "balances":[{"currency":"CNY","balance":12,"observed_at":null,"status":"known"}]}
+        """#)
+        // Only configured quota windows and no balances: the earlier native window and balance stay, marked as errors.
+        let keepsOld = #"{"branch":"apikey","native_read":true,"status":"error","message":"上游 502","actions":["query_usage"],"windows":[{"key":"daily","label":"日","used_percent":6,"reset_at":null,"status":"known","source":"configured_quota"}],"balances":[]}"#
+        // A fresh native window replaces the old ones; the missing balance is still carried over.
+        let partlyNew = #"{"branch":"apikey","native_read":true,"status":"authorization_required","message":"授权失效","actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":50,"reset_at":null,"status":"known","source":"native"}],"balances":[]}"#
+
+        typealias Entry = (name: String, apply: @MainActor (NativeUsageReader, UsageSummary) async throws -> Void)
+        let entries: [Entry] = [
+            ("queue", { reader, _ in
+                reader.refresh(account: account)
+                _ = await self.waitFor { !reader.isLoading(accountId: 701) }
+            }),
+            ("acceptSummary", { reader, summary in
+                reader.acceptSummary(account: account, summary: summary)
+            }),
+            ("quotaBatch", { reader, summary in
+                let batch = QuotaRefreshHeader(
+                    id: "qr-merge",
+                    status: "completed",
+                    total: 1,
+                    completed: 1,
+                    started_at: nil,
+                    completed_at: nil,
+                    items: [QuotaRefreshEntry(account_id: 701, account_name: "Key-701", platform: "deepseek", status: "partial", error: nil, usage: summary)]
+                )
+                reader.applyQuotaBatch(batch, accounts: [account])
+            }),
+            ("manual", { reader, _ in
+                try await UsageCellView.runManualQueryUsage(account: account, store: store, nativeUsage: reader)
+            }),
+        ]
+
+        for json in [keepsOld, partlyNew] {
+            reply.withLock { $0 = json }
+            let incoming: UsageSummary = try Self.decode(json)
+            var results: [String: UsageSummary] = [:]
+            for entry in entries {
+                let reader = NativeUsageReader()
+                reader.bindConnection(store.connectionKey)
+                reader.acceptSummary(account: account, summary: previous)
+                try await entry.apply(reader, incoming)
+                results[entry.name] = reader.resolvedUsage(for: account)
+            }
+            let reference = try #require(results["acceptSummary"])
+            for entry in entries {
+                #expect(results[entry.name] == reference, "\(entry.name) differs")
+            }
+            #expect(reference.status == incoming.status)
+            #expect(reference.balances == [UsageBalanceRecord(currency: "CNY", balance: 12, observed_at: nil, status: "error")])
+            if json == keepsOld {
+                #expect(reference.windows.map(\.key) == ["daily", "5h"])
+                #expect(reference.windows.map(\.status) == ["known", "error"])
+                #expect(reference.windows.map(\.used_percent) == [6, 30])
+            } else {
+                #expect(reference.windows.map(\.key) == ["5h"])
+                #expect(reference.windows.first?.used_percent == 50)
+                #expect(reference.windows.first?.status == "known")
+            }
+        }
+
+        // A successful reply replaces the earlier reading as is.
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        reader.acceptSummary(account: account, summary: previous)
+        reader.acceptSummary(account: account, summary: try Self.decode(#"{"branch":"apikey","native_read":true,"status":"known","actions":[],"windows":[]}"#))
+        #expect(reader.resolvedUsage(for: account)?.windows.isEmpty == true)
+        #expect(reader.resolvedUsage(for: account)?.balances == nil)
+    }
+
+    @Test("Failed automatic reads mark the earlier reading as an error instead of dropping it")
+    @MainActor
+    func failedReadsKeepEarlierReadings() async throws {
+        RustBridge.shared.setMockHandler { _, _ in throw RustBridgeError("网络中断") }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://parity.example.invalid:true:3")
+
+        let oauth = Account(
+            id: 801,
+            name: "Gemini",
+            platform: "gemini",
+            type: "oauth",
+            operation_versions: ["usage": "u1"],
+            usage: UsageSummary(
+                branch: "native",
+                windows: [
+                    UsageWindow(key: "5h", label: "5h", used_percent: 20, reset_at: nil, source: "native"),
+                    UsageWindow(key: "daily", label: "日", used_percent: 3, reset_at: nil, source: "configured_quota"),
+                ],
+                actions: ["query_usage"],
+                native_read: true
+            )
+        )
+        // Without an earlier reading the snapshot is shown as failed.
+        reader.refresh(account: oauth)
+        #expect(await waitFor { !reader.isLoading(accountId: 801) && reader.error(for: oauth) != nil })
+        let firstFailure = reader.resolvedUsage(for: oauth)
+        #expect(firstFailure?.status == "error")
+        #expect(firstFailure?.message == "用量读取失败，请重新查询")
+        #expect(firstFailure?.windows.map(\.status) == ["error", "known"])
+
+        // With an earlier reading its balances survive, marked as errors.
+        reader.acceptSummary(account: oauth, summary: try Self.decode(#"""
+        {"branch":"native","native_read":true,"status":"known","actions":["query_usage"],
+         "windows":[{"key":"5h","label":"5h","used_percent":45,"reset_at":null,"status":"known","source":"native"}],
+         "balances":[{"currency":"USD","balance":3,"observed_at":null,"status":"known"}]}
+        """#))
+        reader.refresh(account: oauth)
+        #expect(await waitFor { !reader.isLoading(accountId: 801) && reader.error(for: oauth) != nil })
+        let secondFailure = reader.resolvedUsage(for: oauth)
+        #expect(secondFailure?.status == "error")
+        #expect(secondFailure?.windows.first?.status == "error")
+        #expect(secondFailure?.balances == [UsageBalanceRecord(currency: "USD", balance: 3, observed_at: nil, status: "error")])
+
+        // A Key quota read failure keeps the quota and marks it stale.
+        let key = Self.apiKeyAccount(802, usage: UsageSummary(branch: "apikey", actions: ["query_usage"], balances: [], native_read: true))
+        reader.applyKeyQuota(account: key, keyQuota: try Self.decode(#"""
+        {"state":"ok","source":"newapi","checked_at":1,"success_at":1,"stale":false,
+         "plans":[{"name":"Key 额度","remaining":7,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}
+        """#))
+        reader.refresh(account: key)
+        #expect(await waitFor { !reader.isLoading(accountId: 802) && reader.error(for: key) != nil })
+        let quota = reader.resolvedUsage(for: key)?.key_quota
+        #expect(quota?.state == "error")
+        #expect(quota?.stale == true)
+        #expect(quota?.plans.first?.remaining == 7)
+        #expect(KeyQuotaView.headline(quota, busy: false) == "Key 剩余 7 USD")
+        #expect(KeyQuotaView.errorLine(quota) == "余额读取失败，请重新查询")
+    }
+
+    // MARK: Manual queries and token changes
+
+    @Test("Saving a token re-queries the account from scratch; a failed manual query still shows the cached Key quota")
+    @MainActor
+    func tokenSaveAndManualFailure() async throws {
+        let operations = OSAllocatedUnfairLock(initialState: 0)
+        let fastReads = OSAllocatedUnfairLock(initialState: 0)
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            if request.method == "POST" && request.path == "/accounts/901/operations" {
+                operations.withLock { $0 += 1 }
+                if failing.withLock({ $0 }) {
+                    return #"{"id":"op-901","account_id":901,"account_name":"Key-901","action":"usage","status":"failed","reason":"账户余额查询失败 [502]"}"#
+                }
+                return #"{"id":"op-901","account_id":901,"account_name":"Key-901","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok"}}"#
+            }
+            if request.method == "GET" && request.path == "/accounts/901/key-quota" {
+                fastReads.withLock { $0 += 1 }
+                if failing.withLock({ $0 }) {
+                    return #"{"account_id":901,"key_quota":{"state":"error","source":"newapi","checked_at":2,"success_at":2,"stale":false,"error":"账户余额查询失败","plans":[{"name":"Key 额度","remaining":5,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}}"#
+                }
+                return #"{"account_id":901,"key_quota":{"state":"ok","source":"newapi","checked_at":1,"success_at":1,"stale":false,"plans":[{"name":"Key 额度","remaining":99,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}}"#
+            }
+            return "null"
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let account = Self.apiKeyAccount(901, usage: UsageSummary(branch: "apikey", actions: ["query_usage"], native_read: true))
+        store.applyViewState(Self.onlineState([account], fastRead: true, host: "token"))
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        reader.acceptSummary(account: account, summary: try Self.decode(#"""
+        {"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],
+         "balances":[{"currency":"CNY","balance":1,"observed_at":null,"status":"known"}],
+         "key_quota":{"state":"ok","source":"newapi","checked_at":0,"stale":false,"subscriptions":[],
+                      "plans":[{"name":"Key 额度","remaining":10,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}]}}
+        """#))
+
+        await KeyQuotaSettingsSheet.refreshAfterTokenSave(account: account, store: store, nativeUsage: reader)
+        #expect(operations.withLock { $0 } == 1)
+        #expect(fastReads.withLock { $0 } == 1)
+        let refreshed = reader.resolvedUsage(for: account)
+        #expect(refreshed?.key_quota?.plans.first?.remaining == 99)
+        // The cached reading was dropped rather than merged into.
+        #expect(refreshed?.balances == nil)
+        #expect(!reader.isManualBusy(accountId: 901))
+
+        failing.withLock { $0 = true }
+        var thrown: Error?
+        do {
+            try await UsageCellView.runManualQueryUsage(account: account, store: store, nativeUsage: reader)
+        } catch {
+            thrown = error
+        }
+        #expect(thrown is RustBridgeError)
+        // The action is not replayed; the cached quota is read once and keeps its error state.
+        #expect(operations.withLock { $0 } == 2)
+        #expect(fastReads.withLock { $0 } == 2)
+        let quota = reader.resolvedUsage(for: account)?.key_quota
+        #expect(quota?.state == "error")
+        #expect(quota?.error == "账户余额查询失败")
+        #expect(quota?.plans.first?.remaining == 5)
+        #expect(!reader.isManualBusy(accountId: 901))
+    }
+
+    // MARK: Refresh batches
+
+    private static func batchJSON(id: String, status: String, percent: Int, failedItem: Bool = false) -> String {
+        let done = status == "running" ? "null" : #""2026-12-01T00:01:00Z""#
+        var items = [
+            #"{"account_id":1001,"account_name":"Codex","platform":"openai","status":"success","error":null,"usage":{"branch":"native","native_read":true,"actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":\#(percent),"reset_at":null,"status":"known","source":"native"}]}}"#,
+        ]
+        if failedItem {
+            items.append(#"{"account_id":1002,"account_name":"Claude","platform":"anthropic","status":"failed","error":"上游 429","usage":null}"#)
+        }
+        return #"{"id":"\#(id)","status":"\#(status)","total":2,"completed":\#(status == "running" ? 1 : 2),"started_at":"2026-12-01T00:00:00Z","completed_at":\#(done),"items":[\#(items.joined(separator: ","))]}"#
+    }
+
+    @Test("Refresh batches apply usage once when they finish; history and in-progress batches never override newer readings")
+    @MainActor
+    func quotaBatchAppliesOnceAtTheEnd() async throws {
+        let phase = OSAllocatedUnfairLock(initialState: "history")
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let pollGate = OSAllocatedUnfairLock<CheckedContinuation<String, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            guard request.path == "/quota-refresh" else { return "null" }
+            if request.method == "POST" {
+                return Self.batchJSON(id: "qr-new", status: "running", percent: 20)
+            }
+            switch phase.withLock({ $0 }) {
+            case "history":
+                return Self.batchJSON(id: "qr-old", status: "completed", percent: 10)
+            case "history-failed":
+                return Self.batchJSON(id: "qr-old-2", status: "completed", percent: 15, failedItem: true)
+            default:
+                let n = polls.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if n == 1 {
+                    return Self.batchJSON(id: "qr-new", status: "running", percent: 30)
+                }
+                return await withCheckedContinuation { cont in
+                    pollGate.withLock { $0 = cont }
+                }
+            }
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let account = Account(
+            id: 1001,
+            name: "Codex",
+            type: "oauth",
+            operation_versions: ["usage": "u1"],
+            usage: UsageSummary(branch: "native", actions: ["query_usage"], native_read: true)
+        )
+        store.applyViewState(Self.onlineState([account], fastRead: false, host: "batch"))
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        reader.acceptSummary(account: account, summary: try Self.decode(
+            #"{"branch":"native","native_read":true,"actions":["query_usage"],"windows":[{"key":"5h","label":"5h","used_percent":80,"reset_at":null,"status":"known","source":"native"}]}"#
+        ))
+        func percent() -> Double? { reader.resolvedUsage(for: account)?.windows.first?.used_percent }
+
+        // A batch that finished before the page opened is history.
+        let session = AccountsPageSession()
+        session.bindConnection(store.connectionKey, liveAccountIds: [1001])
+        await session.syncQuotaRefresh(
+            online: true,
+            connectionKey: store.connectionKey,
+            store: store,
+            nativeUsage: reader,
+            retryDelayMs: 5,
+            autoDismissDelayMs: 20
+        )
+        #expect(session.quotaJob?.id == "qr-old")
+        #expect(session.visibleQuotaJob == nil)
+        #expect(percent() == 80)
+
+        // Started here: neither the running reply nor the running poll is applied, only the finished batch.
+        phase.withLock { $0 = "run" }
+        await session.triggerQuotaRefresh(store: store, nativeUsage: reader, retryDelayMs: 5, autoDismissDelayMs: 20)
+        #expect(session.quotaJob?.status == "running")
+        #expect(await waitFor { pollGate.withLock { $0 != nil } })
+        #expect(polls.withLock { $0 } == 2)
+        #expect(percent() == 80)
+        pollGate.withLock { let c = $0; $0 = nil; return c }?.resume(returning: Self.batchJSON(id: "qr-new", status: "completed", percent: 40, failedItem: true))
+        #expect(await waitFor { session.quotaJob?.status == "completed" })
+        #expect(percent() == 40)
+
+        // An account left incomplete keeps the bar up past the auto-dismiss delay.
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(session.visibleQuotaJob?.id == "qr-new")
+        let failures = QuotaRefreshBarView.failures(in: session.visibleQuotaJob)
+        #expect(failures.map { QuotaRefreshBarView.failureReason($0) } == ["Claude：上游 429"])
+        session.dismissQuotaBar()
+        #expect(session.visibleQuotaJob == nil)
+
+        // History with failures is still shown, but its usage is not applied.
+        phase.withLock { $0 = "history-failed" }
+        let reopened = AccountsPageSession()
+        reopened.bindConnection(store.connectionKey, liveAccountIds: [1001])
+        await reopened.syncQuotaRefresh(
+            online: true,
+            connectionKey: store.connectionKey,
+            store: store,
+            nativeUsage: reader,
+            retryDelayMs: 5,
+            autoDismissDelayMs: 20
+        )
+        #expect(reopened.visibleQuotaJob?.id == "qr-old-2")
+        #expect(percent() == 40)
+    }
+
+    // MARK: Display
+
+    @Test("KeyQuotaView headline, plan cells, subscriptions and statistics follow KeyQuota.tsx")
+    @MainActor
+    func keyQuotaDisplay() throws {
+        func quota(_ json: String) throws -> KeyQuota { try Self.decode(json) }
+        func plan(_ name: String, remaining: Double?, used: Double? = nil, total: Double? = nil, unit: String = "USD", unlimited: Bool = false) -> QuotaPlan {
+            QuotaPlan(name: name, remaining: remaining, used: used, total: total, unit: unit, unlimited: unlimited, reset_at: nil)
+        }
+
+        #expect(KeyQuotaView.headline(nil, busy: false) == "未查询")
+        #expect(KeyQuotaView.headline(nil, busy: true) == "查询中…")
+        let idle = try quota(#"{"state":"idle","stale":false,"plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(idle, busy: false) == "未查询")
+        #expect(KeyQuotaView.headline(idle, busy: true) == "查询中…")
+        let okEmpty = try quota(#"{"state":"ok","stale":false,"plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(okEmpty, busy: false) == "余额未知")
+        let unsupported = try quota(#"{"state":"unsupported","stale":false,"plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(unsupported, busy: true) == "不可查询")
+        let failed = try quota(#"{"state":"error","stale":false,"error":"上游限流","retry_at":1900000000,"plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(failed, busy: false) == "查询失败")
+        #expect(KeyQuotaView.errorLine(failed) == "上游限流 · \(BeijingTime.format(Date(timeIntervalSince1970: 1_900_000_000))) 后重试")
+        #expect(KeyQuotaView.refreshBlocked(failed, now: Date(timeIntervalSince1970: 1_899_999_999)))
+        #expect(!KeyQuotaView.refreshBlocked(failed, now: Date(timeIntervalSince1970: 1_900_000_001)))
+        let disabledKey = try quota(#"{"state":"ok","stale":false,"key_status":"Key 已禁用","plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(disabledKey, busy: false) == "Key 已禁用")
+
+        let keyOnly = try quota(#"{"state":"ok","source":"newapi","stale":false,"plans":[{"name":"Key 额度","remaining":12.5,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.isKeyOnly(keyOnly))
+        #expect(KeyQuotaView.headline(keyOnly, busy: false) == "Key 剩余 12.5 USD")
+        #expect(KeyQuotaView.sourceLabel(keyOnly.source) == "New API")
+        let keyUnlimited = try quota(#"{"state":"ok","source":"newapi","stale":false,"plans":[{"name":"Key 额度","remaining":null,"used":null,"total":null,"unit":"USD","unlimited":true,"reset_at":null}],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(keyUnlimited, busy: false) == "Key 配额无限制")
+        let wallet = try quota(#"{"state":"ok","source":"sub2api","stale":false,"plans":[{"name":"钱包余额","remaining":1234.5678,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}"#)
+        #expect(!KeyQuotaView.isKeyOnly(wallet))
+        #expect(KeyQuotaView.headline(wallet, busy: false) == "剩余 1,234.568 USD")
+        #expect(KeyQuotaView.sourceLabel(wallet.source) == "Sub2API")
+        let unknownRemaining = try quota(#"{"state":"ok","source":"sub2api","stale":false,"plans":[{"name":"日额度","remaining":null,"used":1,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.headline(unknownRemaining, busy: false) == "剩余 未返回剩余额度")
+
+        // Missing values, real zeros and unlimited plans stay distinct.
+        let partial = plan("日额度", remaining: nil, used: 0, total: nil)
+        #expect(KeyQuotaView.planRemaining(partial, sharedUnit: "USD") == "—")
+        #expect(KeyQuotaView.planUsage(partial, sharedUnit: "USD") == "0 / —")
+        let unlimited = plan("月额度", remaining: nil, used: 3, total: nil, unit: "次", unlimited: true)
+        #expect(KeyQuotaView.planRemaining(unlimited, sharedUnit: nil) == "无限制")
+        #expect(KeyQuotaView.planUsage(unlimited, sharedUnit: nil) == "3 次 / ∞")
+        #expect(KeyQuotaView.sharedUnit([partial, unlimited]) == nil)
+        #expect(KeyQuotaView.sharedUnit([partial, plan("周额度", remaining: 2)]) == "USD")
+        #expect(KeyQuotaView.compact(nil) == "—")
+        #expect(KeyQuotaView.compact(0) == "0")
+        #expect(KeyQuotaView.compact(2) == "2")
+        #expect(KeyQuotaView.compact(1_500) == "1.5K")
+        #expect(KeyQuotaView.compact(2_500_000) == "2.5M")
+        #expect(KeyQuotaView.compact(1_234_567_890) == "1.235B")
+
+        // A single Sub2API subscription is not listed twice.
+        let subscribed = try quota(#"""
+        {"state":"ok","source":"sub2api","stale":false,
+         "plans":[{"name":"Pro","remaining":5,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null},
+                  {"name":"日额度","remaining":1,"used":4,"total":5,"unit":"USD","unlimited":false,"reset_at":null},
+                  {"name":"周额度","remaining":9,"used":1,"total":10,"unit":"USD","unlimited":false,"reset_at":null}],
+         "subscriptions":[{"name":"Pro","status":"active","active":true,"expires_at":null,
+                           "plans":[{"name":"日额度","remaining":1,"used":4,"total":5,"unit":"USD","unlimited":false,"reset_at":null}]}]}
+        """#)
+        #expect(KeyQuotaView.displayedPlans(subscribed).map(\.name) == ["周额度"])
+        #expect(KeyQuotaView.displayedPlans(keyOnly).map(\.name) == ["Key 额度"])
+        #expect(KeyQuotaView.subscriptionStatus(subscribed.subscriptions[0]) == nil)
+        #expect(KeyQuotaView.subscriptionStatus(QuotaSubscriptionRecord(name: nil, status: "expired", active: nil, expires_at: nil, plans: [])) == "已到期")
+        #expect(KeyQuotaView.subscriptionStatus(QuotaSubscriptionRecord(name: nil, status: "cancelled", active: nil, expires_at: nil, plans: [])) == "已取消")
+        #expect(KeyQuotaView.subscriptionStatus(QuotaSubscriptionRecord(name: nil, status: nil, active: false, expires_at: nil, plans: [])) == "未生效")
+        #expect(KeyQuotaView.subscriptionStatus(QuotaSubscriptionRecord(name: nil, status: "paused", active: nil, expires_at: nil, plans: [])) == "paused")
+
+        let expiring = try quota(#"{"state":"ok","stale":false,"expires_at":"2026-12-31T16:00:00Z","plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.expiry(expiring) == BeijingTime.fullTime("2026-12-31T16:00:00Z"))
+        let unixExpiry = try quota(#"{"state":"ok","stale":false,"expires_at":"2026-12-31T16:00:00Z","expires_at_unix":1900000000,"plans":[],"subscriptions":[]}"#)
+        #expect(KeyQuotaView.expiry(unixExpiry) == BeijingTime.format(Date(timeIntervalSince1970: 1_900_000_000)))
+
+        // Quick panel brief: balance, 未知／不可查询／异常, with source and update time on hover.
+        let brief = QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: keyOnly))
+        #expect(brief.text == "Key 剩余 12.5 USD" && !brief.isError)
+        #expect(brief.help == "来源 New API")
+        let fresh = try quota(#"{"state":"ok","source":"sub2api","success_at":1900000000,"stale":false,"plans":[{"name":"钱包余额","remaining":4.75,"used":null,"total":null,"unit":"USD","unlimited":false,"reset_at":null}],"subscriptions":[]}"#)
+        #expect(QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: fresh)).help
+            == "来源 Sub2API · 更新 \(BeijingTime.format(Date(timeIntervalSince1970: 1_900_000_000)))")
+        #expect(QuickAccountStatusHelper.balanceBrief(nil).text == "未知")
+        #expect(QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: unsupported)).text == "不可查询")
+        let failedBrief = QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: failed))
+        #expect(failedBrief.text == "异常" && failedBrief.isError)
+        let staleFailure = NativeUsageReader.failedKeyQuota(keyOnly, now: 1)
+        #expect(QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: staleFailure)).text == "Key 剩余 12.5 USD · 异常")
+    }
+
+    @Test("UsageCellView prepaid, monthly, balance, window and auto reset-credit lines follow UsageCell.tsx")
+    @MainActor
+    func usageCellLines() throws {
+        #expect(UsageCellView.prepaidLabel(UsageSummary(branch: "native", prepaid_balance: 0)) == nil)
+        #expect(UsageCellView.prepaidLabel(UsageSummary(branch: "native", prepaid_balance: 5)) == "预付 $5.00")
+        #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 0, monthly_used: 3)) == nil)
+        #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 100)) == "已用 未知 / $100.00")
+        #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 100, monthly_used: 12.5)) == "已用 $12.50 / $100.00")
+
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "CNY", balance: 12, observed_at: nil, status: "known")) == "余额 CNY 12.00")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "", balance: 1.5, observed_at: nil, status: "stale")) == "余额 币种未提供 1.50 · 历史")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "error")) == "余额 USD 2.00 · 异常")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "unknown")) == "余额 USD 2.00 · 采集时间未知")
+
+        let grok = UsageWindow(key: "grok_24h", label: "24h", used_percent: 10, reset_at: nil, observed_at: nil, status: "stale", estimated: true, limit: 2_000_000)
+        #expect(UsageCellView.windowBadgeText(grok) == "24h（估算）")
+        #expect(UsageCellView.windowStatusLabel(grok.status) == "历史")
+        #expect(UsageCellView.windowTooltip(grok) == "历史 · 采集 暂无记录 · 24h Token 上限 2M")
+        let known = UsageWindow(key: "5h", label: "5h", used_percent: 10, reset_at: "2026-12-01T00:00:00Z", observed_at: "2026-12-01T00:00:00Z")
+        #expect(UsageCellView.windowTooltip(known) == "采集 \(BeijingTime.fullTime("2026-12-01T00:00:00Z")) · 重置 \(BeijingTime.fullTime("2026-12-01T00:00:00Z"))")
+
+        func credit(stage: String, outcome: String? = nil, error: String = "") -> AutoResetCreditStateRecord {
+            AutoResetCreditStateRecord(
+                trigger_at: nil,
+                consume_deadline_at: "2026-12-01T01:00:00Z",
+                verification_deadline_at: nil,
+                completed_at: nil,
+                outcome: outcome,
+                notification_status: "delivered",
+                notification_attempts: 1,
+                evidence_source: "account_rate_limit",
+                evidence_at: nil,
+                stage: stage,
+                label: outcome == nil ? "等待用卡" : "已恢复调度",
+                error: error,
+                next_at: nil,
+                attempt_at: "2026-12-01T00:30:00Z",
+                test_completed_at: "2026-12-01T00:40:00Z",
+                recovered_at: nil
+            )
+        }
+        #expect(!UsageCellView.showsAutoResetCredit(credit(stage: "manual")))
+        #expect(!UsageCellView.showsAutoResetCredit(credit(stage: "closed")))
+        #expect(UsageCellView.showsAutoResetCredit(credit(stage: "closed", outcome: "recovered")))
+        #expect(UsageCellView.showsAutoResetCredit(credit(stage: "waiting")))
+        #expect(UsageCellView.autoResetCreditSummary(credit(stage: "closed", outcome: "recovered")) == "最近用卡结果")
+        #expect(UsageCellView.autoResetCreditSummary(credit(stage: "waiting")) == "等待用卡")
+        #expect(UsageCellView.autoResetCreditDetails(credit(stage: "closed", outcome: "recovered")).map { $0.text } == [
+            "已恢复调度",
+            "结果通知已发送",
+            "依据：账号限流状态",
+            "用卡 \(BeijingTime.fullTime("2026-12-01T00:30:00Z"))",
+            "测活 \(BeijingTime.fullTime("2026-12-01T00:40:00Z"))",
+        ])
+        let waiting = UsageCellView.autoResetCreditDetails(credit(stage: "waiting", error: "额度未恢复"))
+        #expect(waiting.first?.text == "截止 \(BeijingTime.fullTime("2026-12-01T01:00:00Z"))")
+        #expect(waiting.contains { $0.text == "额度未恢复" && $0.isError })
+
+        let monitor = RecoveryMonitorStateRecord(status: "watching", label: "等待恢复", reason: "", next_at: "2026-12-01T02:00:00Z", attempt_count: 3, next_retry_at: "2026-12-01T03:00:00Z")
+        #expect(UsageCellView.recoveryMonitorDetails(monitor) == ["已尝试 3 次", "下次 \(BeijingTime.fullTime("2026-12-01T02:00:00Z"))"])
+        let monitored = Account(id: 1, name: "A", recovery_monitor: monitor, auto_reset_credit: credit(stage: "waiting"))
+        #expect(!UsageCellView.showsRecoveryMonitor(monitored))
+        let afterOutcome = Account(id: 1, name: "A", recovery_monitor: monitor, auto_reset_credit: credit(stage: "closed", outcome: "recovered"))
+        #expect(UsageCellView.showsRecoveryMonitor(afterOutcome))
+        let recovered = RecoveryMonitorStateRecord(status: "recovered", label: "已恢复", reason: "", next_at: nil, attempt_count: nil, next_retry_at: nil)
+        #expect(!UsageCellView.showsRecoveryMonitor(Account(id: 1, name: "A", recovery_monitor: recovered)))
+    }
+}
+}

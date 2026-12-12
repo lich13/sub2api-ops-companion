@@ -1,5 +1,7 @@
+import AppKit
 import SwiftUI
 
+/// Matches `KeyQuotaSettingsDialog` in `desktop/src/KeyQuotaSettings.tsx`.
 public struct KeyQuotaSettingsSheet: View {
     @Bindable public var store: AppStore
     public let targetAccount: Account?
@@ -14,6 +16,8 @@ public struct KeyQuotaSettingsSheet: View {
     @State private var hasToken: Bool = false
     @State private var tokenInput: String = ""
     @State private var revealedToken: String = ""
+    @State private var copied: Bool = false
+    @State private var revealing: Bool = false
     @State private var loading: Bool = false
     @State private var saving: Bool = false
     @State private var error: String = ""
@@ -25,9 +29,13 @@ public struct KeyQuotaSettingsSheet: View {
         self.onClose = onClose
     }
 
+    private var busy: Bool {
+        saving || revealing
+    }
+
     private func requestDismiss() {
         switch LinearModalDismissPolicy.resolve(
-            busy: saving,
+            busy: busy,
             confirmDiscard: confirmDiscard,
             isDirty: isDirty
         ) {
@@ -48,7 +56,7 @@ public struct KeyQuotaSettingsSheet: View {
                 title: targetAccount == nil ? "余额刷新设置" : "余额查询设置",
                 subtitle: targetAccount.map { "\($0.name) #\($0.id)" },
                 width: 460,
-                closeDisabled: saving,
+                closeDisabled: busy,
                 onClose: requestDismiss
             ) {
             if let account = targetAccount {
@@ -67,32 +75,41 @@ public struct KeyQuotaSettingsSheet: View {
                         text: $tokenInput,
                         prompt: hasToken ? "输入新令牌覆盖，留空保持不变" : "粘贴上游账户 Access Token",
                         height: DS.controlHeightField,
-                        disabled: !store.state.online || loading || saving
+                        disabled: !store.state.online || loading || busy
                     )
 
-                    if hasToken {
-                        HStack(spacing: 8) {
-                            Button(revealedToken.isEmpty ? "查看已保存令牌" : "隐藏令牌") {
-                                if revealedToken.isEmpty {
-                                    Task { await revealAccountToken(account.id) }
-                                } else {
-                                    revealedToken = ""
-                                }
+                    HStack(spacing: 8) {
+                        Button(copied ? "已复制" : "显示并复制") {
+                            Task { await revealAndCopy(account.id) }
+                        }
+                        .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                        .disabled(!store.state.online || busy)
+
+                        if !revealedToken.isEmpty {
+                            Button("隐藏") {
+                                revealedToken = ""
+                                copied = false
                             }
                             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                            .disabled(!store.state.online || loading || saving || accountRevision.isEmpty)
+                            .disabled(busy)
+                        }
 
+                        if hasToken {
                             Button("清除令牌") {
-                                Task { await saveAccountToken(accountId: account.id, token: "") }
+                                Task { await saveAccountToken(account, token: "") }
                             }
                             .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
-                            .disabled(!store.state.online || loading || saving || accountRevision.isEmpty)
+                            .disabled(!store.state.online || loading || busy || accountRevision.isEmpty)
                         }
                     }
 
                     if !revealedToken.isEmpty {
                         DiagnosticTextView(text: revealedToken, monospaced: true)
                     }
+                }
+                .onChange(of: tokenInput) { _, _ in
+                    revealedToken = ""
+                    copied = false
                 }
             }
 
@@ -116,20 +133,28 @@ public struct KeyQuotaSettingsSheet: View {
             }
 
             if !error.isEmpty {
-                Text(error)
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.bad)
+                HStack(spacing: 8) {
+                    Text(error)
+                        .font(DS.fontCompact)
+                        .foregroundStyle(DS.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("重新读取") {
+                        Task { await loadSettings() }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
+                    .disabled(busy || loading)
+                }
             }
         } footer: {
             Spacer()
             Button("取消", action: requestDismiss)
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(saving)
+                .disabled(busy)
             Button(saving ? "保存中…" : "保存设置") {
                 Task { await submit() }
             }
             .buttonStyle(LinearButtonStyle(variant: .primary))
-            .disabled(!store.state.online || loading || saving || loadedRevision.isEmpty)
+            .disabled(!store.state.online || loading || busy || loadedRevision.isEmpty)
             }
 
             if confirmDiscard {
@@ -140,7 +165,7 @@ public struct KeyQuotaSettingsSheet: View {
             }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !saving && !isDirty && !confirmDiscard,
+            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
             onBackdrop: requestDismiss,
             onEscape: requestDismiss
         )
@@ -159,6 +184,7 @@ public struct KeyQuotaSettingsSheet: View {
     private func loadSettings() async {
         guard store.state.online else { return }
         loading = true
+        error = ""
         defer { loading = false }
         do {
             if let acc = targetAccount {
@@ -181,29 +207,73 @@ public struct KeyQuotaSettingsSheet: View {
         }
     }
 
-    private func revealAccountToken(_ accountId: Int) async {
+    /// Shows the typed token, or the saved one from `/access-token`, and copies it.
+    private func revealAndCopy(_ accountId: Int) async {
+        guard store.state.online, !busy else { return }
+        revealing = true
+        error = ""
+        copied = false
+        defer { revealing = false }
         do {
-            let res: AccountTokenReply = try await RustBridge.shared.api("GET", "/accounts/\(accountId)/key-quota-settings/access-token")
-            revealedToken = res.access_token
+            let typed = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text: String
+            if typed.isEmpty {
+                let res: AccountTokenReply = try await RustBridge.shared.api(
+                    "GET",
+                    "/accounts/\(accountId)/key-quota-settings/access-token"
+                )
+                text = res.access_token
+            } else {
+                text = typed
+            }
+            guard !text.isEmpty else {
+                throw RustBridgeError("尚未配置账户访问令牌")
+            }
+            revealedToken = text
+            let board = NSPasteboard.general
+            board.clearContents()
+            if board.setString(text, forType: .string) {
+                copied = true
+            } else {
+                error = "已显示，复制失败，请手动复制"
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func saveAccountToken(accountId: Int, token: String) async {
+    /// A changed token invalidates the cached reading and forces one query, as `UsageCell.tsx` does after saving.
+    @MainActor
+    static func refreshAfterTokenSave(account: Account, store: AppStore, nativeUsage: NativeUsageReader) async {
+        nativeUsage.invalidate(accountId: account.id)
+        do {
+            try await UsageCellView.runManualQueryUsage(
+                account: store.accountById[account.id] ?? account,
+                store: store,
+                nativeUsage: nativeUsage
+            )
+        } catch {
+            store.report(error)
+        }
+    }
+
+    private func saveAccountToken(_ account: Account, token: String) async {
         saving = true
         defer { saving = false }
         do {
             let updated: AccountKeyQuotaSettings = try await RustBridge.shared.api(
                 "PUT",
-                "/accounts/\(accountId)/key-quota-settings",
+                "/accounts/\(account.id)/key-quota-settings",
                 encodable: AccountQuotaBody(expected_revision: accountRevision, access_token: token)
             )
             hasToken = updated.has_access_token
             accountRevision = updated.revision
             tokenInput = ""
             revealedToken = ""
+            copied = false
             store.showToast("令牌已更新")
+            let store = self.store
+            Task { await Self.refreshAfterTokenSave(account: account, store: store, nativeUsage: .shared) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -238,6 +308,8 @@ public struct KeyQuotaSettingsSheet: View {
                 )
                 hasToken = updatedAcc.has_access_token
                 accountRevision = updatedAcc.revision
+                let store = self.store
+                Task { await Self.refreshAfterTokenSave(account: acc, store: store, nativeUsage: .shared) }
             } else {
                 let updatedGlobal: KeyQuotaGlobalConfig = try await RustBridge.shared.api(
                     "PUT",
@@ -245,8 +317,9 @@ public struct KeyQuotaSettingsSheet: View {
                     encodable: GlobalQuotaBody(expected_revision: globalRevision, seconds: secs ?? 0)
                 )
                 globalRevision = updatedGlobal.revision
+                NativeUsageReader.shared.applyKeyQuotaSettings(updatedGlobal)
+                store.refresh()
             }
-            store.refresh()
             store.showToast(targetAccount == nil ? "余额刷新设置已保存" : "余额查询设置已保存")
             onClose()
         } catch {

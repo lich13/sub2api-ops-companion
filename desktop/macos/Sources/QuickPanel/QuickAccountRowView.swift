@@ -13,6 +13,48 @@ public enum QuickAccountStatusHelper {
         }
         return reasons.joined(separator: " · ")
     }
+
+    public struct BalanceBrief: Equatable {
+        public let text: String
+        public let isError: Bool
+        public let help: String
+    }
+
+    /// Brief API Key balance under the account name: balance, 未知／不可查询 or 异常, with source and update time on hover.
+    @MainActor
+    public static func balanceBrief(_ usage: UsageSummary?) -> BalanceBrief {
+        let quota = usage?.key_quota
+        var help: [String] = []
+        if let source = KeyQuotaView.sourceLabel(quota?.source) {
+            help.append("来源 \(source)")
+        }
+        if let success = quota?.success_at {
+            help.append("更新 \(KeyQuotaView.time(success))")
+        }
+        if let error = KeyQuotaView.errorLine(quota) {
+            help.append(error)
+        }
+        if help.isEmpty {
+            help.append("尚未查询到余额")
+        }
+        let failed = quota?.state == "error"
+        let text: String
+        if quota?.plans.isEmpty == false {
+            let headline = KeyQuotaView.headline(quota, busy: false)
+            text = failed ? "\(headline) · 异常" : headline
+        } else if let balance = usage?.balances?.first {
+            text = UsageCellView.balanceLabel(balance)
+        } else if quota?.state == "unsupported" {
+            text = "不可查询"
+        } else if failed {
+            text = "异常"
+        } else if let status = quota?.key_status, !status.isEmpty {
+            text = status
+        } else {
+            text = "未知"
+        }
+        return BalanceBrief(text: text, isError: failed, help: help.joined(separator: " · "))
+    }
 }
 
 /// Matches `.compact .recent-account` (`minmax(0, 1fr) 148px 32px`, `height: 48px`) in `desktop/src/main.tsx` & `style.css`.
@@ -26,6 +68,7 @@ public struct QuickAccountRowView: View {
     public let onToggleSchedulable: () -> Void
     public let onRecover: () -> Void
     public let onOpenError: (Int) -> Void
+    public let usage: UsageSummary?
 
     @State private var errorHovered: Bool = false
 
@@ -38,7 +81,8 @@ public struct QuickAccountRowView: View {
         recoverBusy: Bool = false,
         onToggleSchedulable: @escaping () -> Void,
         onRecover: @escaping () -> Void = {},
-        onOpenError: @escaping (Int) -> Void
+        onOpenError: @escaping (Int) -> Void,
+        usage: UsageSummary? = nil
     ) {
         self.account = account
         self.displayName = displayName ?? account?.name ?? ""
@@ -49,12 +93,13 @@ public struct QuickAccountRowView: View {
         self.onToggleSchedulable = onToggleSchedulable
         self.onRecover = onRecover
         self.onOpenError = onOpenError
+        self.usage = usage ?? account?.usage
     }
 
     public var body: some View {
         let restriction = QuickAccountStatusHelper.restriction(for: account)
         let isRestricted = !restriction.isEmpty
-        let windows = account?.usage?.windows ?? account?.usage_windows ?? []
+        let windows = usage?.windows ?? account?.usage_windows ?? []
         let canRecover = account?.recoverable == true
 
         HStack(alignment: .center, spacing: 8) {
@@ -87,6 +132,14 @@ public struct QuickAccountRowView: View {
                                 .foregroundStyle(DS.muted)
                                 .lineLimit(1)
                         }
+                    } else if account.type == "apikey" {
+                        let brief = QuickAccountStatusHelper.balanceBrief(usage)
+                        Text(brief.text)
+                            .font(DS.fontResetTime)
+                            .monospacedDigit()
+                            .foregroundStyle(brief.isError ? DS.warn : DS.muted)
+                            .lineLimit(1)
+                            .help(brief.help)
                     } else if let summary = compactApiKeySummary(account) {
                         Text(summary)
                             .font(DS.fontResetTime)
@@ -176,16 +229,16 @@ public struct QuickAccountRowView: View {
     }
 
     private func compactApiKeySummary(_ account: Account) -> String? {
-        if let bal = account.usage?.balances?.first {
+        if let bal = usage?.balances?.first {
             return "剩余 \(String(format: "%.2f", bal.balance)) \(bal.currency)"
         }
-        if let plan = account.usage?.key_quota?.plans.first {
+        if let plan = usage?.key_quota?.plans.first {
             if plan.unlimited { return "\(plan.name) 不限额" }
             if let rem = plan.remaining {
                 return "剩余 \(UsageFormatting.quotaAmount(rem, unit: plan.unit))"
             }
         }
-        if let cost = account.usage?.today?.cost ?? account.usage?.key_quota?.today?.cost, cost > 0 {
+        if let cost = usage?.today?.cost ?? usage?.key_quota?.today?.cost, cost > 0 {
             return "今日 \(UsageFormatting.money(cost))"
         }
         return nil

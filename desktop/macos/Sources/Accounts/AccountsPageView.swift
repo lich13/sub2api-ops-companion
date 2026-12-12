@@ -56,6 +56,8 @@ public final class AccountsPageSession {
             return
         }
         dismissedQuotaJobKey = nil
+        // A batch with accounts left incomplete stays visible until dismissed (`AccountControls.tsx`).
+        guard QuotaRefreshBarView.failures(in: job).isEmpty else { return }
         guard delayMs > 0 else {
             dismissedQuotaJobKey = targetKey
             return
@@ -70,6 +72,16 @@ public final class AccountsPageSession {
             self.quotaDismissTask = nil
             self.dismissedQuotaJobKey = targetKey
         }
+    }
+
+    /// Usage from a refresh batch is applied once, when this page sees it finish (`applyBatchResult` in `AccountControls.tsx`).
+    private static func applyFinishedBatch(
+        _ job: QuotaRefreshHeader,
+        store: AppStore,
+        nativeUsage: NativeUsageReader?
+    ) {
+        guard job.status != "idle", job.status != "running", job.status != "queued" else { return }
+        nativeUsage?.applyQuotaBatch(job, accounts: store.accounts, accountById: store.accountById)
     }
 
     public var isServerQuotaJobActive: Bool {
@@ -122,7 +134,6 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = initial
-            nativeUsage?.applyQuotaBatch(initial, accounts: store.accounts, accountById: store.accountById)
             if initial.status == "running" || initial.status == "queued" {
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
@@ -136,6 +147,7 @@ public final class AccountsPageSession {
                     autoDismissDelayMs: autoDismissDelayMs
                 )
             } else if wasActive {
+                Self.applyFinishedBatch(initial, store: store, nativeUsage: nativeUsage)
                 scheduleQuotaAutoDismissIfFinished(
                     initial,
                     capturedQuotaSeq: capturedQuotaSeq,
@@ -143,9 +155,12 @@ public final class AccountsPageSession {
                 )
                 store.refresh()
             } else {
+                // A batch finished before this page saw it is history: neither applied nor shown unless it left failures.
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
-                dismissedQuotaJobKey = Self.quotaJobIdentity(initial)
+                dismissedQuotaJobKey = QuotaRefreshBarView.failures(in: initial).isEmpty
+                    ? Self.quotaJobIdentity(initial)
+                    : nil
             }
         } catch is CancellationError {
             return
@@ -192,7 +207,6 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = started
-            nativeUsage?.applyQuotaBatch(started, accounts: store.accounts, accountById: store.accountById)
             let coveredIds = Set(started.items.compactMap(\.account_id))
             let supplementary = store.accounts.filter {
                 $0.usage?.native_read == true && !coveredIds.contains($0.id) && $0.type != "oauth"
@@ -211,6 +225,7 @@ public final class AccountsPageSession {
                     autoDismissDelayMs: autoDismissDelayMs
                 )
             } else {
+                Self.applyFinishedBatch(started, store: store, nativeUsage: nativeUsage)
                 scheduleQuotaAutoDismissIfFinished(
                     started,
                     capturedQuotaSeq: capturedQuotaSeq,
@@ -288,8 +303,8 @@ public final class AccountsPageSession {
                     failures = 0
                     self.quotaQueryError = ""
                     self.quotaJob = polled
-                    nativeUsage?.applyQuotaBatch(polled, accounts: store.accounts, accountById: store.accountById)
                     if polled.status != "running" && polled.status != "queued" {
+                        Self.applyFinishedBatch(polled, store: store, nativeUsage: nativeUsage)
                         self.scheduleQuotaAutoDismissIfFinished(
                             polled,
                             capturedQuotaSeq: capturedQuotaSeq,
@@ -398,7 +413,7 @@ public struct AccountsPageView: View {
 
     @State private var session = AccountsPageSession()
     @State private var sortStore = AccountSortStore()
-    @State private var nativeUsage = NativeUsageReader()
+    private var nativeUsage: NativeUsageReader { .shared }
     @State private var query: String = ""
     @State private var groupFilter: String = ""
     @State private var platformFilter: String = ""
@@ -507,13 +522,14 @@ public struct AccountsPageView: View {
         .onChange(of: "\(query)|\(groupFilter)|\(platformFilter)|\(typeFilter)|\(statusFilter)") { _, _ in
             session.selectedIds.removeAll()
         }
-        .task(id: "\(store.connectionKey):\(store.state.snapshot_revision ?? 0):\(store.state.online)") {
+        .task(id: "\(store.connectionKey):\(store.state.snapshot_revision ?? 0):\(store.state.online):\(isForeground)") {
             session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
             nativeUsage.bindConnection(store.connectionKey)
             nativeUsage.enqueueIfNeeded(
                 accounts: store.accounts,
                 accountById: store.accountById,
-                online: store.state.online
+                online: store.state.online && isForeground,
+                keyQuotaActive: isForeground
             )
             await session.syncQuotaRefresh(
                 online: store.state.online,
@@ -522,6 +538,21 @@ public struct AccountsPageView: View {
                 nativeUsage: nativeUsage
             )
         }
+        .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
+            await nativeUsage.driveWhileVisible(store: store, resetThrottle: true) { store.accounts }
+        }
+        .onChange(of: nativeUsage.keyQuotaSettings.scheduleKey) { _, _ in
+            nativeUsage.enqueueIfNeeded(
+                accounts: store.accounts,
+                accountById: store.accountById,
+                online: store.state.online && isForeground,
+                keyQuotaActive: isForeground
+            )
+        }
+    }
+
+    private var isForeground: Bool {
+        store.state.foreground != false
     }
 
     private var primaryActionBar: some View {
@@ -550,6 +581,19 @@ public struct AccountsPageView: View {
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
                 .disabled(!store.state.online)
+
+                if !nativeUsage.keyQuotaSettings.error.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("余额设置读取失败")
+                            .font(DS.fontCompact)
+                            .foregroundStyle(DS.bad)
+                        Button("重试") {
+                            Task { await nativeUsage.loadKeyQuotaSettings() }
+                        }
+                        .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
+                    }
+                    .help(nativeUsage.keyQuotaSettings.error)
+                }
             }
 
             Button {

@@ -194,14 +194,29 @@ public struct QuickPanelRootView: View {
                                     },
                                     onOpenError: { errId in
                                         store.openErrorDetail(id: errId)
-                                    }
+                                    },
+                                    usage: acc.flatMap { NativeUsageReader.shared.resolvedUsage(for: $0, accountById: accountById) }
                                 )
                             }
                         }
                     }
                 }
             }
+            .task(id: "\(store.connectionKey):\(store.state.online):\(store.state.foreground != false)") {
+                // Visible groups page: due API Key balances are read here too, sharing the accounts page's reader.
+                await NativeUsageReader.shared.driveWhileVisible(store: store, resetThrottle: false) {
+                    quickApiKeyAccounts
+                }
+            }
         }
+    }
+
+    private var quickApiKeyAccounts: [Account] {
+        var seen = Set<Int>()
+        return activeGroups
+            .flatMap(\.recent_accounts)
+            .compactMap { accountById[$0.account_id] }
+            .filter { $0.type == "apikey" && seen.insert($0.id).inserted }
     }
 
     @ViewBuilder
