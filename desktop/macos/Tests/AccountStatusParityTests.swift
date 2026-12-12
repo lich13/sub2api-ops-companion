@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import os
 import Testing
 @testable import Sub2OpsMacOS
 
@@ -92,10 +94,10 @@ struct AccountStatusParityTests {
 
     @Test("Pending badge flags confirmation before counting open work")
     func pendingBadgeLabel() {
-        let queued = Operation(id: "op-1", account_id: 9, account_name: "A", action: "test", status: "queued")
-        let running = Operation(id: "op-2", account_id: 9, account_name: "A", action: "proxy", status: "running")
-        let confirm = Operation(id: "op-3", account_id: 9, account_name: "A", action: "proxy", status: "needs_confirmation")
-        let repeatConfirm = Operation(
+        let queued = OperationHeader(id: "op-1", account_id: 9, account_name: "A", action: "test", status: "queued")
+        let running = OperationHeader(id: "op-2", account_id: 9, account_name: "A", action: "proxy", status: "running")
+        let confirm = OperationHeader(id: "op-3", account_id: 9, account_name: "A", action: "proxy", status: "needs_confirmation")
+        let repeatConfirm = OperationHeader(
             id: "op-4",
             account_id: 9,
             account_name: "A",
@@ -134,6 +136,237 @@ struct AccountStatusParityTests {
         #expect(SchedulingParametersView.unconfirmedWriteError(try receipt(#"{"verified":false}"#), action: "concurrency")?.message == "并发写入未确认，请刷新核对")
         #expect(SchedulingParametersView.unconfirmedWriteError(try receipt("{}"), action: "load_factor")?.message == "负载因子写入未确认，请刷新核对")
         #expect(SchedulingParametersView.unconfirmedWriteError(nil, action: "load_factor") != nil)
+    }
+
+    private static func operations(_ json: String) throws -> [OperationHeader] {
+        try JSONDecoder().decode([OperationHeader].self, from: Data(json.utf8))
+    }
+
+    @MainActor
+    private static func onlineStore(baseURL: String, revision: UInt64, accounts: [Account]) -> AppStore {
+        let store = AppStore()
+        store.applyViewState(ViewState(
+            connection_revision: revision,
+            connected: true,
+            online: true,
+            snapshot: Snapshot(observed_at: "2026-12-12T00:00:00Z", accounts: accounts),
+            preferences: Preferences(base_url: baseURL)
+        ))
+        return store
+    }
+
+    @Test("Batch recover reports restored, unchanged, failed and unconfirmed counts")
+    @MainActor
+    func batchRecoverSummary() async throws {
+        let items = try Self.operations(#"""
+        [
+          {"id":"r-1","account_id":1,"action":"recover","status":"completed","requested":{},"result":{"verified":true}},
+          {"id":"r-2","account_id":2,"action":"recover","status":"completed","requested":{},"result":{"verified":true,"unchanged":true}},
+          {"id":"r-3","account_id":3,"action":"recover","status":"completed","requested":{},"result":{"verified":false}},
+          {"id":"r-4","account_id":4,"action":"recover","status":"failed","requested":{}},
+          {"id":"r-5","account_id":5,"action":"recover","status":"needs_confirmation","requested":{}}
+        ]
+        """#)
+        #expect(AccountsPageSession.recoverSummary(items, skipped: 2) == "已恢复 1 个 · 无需恢复 3 个 · 失败 2 个 · 待核对 1 个")
+        #expect(AccountsPageSession.recoverSummary([], skipped: 0) == "已恢复 0 个 · 无需恢复 0 个 · 失败 0 个 · 待核对 0 个")
+
+        let recoverable = Account(id: 21, name: "Limited", recoverable: true, operation_versions: ["recover": "rv"])
+        let healthy = Account(id: 22, name: "Healthy", recoverable: false)
+        let store = Self.onlineStore(baseURL: "https://a.example.invalid", revision: 1, accounts: [recoverable, healthy])
+        let posts = OSAllocatedUnfairLock<[String]>(initialState: [])
+        RustBridge.shared.setMockHandler { cmd, payload in
+            guard cmd == "api_request" else { return "null" }
+            if payload.contains("/account-operations/batch") {
+                posts.withLock { $0.append(payload) }
+                return #"{"batch_id":"r-batch","pending":0,"items":[{"id":"r-21","account_id":21,"action":"recover","status":"completed","requested":{},"result":{"verified":true}}]}"#
+            }
+            return #"{"pending":0,"items":[]}"#
+        }
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let session = AccountsPageSession()
+        await session.runBatchRecover([recoverable, healthy], store: store)
+        let sent = posts.withLock { $0 }
+        #expect(sent.count == 1)
+        #expect(sent.first?.contains(#""account_id":21"#) == true)
+        #expect(sent.first?.contains(#""account_id":22"#) == false)
+        #expect(store.toast == "已恢复 1 个 · 无需恢复 1 个 · 失败 0 个 · 待核对 0 个")
+        #expect(!session.batchBusy)
+    }
+
+    @Test("Saved batch state uses the React storage key and drops data outside the contract")
+    func savedConnectionBatchValidation() {
+        #expect(AccountsPageSession.connectionBatchStorageKey(baseURL: "https://a.example.invalid/sub2ops")
+            == "sub2ops-connection-batch-899839e0371da147")
+        #expect(AccountsPageSession.connectionBatchStorageKey(baseURL: "https://例子.example.invalid")
+            == "sub2ops-connection-batch-81561db7d6170f0c")
+
+        func decode(_ json: String) -> SavedConnectionBatch {
+            AccountsPageSession.decodeSavedConnectionBatch(Data(json.utf8))
+        }
+        let id = String(repeating: "c", count: 32)
+        let version = String(repeating: "d", count: 64)
+        #expect(decode(#"{"batchId":"\#(id)","visible":false}"#) == SavedConnectionBatch(batchId: id, visible: false))
+        #expect(decode(#"{"batchId":"\#(id)"}"#) == SavedConnectionBatch(batchId: id, visible: true))
+        #expect(decode(#"{"batchId":"not-a-batch"}"#) == SavedConnectionBatch())
+        let target = #"[{"account_id":3,"expected_version":"\#(version)"}]"#
+        #expect(decode(#"{"request":{"action":"test","request_id":"0123456789abcdef","accounts":\#(target)}}"#).request?.request_id == "0123456789abcdef")
+        #expect(decode(#"{"request":{"action":"recover","request_id":"0123456789abcdef","accounts":\#(target)}}"#) == SavedConnectionBatch())
+        #expect(decode(#"{"request":{"action":"test","request_id":"short","accounts":\#(target)}}"#) == SavedConnectionBatch())
+        #expect(decode(#"{"request":{"action":"test","request_id":"0123456789abcdef","accounts":[{"account_id":3,"expected_version":"v1"}]}}"#) == SavedConnectionBatch())
+        #expect(decode(#"{"request":{"action":"test","request_id":"0123456789abcdef","accounts":[]}}"#) == SavedConnectionBatch())
+        #expect(decode("not json") == SavedConnectionBatch())
+        #expect(AccountsPageSession.decodeSavedConnectionBatch(nil) == SavedConnectionBatch())
+    }
+
+    @Test("Batch connection test keeps submission, batch and visibility per instance across restarts")
+    @MainActor
+    func connectionBatchPersistence() async throws {
+        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let version = String(repeating: "a", count: 64)
+        let account = Account(id: 11, name: "Codex", operation_versions: ["test": version])
+        let store = Self.onlineStore(baseURL: "https://a.example.invalid/sub2ops", revision: 1, accounts: [account])
+        let batchId = String(repeating: "b", count: 32)
+        let posts = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let postFails = OSAllocatedUnfairLock(initialState: true)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            guard cmd == "api_request" else { return "null" }
+            if payload.contains("/account-operations/batch") {
+                posts.withLock { $0.append(payload) }
+                if postFails.withLock({ $0 }) { throw RustBridgeError("网络中断") }
+                return #"{"batch_id":"\#(batchId)","pending":1,"items":[{"id":"t-1","account_id":11,"account_name":"Codex","action":"test","status":"running","requested":{}}]}"#
+            }
+            if payload.contains("batch_id=\(batchId)") {
+                return #"{"pending":0,"items":[{"id":"t-1","account_id":11,"account_name":"Codex","action":"test","status":"completed","requested":{},"result":{"success":true}}]}"#
+            }
+            return #"{"pending":0,"items":[]}"#
+        }
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let key = store.connectionKey
+        let storageKey = AccountsPageSession.connectionBatchStorageKey(baseURL: "https://a.example.invalid/sub2ops")
+        func saved() -> SavedConnectionBatch {
+            AccountsPageSession.decodeSavedConnectionBatch(defaults.data(forKey: storageKey))
+        }
+
+        // The submission is saved before sending and survives a failed send.
+        let session = AccountsPageSession(defaults: defaults)
+        await session.startBatchConnectionTest([account], store: store)
+        let request = try #require(saved().request)
+        #expect(request.accounts == [.init(account_id: 11, expected_version: version)])
+        #expect(session.connectionBatchError == "网络中断")
+        #expect(session.connectionBatchRetryLabel == "恢复提交结果")
+        #expect(session.batchBusy)
+        #expect(!session.canDismissConnectionBatch)
+        #expect(session.bannerBatch(for: key) == nil)
+
+        // A restart offers to recover it and resends the same request_id.
+        let restarted = AccountsPageSession(defaults: defaults)
+        restarted.bindConnectionBatch(store: store)
+        #expect(restarted.connectionBatchSubmission == request)
+        #expect(restarted.connectionBatchError == "上次提交结果未确认，请恢复提交结果")
+        postFails.withLock { $0 = false }
+        await restarted.retryConnectionBatch(store: store)
+        let sent = posts.withLock { $0 }
+        #expect(sent.count == 2)
+        #expect(sent.allSatisfy { $0.contains(request.request_id) })
+        #expect(restarted.connectionBatchSubmission == nil)
+        #expect(saved() == SavedConnectionBatch(batchId: batchId, visible: true))
+
+        await restarted.syncConnectionBatch(store: store)
+        #expect(restarted.connectionBatch?.items.first?.status == "completed")
+        #expect(restarted.bannerBatch(for: key)?.batch_id == batchId)
+        #expect(!restarted.batchBusy)
+
+        // The timed collapse only hides; a manual reopen ignores the next timed collapse.
+        restarted.dismissConnectionBatch(userInitiated: false)
+        #expect(restarted.bannerBatch(for: key) == nil)
+        #expect(restarted.connectionBatch?.batch_id == batchId)
+        #expect(restarted.showsConnectionBatchReopen(for: key))
+        #expect(saved().visible == false)
+        restarted.reopenConnectionBatch()
+        #expect(restarted.bannerBatch(for: key)?.batch_id == batchId)
+        restarted.dismissConnectionBatch(userInitiated: false)
+        #expect(restarted.connectionBatchVisible)
+        restarted.dismissConnectionBatch(userInitiated: true)
+        #expect(!restarted.connectionBatchVisible)
+
+        // A later launch restores the finished batch collapsed, still reopenable.
+        let relaunched = AccountsPageSession(defaults: defaults)
+        await relaunched.syncConnectionBatch(store: store)
+        #expect(relaunched.connectionBatch?.batch_id == batchId)
+        #expect(!relaunched.connectionBatchVisible)
+        #expect(relaunched.showsConnectionBatchReopen(for: key))
+
+        // Another instance sees nothing from this one.
+        store.applyViewState(ViewState(
+            connection_revision: 2,
+            connected: true,
+            online: true,
+            snapshot: Snapshot(observed_at: "2026-12-12T00:01:00Z", accounts: [account]),
+            preferences: Preferences(base_url: "https://b.example.invalid")
+        ))
+        #expect(!relaunched.showsConnectionBatchReopen(for: store.connectionKey))
+        relaunched.bindConnectionBatch(store: store)
+        #expect(relaunched.connectionBatch == nil)
+        #expect(!relaunched.hasConnectionBatchResult)
+    }
+
+    @Test("Batch connection test refuses more than 1000 accounts before submitting")
+    @MainActor
+    func connectionBatchLimit() async throws {
+        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let accounts = (1...1001).map { Account(id: $0, name: "A\($0)") }
+        let store = Self.onlineStore(baseURL: "https://a.example.invalid", revision: 1, accounts: accounts)
+        let posts = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "api_request", payload.contains("/account-operations/batch") {
+                posts.withLock { $0 += 1 }
+            }
+            return "null"
+        }
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let session = AccountsPageSession(defaults: defaults)
+        await session.startBatchConnectionTest(accounts, store: store)
+        #expect(session.connectionBatchError == "每批最多测试 1000 个账号")
+        #expect(posts.withLock { $0 } == 0)
+        #expect(session.connectionBatchRetryLabel == nil)
+        session.dismissConnectionBatch(userInitiated: true)
+        #expect(session.connectionBatchError.isEmpty)
+        #expect(!session.hasConnectionBatchResult)
+    }
+
+    @Test("Only a fresh click or key press counts as closing the banner by hand")
+    @MainActor
+    func bannerDismissInputDetection() throws {
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 100,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 0
+            ))
+        }
+        #expect(AccountsPageView.isUserInputEvent(try mouse(.leftMouseUp), now: 100.2))
+        #expect(!AccountsPageView.isUserInputEvent(try mouse(.leftMouseUp), now: 103))
+        #expect(!AccountsPageView.isUserInputEvent(try mouse(.mouseMoved), now: 100.1))
+        #expect(!AccountsPageView.isUserInputEvent(nil))
     }
 }
 }
