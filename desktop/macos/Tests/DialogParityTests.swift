@@ -365,5 +365,45 @@ struct DialogParityTests {
         #expect(TestDialogSheet.attachmentMIME(forPathExtension: "txt", audio: false) == nil)
         #expect(TestDialogSheet.attachmentMIME(forPathExtension: "sub2ops-unknown", audio: true) == nil)
     }
+
+    // MARK: - Scheduled model detection
+
+    static func detection(_ extra: String) throws -> ModelDetectionReply {
+        let json = #"{"account_id":7,"enabled":true,"schedule_mode":"smart","interval_minutes":60,"min_interval_minutes":5,"model_id":"gpt-a","global_model_id":"gpt-a","model_source":"global","version":"det-2","status":"waiting","generation":4"# + extra + "}"
+        return try JSONDecoder().decode(ModelDetectionReply.self, from: Data(json.utf8))
+    }
+
+    @Test("Model detection keeps an unsaved draft and its read version across reconnects and polling")
+    @MainActor
+    func modelDetectionDraftVersionSelection() {
+        // First read fills the draft; a reconnect read keeps it, so saving still sends the version that was read.
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: false, replaceDraft: false, directoryLoaded: true) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: false, replaceDraft: false, directoryLoaded: false) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: false, directoryLoaded: true) == .keep)
+        // An explicit re-read replaces the draft, but keeps the edits when the directory read failed.
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: true, directoryLoaded: true) == .replaceAll)
+        #expect(ModelDetectionSheet.draftUpdate(hasDraft: true, replaceDraft: true, directoryLoaded: false) == .adoptVersion)
+    }
+
+    @Test("Model detection shows the recheck recovery and its notification only for the current generation")
+    @MainActor
+    func modelDetectionRecoveryGeneration() throws {
+        let cleared = try Self.detection(#","disposition":{"marked":true,"schedule_verified":true},"disposition_notification":{"status":"delivered"},"recheck_recovery":{"status":"completed","generation":4,"mark_cleared":true},"recovery_notification":{"status":"queued"}"#)
+        #expect(ModelDetectionSheet.currentRecovery(cleared) != nil)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(cleared))) == "已取消降智标记 · 调度保持不变")
+        #expect(ModelDetectionSheet.notificationLabel(cleared) == "待推送")
+
+        let pending = try Self.detection(#","recheck_recovery":{"status":"pending","generation":4,"mark_cleared":false,"reason":"等待复查结果"},"recovery_notification":{"status":"retry"}"#)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(pending))) == "等待复查结果")
+        #expect(ModelDetectionSheet.notificationLabel(pending) == "待重试")
+        let noReason = try Self.detection(#","recheck_recovery":{"status":"pending","generation":4,"mark_cleared":false}"#)
+        #expect(ModelDetectionSheet.recoveryText(try #require(ModelDetectionSheet.currentRecovery(noReason))) == "正在核对标记")
+
+        // A recovery from an older generation is ignored; the disposition notification applies.
+        let stale = try Self.detection(#","disposition":{"marked":true,"schedule_verified":false},"disposition_notification":{"status":"failed"},"recheck_recovery":{"status":"completed","generation":3,"mark_cleared":true},"recovery_notification":{"status":"delivered"}"#)
+        #expect(ModelDetectionSheet.currentRecovery(stale) == nil)
+        #expect(ModelDetectionSheet.notificationLabel(stale) == "投递失败")
+        #expect(ModelDetectionSheet.notificationLabel(try Self.detection("")) == nil)
+    }
 }
 }

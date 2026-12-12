@@ -18,6 +18,8 @@ public struct KeepaliveSheet: View {
 
     @State private var state: AccountKeepalive?
     @State private var enabled: Bool = false
+    /// Version of the reply the draft was read from; polling never replaces it.
+    @State private var draftVersion: String? = nil
     @State private var loading: Bool = false
     @State private var saving: Bool = false
     @State private var error: String = ""
@@ -191,18 +193,20 @@ public struct KeepaliveSheet: View {
         do {
             let loaded: AccountKeepalive = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/keepalive")
             state = loaded
-            if replaceDraft {
+            if replaceDraft || draftVersion == nil {
                 enabled = loaded.enabled
+                draftVersion = loaded.version
             }
             error = ""
         } catch {
             self.error = error.localizedDescription
             state = nil
+            draftVersion = nil
         }
     }
 
     private func save() async {
-        guard let current = state, store.state.online, !saving else { return }
+        guard state != nil, let draftVersion, store.state.online, !saving else { return }
         saving = true
         error = ""
         defer { saving = false }
@@ -212,7 +216,7 @@ public struct KeepaliveSheet: View {
                 "/accounts/\(account.id)/keepalive",
                 body: .object([
                     "enabled": .bool(enabled),
-                    "expected_version": .string(current.version),
+                    "expected_version": .string(draftVersion),
                 ])
             )
             state = updated
