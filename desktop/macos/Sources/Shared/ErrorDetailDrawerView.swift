@@ -84,9 +84,8 @@ public struct ErrorDetailDrawerView: View {
                         if !error.upstreamModelText.isEmpty {
                             metaRow("转发模型", value: error.upstreamModelText, code: true)
                         }
-                        if let owner = error.error_owner, !owner.isEmpty {
-                            metaRow("来源阶段", value: "\(owner)\(error.error_phase.map { " · \($0)" } ?? "")")
-                        }
+                        metaRow("来源", value: error.sourceLabel)
+                        metaRow("阶段", value: error.phaseLabel)
                         if !error.requestIdText.isEmpty {
                             HStack(spacing: 10) {
                                 Text("请求 ID")
@@ -100,37 +99,71 @@ public struct ErrorDetailDrawerView: View {
                                 Spacer(minLength: 0)
                             }
                         }
+                        if let clue = error.clueLabel {
+                            metaRow("检测线索", value: clue)
+                        }
+                        if let disposition = error.dispositionLabel {
+                            metaRow("处置通知", value: disposition)
+                        }
                     }
 
-                    if let content = error.content, !content.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 8) {
-                                Text("上游响应原文")
-                                    .font(DS.fontCompactSemibold)
-                                    .foregroundStyle(DS.ink)
-                                Spacer()
-                                if error.content_limited == true {
-                                    Text("内容较长已截断")
-                                        .font(DS.fontResetTime)
-                                        .foregroundStyle(DS.warn)
-                                }
-                                LinearCopyIconButton(value: content, label: "复制上游响应原文")
-                            }
-                            Text(verbatim: content)
-                                .font(DS.fontMono11)
+                    let content = error.detailContent
+                    let hasContent = !(error.content ?? "").isEmpty || !error.messageText.isEmpty
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("错误内容")
+                                .font(DS.fontCompactSemibold)
                                 .foregroundStyle(DS.ink)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(DS.surfaceSubtle)
-                                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
-                                .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).stroke(DS.line, lineWidth: 1))
+                            Spacer()
+                            if error.content_limited == true {
+                                Text("内容较长已截断")
+                                    .font(DS.fontResetTime)
+                                    .foregroundStyle(DS.warn)
+                            }
+                            if hasContent {
+                                LinearCopyIconButton(value: content, label: "复制错误内容")
+                            }
+                        }
+                        Text(verbatim: content)
+                            .font(DS.fontMono11)
+                            .foregroundStyle(hasContent ? DS.ink : DS.muted)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(DS.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+                            .overlay(RoundedRectangle(cornerRadius: DS.insetRadius).stroke(DS.line, lineWidth: 1))
+                    }
+
+                    if let store {
+                        HStack(spacing: 8) {
+                            Text("账号近期错误")
+                                .font(DS.fontCompactSemibold)
+                                .foregroundStyle(DS.ink)
+                            Spacer()
+                            Button {
+                                Self.showRecords(store: store)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("查看记录")
+                                    Image(systemName: "chevron.right")
+                                        .font(DS.iconFont(10, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
                         }
                     }
                 }
             }
         }
+    }
+
+    /// "查看记录" in the web drawer: switch to the events page and close the drawer.
+    @MainActor
+    static func showRecords(store: AppStore) {
+        store.page = .events
+        store.closeDetail()
     }
 
     private func metaRow(_ label: String, value: String, code: Bool = false) -> some View {

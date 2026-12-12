@@ -175,7 +175,7 @@ public struct EventsPageView: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
-                        EventErrorRowView(err: err) {
+                        EventErrorRowView(err: err, account: err.account_id.flatMap { store.accountById[$0] }) {
                             if let errId = err.id {
                                 store.openErrorDetail(id: errId, category: category)
                             }
@@ -201,22 +201,18 @@ public struct EventsPageView: View {
 
 private struct EventErrorRowView: View {
     let err: OpsError
+    let account: Account?
     let onTap: () -> Void
     @State private var isHovered: Bool = false
 
     var body: some View {
-        let isWarnCode = err.statusCodeValue == 429 || err.statusCodeValue == 529
-        let detailSummary: String = {
-            var parts: [String] = []
-            if !err.modelText.isEmpty { parts.append(err.modelText) }
-            let msg = err.providerErrorCodeText.isEmpty ? err.messageText : err.providerErrorCodeText
-            if !msg.isEmpty { parts.append(msg) }
-            return parts.isEmpty ? err.messageText : parts.joined(separator: " · ")
-        }()
+        let isWarnCode = err.upstream_status_code == 429
+        let stateLabel = err.eventStateLabel(account: account)
+        let isCurrent = stateLabel == "当前"
 
         Button(action: onTap) {
             HStack(alignment: .center, spacing: 14) {
-                Text("\(err.statusCodeValue)")
+                Text(err.statusCodeLabel)
                     .font(DS.fontCompactSemibold)
                     .monospacedDigit()
                     .foregroundStyle(isWarnCode ? DS.warn : DS.bad)
@@ -226,17 +222,17 @@ private struct EventErrorRowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(err.accountNameText.isEmpty ? "账号 #\(err.account_id ?? 0)" : err.accountNameText)
+                    Text(err.accountTitle)
                         .font(DS.fontBodySemibold)
                         .foregroundStyle(DS.ink)
                         .lineLimit(1)
 
                     HStack(spacing: 6) {
-                        Text(err.isResolved ? "历史" : "当前")
+                        Text(stateLabel)
                             .font(DS.fontResetTimeSemibold)
-                            .foregroundStyle(err.isResolved ? DS.muted : DS.warn)
+                            .foregroundStyle(isCurrent ? DS.warn : DS.muted)
 
-                        Text(verbatim: detailSummary)
+                        Text(verbatim: "\(err.eventModelLabel) · \(err.eventSummary)")
                             .font(DS.fontCompact)
                             .foregroundStyle(DS.muted)
                             .lineLimit(1)
