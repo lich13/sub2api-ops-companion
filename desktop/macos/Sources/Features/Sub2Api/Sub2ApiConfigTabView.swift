@@ -127,8 +127,21 @@ public struct Sub2ApiConfigSession: Sendable, Equatable {
         self.mutationSeq = nextSeq
     }
 
-    private static func containsPath(_ parent: String, _ candidate: String) -> Bool {
-        parent == candidate || candidate.hasPrefix("\(parent).")
+    static func containsPath(_ parent: String, _ candidate: String) -> Bool {
+        parent == candidate || candidate.hasPrefix("\(parent).") || candidate.hasPrefix("\(parent)[")
+    }
+
+    /// `a.b[0].c` → `["a.b[0].c", "a.b[0]", "a.b", "a"]`, matching `pathAncestors` in `Sub2ApiConfig.tsx`.
+    static func pathAncestors(_ path: String) -> [String] {
+        var out = [path]
+        var idx = path.endIndex
+        while idx > path.startIndex {
+            idx = path.index(before: idx)
+            if idx > path.startIndex, path[idx] == "." || path[idx] == "[" {
+                out.append(String(path[..<idx]))
+            }
+        }
+        return out
     }
 
     public mutating func removeField(_ path: String, configured: Bool) -> Bool {
@@ -347,26 +360,28 @@ public struct Sub2ApiConfigTabView: View {
             case editable, status, source_url, env, choices
         }
 
+        /// Only `path` is required: the shared Rust layer checks the response header, not each catalog entry,
+        /// so one missing key must not fail the whole page. A field without `editable` stays read-only.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             let path = try c.decode(String.self, forKey: .path)
-            let description = try c.decode(String.self, forKey: .description)
-            let env = try c.decode([String].self, forKey: .env)
+            let description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+            let env = try c.decodeIfPresent([String].self, forKey: .env) ?? []
             self.path = path
-            self.group = try c.decode(String.self, forKey: .group)
-            self.type = try c.decode(String.self, forKey: .type)
-            self.type_label = try c.decode(String.self, forKey: .type_label)
+            self.group = try c.decodeIfPresent(String.self, forKey: .group) ?? ""
+            self.type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+            self.type_label = try c.decodeIfPresent(String.self, forKey: .type_label) ?? ""
             self.description = description
-            self.range = try c.decode(String.self, forKey: .range)
-            self.default_text = try c.decode(String.self, forKey: .default_text)
+            self.range = try c.decodeIfPresent(String.self, forKey: .range) ?? ""
+            self.default_text = try c.decodeIfPresent(String.self, forKey: .default_text) ?? ""
             self.default_value = try c.decodeIfPresent(JSONValue.self, forKey: .default_value)
-            self.has_default = try c.decode(Bool.self, forKey: .has_default)
+            self.has_default = try c.decodeIfPresent(Bool.self, forKey: .has_default) ?? false
             self.nullable = try c.decodeIfPresent(Bool.self, forKey: .nullable)
-            self.sensitive = try c.decode(Bool.self, forKey: .sensitive)
-            self.internal = try c.decode(Bool.self, forKey: .internal)
-            self.editable = try c.decode(Bool.self, forKey: .editable)
-            self.status = try c.decode(String.self, forKey: .status)
-            self.source_url = try c.decode(String.self, forKey: .source_url)
+            self.sensitive = try c.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
+            self.internal = try c.decodeIfPresent(Bool.self, forKey: .internal) ?? false
+            self.editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+            self.status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+            self.source_url = try c.decodeIfPresent(String.self, forKey: .source_url) ?? ""
             self.env = env
             self.choices = try c.decodeIfPresent([String].self, forKey: .choices)
             self.searchHaystack = "\(path) \(description) \(env.joined(separator: " "))".lowercased()
@@ -402,6 +417,32 @@ public struct Sub2ApiConfigTabView: View {
         public var source: String
         public var environment: String?
         public var editable: Bool
+
+        public init(
+            configured: Bool,
+            yaml: JSONValue?,
+            effective: JSONValue?,
+            source: String,
+            environment: String?,
+            editable: Bool
+        ) {
+            self.configured = configured
+            self.yaml = yaml
+            self.effective = effective
+            self.source = source
+            self.environment = environment
+            self.editable = editable
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+            yaml = try c.decodeIfPresent(JSONValue.self, forKey: .yaml)
+            effective = try c.decodeIfPresent(JSONValue.self, forKey: .effective)
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+            environment = try c.decodeIfPresent(String.self, forKey: .environment)
+            editable = try c.decodeIfPresent(Bool.self, forKey: .editable) ?? false
+        }
     }
 
     public struct CatalogPayload: Codable, Sendable, Equatable {
@@ -580,10 +621,11 @@ public struct Sub2ApiConfigTabView: View {
     private var visibleFields: [CatalogField] {
         guard let doc = controller.session.document else { return [] }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let childrenByPath = doc.catalog.internalChildrenByPath
         return doc.catalog.fields.filter { f in
             if f.internal { return false }
             if q.isEmpty && f.group != selectedGroup { return false }
-            if !q.isEmpty && !f.searchHaystack.contains(q) {
+            if !Self.searchMatches(f, children: childrenByPath[f.path] ?? [], needle: q) {
                 return false
             }
             if filterMode == "configured" {
@@ -622,15 +664,44 @@ public struct Sub2ApiConfigTabView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
 
-            if let doc = controller.session.document, !doc.editable, !doc.reason.isEmpty {
+            if let notice = Self.reasonNotice(controller.session.document) {
                 Rectangle().fill(DS.line).frame(height: 1)
-                Text(doc.reason)
+                Text(notice.text)
                     .font(DS.fontCompactMedium)
-                    .foregroundStyle(DS.warn)
+                    .foregroundStyle(notice.warning ? DS.warn : DS.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.warnBg)
+                    .background(notice.warning ? DS.warnBg : DS.surfaceSubtle)
+            }
+
+            if !controller.session.issues.isEmpty {
+                Rectangle().fill(DS.line).frame(height: 1)
+                LinearBoundedScrollView(maxHeight: 120) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(controller.session.issues.enumerated()), id: \.offset) { _, issue in
+                            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                                Button {
+                                    locate(issue.path)
+                                } label: {
+                                    Text(verbatim: Self.issueLabel(issue))
+                                        .underline()
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.linearPlain)
+                                Text("：\(issue.message)")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(DS.fontCompact)
+                            .foregroundStyle(DS.bad)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background(DS.badBg)
             }
 
             Rectangle().fill(DS.line).frame(height: 1)
@@ -680,15 +751,13 @@ public struct Sub2ApiConfigTabView: View {
             bindConnectionIfNeeded()
         }
         .onChange(of: controller.session.issues) { _, nextIssues in
-            guard let first = nextIssues.first, let doc = controller.session.document else { return }
-            if let field = doc.catalog.fields.first(where: { $0.path == first.path || first.path.hasPrefix("\($0.path).") }) {
-                query = ""
-                if filterMode == "configured" && doc.values[field.path]?.configured != true && controller.session.draft[field.path] == nil {
-                    filterMode = "all"
-                }
-                selectedGroup = field.group
-                scrollTargetPath = field.path
-            }
+            guard let first = nextIssues.first(where: { !$0.path.isEmpty }) else { return }
+            locate(first.path)
+        }
+        .onChange(of: query) { _, next in
+            guard let doc = controller.session.document else { return }
+            let needle = next.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            expandedDescriptions.formUnion(Self.fieldsExpandedForSearch(doc, needle: needle))
         }
         .task(id: "\(connectionKey):\(active):\(online)") {
             bindConnectionIfNeeded()
@@ -893,9 +962,7 @@ public struct Sub2ApiConfigTabView: View {
         let fields = visibleFields
         let activeGroupLabel = doc.catalog.groups.first(where: { $0.id == selectedGroup })?.label ?? selectedGroup
         let isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let issuesByPath: [String: [HostFieldIssue]] = controller.session.issues.isEmpty
-            ? [:]
-            : Dictionary(grouping: controller.session.issues, by: \.path)
+        let issuesByPath = Self.issuesByField(controller.session.issues, fields: doc.catalog.fields)
         let prefixJumps = isSearching ? [] : groupJumpPrefixes(for: fields)
 
         return ScrollViewReader { scrollProxy in
@@ -993,6 +1060,80 @@ public struct Sub2ApiConfigTabView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Search covers the field's path, description and env names plus those of its internal sub-fields.
+    nonisolated static func searchMatches(_ field: CatalogField, children: [CatalogField], needle: String) -> Bool {
+        needle.isEmpty
+            || field.searchHaystack.contains(needle)
+            || children.contains { $0.searchHaystack.contains(needle) }
+    }
+
+    /// Public fields whose internal sub-fields match the search; their full description opens so the match is visible.
+    nonisolated static func fieldsExpandedForSearch(_ doc: ConfigDocumentDTO, needle: String) -> Set<String> {
+        guard !needle.isEmpty else { return [] }
+        var out = Set<String>()
+        for (path, children) in doc.catalog.internalChildrenByPath
+        where children.contains(where: { $0.searchHaystack.contains(needle) }) {
+            out.insert(path)
+        }
+        return out
+    }
+
+    nonisolated static func publicOwner(of path: String, in fields: [CatalogField]) -> CatalogField? {
+        guard !path.isEmpty else { return nil }
+        let byPath = Dictionary(fields.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        for anc in Sub2ApiConfigSession.pathAncestors(path) {
+            if let field = byPath[anc], !field.internal { return field }
+        }
+        return nil
+    }
+
+    /// Each issue shows on every public field that owns its path; issues without a path (whole-file checks
+    /// such as a changed revision or the 1 MiB limit) appear only in the global list.
+    nonisolated static func issuesByField(_ issues: [HostFieldIssue], fields: [CatalogField]) -> [String: [HostFieldIssue]] {
+        guard !issues.isEmpty else { return [:] }
+        let publicPaths = Set(fields.lazy.filter { !$0.internal }.map(\.path))
+        var map: [String: [HostFieldIssue]] = [:]
+        for issue in issues where !issue.path.isEmpty {
+            for anc in Sub2ApiConfigSession.pathAncestors(issue.path) where publicPaths.contains(anc) {
+                map[anc, default: []].append(issue)
+            }
+        }
+        return map
+    }
+
+    nonisolated static func issueLabel(_ issue: HostFieldIssue) -> String {
+        issue.path.isEmpty ? "配置" : issue.path
+    }
+
+    /// The document's reason shows whenever it is set: as a warning when it locks editing, as a plain notice otherwise.
+    nonisolated static func reasonNotice(_ doc: ConfigDocumentDTO?) -> (text: String, warning: Bool)? {
+        guard let doc, doc.available, !doc.reason.isEmpty else { return nil }
+        return (doc.reason, !doc.editable)
+    }
+
+    nonisolated static func operationFailed(_ status: String) -> Bool {
+        ["failed", "restore_failed", "restored"].contains(status)
+    }
+
+    private func locate(_ path: String) {
+        guard let doc = controller.session.document,
+              let field = Self.publicOwner(of: path, in: doc.catalog.fields)
+        else { return }
+        query = ""
+        let hiddenByFilter = (filterMode == "configured"
+            && doc.values[field.path]?.configured != true
+            && controller.session.draft[field.path] == nil)
+            || (filterMode == "changed" && controller.session.draft[field.path] == nil)
+        if hiddenByFilter {
+            filterMode = "all"
+        }
+        selectedGroup = field.group
+        if path != field.path {
+            expandedDescriptions.insert(field.path)
+        }
+        scrollTargetPath = field.path
     }
 
     nonisolated static func effectiveFieldValue(
@@ -1260,12 +1401,13 @@ public struct Sub2ApiConfigTabView: View {
             if let op = controller.session.hostOp, !op.status.isEmpty, op.status != "idle" {
                 Text("宿主机操作 (\(op.status))：\(op.message ?? "正在执行")")
                     .font(DS.fontCompactMedium)
-                    .foregroundStyle(op.status == "failed" ? DS.bad : DS.accent)
+                    .foregroundStyle(Self.operationFailed(op.status) ? DS.bad : DS.accent)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if !controller.session.errorText.isEmpty {
                 Text(controller.session.errorText)
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.bad)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if !controller.session.messageText.isEmpty {
                 Text(controller.session.messageText)
                     .font(DS.fontCompactMedium)
@@ -1275,6 +1417,13 @@ public struct Sub2ApiConfigTabView: View {
                     .font(DS.fontCompact)
                     .monospacedDigit()
                     .foregroundStyle(controller.session.draft.isEmpty ? DS.muted : DS.accent)
+            }
+
+            if !controller.session.issues.isEmpty {
+                Text("\(controller.session.issues.count) 项检查错误")
+                    .font(DS.fontCompactMedium)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.bad)
             }
 
             if !controller.session.draft.isEmpty {
