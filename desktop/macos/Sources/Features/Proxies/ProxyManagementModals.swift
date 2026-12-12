@@ -73,9 +73,9 @@ extension ProxyManagementTabView {
             }
             .sub2opsDialogFocus(canBackdropDismiss: !deleting, onEscape: { if !deleting { dismiss() } })
 
-        case .confirmExport(let selectedCount):
+        case .confirmExport(let scope):
             LinearModalCard(title: "导出 IP", width: 440, onClose: dismiss) {
-                Text("导出\(selectedCount > 0 ? "所选 \(selectedCount) 个 IP" : "当前筛选结果")。文件包含代理认证信息。")
+                Text(scope.prompt)
                     .font(DS.fontBody)
                     .foregroundStyle(DS.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -85,7 +85,7 @@ extension ProxyManagementTabView {
                     .buttonStyle(LinearButtonStyle(variant: .secondary))
                 Button("选择保存位置") {
                     dismiss()
-                    Task { await exportJSON() }
+                    Task { await exportJSON(scope) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary))
                 .disabled(!online)

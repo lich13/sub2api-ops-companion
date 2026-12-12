@@ -17,7 +17,7 @@ public struct ProxyManagementTabView: View {
         case credentials(ProxyManagedRow, ProxyCredentialsDTO)
         case accounts(ProxyManagedRow, [AccountIdentity])
         case results(String, [(name: String, ok: Bool, message: String)])
-        case confirmExport(selectedCount: Int)
+        case confirmExport(ExportScope)
         case confirmImport(JSONValue)
 
         var id: String {
@@ -29,7 +29,7 @@ public struct ProxyManagementTabView: View {
             case .credentials(let r, _): return "cred-\(r.id)"
             case .accounts(let r, _): return "acc-\(r.id)"
             case .results(let t, _): return "res-\(t)"
-            case .confirmExport(let n): return "export-\(n)"
+            case .confirmExport(let scope): return "export-\(scope.request)"
             case .confirmImport: return "import"
             }
         }
@@ -282,7 +282,7 @@ public struct ProxyManagementTabView: View {
                         LinearMenuEntry(id: "batch", title: "批量添加") { presentModal(.batchAdd) },
                         LinearMenuEntry(id: "import", title: "导入 JSON") { Task { await importJSON() } },
                         LinearMenuEntry(id: "export", title: selectedIds.isEmpty ? "导出筛选结果" : "导出所选") {
-                            presentModal(.confirmExport(selectedCount: selectedIds.count))
+                            presentModal(.confirmExport(exportScope))
                         },
                     ]
                 )

@@ -82,6 +82,31 @@ struct FeaturesParityTests {
         #expect(query.encoded() == "sort_by=name&sort_order=asc&page=3&page_size=50&search=hk&protocol=socks5&status=active")
     }
 
+    @Test("IP export uses the scope shown in the confirmation and stops if the selection or filter changed since")
+    func proxyExportScopeIsFixedAtConfirmation() {
+        var query = ProxyManagementTabView.ListQuery(
+            sortBy: "id", sortOrder: "desc", page: 1, pageSize: 20,
+            search: "", protocolFilter: "", statusFilter: ""
+        )
+        let confirmed = ProxyManagementTabView.ExportScope(query: query, selectedIds: [7, 3])
+        #expect(confirmed.prompt == "导出所选 2 个 IP。文件包含代理认证信息。")
+        #expect(confirmed.request == "ids=3,7")
+        #expect(confirmed.staleReason(current: ProxyManagementTabView.ExportScope(query: query, selectedIds: [3, 7])) == nil)
+
+        // A late list response pruned the selection: exporting now would write the whole filter instead.
+        let pruned = ProxyManagementTabView.ExportScope(query: query, selectedIds: [])
+        #expect(pruned.request == "sort_by=id&sort_order=desc")
+        #expect(confirmed.staleReason(current: pruned) == "导出范围已变化，请重新确认后导出")
+        #expect(confirmed.staleReason(current: ProxyManagementTabView.ExportScope(query: query, selectedIds: [3])) != nil)
+
+        let filtered = ProxyManagementTabView.ExportScope(query: query, selectedIds: [])
+        #expect(filtered.prompt == "导出当前筛选结果。文件包含代理认证信息。")
+        query.page = 4
+        #expect(filtered.staleReason(current: ProxyManagementTabView.ExportScope(query: query, selectedIds: [])) == nil)
+        query.statusFilter = "active"
+        #expect(filtered.staleReason(current: ProxyManagementTabView.ExportScope(query: query, selectedIds: [])) != nil)
+    }
+
     @Test("Editing an expired or status-less proxy keeps it inactive instead of silently re-enabling it")
     func proxyEditorDoesNotReactivateExpiredRows() throws {
         func row(_ status: String) throws -> ProxyManagedRow {
@@ -336,7 +361,35 @@ struct FeaturesParityTests {
             "connection_test_max_retries": .int(0),
         ]
         #expect(RecoveryDetectionTabView.belowMinimum(tooLow) == ["oauth_early_reset_interval_seconds", "oauth_recovery_test_concurrency"])
-        #expect(RecoveryDetectionTabView.belowMinimum(tooLow, skipping: ["oauth_early_reset_interval_seconds"]) == ["oauth_recovery_test_concurrency"])
+    }
+
+    @Test("Turning early reset off drops an invalid interval edit instead of submitting it, and keeps valid ones")
+    func recoveryLockedIntervalIsNotSubmittedWhenInvalid() {
+        let server: [String: JSONValue] = [
+            "oauth_early_reset_enabled": .bool(true),
+            "oauth_early_reset_interval_seconds": .int(30),
+            "oauth_recovery_test_concurrency": .int(2),
+        ]
+        func edit(
+            _ state: (draft: [String: JSONValue], changes: [String: JSONValue]),
+            _ key: String,
+            _ value: JSONValue
+        ) -> (draft: [String: JSONValue], changes: [String: JSONValue]) {
+            RecoveryDetectionTabView.applyingEdit(draft: state.draft, changes: state.changes, key: key, value: value, server: server)
+        }
+
+        var state = edit((server, [:]), "oauth_early_reset_interval_seconds", .int(1))
+        #expect(RecoveryDetectionTabView.belowMinimum(state.changes) == ["oauth_early_reset_interval_seconds"])
+        state = edit(state, "oauth_recovery_test_concurrency", .int(0))
+        state = edit(state, "oauth_early_reset_enabled", .bool(false))
+        #expect(state.changes == ["oauth_early_reset_enabled": .bool(false), "oauth_recovery_test_concurrency": .int(0)])
+        #expect(state.draft["oauth_early_reset_interval_seconds"] == .int(30))
+        // Whatever is still invalid is exactly what blocks saving; nothing invalid is hidden from the check.
+        #expect(RecoveryDetectionTabView.belowMinimum(state.changes) == ["oauth_recovery_test_concurrency"])
+
+        var valid = edit((server, [:]), "oauth_early_reset_interval_seconds", .int(5))
+        valid = edit(valid, "oauth_early_reset_enabled", .bool(false))
+        #expect(valid.changes == ["oauth_early_reset_enabled": .bool(false), "oauth_early_reset_interval_seconds": .int(5)])
     }
 
     @Test("Daily test time picker reads and writes HH:mm in Beijing time regardless of the Mac's time zone")
