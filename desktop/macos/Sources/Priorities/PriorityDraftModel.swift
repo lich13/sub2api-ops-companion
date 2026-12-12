@@ -64,9 +64,37 @@ extension PriorityOverviewReply {
         self.init(platforms: platforms, active_task: nil)
     }
 
-    public func withActiveTask(_ task: PriorityTaskReply?) -> PriorityOverviewReply {
-        PriorityOverviewReply(platforms: platforms, active_task: task)
+    /// Records a task reply as its platform's latest task, and as the active task while it is pending.
+    public func updatingTask(_ task: PriorityTaskReply) -> PriorityOverviewReply {
+        let active: PriorityTaskReply? = task.isPending ? task : (active_task?.id == task.id ? nil : active_task)
+        return PriorityOverviewReply(
+            platforms: platforms.map { group in
+                guard group.platform == task.platform else { return group }
+                return PriorityPlatformReply(
+                    platform: group.platform,
+                    parallelism: group.parallelism,
+                    version: group.version,
+                    items: group.items,
+                    last_task: task
+                )
+            },
+            active_task: active
+        )
     }
+
+    /// The task that was pending before this read and has finished since, if any.
+    public func finishedTask(previous: PriorityTaskReply?) -> PriorityTaskReply? {
+        guard let previous, previous.isPending,
+              let finished = platforms.first(where: { $0.last_task?.id == previous.id })?.last_task,
+              !finished.isPending
+        else { return nil }
+        return finished
+    }
+}
+
+public struct PriorityReprepareResult: Sendable, Equatable {
+    public var draft: PriorityPlatformDraft?
+    public var notice: String
 }
 
 public struct PrioritySlot: Codable, Sendable, Equatable {
@@ -158,6 +186,57 @@ public enum PriorityDraftLogic {
             }
         }
         return next
+    }
+
+    /// Re-check after a conflict or a finished task: keep the target order (from the draft, else from the
+    /// task's items) when the platform still has the same accounts; otherwise start from current values.
+    public static func reprepare(
+        previous: PriorityPlatformDraft?,
+        group: PriorityPlatformGroup?,
+        task: PriorityTask?
+    ) -> PriorityReprepareResult {
+        let target = previous?.ids ?? task?.items?.map(\.account_id)
+        guard let target, let group, samePriorityAccounts(ids: target, accounts: group.items) else {
+            return PriorityReprepareResult(
+                draft: nil,
+                notice: target == nil ? "已重新读取实际优先级，请核对后应用" : "账号集合已变化，已按当前优先级重新准备"
+            )
+        }
+        let width = group.parallelism ?? 1
+        var slots = previous?.slots
+        if slots == nil, width > 1, let items = task?.items {
+            let targetById = Dictionary(items.map { ($0.account_id, $0.target_priority) }, uniquingKeysWith: { _, last in last })
+            let retargeted = group.items.map { acc in
+                PriorityAccount(
+                    id: acc.id,
+                    name: acc.name,
+                    platform: acc.platform,
+                    type: acc.type,
+                    priority: targetById[acc.id] ?? acc.priority,
+                    version: acc.version,
+                    editable: acc.editable,
+                    reason: acc.reason,
+                    status: acc.status,
+                    schedulable: acc.schedulable
+                )
+            }
+            slots = prioritySlots(accounts: retargeted, width: width)
+        }
+        return PriorityReprepareResult(
+            draft: PriorityPlatformDraft(ids: target, version: group.version, accounts: group.items, parallelism: width, slots: slots),
+            notice: "已重新读取实际优先级，请核对后应用"
+        )
+    }
+
+    /// Why a row needs attention, preferring the live snapshot's state over the priority list's.
+    public static func accountHint(_ account: PriorityAccount, live: Account?) -> String? {
+        let schedulable = live?.schedulable ?? account.schedulable
+        let status = live?.status ?? account.status
+        guard !account.editable || !schedulable || status != "active" else { return nil }
+        if !account.editable { return account.reason.isEmpty ? "不可编辑" : account.reason }
+        if !schedulable { return "不可调度" }
+        if let label = live?.blockers.first?.label, !label.isEmpty { return label }
+        return PlatformMeta.accountStatusLabel(status)
     }
 
     public static func sortPlatforms(_ groups: [PriorityPlatformGroup]) -> [PriorityPlatformGroup] {

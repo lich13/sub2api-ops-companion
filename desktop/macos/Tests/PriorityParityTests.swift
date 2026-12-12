@@ -166,5 +166,132 @@ struct PriorityParityTests {
         #expect(store.removedAccountIds.isEmpty)
         #expect(store.accounts.map(\.id) == [1, 2])
     }
+
+    private func task(
+        _ id: String,
+        status: String,
+        reason: String = "",
+        verified: Int = 0,
+        total: Int = 3,
+        platform: String = "openai",
+        targets: [(id: Int, priority: Int)]? = nil
+    ) -> PriorityTask {
+        PriorityTask(
+            id: id, status: status, cancel_requested: false, reason: reason, total: total, change_count: total,
+            verified_count: verified, created_at: "", updated_at: "", completed_at: nil, platform: platform,
+            base: 1, parallelism: nil, waiting_reason: "", waiting_account_ids: [],
+            items: targets?.map {
+                PriorityItemReply(
+                    account_id: $0.id, account_name: "#\($0.id)", original_priority: $0.id, target_priority: $0.priority,
+                    observed_priority: nil, status: "verified", platform: platform
+                )
+            }
+        )
+    }
+
+    private let accounts = [
+        PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1),
+        PriorityAccount(id: 2, name: "B", platform: "openai", priority: 2),
+        PriorityAccount(id: 3, name: "C", platform: "openai", priority: 3),
+    ]
+
+    @Test("Re-checking keeps the target order while the platform has the same accounts")
+    func reprepareKeepsTargetOrder() {
+        let group = PriorityPlatformGroup(platform: "openai", items: accounts, version: "v2", parallelism: 1)
+        let checked = "已重新读取实际优先级，请核对后应用"
+
+        // A conflicting draft keeps its order and moves to the new version.
+        let draft = PriorityPlatformDraft(ids: [3, 1, 2], version: "v1", accounts: Array(accounts.prefix(2)), parallelism: 1)
+        let fromDraft = PriorityDraftLogic.reprepare(previous: draft, group: group, task: nil)
+        #expect(fromDraft.draft?.ids == [3, 1, 2])
+        #expect(fromDraft.draft?.version == "v2")
+        #expect(fromDraft.draft?.accounts == accounts)
+        #expect(fromDraft.notice == checked)
+
+        // Without a draft, the finished task's items give the order.
+        let finished = task("t1", status: "needs_confirmation", targets: [(2, 1), (3, 2), (1, 3)])
+        let fromTask = PriorityDraftLogic.reprepare(previous: nil, group: group, task: finished)
+        #expect(fromTask.draft?.ids == [2, 3, 1])
+        #expect(fromTask.draft?.slots == nil)
+        #expect(fromTask.notice == checked)
+
+        // With ties, the slots follow the task's target priorities.
+        let tied = PriorityPlatformGroup(platform: "openai", items: accounts, version: "v2", parallelism: 2)
+        let tiedTask = task("t2", status: "failed", targets: [(1, 1), (2, 1), (3, 2)])
+        let fromTies = PriorityDraftLogic.reprepare(previous: nil, group: tied, task: tiedTask)
+        #expect(fromTies.draft?.parallelism == 2)
+        #expect(fromTies.draft?.slots == [
+            PrioritySlot(priority: 1, id: 1), PrioritySlot(priority: 1, id: 2),
+            PrioritySlot(priority: 2, id: 3), PrioritySlot(priority: 2, id: nil),
+            PrioritySlot(priority: 3, id: nil), PrioritySlot(priority: 3, id: nil),
+        ])
+
+        // A different account set starts again from the current priorities.
+        let shrunk = PriorityPlatformGroup(platform: "openai", items: Array(accounts.prefix(2)), version: "v3", parallelism: 1)
+        let changed = PriorityDraftLogic.reprepare(previous: nil, group: shrunk, task: finished)
+        #expect(changed.draft == nil)
+        #expect(changed.notice == "账号集合已变化，已按当前优先级重新准备")
+
+        let nothing = PriorityDraftLogic.reprepare(previous: nil, group: group, task: nil)
+        #expect(nothing.draft == nil)
+        #expect(nothing.notice == checked)
+    }
+
+    @Test("A finished task's result names its status and the server's reason")
+    func taskResultMessages() {
+        #expect(PrioritiesPageView.taskResultMessage(task("t", status: "completed", verified: 3)) == "全部已确认 · 3/3 已确认")
+        #expect(
+            PrioritiesPageView.taskResultMessage(task("t", status: "failed", reason: "上游拒绝修改", verified: 1))
+                == "保存失败 · 1/3 已确认 · 上游拒绝修改"
+        )
+        #expect(PrioritiesPageView.taskResultMessage(task("t", status: "cancelled", reason: "已停止", verified: 2)) == "已停止 · 2/3 已确认")
+        #expect(PrioritiesPageView.taskResultMessage(task("t", status: "superseded")) == "待核对 · 0/3 已确认")
+    }
+
+    @Test("A task that finished while the page was away is found in the next read")
+    func finishedTaskDetection() {
+        let running = task("t1", status: "running")
+        let done = task("t1", status: "needs_confirmation", reason: "账号版本已变化", verified: 2)
+        let loaded = PriorityViewEnvelope(platforms: [
+            PriorityPlatformGroup(platform: "openai", items: accounts, last_task: done),
+            PriorityPlatformGroup(platform: "grok", items: [], last_task: task("t0", status: "completed", platform: "grok")),
+        ])
+        #expect(loaded.finishedTask(previous: running) == done)
+        #expect(loaded.finishedTask(previous: nil) == nil)
+        #expect(loaded.finishedTask(previous: done) == nil)
+        #expect(loaded.finishedTask(previous: task("t9", status: "queued")) == nil)
+        let stillRunning = PriorityViewEnvelope(platforms: [
+            PriorityPlatformGroup(platform: "openai", items: accounts, last_task: running),
+        ])
+        #expect(stillRunning.finishedTask(previous: running) == nil)
+
+        // A task reply becomes its platform's latest task; a finished one clears the active task.
+        let active = PriorityViewEnvelope(platforms: loaded.platforms, active_task: running)
+        let progressed = active.updatingTask(task("t1", status: "checking", verified: 1))
+        #expect(progressed.active_task?.status == "checking")
+        #expect(progressed.platforms.first?.last_task?.status == "checking")
+        let ended = active.updatingTask(done)
+        #expect(ended.active_task == nil)
+        #expect(ended.platforms.first?.last_task == done)
+        #expect(ended.platforms.last?.last_task?.id == "t0")
+    }
+
+    @Test("Row hints use the live account's state, blocker and status label")
+    func accountHints() {
+        let account = PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1, status: "error")
+        #expect(PriorityDraftLogic.accountHint(account, live: nil) == "异常")
+        #expect(PriorityDraftLogic.accountHint(account, live: Account(id: 1, name: "A", status: "active")) == nil)
+        #expect(PriorityDraftLogic.accountHint(account, live: Account(id: 1, name: "A", status: "rate_limited")) == "限流中")
+        let blocked = Account(
+            id: 1, name: "A", status: "error",
+            blockers: [AccountBlockerRecord(code: "rate_limit_reset_at", label: "限流至 12:00", until: nil)]
+        )
+        #expect(PriorityDraftLogic.accountHint(account, live: blocked) == "限流至 12:00")
+        #expect(PriorityDraftLogic.accountHint(account, live: Account(id: 1, name: "A", status: "active", schedulable: false)) == "不可调度")
+        let locked = PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1, editable: false, reason: "由模板锁定")
+        #expect(PriorityDraftLogic.accountHint(locked, live: Account(id: 1, name: "A", schedulable: false)) == "由模板锁定")
+        #expect(PriorityDraftLogic.accountHint(PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1, status: "custom"), live: nil) == "custom")
+        #expect(PlatformMeta.accountStatusLabel(nil) == "状态未知")
+    }
 }
 }

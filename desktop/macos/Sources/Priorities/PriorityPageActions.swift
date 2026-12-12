@@ -18,6 +18,7 @@ extension PrioritiesPageView {
         history[platform, default: []].append(existing)
         drafts[platform] = nextDraft
         notices[platform] = ""
+        requests.removeValue(forKey: platform)
         return true
     }
 
@@ -30,35 +31,76 @@ extension PrioritiesPageView {
         } else {
             drafts.removeValue(forKey: platform)
         }
+        requests.removeValue(forKey: platform)
     }
 
-    private func showTransientResult(platform: String, message: String) {
+    private func showTransientResult(platform: String, message: String, completed: Bool) {
         resultTasks[platform]?.cancel()
-        results[platform] = message
+        let note = ResultNote(message: message, completed: completed)
+        results[platform] = note
         resultTasks[platform] = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
-            if results[platform] == message {
+            if results[platform] == note {
                 results.removeValue(forKey: platform)
             }
             resultTasks.removeValue(forKey: platform)
         }
     }
 
+    /// Shows a finished task's result once and reloads the list and the snapshot.
+    private func finishTask(_ task: PriorityTask, loaded: PriorityViewEnvelope? = nil) async throws {
+        let capturedKey = store.connectionKey
+        guard !completedTaskIds.contains(task.id) else { return }
+        let next: PriorityViewEnvelope
+        if let loaded {
+            next = loaded
+        } else {
+            next = try await RustBridge.shared.api("GET", "/account-priorities?schema=2")
+        }
+        guard store.connectionKey == capturedKey, !completedTaskIds.contains(task.id) else { return }
+        completedTaskIds.insert(task.id)
+        view = next
+        showTransientResult(
+            platform: task.platform,
+            message: Self.taskResultMessage(task),
+            completed: task.status == "completed"
+        )
+        store.refresh()
+    }
+
     func readPriorities(repreparePlatform: String? = nil) async {
         guard store.state.online else { return }
         let capturedKey = store.connectionKey
+        let previousTask = view?.active_task
         loading = true
         error = ""
         defer { loading = false }
         do {
             let loaded: PriorityViewEnvelope = try await RustBridge.shared.api("GET", "/account-priorities?schema=2")
             guard store.connectionKey == capturedKey else { return }
+            if let finished = loaded.finishedTask(previous: previousTask) {
+                try await finishTask(finished, loaded: loaded)
+                guard store.connectionKey == capturedKey else { return }
+            }
             view = loaded
             if let rep = repreparePlatform {
-                drafts.removeValue(forKey: rep)
+                let group = loaded.platforms.first(where: { $0.platform == rep })
+                let previous = drafts[rep]
+                var task = group?.last_task
+                if previous == nil, let summary = task {
+                    task = try await RustBridge.shared.api("GET", "/account-priority-orders/\(summary.id)?schema=2")
+                    guard store.connectionKey == capturedKey else { return }
+                }
+                let prepared = PriorityDraftLogic.reprepare(previous: previous, group: group, task: task)
+                if let draft = prepared.draft {
+                    drafts[rep] = draft
+                } else {
+                    drafts.removeValue(forKey: rep)
+                }
                 history[rep] = []
-                notices[rep] = "已重新读取实际优先级，请核对后应用"
+                requests.removeValue(forKey: rep)
+                notices[rep] = prepared.notice
             }
         } catch {
             guard store.connectionKey == capturedKey else { return }
@@ -67,6 +109,7 @@ extension PrioritiesPageView {
     }
 
     func updateParallelism(group: PriorityPlatformGroup, next: Int) async {
+        guard !isBusy else { return }
         let capturedKey = store.connectionKey
         let clamped = max(1, min(8, next))
         settingParallelism = group.platform
@@ -96,37 +139,40 @@ extension PrioritiesPageView {
 
     func applyOrder(group: PriorityPlatformGroup, ids: [Int], targets: [Int], parallelism: Int, expectedVersion: String) async {
         let capturedKey = store.connectionKey
-        submittingPlatform = group.platform
+        let platform = group.platform
+        submittingPlatform = platform
         error = ""
         defer {
             if store.connectionKey == capturedKey {
                 submittingPlatform = ""
             }
         }
-        var body: [String: JSONValue] = [
-            "platform": .string(group.platform),
+        var fields: [String: JSONValue] = [
+            "platform": .string(platform),
             "ordered_account_ids": .array(ids.map { .int(Int64($0)) }),
             "parallelism": .int(Int64(parallelism)),
             "expected_version": .string(expectedVersion),
-            "request_id": .string(UUID().uuidString.lowercased()),
-            "client_id": .string(store.operations.clientId()),
         ]
         if parallelism > 1 {
-            body["target_priorities"] = .array(targets.map { .int(Int64($0)) })
+            fields["target_priorities"] = .array(targets.map { .int(Int64($0)) })
         }
+        let request = IdempotentRequest.reusing(
+            requests[platform],
+            signature: IdempotentRequest.signature(of: .object(fields))
+        )
+        requests[platform] = request
+        var body = fields
+        body["request_id"] = .string(request.id)
+        body["client_id"] = .string(store.operations.clientId())
         do {
             let task: PriorityTask = try await RustBridge.shared.api("POST", "/account-priority-orders?schema=2", body: .object(body))
             guard store.connectionKey == capturedKey else { return }
-            drafts.removeValue(forKey: group.platform)
-            history[group.platform] = []
-            if task.isPending {
-                view = view?.withActiveTask(task)
-            } else {
-                await readPriorities()
-                guard store.connectionKey == capturedKey else { return }
-                let label = Self.taskLabels[task.status] ?? "已完成"
-                showTransientResult(platform: group.platform, message: "\(label) · \(task.verified_count)/\(task.total) 已确认")
-                store.refresh()
+            view = view?.updatingTask(task)
+            drafts.removeValue(forKey: platform)
+            history[platform] = []
+            requests.removeValue(forKey: platform)
+            if !task.isPending {
+                try await finishTask(task)
             }
         } catch {
             guard store.connectionKey == capturedKey else { return }
@@ -163,28 +209,10 @@ extension PrioritiesPageView {
                 failures = 0
                 self.error = ""
                 if !next.isPending {
-                    let finalTask: PriorityTask
-                    do {
-                        finalTask = try await RustBridge.shared.api("GET", "/account-priority-orders/\(id)?schema=2")
-                    } catch {
-                        if !Task.isCancelled && store.connectionKey == capturedKey {
-                            store.report(error)
-                        }
-                        finalTask = next
-                    }
-                    guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
-                    await readPriorities()
-                    guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
-                    let label = Self.taskLabels[finalTask.status] ?? "已完成"
-                    let reasonSuffix = finalTask.waiting_reason.isEmpty ? "" : " · \(finalTask.waiting_reason)"
-                    showTransientResult(
-                        platform: finalTask.platform,
-                        message: "\(label) · \(finalTask.verified_count)/\(finalTask.total) 已确认\(reasonSuffix)"
-                    )
-                    store.refresh()
+                    try await finishTask(next)
                     return
                 }
-                view = view?.withActiveTask(next)
+                view = view?.updatingTask(next)
             } catch is CancellationError {
                 return
             } catch {
@@ -196,13 +224,14 @@ extension PrioritiesPageView {
     }
 
     func cancelTask(_ task: PriorityTask) async {
+        guard store.state.online, task.isPending else { return }
         let capturedKey = store.connectionKey
         do {
             let updated: PriorityTask = try await RustBridge.shared.api("POST", "/account-priority-orders/\(task.id)/cancel?schema=2", body: .object([:]))
             guard store.connectionKey == capturedKey else { return }
-            view = view?.withActiveTask(updated.isPending ? updated : nil)
+            view = view?.updatingTask(updated)
             if !updated.isPending {
-                await readPriorities()
+                try await finishTask(updated)
             }
         } catch {
             guard store.connectionKey == capturedKey else { return }
