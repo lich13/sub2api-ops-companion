@@ -19,6 +19,16 @@ docker compose run --rm --no-deps settlement /app/settlement migrate --check
 
 同一 schema 的兼容版本回滚时，先切回上一个 Rust 版本镜像，保留当前数据库和密钥。跨 schema 回滚须先核对版本兼容性；仅在确认切换后没有新的业务写入时，才能恢复升级前备份，避免丢失新订单或付款记录。同步中断会在下次完整核对时恢复；未完成的外部删除先核验账号状态，不直接重发删除请求。
 
+## v0.17.0：schema 11 与上游来源自动发现
+
+本版新增迁移 11：为 `upstream_sources` 增加 `access_token`、`auth` 兼容字段，为 `upstream_records` 增加默认值为 `0` 的 `tool_amount`，新增 `upstream_daily_rates`（sub2api 每日倍率）与 `upstream_discovery`（识别结果）两张表。迁移把 v0.16 已保存的 new-api 访问令牌移到 `access_token` 并标为令牌模式，sub2api 密钥保留原处；抓取代次、覆盖范围与已抓取记录不变，所以已有来源不需要重新回补。迁移 1–10 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。
+
+- **v0.16.x 不能直接打开 schema 11。** 切换前用新镜像在受保护副本上执行 `migrate --check` 与迁移，并以 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false` 启动，核对概览、周期明细、历史快照与财务表内容和升级前一致（只读实例不运行自动发现）。
+- 页面配置与 `PUT`／`DELETE /upstream-sources/{account_id}` 已移除。切换前先把 Sub2Ops 升级到 0.1.115 或更高版本并设置 `SUB2OPS_SETTLEMENT_TOKEN`，再在结算服务的 `.env` 中同时设置 `SETTLEMENT_COMPANION_URL`（如 `http://sub2api-ops-companion:18081`，不带 Nginx 的 `/sub2ops` 前缀）与相同的 `SETTLEMENT_COMPANION_TOKEN`，两者须在同一 Docker 网络。只设置其中一个时服务拒绝启动。
+- 切换后在运行状态核对 `upstream_companion.last_error_code` 为空，以及各账号的 `discovery`、`kind` 与 `auth`。v0.16 配置过、仍在 Sub2Ops 列表中的来源保持原代次；不在列表中的来源会被停用（记录保留），对应周期回到本地消费比例。有令牌的 new-api 来源首次识别后会重试令牌模式。
+- 需要补齐密钥模式拿不到的历史时，等运行状态显示该账号为 `new_api` 后再停服务执行 `upstream-import`；CSV 的“详情”列会解析工具调用费。
+- 若切换后尚无新业务写入（包括 CSV 导入与出单；自动发现与后台抓取写入的来源、识别结果和上游记录可重新生成，不算业务写入），可停止服务并用配套的升级前账本、密钥与 v0.16.x 镜像回退；已有新写入时保留当前账本修复，不恢复旧备份覆盖数据。核对完成后按“升级完成后的清理”处理验证副本与恢复材料。
+
 ## v0.16.0：schema 10 与上游实扣比例
 
 本版新增迁移 10：增加 `upstream_sequence`、`upstream_sources`、`upstream_generations`、`upstream_state`、`upstream_records`、`upstream_refunds`、`upstream_rate_spans` 七张表及索引，并为 `cycles` 增加默认值为 `auto` 的兼容字段 `upstream_basis`。迁移 1–9 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。升级不会自动创建上游来源；未配置来源的账号按原规则计算，已出单周期保持冻结。

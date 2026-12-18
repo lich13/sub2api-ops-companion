@@ -1,5 +1,35 @@
 # 更新日志
 
+## v0.17.0 · 2026-12-18
+
+### 新增
+
+- 上游来源自动发现：设置 `SETTLEMENT_COMPANION_URL` 与 `SETTLEMENT_COMPANION_TOKEN` 后，启动时和每 5 分钟从 Sub2Ops（0.1.115 起）读取 API Key 账号的地址与凭据，对有未结算周期的母账号和已有来源的账号自动识别 `new_api`（`/api/status`）、`sub2api_rate`（`/v1/sub2api/billing`）或 `unsupported`；识别结果按账号、地址与凭据缓存 6 小时。只有类型或站点变化才换抓取代次，更换密钥、令牌或读取方式不换代；账号从列表消失或不再受支持时停用来源并保留记录。
+- new-api 密钥模式：没有访问令牌或令牌被拒时，用 `sk` 密钥读取 `/api/log/token` 的最近 1000 条消费。不足 1000 条时覆盖没有下限，满 1000 条时从最早一条的下一秒开始；覆盖以外的本地记录按未匹配估算、可出单，只有未覆盖的尾段阻止出单。后台每 2 分钟抓取，即时补抓与上次间隔不足 60 秒时不再请求，遇到 429 或 `Retry-After` 暂停该来源。
+- sub2api 每日倍率：每 10 分钟读取 `/v1/usage` 的每日汇总并逐日保存最新值；没有倍率区段覆盖的本地记录改用当天（北京时间）的 `actual_cost / cost`。
+- 工具调用费：new-api 记录按 `other.tool_surcharges` 与分组倍率计算工具费，CSV 导入从“详情”列解析；工具费计入发起请求的用户，不计入估算未匹配记录的等效倍率。
+- 周期 `upstream` 摘要新增 `auth`、`refunds_available`、`tool_amount`、`tool_count` 与 `daily_matched_count`，分摊行新增 `tool_amount`。运行状态的 `upstream_sources` 改为列出识别过的账号（含不受支持的账号），新增 `account_name`、`auth`、`discovery`、`discovery_error`、`origin`、`generation`、`refunds_available`、`daily_days` 与 `checked_at`，并新增 `upstream_companion` 显示 Sub2Ops 读取状态。
+
+### 调整
+
+- 移除页面配置上游来源与 `PUT`／`DELETE /settlement/api/v1/upstream-sources/{account_id}`；历史审计记录照常显示。
+- 令牌被拒时自动改用密钥模式并在运行状态记录原因；Sub2Ops 中的令牌更换或重新识别时再试令牌模式，从密钥模式换回令牌模式会从周期起点重新回补以取回退款。
+- `upstream-import` 导入到自动发现的 `new_api` 来源，并解析“详情”列的工具调用费；“详情”格式无效时整份文件不写入。
+
+### 修复
+
+- 本版没有单独的缺陷修复。
+
+### 兼容性
+
+- SQLite schema 升级到 11（`LATEST = 11`），只新增上游来源的令牌与读取方式字段、上游记录的工具费字段，以及每日倍率与识别结果两张表；v0.16 已保存的访问令牌在迁移中移到新字段，抓取代次与已抓取记录不变。迁移 1–10 校验值、最大余数分摊算法、账务摘要字段顺序与全部固定向量（`tests/golden/`）保持不变。v0.16.x 不能打开 schema 11，升级与回退见 `docs/upgrade.md`。
+- 两个 Sub2Ops 变量须同时设置或都不设置；都不设置时不发现来源。结算服务与 Sub2Ops 须在同一 Docker 网络，并能出网访问上游 HTTPS 主机。
+
+### 验证
+
+- 新增 schema 10 账本升级测试，以及基于回环假 Sub2Ops、假 new-api 与假 sub2api 的集成测试，覆盖凭据接口令牌错误、三种识别结果、凭据不外泄、令牌模式与令牌被拒后改用密钥模式、密钥模式的 1000 条上限与覆盖、限流暂停与尾段阻止出单、每日倍率回退、接口与 CSV 两种来源的工具费、更换密钥不换代、换站点换代、账号离开列表后停用与恢复；单元测试覆盖 Sub2Ops 地址校验、路径拼接、工具费与每日汇总解析及覆盖合并。
+- 发布检查沿用 Rust 测试与 Clippy、前端测试与构建，以及 CI 中的隔离 PostgreSQL、E2E、Docker 和依赖安全检查。
+
 ## v0.16.0 · 2026-12-18
 
 ### 新增
