@@ -20,7 +20,7 @@ const PUBLISHED_MIGRATION_CHECKSUMS: [&str; 7] = [
     "8c11465571dfeb251884247febafc2852b4a292364e496afe69393a9caebec54",
     "f6a9788b9fb5818fef31c4866aa8716d43f9d2ecd637c09129658a45c5efb53b",
 ];
-const CURRENT_MIGRATION_VERSION: i64 = 9;
+const CURRENT_MIGRATION_VERSION: i64 = 10;
 
 #[derive(Debug, PartialEq)]
 struct EstimatedCycle {
@@ -332,7 +332,7 @@ async fn published_v7_upgrade_preserves_estimated_rows_issued_snapshots_and_amou
         .expect("inspect v7 ledger");
     assert_eq!(inspection.schema_version, 7);
     assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
-    assert_eq!(inspection.pending, vec![8, 9]);
+    assert_eq!(inspection.pending, vec![8, 9, 10]);
 
     let store = Store::open(&ledger).await.expect("upgrade v7 ledger");
     store.close().await;
@@ -416,8 +416,8 @@ async fn published_v8_upgrade_to_manual_billing_preserves_history() {
         .await
         .expect("inspect v8 ledger");
     assert_eq!(inspection.schema_version, 8);
-    assert_eq!(inspection.target_version, 9);
-    assert_eq!(inspection.pending, vec![9]);
+    assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
+    assert_eq!(inspection.pending, vec![9, 10]);
 
     let store = Store::open(&ledger).await.expect("upgrade v8 ledger");
     store.close().await;
@@ -441,7 +441,83 @@ async fn published_v8_upgrade_to_manual_billing_preserves_history() {
         );
     }
     let migrations = migration_pairs(&ledger).await;
-    assert_eq!(migrations.len(), 9);
+    assert_eq!(migrations.len(), CURRENT_MIGRATION_VERSION as usize);
     assert_eq!(migrations[7].0, 8);
     assert_eq!(migrations[8].0, 9);
+}
+
+async fn create_published_v9_ledger(path: &Path) {
+    create_published_v8_ledger(path).await;
+    let mut db = connect(path).await;
+    let manual_schema = migrations::MANUAL_BILLING_SCHEMA;
+    sqlx::raw_sql(manual_schema)
+        .execute(&mut db)
+        .await
+        .expect("apply published manual billing schema");
+    sqlx::query("INSERT INTO rust_schema_migrations(version,checksum,applied_at) VALUES(9,?,?)")
+        .bind(settlement::json::hash(manual_schema.as_bytes()))
+        .bind("published-v0.15.0")
+        .execute(&mut db)
+        .await
+        .expect("record published v9 migration");
+    db.close().await.expect("close published v9 ledger");
+}
+
+#[tokio::test]
+async fn published_v9_upgrade_adds_upstream_tables_without_touching_history() {
+    let temporary = TempDir::new().unwrap();
+    let ledger = temporary.path().join("settlement.sqlite3");
+    create_published_v9_ledger(&ledger).await;
+    add_estimated_cycle(&ledger).await;
+
+    let before_estimated = estimated_cycle(&ledger).await;
+    let before_settlements = settlement_snapshots(&ledger).await;
+    let before_orders = order_amounts(&ledger).await;
+    let before_migrations = migration_pairs(&ledger).await;
+    let inspection = migrations::inspect(&ledger)
+        .await
+        .expect("inspect v9 ledger");
+    assert_eq!(inspection.schema_version, 9);
+    assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
+    assert_eq!(inspection.pending, vec![10]);
+
+    let store = Store::open(&ledger).await.expect("upgrade v9 ledger");
+    store.close().await;
+
+    assert_eq!(estimated_cycle(&ledger).await, before_estimated);
+    assert_eq!(settlement_snapshots(&ledger).await, before_settlements);
+    assert_eq!(order_amounts(&ledger).await, before_orders);
+    assert_eq!(foreign_key_check(&ledger).await, 0);
+    let names = table_names(&ledger).await;
+    for table in [
+        "upstream_state",
+        "upstream_records",
+        "upstream_refunds",
+        "upstream_rate_spans",
+    ] {
+        assert!(names.iter().any(|name| name == table), "missing {table}");
+    }
+    assert!(
+        columns(&ledger, "cycles")
+            .await
+            .iter()
+            .any(|name| name == "upstream_basis")
+    );
+    let mut db = connect(&ledger).await;
+    let bases: Vec<String> = sqlx::query_scalar("SELECT DISTINCT upstream_basis FROM cycles")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    assert_eq!(bases, vec!["auto".to_owned()]);
+    let migrations = migration_pairs(&ledger).await;
+    assert_eq!(migrations.len(), CURRENT_MIGRATION_VERSION as usize);
+    assert_eq!(&migrations[..9], before_migrations.as_slice());
+    assert_eq!(migrations[9].0, 10);
+
+    let store = Store::open(&ledger)
+        .await
+        .expect("reopen upgraded v10 ledger");
+    store.close().await;
+    assert_eq!(migration_pairs(&ledger).await, migrations);
 }

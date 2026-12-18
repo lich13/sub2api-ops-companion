@@ -3,7 +3,7 @@ use crate::{backup, json::hash, time};
 use serde::Serialize;
 
 const HISTORY: &str = "CREATE TABLE IF NOT EXISTS rust_schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL)";
-const LATEST: i64 = 9;
+const LATEST: i64 = 10;
 
 const SYNC_SCHEMA: &str = r#"CREATE TABLE IF NOT EXISTS rust_sync_state (
     id INTEGER PRIMARY KEY CHECK(id=1),
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS vendor_bill_previews(
 );
 "#;
 
-const MANUAL_BILLING_SCHEMA: &str = r#"CREATE TABLE manual_bill_bases (
+pub const MANUAL_BILLING_SCHEMA: &str = r#"CREATE TABLE manual_bill_bases (
     id INTEGER PRIMARY KEY,
     cycle_id INTEGER REFERENCES cycles(id),
     vendor_period_id INTEGER REFERENCES vendor_periods(id),
@@ -144,6 +144,49 @@ CREATE TABLE manual_bill_drafts (
     created_at TEXT NOT NULL,
     CHECK ((cycle_id IS NULL) != (vendor_period_id IS NULL))
 );
+"#;
+
+pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_state (
+    account_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
+    covered_from TEXT,
+    covered_until TEXT,
+    last_attempt_at TEXT,
+    last_success_at TEXT,
+    last_error_code TEXT,
+    version INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE upstream_records (
+    account_id INTEGER NOT NULL,
+    request_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL,
+    cache_creation_tokens INTEGER NOT NULL,
+    amount TEXT NOT NULL,
+    PRIMARY KEY(account_id,request_id)
+);
+CREATE INDEX upstream_record_time ON upstream_records(account_id,created_at);
+CREATE TABLE upstream_refunds (
+    account_id INTEGER NOT NULL,
+    refund_key TEXT NOT NULL,
+    original_request_id TEXT NOT NULL,
+    refund_amount TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(account_id,refund_key)
+);
+CREATE INDEX upstream_refund_original ON upstream_refunds(account_id,original_request_id);
+CREATE TABLE upstream_rate_spans (
+    id INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL,
+    rate TEXT NOT NULL,
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL
+);
+CREATE INDEX upstream_rate_span_time ON upstream_rate_spans(account_id,start_at);
+ALTER TABLE cycles ADD COLUMN upstream_basis TEXT NOT NULL DEFAULT 'auto' CHECK(upstream_basis IN ('auto','local'));
 "#;
 
 const INDEX_CONVERGENCE: &str = r#"
@@ -220,6 +263,7 @@ fn checksum(version: i64) -> String {
         7 => OPERATIONS_SCHEMA,
         8 => VENDOR_SCHEMA,
         9 => MANUAL_BILLING_SCHEMA,
+        10 => UPSTREAM_SCHEMA,
         _ => "",
     };
     hash(bytes.as_bytes())
@@ -367,6 +411,9 @@ pub(super) async fn apply(db: &mut SqliteConnection) -> Result<()> {
                     .execute(&mut *db)
                     .await?;
             }
+            10 => {
+                sqlx::raw_sql(UPSTREAM_SCHEMA).execute(&mut *db).await?;
+            }
             _ => unreachable!(),
         }
         exec(
@@ -414,6 +461,7 @@ mod tests {
             "f6a9788b9fb5818fef31c4866aa8716d43f9d2ecd637c09129658a45c5efb53b",
             "82f898a4551e9db353c389a5f5d08b8de42ff4235cc763a29af7234c59d909e6",
             "59cdd9454199bb9eec9f4b76c866780d4a7975d82974cf95c44e1f6fd549f29b",
+            "fab838ec7c2cdc8dec04a2b3be897ada7de06a0db46bce683a20fab443f6dcb3",
         ];
         for (idx, expected_checksum) in expected.iter().enumerate() {
             assert_eq!(checksum(idx as i64 + 1), *expected_checksum);
