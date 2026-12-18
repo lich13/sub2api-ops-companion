@@ -218,6 +218,21 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
             </b>
           </span>
         )}
+        {!!value.daily_matched_count && value.daily_matched_count > 0 && (
+          <span>
+            按日倍率 <b>{value.daily_matched_count} 笔</b>
+          </span>
+        )}
+        {!!value.tool_count && value.tool_count > 0 && (
+          <span title="上游工具调用费已含在上游实扣中，由发起请求的使用者承担">
+            工具调用{" "}
+            <b>
+              {value.tool_count} 笔
+              {value.tool_amount != null && `，${usd(value.tool_amount)}`}
+              （计入发起人）
+            </b>
+          </span>
+        )}
         {value.refund_amount != null && Number(value.refund_amount) > 0 && (
           <span>
             上游退款 <b>{usd(value.refund_amount)}</b>
@@ -225,6 +240,9 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
         )}
       </div>
       {fallback && !local && <p className="upstream-notice">{fallback}</p>}
+      {value.refunds_available === false && !local && (
+        <p className="upstream-notice">此来源只取得消耗记录，未含退款</p>
+      )}
     </>
   );
 }
@@ -341,13 +359,20 @@ function UpstreamRowDetail({
     return null;
   }
   const local = Number(share.consumption);
+  const tool = Number(share.tool_amount ?? 0);
+  // Tool-call fees are included in upstream_amount but are not part of the token multiplier.
   const weight =
-    Number(share.upstream_amount ?? 0) + Number(share.estimated_amount ?? 0);
+    Number(share.upstream_amount ?? 0) +
+    Number(share.estimated_amount ?? 0) -
+    tool;
   return (
     <small className="upstream-detail">
       本地 {usd(share.consumption)}
       {share.upstream_amount != null &&
         ` · ${upstream.label} ${usd(share.upstream_amount)}`}
+      {share.upstream_amount != null &&
+        tool > 0 &&
+        `（含工具调用 ${usd(share.tool_amount!)}）`}
       {share.estimated_amount != null &&
         Number(share.estimated_amount) !== 0 &&
         ` · 估算 ${usd(share.estimated_amount)}`}
