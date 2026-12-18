@@ -167,6 +167,17 @@ describe("credential-bearing writes", () => {
   const ok = { ok: true, status: 200, json: async () => ({ account_id: 452 }) };
   const keys = (fetcher: ReturnType<typeof vi.fn>) =>
     fetcher.mock.calls.map((c) => c[1].headers["Idempotency-Key"]);
+  // The Map.prototype.set spy also sees vitest's own worker bookkeeping; keep only retry-key entries.
+  const retryEntries = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls
+      .filter(
+        ([, value]) =>
+          typeof value === "object" &&
+          value !== null &&
+          "key" in value &&
+          "expires" in value,
+      )
+      .map(([signature, value]) => `${String(signature)} ${JSON.stringify(value)}`);
 
   it("retries with the same key while only a digest of the request is remembered", async () => {
     const sets = vi.spyOn(Map.prototype, "set");
@@ -188,10 +199,10 @@ describe("credential-bearing writes", () => {
     expect(retry).toBe(first);
     expect(other).not.toBe(first);
     expect(afterSuccess).toBe(first);
-    const remembered = sets.mock.calls.map((call) => JSON.stringify(call));
+    const remembered = retryEntries(sets);
     expect(remembered.length).toBeGreaterThan(0);
+    expect(remembered.every((value) => value.startsWith("sha256:"))).toBe(true);
     expect(remembered.some((value) => value.includes(secret))).toBe(false);
-    expect(remembered.some((value) => value.includes("sha256:"))).toBe(true);
   });
 
   it("expires a remembered credential retry key and never tracks it without hashing support", async () => {
@@ -216,6 +227,6 @@ describe("credential-bearing writes", () => {
     await expect(saveUpstreamSource(468, body)).rejects.toMatchObject({ status: 503 });
     await expect(saveUpstreamSource(468, body)).rejects.toMatchObject({ status: 503 });
     expect(keys(fetcher).slice(3)).toEqual(["fixture-key-1", "fixture-key-2"]);
-    expect(sets).not.toHaveBeenCalled();
+    expect(retryEntries(sets)).toEqual([]);
   });
 });
