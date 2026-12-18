@@ -115,7 +115,14 @@ describe("Allocation with an upstream basis", () => {
   });
 
   it("shows tool-call fees, daily-rate matches and missing refunds, and excludes tool fees from the multiplier", async () => {
-    const share = (userId: number, name: string, consumption: string, upstream: string, tool: string | null): Share => ({
+    const share = (
+      userId: number,
+      name: string,
+      consumption: string,
+      upstream: string,
+      tool: string | null,
+      toolCount?: number | null,
+    ): Share => ({
       user_id: userId,
       user_name: name,
       consumption,
@@ -125,6 +132,7 @@ describe("Allocation with an upstream basis", () => {
       upstream_amount: upstream,
       estimated_amount: "0",
       tool_amount: tool,
+      ...(toolCount !== undefined ? { tool_count: toolCount } : {}),
     });
     const withTools: Calculation = {
       cycle,
@@ -132,9 +140,11 @@ describe("Allocation with an upstream basis", () => {
       total_consumption: "6.00",
       record_count: 6,
       allocations: [
-        share(1, "Tool user", "4.00", "0.80", "0.20"),
-        share(2, "Plain user", "1.00", "0.15", "0"),
-        share(3, "Old row user", "1.00", "0.15", null),
+        share(1, "Tool user", "4.00", "0.80", "0.20", 2),
+        share(2, "Plain user", "1.00", "0.15", "0", 0),
+        share(3, "Old row user", "1.00", "0.15", null, null),
+        // Rows computed before per-user tool_count existed only carry the amount.
+        share(4, "Pre-count user", "1.00", "0.25", "0.10"),
       ],
       upstream: {
         kind: "new_api",
@@ -162,9 +172,10 @@ describe("Allocation with an upstream basis", () => {
     expect(dom.host!.querySelector(".upstream-notice")?.textContent).toBe("此来源只取得消耗记录，未含退款");
     const details = Array.from(dom.host!.querySelectorAll(".upstream-detail")).map(el => el.textContent);
     expect(details).toEqual([
-      "本地 $4.00 · 上游实扣 $0.80（含工具调用 $0.20） · 等效倍率 0.15×",
+      "本地 $4.00 · 上游实扣 $0.80（含工具调用 2 笔 $0.20） · 等效倍率 0.15×",
       "本地 $1.00 · 上游实扣 $0.15 · 等效倍率 0.15×",
       "本地 $1.00 · 上游实扣 $0.15 · 等效倍率 0.15×",
+      "本地 $1.00 · 上游实扣 $0.25（含工具调用 $0.10） · 等效倍率 0.15×",
     ]);
 
     await dom.render(
@@ -177,7 +188,9 @@ describe("Allocation with an upstream basis", () => {
             label: "倍率估算",
             tool_amount: "0",
             tool_count: 0,
-            refunds_available: true,
+            // A rate source also reports api_key without refunds; that is not a consumption-log limit.
+            auth: "api_key",
+            refunds_available: false,
             daily_matched_count: 3,
           },
         }}
@@ -187,6 +200,9 @@ describe("Allocation with an upstream basis", () => {
     expect(text).toContain("按日倍率 3 笔");
     expect(text).not.toContain("工具调用 0");
     expect(text).not.toContain("未含退款");
+
+    await dom.render(<Allocation value={{ ...withTools, upstream: { ...withTools.upstream!, auth: "access_token", refunds_available: true } }} />);
+    expect(dom.host!.textContent).not.toContain("未含退款");
 
     await dom.render(<Allocation value={{ ...withTools, upstream: { ...withTools.upstream!, basis: "local", status: null } }} />);
     expect(dom.host!.textContent).not.toContain("未含退款");

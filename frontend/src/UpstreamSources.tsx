@@ -6,6 +6,11 @@ const kindNames: Record<string, string> = {
   sub2api_rate: "倍率估算",
 };
 const authNames: Record<string, string> = {
+  access_token: "访问令牌",
+  api_key: "API Key",
+};
+// Only new-api sources read a consumption log, whose scope depends on the credential.
+const newApiAuthNames: Record<string, string> = {
   access_token: "访问令牌（含退款）",
   api_key: "API Key（仅消耗、最近 1000 笔）",
 };
@@ -32,10 +37,13 @@ function CompanionStatus({ value }: { value: UpstreamCompanion }) {
       </p>
     );
   }
+  if (!value.last_success_at) {
+    return <p className="upstream-companion">Sub2Ops 已设置，尚未读取</p>;
+  }
   return (
     <p className="upstream-companion">
       Sub2Ops 已连接，{value.accounts ?? "—"} 个 API Key 账号，最后读取{" "}
-      {value.last_success_at ? date(value.last_success_at) : "—"}
+      {date(value.last_success_at)}
     </p>
   );
 }
@@ -67,7 +75,10 @@ export function UpstreamSources({
             类型 <b>{label(kindNames, s.kind)}</b>
           </span>
           <span>
-            凭据 <b>{label(authNames, s.auth)}</b>
+            凭据{" "}
+            <b>
+              {label(s.kind === "new_api" ? newApiAuthNames : authNames, s.auth)}
+            </b>
           </span>
           {s.origin && (
             <span>

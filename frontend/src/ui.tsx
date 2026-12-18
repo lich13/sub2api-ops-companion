@@ -240,7 +240,7 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
         )}
       </div>
       {fallback && !local && <p className="upstream-notice">{fallback}</p>}
-      {value.refunds_available === false && !local && (
+      {value.kind === "new_api" && value.auth === "api_key" && !local && (
         <p className="upstream-notice">此来源只取得消耗记录，未含退款</p>
       )}
     </>
@@ -360,6 +360,7 @@ function UpstreamRowDetail({
   }
   const local = Number(share.consumption);
   const tool = Number(share.tool_amount ?? 0);
+  const toolCount = share.tool_count ?? 0;
   // Tool-call fees are included in upstream_amount but are not part of the token multiplier.
   const weight =
     Number(share.upstream_amount ?? 0) +
@@ -371,8 +372,8 @@ function UpstreamRowDetail({
       {share.upstream_amount != null &&
         ` · ${upstream.label} ${usd(share.upstream_amount)}`}
       {share.upstream_amount != null &&
-        tool > 0 &&
-        `（含工具调用 ${usd(share.tool_amount!)}）`}
+        (toolCount > 0 || tool > 0) &&
+        `（含工具调用${toolCount > 0 ? ` ${toolCount} 笔` : ""}${share.tool_amount != null ? ` ${usd(share.tool_amount)}` : ""}）`}
       {share.estimated_amount != null &&
         Number(share.estimated_amount) !== 0 &&
         ` · 估算 ${usd(share.estimated_amount)}`}

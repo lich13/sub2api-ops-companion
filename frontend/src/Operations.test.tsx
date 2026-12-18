@@ -222,7 +222,7 @@ describe("OperationStatus", () => {
     expect(sourceRows()[0].querySelector(".is-warning")).toBeNull();
     for (const text of [
       "类型 倍率估算",
-      "凭据 API Key（仅消耗、最近 1000 笔）",
+      "凭据 API Key",
       "覆盖 尚未覆盖",
       "最后成功 尚未成功",
       "最新倍率 0.06×",
@@ -230,6 +230,7 @@ describe("OperationStatus", () => {
     ]) {
       expect(rows[1]).toContain(text);
     }
+    expect(rows[1]).not.toContain("仅消耗");
     expect(sourceRows()[1].querySelector(".is-warning")?.textContent).toContain("错误 http_502");
     expect(rows[2]).toContain("账号 #500");
     expect(rows[2]).toContain("识别 不支持（无法识别上游类型）");
@@ -292,9 +293,15 @@ describe("OperationStatus", () => {
       false,
     ],
     [
-      "connected before the first read",
+      "configured but not read yet",
       { enabled: true, last_attempt_at: null, last_success_at: null, last_error_code: null, accounts: null },
-      "Sub2Ops 已连接，— 个 API Key 账号，最后读取 —",
+      "Sub2Ops 已设置，尚未读取",
+      false,
+    ],
+    [
+      "attempted without a successful read",
+      { enabled: true, last_attempt_at: "2026-12-18T00:05:00.000Z", last_success_at: null, last_error_code: null, accounts: 4 },
+      "Sub2Ops 已设置，尚未读取",
       false,
     ],
   ])("shows the Sub2Ops companion status when %s", async (_name, companion, expected, warning) => {
@@ -316,6 +323,7 @@ describe("OperationStatus", () => {
     await mount(<OperationStatus />);
     const line = dom.host!.querySelector<HTMLElement>(".upstream-sources .upstream-companion")!;
     expect(line.textContent).toContain(expected);
+    if (!companion.last_success_at) expect(line.textContent).not.toContain("已连接");
     expect(line.classList.contains("is-warning")).toBe(warning);
     for (const broken of ["undefined", "null", "NaN", "Invalid Date"]) {
       expect(line.textContent).not.toContain(broken);
@@ -355,6 +363,8 @@ describe("OperationStatus", () => {
             { ...base, account_id: 468, account_name: "CSV only", kind: "new_api", discovery: "ok", discovery_error: null },
             { ...base, account_id: 469, discovery: "unsupported", discovery_error: "not_listed" },
             { ...base, account_id: 470, discovery_error: "token_rejected:http_401" },
+            { ...base, account_id: 471, account_name: "Key only", kind: "new_api", auth: "api_key", discovery: "ok", discovery_error: null },
+            { ...base, account_id: 472, account_name: "Token", kind: "new_api", auth: "access_token", discovery: "ok", discovery_error: null },
           ],
         }),
       ),
@@ -367,6 +377,8 @@ describe("OperationStatus", () => {
     expect(rows[0]).toContain("凭据 —");
     expect(rows[1]).toContain("识别 不支持（not_listed）");
     expect(rows[2]).toContain("识别 错误（token_rejected:http_401）");
+    expect(rows[3]).toContain("凭据 API Key（仅消耗、最近 1000 笔）");
+    expect(rows[4]).toContain("凭据 访问令牌（含退款）");
     for (const broken of ["undefined", "null", "NaN", "Invalid Date"]) {
       expect(rows.join("")).not.toContain(broken);
     }
