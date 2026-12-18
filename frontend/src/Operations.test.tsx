@@ -2,6 +2,7 @@
 
 import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setCsrf } from "./api";
 import { AuditLog, OperationStatus } from "./Operations";
 import {
   deferred,
@@ -206,6 +207,291 @@ describe("OperationStatus", () => {
 
     await mount(<OperationStatus />);
     expect(dom.host!.querySelector(".upstream-sources")).toBeNull();
+  });
+});
+
+const sourceAccounts = [
+  { id: 468, name: "Apizn", deleted: false },
+  { id: 452, name: "Zacard", deleted: false },
+  { id: 500, name: "Removed parent", deleted: true },
+];
+
+function statusWith(sources: unknown[]) {
+  return {
+    last_sync: null,
+    sync_error: null,
+    accounts: { checked_at: null, error: null },
+    pending_deletions: 0,
+    checkpoint: null,
+    upstream_sources: sources,
+  };
+}
+
+function source(overrides: Record<string, unknown> = {}) {
+  return {
+    account_id: 452,
+    account_name: "Zacard",
+    kind: "sub2api_rate",
+    base_url: "https://rate.example.invalid",
+    has_credential: true,
+    token_name: null,
+    user_id: null,
+    enabled: true,
+    version: 3,
+    updated_at: "2026-12-18T00:00:00.000Z",
+    covered_from: null,
+    covered_until: null,
+    last_attempt_at: null,
+    last_success_at: null,
+    last_error_code: null,
+    latest_rate: "0.06",
+    latest_record_at: null,
+    ...overrides,
+  };
+}
+
+function openDialog() {
+  const found = dom.host!.querySelector<HTMLElement>("dialog[open]");
+  if (!found) throw new Error("dialog not open");
+  return found;
+}
+
+function buttonIn(root: Element, text: string) {
+  const found = Array.from(root.querySelectorAll<HTMLButtonElement>("button"))
+    .find(value => value.textContent?.trim() === text);
+  if (!found) throw new Error(`button not found: ${text}`);
+  return found;
+}
+
+function fieldIn(root: Element, text: string) {
+  const label = Array.from(root.querySelectorAll("label"))
+    .find(value => value.textContent?.includes(text));
+  const field = label?.querySelector<HTMLInputElement>("input") ?? label?.querySelector<HTMLSelectElement>("select");
+  if (!field) throw new Error(`field not found: ${text}`);
+  return field;
+}
+
+async function press(element: HTMLElement) {
+  await act(async () => {
+    element.click();
+    await Promise.resolve();
+  });
+  await flush();
+}
+
+function requests(fetcher: { mock: { calls: Parameters<typeof fetch>[] } }, method: string) {
+  return fetcher.mock.calls
+    .filter(([, init]) => init?.method === method)
+    .map(([input, init]) => ({
+      path: String(input),
+      headers: init?.headers as Record<string, string>,
+      body: JSON.parse(String(init?.body)),
+    }));
+}
+
+describe("Upstream source management", () => {
+  afterEach(() => setCsrf(""));
+
+  it("adds a new-api source for an unconfigured parent account and shows the saved row", async () => {
+    setCsrf("csrf-fixture", 9);
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/operations/status")) return response(statusWith([source()]));
+      if (path.endsWith("/upstream-sources/468") && init?.method === "PUT") {
+        return response(source({
+          account_id: 468,
+          account_name: "Apizn",
+          kind: "new_api",
+          base_url: "https://ai.example.invalid",
+          token_name: "team",
+          user_id: "42",
+          version: 1,
+          latest_rate: null,
+        }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} loadAccounts={vi.fn()} />);
+    expect(sourceRows()).toHaveLength(1);
+    await press(buttonIn(dom.host!, "新增来源"));
+
+    const dialog = openDialog();
+    const account = fieldIn(dialog, "母账号") as HTMLSelectElement;
+    expect(Array.from(account.options).map(option => option.textContent)).toEqual(["Apizn"]);
+    const secret = fieldIn(dialog, "访问令牌") as HTMLInputElement;
+    expect(secret.type).toBe("password");
+    expect(secret.getAttribute("autocomplete")).toBe("off");
+    expect(secret.placeholder).toBe("选填");
+    expect(dialog.textContent).toContain("不填时不自动抓取，仅供管理员用命令导入 CSV");
+    expect(dialog.textContent).toContain("旧版 new-api 需要");
+
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai.example.invalid");
+    setInputValue(secret, "tok-fixture-secret");
+    setInputValue(fieldIn(dialog, "令牌名称") as HTMLInputElement, "team");
+    setInputValue(fieldIn(dialog, "用户 ID") as HTMLInputElement, "42");
+    await press(buttonIn(dialog, "保存"));
+
+    const [put] = requests(fetcher, "PUT");
+    expect(put.path).toBe("/settlement/api/v1/upstream-sources/468");
+    expect(put.body).toEqual({
+      version: null,
+      kind: "new_api",
+      base_url: "https://ai.example.invalid",
+      credential: "tok-fixture-secret",
+      token_name: "team",
+      user_id: "42",
+      enabled: true,
+    });
+    expect(put.headers["X-CSRF-Token"]).toBe("csrf-fixture");
+    expect(put.headers["Idempotency-Key"]).toBeTruthy();
+    expect(dom.host!.querySelector("dialog")).toBeNull();
+    expect(sourceRows().map(row => row.querySelector("strong")?.textContent)).toEqual([
+      "Zacard · Sub2API · 倍率估算",
+      "Apizn · new-api · 上游实扣",
+    ]);
+    expect(dom.host!.textContent).not.toContain("tok-fixture-secret");
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain("tok-fixture-secret");
+    expect(window.location.href).not.toContain("tok-fixture-secret");
+  });
+
+  it("edits a source without resending a blank credential and marks it disabled", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/operations/status")) {
+        return response(statusWith([
+          source({ account_id: 468, account_name: "Apizn", kind: "new_api", token_name: "team", user_id: null, version: 3 }),
+          source({ has_credential: false }),
+        ]));
+      }
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        return response(source({ account_id: 468, account_name: "Apizn", ...body, has_credential: true, version: 4 }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    const [apizn, zacard] = sourceRows();
+
+    await press(buttonIn(zacard, "编辑"));
+    expect((fieldIn(openDialog(), "sk 密钥") as HTMLInputElement).placeholder).toBe("未设置");
+    await press(buttonIn(openDialog(), "取消"));
+
+    await press(buttonIn(apizn, "编辑"));
+    const dialog = openDialog();
+    expect((fieldIn(dialog, "母账号") as HTMLInputElement).value).toBe("Apizn");
+    expect((fieldIn(dialog, "访问令牌") as HTMLInputElement).placeholder).toBe("已设置，留空不修改");
+    expect((fieldIn(dialog, "令牌名称") as HTMLInputElement).value).toBe("team");
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai2.example.invalid");
+    await press(fieldIn(dialog, "启用"));
+    expect(dialog.textContent).toContain("停用后不再抓取");
+    await press(buttonIn(dialog, "保存"));
+
+    const [put] = requests(fetcher, "PUT");
+    expect(put.path).toBe("/settlement/api/v1/upstream-sources/468");
+    expect(put.body).toEqual({
+      version: 3,
+      kind: "new_api",
+      base_url: "https://ai2.example.invalid",
+      token_name: "team",
+      user_id: null,
+      enabled: false,
+    });
+    expect(put.body).not.toHaveProperty("credential");
+    expect(sourceRows()[0].textContent).toContain("已停用");
+    expect(sourceRows()[0].textContent).toContain("https://ai2.example.invalid");
+  });
+
+  it("asks for confirmation before deleting and then removes the row", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith("/operations/status")) return response(statusWith([source()]));
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    await press(buttonIn(sourceRows()[0], "删除"));
+    const dialog = openDialog();
+    expect(dialog.textContent).toContain("确定删除「Zacard」的上游来源？");
+    expect(dialog.textContent).toContain("已抓取的记录保留，相关周期改回本地消费比例");
+    expect(requests(fetcher, "DELETE")).toHaveLength(0);
+
+    await press(buttonIn(dialog, "取消"));
+    expect(dom.host!.querySelector("dialog")).toBeNull();
+    expect(requests(fetcher, "DELETE")).toHaveLength(0);
+
+    await press(buttonIn(sourceRows()[0], "删除"));
+    await press(buttonIn(openDialog(), "确认删除"));
+    const [del] = requests(fetcher, "DELETE");
+    expect(del.path).toBe("/settlement/api/v1/upstream-sources/452");
+    expect(del.body).toEqual({ version: 3 });
+    expect(sourceRows()).toHaveLength(0);
+    expect(dom.host!.textContent).toContain("尚未配置上游来源");
+  });
+
+  it("shows a refresh hint on a version conflict, reloads the list, and clears the typed credential", async () => {
+    let statusCalls = 0;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) {
+        statusCalls += 1;
+        return response(statusWith([source({ version: statusCalls === 1 ? 3 : 5 })]));
+      }
+      if (init?.method === "PUT") return response({ detail: "上游来源版本已变化" }, 409);
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    const dialog = openDialog();
+    const secret = fieldIn(dialog, "sk 密钥") as HTMLInputElement;
+    setInputValue(secret, "sk-fixture-secret");
+    await press(buttonIn(dialog, "保存"));
+
+    expect(requests(fetcher, "PUT")[0].body).toMatchObject({ version: 3, credential: "sk-fixture-secret" });
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("上游来源已被修改，列表已刷新，请关闭后重新编辑");
+    expect(secret.value).toBe("");
+    expect(statusCalls).toBe(2);
+    expect(dom.host!.querySelector("dialog[open]")).not.toBeNull();
+  });
+
+  it("requires https and an sk key for new sub2api sources before sending anything", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) return response(statusWith([]));
+      if (init?.method === "PUT") return response(source({ account_id: 468, account_name: "Apizn" }));
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    expect(dom.host!.textContent).toContain("尚未配置上游来源");
+    await press(buttonIn(dom.host!, "新增来源"));
+    const dialog = openDialog();
+    expect(Array.from((fieldIn(dialog, "母账号") as HTMLSelectElement).options).map(option => option.textContent))
+      .toEqual(["Apizn", "Zacard"]);
+    setSelectValue(fieldIn(dialog, "类型") as HTMLSelectElement, "sub2api_rate");
+    await flush();
+    expect((fieldIn(dialog, "sk 密钥") as HTMLInputElement).placeholder).toBe("必填");
+    expect(dialog.textContent).not.toContain("令牌名称");
+
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "http://rate.example.invalid");
+    await press(buttonIn(dialog, "保存"));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("上游地址必须以 https:// 开头");
+
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://rate.example.invalid");
+    await press(buttonIn(dialog, "保存"));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Sub2API 来源必须填写 sk 密钥");
+    expect(requests(fetcher, "PUT")).toHaveLength(0);
+
+    setInputValue(fieldIn(dialog, "sk 密钥") as HTMLInputElement, "sk-fixture");
+    await press(buttonIn(dialog, "保存"));
+    expect(requests(fetcher, "PUT")[0]).toMatchObject({
+      path: "/settlement/api/v1/upstream-sources/468",
+      body: { version: null, kind: "sub2api_rate", credential: "sk-fixture", token_name: null, user_id: null, enabled: true },
+    });
   });
 });
 
