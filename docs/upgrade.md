@@ -19,6 +19,14 @@ docker compose run --rm --no-deps settlement /app/settlement migrate --check
 
 同一 schema 的兼容版本回滚时，先切回上一个 Rust 版本镜像，保留当前数据库和密钥。跨 schema 回滚须先核对版本兼容性；仅在确认切换后没有新的业务写入时，才能恢复升级前备份，避免丢失新订单或付款记录。同步中断会在下次完整核对时恢复；未完成的外部删除先核验账号状态，不直接重发删除请求。
 
+## v0.16.0：schema 10 与上游实扣比例
+
+本版新增迁移 10：增加 `upstream_sources`、`upstream_state`、`upstream_records`、`upstream_refunds`、`upstream_rate_spans` 五张表及索引，并为 `cycles` 增加默认值为 `auto` 的兼容字段 `upstream_basis`。迁移 1–9 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。升级不会自动创建上游来源；未配置来源的账号按原规则计算，已出单周期保持冻结。
+
+- **v0.15.x 不能直接打开 schema 10。** 切换前用新镜像在受保护副本上执行 `migrate --check` 与迁移，并以 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false` 启动，核对概览、周期明细、历史快照与财务表内容和升级前一致。
+- 上游来源在切换后由管理员在页面配置；配置前确认容器可以出网访问上游 HTTPS 主机。来源凭据以当前会话密钥加密保存，备份与恢复时账本和密钥须配套。首次配置后，周期在回补完成前可能短暂显示“回补中”。
+- 若切换后尚无新业务写入（包括来源配置、CSV 导入与出单），可停止服务并用配套的升级前账本、密钥与 v0.15.x 镜像回退；已有新写入时保留当前账本修复，不恢复旧备份覆盖数据。核对完成后按“升级完成后的清理”处理验证副本与恢复材料。
+
 ## v0.15.0：沿用 schema 9 与首屏加速、索引收敛
 
 本版继续沿用 SQLite schema 9（`LATEST = 9`），迁移 1–9 校验值与表结构零变更，无新增版本化数据库迁移，也不重写任何历史订单、分摊快照或对冲记录。首次启动 `v0.15.0` 时，服务会在绑定 HTTP 端口前于写事务内幂等补建 9 条热路径二级与部分索引（`cycle_settlement`、`deletion_status_id`、`notification_user_id`、`session_expires`、`session_user_expires`、`vendor_period_open`、`expense_open`、`order_payer_id`、`order_creditor_id`），并执行 `PRAGMA optimize`；后续重启通过核对 `sqlite_schema` 自动跳过冗余 DDL。

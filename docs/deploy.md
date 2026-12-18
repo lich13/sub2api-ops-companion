@@ -76,6 +76,27 @@ Rust、Node.js 和 pnpm 跟随当前稳定版，构建依赖沿用提交的锁�
 
 水位线、指纹和消费副本在同一次发布事务中更新。同步失败保留上一批有效结果，并显示同步错误；重新启动会完整核对。较老记录的原地修改最迟在每日对账发现，正式预览与结算始终单独复核所选账期。历史消费副本不会随源日志清理而删除。
 
+## 上游实扣来源
+
+上游实扣比例的来源在页面中按母账号配置并保存在账本里，不使用环境变量；规则与接口见[结算规则](rules.md#上游实扣比例)。服务只对来源发起 GET 请求：new-api 读取 `/api/status` 与 `/api/log/self`，sub2api 读取 `/v1/sub2api/billing`。容器需要能通过 HTTPS 访问这些上游主机（出网 443，含 DNS 解析）；请求超时 15 秒，不跟随重定向。后台任务每 60 秒补抓一次，失败时最长退避到 3 分钟；`SETTLEMENT_BACKGROUND=false` 时不运行后台补抓，但预览与出单前的即时补抓仍会执行；只读实例不运行后台补抓。
+
+凭据以会话密钥加密保存。轮换会话密钥后旧密钥仍保留在密钥集中，已保存的凭据继续可用；若归档或丢失对应旧密钥，运行状态会显示 `credential_unreadable`，在页面重新填写凭据即可。
+
+接口无法覆盖的历史区间，可在服务停止时导入 new-api 控制台导出的 CSV。该账号须已配置 `new_api` 来源（可不填凭据，作为仅导入来源）：
+
+```sh
+docker compose stop settlement
+docker compose run --rm --no-deps -v "$PWD/export.csv:/import/export.csv:ro" settlement \
+  /app/settlement upstream-import --account-id 100 --file /import/export.csv --utc-offset +08:00
+docker compose up -d
+```
+
+- 导入文件须对容器用户（UID 10002）可读。CSV 使用 UTF-8（可带 BOM），表头须包含 `时间`、`类型`、`模型`、`输入 Token`、`输出 Token`、`缓存读取`、`缓存写入`、`费用`、`请求 ID`。`时间` 为 `YYYY-MM-DD HH:MM:SS`，按 `--utc-offset`（默认 `+08:00`）换算；`费用` 为美元额度，可带 `$`，最多六位小数。
+- 只导入“消耗”与“退款”行；“退款”行的请求 ID 为原请求，金额为退款额。错误、系统、充值等其他类型计数后忽略。输入 Token 记为 `输入 Token − 缓存读取`。
+- 任一行无效时整份文件不写入，报错只给出行号与列名。重复导入、与接口抓取重叠的消费和退款只计一次。
+- 覆盖范围默认取文件中最早到最晚的时间，可用 `--covered-from`／`--covered-until` 指定。与已有覆盖重叠或相接时合并；不相接时拒绝导入，需先补齐中间记录。
+- 命令持有账本独占锁，成功后输出一行 JSON 摘要（新增、更新、未变、重复退款、忽略行数、覆盖范围与金额合计），不输出请求 ID。
+
 ## 访问与发布安全
 
 SSO 默认每个客户端 IP 每分钟 30 次；业务写入默认每个已验证用户每分钟 120 次，超限返回 `429` 和 `Retry-After: 60`。可分别用 `SETTLEMENT_SSO_PER_MINUTE`、`SETTLEMENT_WRITES_PER_MINUTE` 调整。内存限流表最多保存 10000 个活跃身份，满额时拒绝新的身份请求，过期后释放。
