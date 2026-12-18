@@ -130,6 +130,77 @@ describe("OperationStatus", () => {
       ),
     ).toEqual(["消费同步异常"]);
   });
+
+  it("lists each upstream source with coverage, last success, latest rate or record, and error code", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        response({
+          last_sync: "2026-12-18T00:00:00.000Z",
+          sync_error: null,
+          accounts: { checked_at: "2026-12-18T00:00:00.000Z", error: null },
+          pending_deletions: 0,
+          checkpoint: null,
+          upstream_sources: [
+            {
+              account_id: 468,
+              kind: "new_api",
+              covered_from: "2026-12-16T03:07:50.000Z",
+              covered_until: "2026-12-18T00:00:00.000Z",
+              last_attempt_at: "2026-12-18T00:00:30.000Z",
+              last_success_at: "2026-12-18T00:00:30.000Z",
+              last_error_code: null,
+              latest_rate: null,
+              latest_record_at: "2026-12-17T23:59:58.000Z",
+            },
+            {
+              account_id: 452,
+              kind: "sub2api_rate",
+              covered_from: null,
+              covered_until: null,
+              last_attempt_at: "2026-12-18T00:01:00.000Z",
+              last_success_at: null,
+              last_error_code: "http_502",
+              latest_rate: "0.06",
+              latest_record_at: null,
+            },
+          ],
+        }),
+      ),
+    );
+
+    await mount(<OperationStatus />);
+    const rows = Array.from(dom.host!.querySelectorAll<HTMLElement>(".upstream-sources > div"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("账号 #468 · new-api · 上游实扣");
+    expect(rows[0].textContent).toContain("最新记录");
+    expect(rows[0].textContent).not.toContain("尚未成功");
+    expect(rows[0].querySelector(".is-warning")).toBeNull();
+    expect(rows[1].textContent).toContain("账号 #452 · Sub2API · 倍率估算");
+    expect(rows[1].textContent).toContain("覆盖 尚未覆盖");
+    expect(rows[1].textContent).toContain("最后成功 尚未成功");
+    expect(rows[1].textContent).toContain("最新倍率 0.06×");
+    expect(rows[1].querySelector(".is-warning")?.textContent).toContain("错误 http_502");
+    expect(dom.host!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("omits the upstream section when the status has no sources", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        response({
+          last_sync: null,
+          sync_error: null,
+          accounts: { checked_at: null, error: null },
+          pending_deletions: 0,
+          checkpoint: null,
+        }),
+      ),
+    );
+
+    await mount(<OperationStatus />);
+    expect(dom.host!.querySelector(".upstream-sources")).toBeNull();
+  });
 });
 
 describe("AuditLog", () => {
