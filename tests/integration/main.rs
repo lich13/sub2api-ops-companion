@@ -20,6 +20,7 @@ mod session_security;
 mod source_reconciliation;
 mod source_stream;
 mod unmatched_export;
+mod upstream_feed;
 mod vendor_groups;
 mod vendor_migrations;
 mod vendor_safety;
