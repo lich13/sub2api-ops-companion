@@ -65,6 +65,7 @@ pub fn runtime_settings(
         bark_valid: true,
         base_url: base_url.into(),
         verify_url: String::new(),
+        settlement_token: None,
     }
 }
 
@@ -87,6 +88,7 @@ pub fn operation_settings(
         bark_valid: true,
         base_url: base_url.into(),
         verify_url: String::new(),
+        settlement_token: None,
     }
 }
 
@@ -105,6 +107,7 @@ pub fn offline_bank_settings(root: &Path) -> Settings {
         bark_valid: false,
         base_url: String::new(),
         verify_url: String::new(),
+        settlement_token: None,
     }
 }
 

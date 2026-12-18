@@ -150,6 +150,33 @@ fn token(raw: &Value, id: i64) -> Result<Option<String>> {
         _ => Err(Error::new(503, "余额查询凭据配置无效")),
     }
 }
+/// The credentials an API Key account calls upstream with: a child account
+/// (`parent_account_id` column or `extra.parent_account_id`) uses its parent's.
+/// Returns the declared parent ID with the effective credentials.
+pub(crate) fn effective_credentials(row: &Value) -> Result<(Option<i64>, &Value)> {
+    let parent =
+        integer(&row["parent_account_id"]).or_else(|| integer(&row["extra"]["parent_account_id"]));
+    if parent.is_some() && row["effective_parent_id"].is_null() {
+        return Err(Error::new(409, "父账号不可用，请检查账号配置"));
+    }
+    Ok((
+        parent,
+        if parent.is_some() {
+            &row["parent_credentials"]
+        } else {
+            &row["credentials"]
+        },
+    ))
+}
+/// Base URL (without trailing slashes) and key of effective credentials.
+pub(crate) fn upstream(credentials: &Value) -> (String, String) {
+    (
+        text_value(&credentials["base_url"])
+            .trim_end_matches('/')
+            .to_owned(),
+        text_value(&credentials["api_key"]).to_owned(),
+    )
+}
 pub fn settings_request(value: &Value, account: bool) -> Result<()> {
     use sub2ops_protocol::messages::{AccountQuotaBody, GlobalQuotaBody};
     if account {
@@ -324,6 +351,11 @@ impl Service {
             access_token: value
         }))
     }
+    /// Saved account access tokens, all read from one snapshot of the config.
+    pub(crate) fn access_tokens(&self) -> Result<impl Fn(i64) -> Result<Option<String>>> {
+        let raw = self.config.read_shared()?;
+        Ok(move |id| token(&raw, id))
+    }
 
     pub(crate) fn save_settings_validated(&self, value: &Value, id: Option<i64>) -> Result<Value> {
         let changed = self.config.transaction(|raw| {
@@ -370,10 +402,7 @@ impl Service {
     }
     pub fn input(&self, id: i64, credentials: &Value, owner: &Value) -> Result<Query> {
         let access = token(self.config.read_shared()?.as_ref(), id)?;
-        let base = text_value(&credentials["base_url"])
-            .trim_end_matches('/')
-            .to_owned();
-        let key = text_value(&credentials["api_key"]).to_owned();
+        let (base, key) = upstream(credentials);
         Ok(Query {
             clock: self.clock.clone(),
             id: id.to_string(),
@@ -1463,18 +1492,10 @@ impl crate::runtime::Runtime {
         if row["type"] != "apikey" {
             return Err(Error::new(422, "该账号不是 API Key 账号"));
         }
-        let parent = integer(&row["parent_account_id"])
-            .or_else(|| integer(&row["extra"]["parent_account_id"]));
-        if parent.is_some() && row["effective_parent_id"].is_null() {
-            return Err(Error::new(409, "父账号不可用，请检查账号配置"));
-        }
+        let (parent, credentials) = effective_credentials(row)?;
         self.key_quota.input(
             id,
-            if parent.is_some() {
-                &row["parent_credentials"]
-            } else {
-                &row["credentials"]
-            },
+            credentials,
             &json!({"id":row["id"],"platform":row["platform"],"type":row["type"],
                 "parent_account_id":parent,"effective_parent_id":row["effective_parent_id"]}),
         )

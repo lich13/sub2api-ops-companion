@@ -228,9 +228,17 @@ pub(super) async fn json_response<T: serde::Serialize>(
 }
 
 pub fn router(runtime: Arc<Runtime>) -> Router {
-    Router::new()
+    let mut router = Router::new()
         .route("/healthz", get(health))
-        .route("/api/desktop/v1/{*path}", any(desktop))
+        .route("/api/desktop/v1/{*path}", any(desktop));
+    // Without a token the route is absent and answers like any unknown path.
+    if runtime.settings.settlement_token.is_some() {
+        router = router.route(
+            crate::settlement::PATH,
+            any(crate::settlement::upstream_credentials),
+        );
+    }
+    router
         .fallback(|| async { Error::new(404, "Not Found") })
         .layer(from_fn(desktop_response))
         .with_state(runtime)

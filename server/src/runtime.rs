@@ -1027,6 +1027,7 @@ mod tests {
             bark_valid: true,
             base_url: "http://127.0.0.1:9".into(),
             verify_url: String::new(),
+            settlement_token: None,
         };
         let runtime = super::Runtime::new(settings).await.unwrap();
 

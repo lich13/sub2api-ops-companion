@@ -58,6 +58,7 @@ pub mod runtime;
 mod runtime_hooks;
 pub mod security;
 pub mod settings;
+pub mod settlement;
 mod snapshot;
 pub mod sql;
 pub mod store;

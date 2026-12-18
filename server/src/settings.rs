@@ -41,6 +41,8 @@ pub struct Settings {
     pub bark_valid: bool,
     pub base_url: String,
     pub verify_url: String,
+    /// Enables the internal settlement route; see `crate::settlement`.
+    pub settlement_token: Option<crate::settlement::Token>,
 }
 
 const USAGE_CONCURRENCY: (&str, i64, i64, i64) = ("oauth_usage_refresh_concurrency", 4, 1, 16);
@@ -265,6 +267,12 @@ impl Settings {
             eprintln!("startup_diagnostic resource=bark_config error_code=optional_config_invalid");
         }
         let bark = json!({"enabled":enabled,"device_key":key,"server_url":url});
+        let settlement_token = crate::settlement::Token::parse(
+            env.get(crate::settlement::TOKEN_ENV).map(String::as_str),
+        )
+        .inspect_err(|_| {
+            eprintln!("startup_diagnostic resource=settlement_token error_code=invalid_format");
+        })?;
         Ok(Self {
             database_url: env
                 .get("DATABASE_URL")
@@ -297,6 +305,7 @@ impl Settings {
             verify_url: get("SUB2API_VERIFY_BASE_URL", "")
                 .trim_end_matches('/')
                 .to_owned(),
+            settlement_token,
         })
     }
 
