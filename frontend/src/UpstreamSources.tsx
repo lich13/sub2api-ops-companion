@@ -17,6 +17,15 @@ const kindNames: Record<string, string> = {
   sub2api_rate: "Sub2API · 倍率估算",
 };
 const CONFLICT = "上游来源已被修改，列表已刷新，请关闭后重新编辑";
+const ORIGIN_CHANGED = "更换上游地址需要重新填写令牌";
+
+function urlOrigin(value: string) {
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return "";
+  }
+}
 
 function accountName(source: UpstreamSource, accounts?: SourceAccount[]) {
   return (
@@ -64,10 +73,21 @@ function SourceForm({
   const [error, setError] = useState("");
   const selectedAccount = accountId || choices[0]?.id || 0;
   const kindChanged = !!source && source.kind !== kind;
-  const keepsCredential = !!source?.has_credential && !kindChanged;
+  // A stored credential must never follow the source to a different scheme/host/port.
+  const originChanged =
+    !!source?.base_url && urlOrigin(baseUrl) !== urlOrigin(source.base_url);
+  const keepsCredential =
+    !!source?.has_credential && !kindChanged && !originChanged;
   const needsCredential =
     (kind === "sub2api_rate" && !keepsCredential) ||
-    (kindChanged && !!source?.has_credential);
+    (!!source?.has_credential && (kindChanged || originChanged));
+  const credentialHint = !source?.has_credential
+    ? ""
+    : kindChanged
+      ? "类型已变更，请重新填写令牌"
+      : originChanged
+        ? ORIGIN_CHANGED
+        : "";
   const dirty =
     !!credential ||
     accountId !== initial.accountId ||
@@ -100,11 +120,7 @@ function SourceForm({
     }
     const secret = credential.trim();
     if (needsCredential && !secret) {
-      setError(
-        kind === "sub2api_rate"
-          ? "Sub2API 来源必须填写 sk 密钥"
-          : "类型已变更，请重新填写令牌",
-      );
+      setError(credentialHint || "Sub2API 来源必须填写 sk 密钥");
       return;
     }
     setCredential("");
@@ -197,7 +213,7 @@ function SourceForm({
                 ? keepsCredential
                   ? "已设置，留空不修改"
                   : source.has_credential
-                    ? "类型已变更，请重新填写"
+                    ? "必填"
                     : "未设置"
                 : kind === "sub2api_rate"
                   ? "必填"
@@ -208,6 +224,9 @@ function SourceForm({
             onChange={(e) => setCredential(e.target.value)}
           />
         </label>
+        {credentialHint && (
+          <p className="field-hint warning-text">{credentialHint}</p>
+        )}
         <p className="field-hint">
           {kind === "new_api"
             ? "令牌可不填：不填时不自动抓取，仅供管理员用命令导入 CSV。服务只发只读请求。"

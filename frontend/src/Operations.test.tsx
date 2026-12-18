@@ -361,7 +361,7 @@ describe("Upstream source management", () => {
       const path = String(input);
       if (path.endsWith("/operations/status")) {
         return response(statusWith([
-          source({ account_id: 468, account_name: "Apizn", kind: "new_api", token_name: "team", user_id: null, version: 3 }),
+          source({ account_id: 468, account_name: "Apizn", kind: "new_api", base_url: "https://ai.example.invalid", token_name: "team", user_id: null, version: 3 }),
           source({ has_credential: false }),
         ]));
       }
@@ -385,7 +385,7 @@ describe("Upstream source management", () => {
     expect((fieldIn(dialog, "母账号") as HTMLInputElement).value).toBe("Apizn");
     expect((fieldIn(dialog, "访问令牌") as HTMLInputElement).placeholder).toBe("已设置，留空不修改");
     expect((fieldIn(dialog, "令牌名称") as HTMLInputElement).value).toBe("team");
-    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai2.example.invalid");
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai.example.invalid/v1");
     await press(fieldIn(dialog, "启用"));
     expect(dialog.textContent).toContain("停用后不再抓取");
     await press(buttonIn(dialog, "保存"));
@@ -395,14 +395,14 @@ describe("Upstream source management", () => {
     expect(put.body).toEqual({
       version: 3,
       kind: "new_api",
-      base_url: "https://ai2.example.invalid",
+      base_url: "https://ai.example.invalid/v1",
       token_name: "team",
       user_id: null,
       enabled: false,
     });
     expect(put.body).not.toHaveProperty("credential");
     expect(sourceRows()[0].textContent).toContain("已停用");
-    expect(sourceRows()[0].textContent).toContain("https://ai2.example.invalid");
+    expect(sourceRows()[0].textContent).toContain("https://ai.example.invalid/v1");
   });
 
   it("asks for confirmation before deleting and then removes the row", async () => {
@@ -456,6 +456,49 @@ describe("Upstream source management", () => {
     expect(secret.value).toBe("");
     expect(statusCalls).toBe(2);
     expect(dom.host!.querySelector("dialog[open]")).not.toBeNull();
+  });
+
+  it("requires a new credential when the upstream origin changes but not for a path-only change", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) {
+        return response(statusWith([source({ account_id: 468, account_name: "Apizn", kind: "new_api", base_url: "https://ai.example.invalid" })]));
+      }
+      if (init?.method === "PUT") {
+        return response(source({ account_id: 468, account_name: "Apizn", kind: "new_api", ...JSON.parse(String(init.body)), version: 4 }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    let dialog = openDialog();
+    const baseUrl = fieldIn(dialog, "上游地址") as HTMLInputElement;
+    const secret = fieldIn(dialog, "访问令牌") as HTMLInputElement;
+
+    for (const moved of ["https://other.example.invalid", "https://ai.example.invalid:8443", "http://ai.example.invalid"]) {
+      setInputValue(baseUrl, moved);
+      expect(dialog.textContent).toContain("更换上游地址需要重新填写令牌");
+      expect(secret.placeholder).toBe("必填");
+    }
+    setInputValue(baseUrl, "https://other.example.invalid/api");
+    await press(buttonIn(dialog, "保存"));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("更换上游地址需要重新填写令牌");
+    expect(requests(fetcher, "PUT")).toHaveLength(0);
+
+    setInputValue(secret, "tok-moved");
+    await press(buttonIn(dialog, "保存"));
+    expect(requests(fetcher, "PUT")[0].body).toMatchObject({ base_url: "https://other.example.invalid/api", credential: "tok-moved", version: 3 });
+
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    dialog = openDialog();
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://other.example.invalid/v2/");
+    expect(dialog.textContent).not.toContain("更换上游地址需要重新填写令牌");
+    expect((fieldIn(dialog, "访问令牌") as HTMLInputElement).placeholder).toBe("已设置，留空不修改");
+    await press(buttonIn(dialog, "保存"));
+    const second = requests(fetcher, "PUT")[1].body;
+    expect(second).toMatchObject({ base_url: "https://other.example.invalid/v2/", version: 4 });
+    expect(second).not.toHaveProperty("credential");
   });
 
   it("requires https and an sk key for new sub2api sources before sending anything", async () => {
