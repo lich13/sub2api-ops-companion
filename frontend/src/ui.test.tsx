@@ -102,12 +102,127 @@ describe("Allocation with an upstream basis", () => {
     expect(text).toContain("上游平均倍率 0.06×");
     expect(text).toContain("本地 $4.00 · 倍率估算 $0.50 · 估算 $0.10 · 等效倍率 0.15×");
     expect(text).toContain("Zero share user");
+    // Snapshots computed before automatic discovery lack tool/refund/daily fields.
+    for (const absent of ["工具调用", "按日倍率", "未含退款", "undefined", "NaN"]) {
+      expect(text).not.toContain(absent);
+    }
 
     await dom.render(<Allocation value={{ ...withUpstream, upstream: undefined }} />);
     text = dom.host!.textContent ?? "";
     expect(text).not.toContain("分摊依据");
     expect(text).not.toContain("等效倍率");
     expect(text).not.toContain("Zero share user");
+  });
+
+  it("shows tool-call fees, daily-rate matches and missing refunds, and excludes tool fees from the multiplier", async () => {
+    const share = (userId: number, name: string, consumption: string, upstream: string, tool: string | null): Share => ({
+      user_id: userId,
+      user_name: name,
+      consumption,
+      amount_fen: 1_000 * userId,
+      share: String(userId / 10),
+      self_covered: false,
+      upstream_amount: upstream,
+      estimated_amount: "0",
+      tool_amount: tool,
+    });
+    const withTools: Calculation = {
+      cycle,
+      end: "2026-12-18T00:00:00Z",
+      total_consumption: "6.00",
+      record_count: 6,
+      allocations: [
+        share(1, "Tool user", "4.00", "0.80", "0.20"),
+        share(2, "Plain user", "1.00", "0.15", "0"),
+        share(3, "Old row user", "1.00", "0.15", null),
+      ],
+      upstream: {
+        kind: "new_api",
+        label: "上游实扣",
+        status: "ok",
+        basis: "auto",
+        covered_until: "2026-12-17T23:59:00Z",
+        available: true,
+        auth: "api_key",
+        matched_count: 6,
+        matched_local_amount: "6",
+        matched_upstream_amount: "1.1",
+        ratio: "0.15",
+        tool_amount: "0.2",
+        tool_count: 2,
+        refunds_available: false,
+        daily_matched_count: 0,
+      },
+    };
+
+    await dom.render(<Allocation value={withTools} />);
+    let text = dom.host!.textContent ?? "";
+    expect(text).toContain("工具调用 2 笔，$0.20（计入发起人）");
+    expect(text).not.toContain("按日倍率");
+    expect(dom.host!.querySelector(".upstream-notice")?.textContent).toBe("此来源只取得消耗记录，未含退款");
+    const details = Array.from(dom.host!.querySelectorAll(".upstream-detail")).map(el => el.textContent);
+    expect(details).toEqual([
+      "本地 $4.00 · 上游实扣 $0.80（含工具调用 $0.20） · 等效倍率 0.15×",
+      "本地 $1.00 · 上游实扣 $0.15 · 等效倍率 0.15×",
+      "本地 $1.00 · 上游实扣 $0.15 · 等效倍率 0.15×",
+    ]);
+
+    await dom.render(
+      <Allocation
+        value={{
+          ...withTools,
+          upstream: {
+            ...withTools.upstream!,
+            kind: "sub2api_rate",
+            label: "倍率估算",
+            tool_amount: "0",
+            tool_count: 0,
+            refunds_available: true,
+            daily_matched_count: 3,
+          },
+        }}
+      />,
+    );
+    text = dom.host!.textContent ?? "";
+    expect(text).toContain("按日倍率 3 笔");
+    expect(text).not.toContain("工具调用 0");
+    expect(text).not.toContain("未含退款");
+
+    await dom.render(<Allocation value={{ ...withTools, upstream: { ...withTools.upstream!, basis: "local", status: null } }} />);
+    expect(dom.host!.textContent).not.toContain("未含退款");
+  });
+
+  it("renders a local-basis cycle of a CSV-only source with null auth and null tool/daily fields", async () => {
+    const local: Calculation = {
+      cycle: { ...cycle, upstream_basis: "local" },
+      end: "2026-12-18T00:00:00Z",
+      total_consumption: "2.00",
+      record_count: 2,
+      allocations: [
+        { user_id: 1, user_name: "Local user", consumption: "2.00", amount_fen: 10_000, share: "1", self_covered: false, upstream_amount: null, estimated_amount: null, tool_amount: null },
+      ],
+      upstream: {
+        kind: "new_api",
+        label: "上游实扣",
+        status: null,
+        basis: "local",
+        covered_until: null,
+        available: true,
+        auth: null,
+        tool_amount: null,
+        tool_count: null,
+        refunds_available: true,
+        daily_matched_count: null,
+      },
+    };
+
+    await dom.render(<Allocation value={local} />);
+    const text = dom.host!.textContent ?? "";
+    expect(text).toContain("分摊依据 本地消费比例（已手动切换）");
+    expect(text).toContain("¥100.00");
+    for (const absent of ["工具调用", "按日倍率", "未含退款", "等效倍率", "undefined", "null", "NaN"]) {
+      expect(text).not.toContain(absent);
+    }
   });
 });
 

@@ -1356,10 +1356,7 @@ export function App() {
               )}
               {tab === "manage" && (
                 <Suspense fallback={null}>
-                  <OperationStatus
-                    accounts={catalog?.accounts}
-                    loadAccounts={ensureCatalog}
-                  />
+                  <OperationStatus />
                 </Suspense>
               )}
               {tab === "manage" && (

@@ -476,19 +476,18 @@ describe("App account visibility", () => {
     expect(Array.from(dom.host!.querySelectorAll("button")).some(value => value.textContent?.trim() === "升级付费")).toBe(false);
   });
 
-  it("never offers upstream source management to an ordinary user", async () => {
+  it("never shows upstream sources to an ordinary user", async () => {
     const setup = setupFetch({ currentActor: { ...actor, role: "user" } });
     await renderApp();
     await flush();
 
     const buttons = Array.from(dom.host!.querySelectorAll("button")).map(value => value.textContent?.trim());
     expect(buttons).not.toContain("管理");
-    expect(buttons).not.toContain("新增来源");
     expect(dom.host!.querySelector(".upstream-sources")).toBeNull();
     expect(setup.fetcher.mock.calls.some(([input]) => String(input).includes("/operations/status"))).toBe(false);
   });
 
-  it("offers only unconfigured catalog parent accounts in the admin upstream source form", async () => {
+  it("shows discovered upstream sources to an admin as a read-only list", async () => {
     const setup = setupFetch();
     const base = setup.fetcher.getMockImplementation()!;
     setup.fetcher.mockImplementation(async (input, init) =>
@@ -501,22 +500,22 @@ describe("App account visibility", () => {
           checkpoint: null,
           upstream_sources: [{
             account_id: 1,
-            account_name: "Removed account",
+            account_name: "Active account",
             kind: "new_api",
-            base_url: "https://ai.example.invalid",
-            has_credential: false,
-            token_name: null,
-            user_id: null,
-            enabled: true,
-            version: 1,
-            updated_at: null,
+            auth: "access_token",
+            discovery: "ok",
+            discovery_error: null,
+            origin: "https://ai.example.invalid",
+            generation: 1,
             covered_from: null,
             covered_until: null,
-            last_attempt_at: null,
             last_success_at: null,
             last_error_code: null,
             latest_rate: null,
             latest_record_at: null,
+            refunds_available: true,
+            daily_days: null,
+            checked_at: null,
           }],
         })
         : base(input, init),
@@ -526,13 +525,12 @@ describe("App account visibility", () => {
     await flush();
     await flush();
 
-    expect(dom.host!.querySelector(".upstream-sources")?.textContent).toContain("未设置令牌，仅命令导入");
-    await click(topButton("新增来源"));
-    await flush();
-    const label = Array.from(dom.host!.querySelectorAll("dialog[open] label"))
-      .find(value => value.textContent?.includes("母账号"));
-    const options = Array.from(label?.querySelectorAll("option") ?? []).map(value => value.textContent);
-    expect(options).toEqual(["Active account"]);
+    const section = dom.host!.querySelector(".upstream-sources")!;
+    expect(section.textContent).toContain("来源自动从 Sub2API 与 Sub2Ops 读取，无需手动设置");
+    expect(section.textContent).toContain("Active account");
+    expect(section.textContent).toContain("凭据 访问令牌（含退款）");
+    expect(section.querySelectorAll("button, input, select")).toHaveLength(0);
+    expect(setup.fetcher.mock.calls.some(([input]) => String(input).includes("/upstream-sources"))).toBe(false);
   });
 
   it("keeps an unconfigured account editable while polling a new name without losing its cost draft", async () => {

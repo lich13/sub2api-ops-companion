@@ -1,5 +1,5 @@
 import { costInput, errorMessage } from "./format";
-import type { Cycle, UpstreamKind, UpstreamSource } from "./types";
+import type { Cycle } from "./types";
 
 export {
   APP_VERSION,
@@ -20,10 +20,7 @@ export {
 
 let csrf = "";
 let currentUser: number | undefined;
-// Idempotency keys of writes whose response was lost (network error or 5xx), reused on retry.
-// Entries for requests carrying secrets are keyed by a SHA-256 digest and expire.
-const pending = new Map<string, { key: string; expires: number | null }>();
-const SECRET_KEY_TTL_MS = 10 * 60_000;
+const pending = new Map<string, string>();
 const INVALID_JSON = Symbol("invalid-json");
 const MAX_CSV_BYTES = 10 * 1024 * 1024;
 
@@ -44,47 +41,20 @@ export function setCsrf(value: string, userId?: number) {
   currentUser = userId;
 }
 
-async function digest(value: string) {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return "";
-  const hash = await subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return (
-    "sha256:" +
-    Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join(
-      "",
-    )
-  );
-}
-
-/**
- * `secret: true` marks a body that carries a credential: its retry key is tracked
- * only by an irreversible digest, expires, and is skipped when hashing is unavailable.
- */
 export async function api<T = unknown>(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
-  options: { secret?: boolean } = {},
 ): Promise<T> {
   const isRead = method === "GET";
   const serialized = body !== undefined ? JSON.stringify(body) : undefined;
   let signature = "";
   let key = "";
   if (!isRead) {
-    const raw = `${currentUser ?? ""}:${method}:${path}:${serialized ?? ""}`;
-    signature = options.secret ? await digest(raw) : raw;
-    const now = Date.now();
-    for (const [sig, entry] of pending) {
-      if (entry.expires !== null && entry.expires <= now) pending.delete(sig);
-    }
-    key = (signature && pending.get(signature)?.key) || crypto.randomUUID();
-    if (signature) {
-      pending.set(signature, {
-        key,
-        expires: options.secret ? now + SECRET_KEY_TTL_MS : null,
-      });
-    }
+    signature = `${currentUser ?? ""}:${method}:${path}:${serialized ?? ""}`;
+    key = pending.get(signature) || crypto.randomUUID();
+    pending.set(signature, key);
   }
   const response = await fetch("/settlement/api/v1" + path, {
     method,
@@ -134,34 +104,6 @@ export function setCycleCostSource(cycle: Cycle, costSource: CycleCostSource) {
     cost_kind: "exact",
     cost_source: costSource,
   });
-}
-
-/** Omitting credential keeps the stored token/key; version is null when creating. */
-export type UpstreamSourceInput = {
-  version: number | null;
-  kind: UpstreamKind;
-  base_url: string;
-  credential?: string;
-  token_name: string | null;
-  user_id: string | null;
-  enabled: boolean;
-};
-
-export function saveUpstreamSource(
-  accountId: number,
-  input: UpstreamSourceInput,
-) {
-  return api<UpstreamSource>(
-    `/upstream-sources/${accountId}`,
-    "PUT",
-    input,
-    undefined,
-    { secret: input.credential !== undefined },
-  );
-}
-
-export function deleteUpstreamSource(accountId: number, version: number) {
-  return api(`/upstream-sources/${accountId}`, "DELETE", { version });
 }
 
 export async function downloadCsv(
