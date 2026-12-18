@@ -647,6 +647,34 @@ describe("AuditLog", () => {
     }
   });
 
+  it("labels upstream source audit actions in Chinese and filters by them", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const path = String(input);
+      if (path.includes("action=upstream_source_deleted")) {
+        return response({ items: [audit(2, "upstream_source_deleted", "removed")], next_before: null });
+      }
+      return response({
+        items: [audit(1, "upstream_source_saved", "saved"), audit(2, "upstream_source_deleted", "removed")],
+        next_before: null,
+      });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<AuditLog />);
+    const titles = () => Array.from(dom.host!.querySelectorAll(".audit-list strong")).map(el => el.textContent);
+    expect(titles()).toEqual(["保存上游来源", "删除上游来源"]);
+    expect(dom.host!.textContent).not.toContain("upstream_source_saved");
+
+    const select = dom.host!.querySelector<HTMLSelectElement>("select")!;
+    const options = Array.from(select.options).map(opt => [opt.value, opt.textContent]);
+    expect(options).toContainEqual(["upstream_source_saved", "保存上游来源"]);
+    expect(options).toContainEqual(["upstream_source_deleted", "删除上游来源"]);
+    setSelectValue(select, "upstream_source_deleted");
+    await flush();
+    expect(String(fetcher.mock.calls.at(-1)?.[0])).toBe("/settlement/api/v1/audit?action=upstream_source_deleted");
+    expect(titles()).toEqual(["删除上游来源"]);
+  });
+
   it("builds clean pagination query strings without stray ?& when unfiltered", async () => {
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const path = String(input);

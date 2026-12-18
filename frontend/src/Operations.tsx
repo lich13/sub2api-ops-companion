@@ -30,6 +30,8 @@ const activeActions: [string, string][] = [
   ["import_bill", "确认上游账单"],
   ["confirm_manual_basis", "确认补计依据"],
   ["bill_allocation", "确认账单分摊方式"],
+  ["upstream_source_saved", "保存上游来源"],
+  ["upstream_source_deleted", "删除上游来源"],
   ["request_account_deletion", "结算后删除账号"],
   ["retry_account_deletion", "重试删除账号"],
   ["cancel_account_deletion", "取消删除账号"],
