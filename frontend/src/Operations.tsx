@@ -5,7 +5,7 @@ import { Select } from "./Modal";
 import { api, downloadCsv, errorMessage, isAbortError } from "./api";
 import { date, fromInput, money } from "./format";
 import type { UpstreamSource } from "./types";
-import { type SourceAccount, UpstreamSources } from "./UpstreamSources";
+import { UpstreamSources } from "./UpstreamSources";
 
 const activeActions: [string, string][] = [
   ["add_vendor_members", "追加账号组成员"],
@@ -30,8 +30,6 @@ const activeActions: [string, string][] = [
   ["import_bill", "确认上游账单"],
   ["confirm_manual_basis", "确认补计依据"],
   ["bill_allocation", "确认账单分摊方式"],
-  ["upstream_source_saved", "保存上游来源"],
-  ["upstream_source_deleted", "删除上游来源"],
   ["request_account_deletion", "结算后删除账号"],
   ["retry_account_deletion", "重试删除账号"],
   ["cancel_account_deletion", "取消删除账号"],
@@ -51,6 +49,9 @@ const actions: Record<string, string> = {
   confirm: "管理员标记结清",
   reject: "退回付款",
   split: "拆分订单",
+  // Manual upstream-source editing was replaced by automatic discovery; old audit rows keep their labels.
+  upstream_source_saved: "保存上游来源",
+  upstream_source_deleted: "删除上游来源",
 };
 type AuditPayload = {
   before?: { cost_fen?: number };
@@ -79,26 +80,16 @@ type Status = {
   upstream_sources?: UpstreamSource[];
 };
 
-export function OperationStatus({
-  accounts,
-  loadAccounts,
-}: {
-  accounts?: SourceAccount[];
-  loadAccounts?: () => void;
-} = {}) {
+export function OperationStatus() {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
-  const reload = useRef(() => {});
-  // Bumped on local source edits so a poll that started earlier cannot roll the list back.
-  const edits = useRef(0);
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     async function load() {
       if (document.visibilityState === "hidden" || inFlight.current) return;
       inFlight.current = true;
-      const seq = edits.current;
       try {
         const value = await api<Status>(
           "/operations/status",
@@ -107,13 +98,11 @@ export function OperationStatus({
           controller.signal,
         );
         if (active) {
-          if (seq === edits.current) {
-            setStatus((prev) =>
-              prev && JSON.stringify(prev) === JSON.stringify(value)
-                ? prev
-                : value,
-            );
-          }
+          setStatus((prev) =>
+            prev && JSON.stringify(prev) === JSON.stringify(value)
+              ? prev
+              : value,
+          );
           setError("");
         }
       } catch (e) {
@@ -124,25 +113,15 @@ export function OperationStatus({
       }
     }
     void load();
-    reload.current = () => void load();
     const timer = setInterval(() => void load(), 15_000);
     document.addEventListener("visibilitychange", load);
     return () => {
       active = false;
-      reload.current = () => {};
       controller.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
   }, []);
-  function updateSources(
-    change: (sources: UpstreamSource[]) => UpstreamSource[],
-  ) {
-    ++edits.current;
-    setStatus((prev) =>
-      prev ? { ...prev, upstream_sources: change(prev.upstream_sources || []) } : prev,
-    );
-  }
   const alerts = [
     ...new Set(
       [error, status?.sync_error, status?.accounts?.error].filter(
@@ -183,22 +162,7 @@ export function OperationStatus({
         </div>
       )}
       {status?.upstream_sources && (
-        <UpstreamSources
-          sources={status.upstream_sources}
-          accounts={accounts}
-          loadAccounts={loadAccounts}
-          onSaved={(saved) =>
-            updateSources((list) =>
-              list.some((s) => s.account_id === saved.account_id)
-                ? list.map((s) => (s.account_id === saved.account_id ? saved : s))
-                : [...list, saved],
-            )
-          }
-          onDeleted={(accountId) =>
-            updateSources((list) => list.filter((s) => s.account_id !== accountId))
-          }
-          onConflict={() => reload.current()}
-        />
+        <UpstreamSources sources={status.upstream_sources} />
       )}
       {alerts.map((msg) => (
         <FormError key={msg} error={msg} />

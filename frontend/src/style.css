@@ -901,7 +901,6 @@ button.netting-order:hover { background: var(--hover); }
 .operation-status > .upstream-sources { flex-basis: 100%; gap: 8px; }
 .upstream-sources > div { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .upstream-sources > .upstream-sources-head { justify-content: space-between; align-items: center; }
-.upstream-sources .row-actions { margin-left: auto; }
 .upstream-sources b { color: var(--ink); }
 .upstream-sources .is-warning, .upstream-sources .is-warning b { color: var(--warning); }
 .audit-filters label { display: grid; gap: 6px; font-size: 12px; color: var(--muted); flex: 1 1 180px; }

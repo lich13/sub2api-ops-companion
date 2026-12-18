@@ -24,8 +24,17 @@ export type Share = {
   self_covered: boolean;
   upstream_amount?: string | null;
   estimated_amount?: string | null;
+  /** Upstream tool-call fees of this user's requests, already included in upstream_amount. */
+  tool_amount?: string | null;
 };
 export type UpstreamKind = "new_api" | "sub2api_rate";
+export type UpstreamAuth = "access_token" | "api_key";
+export type UpstreamDiscovery =
+  | "ok"
+  | "unsupported"
+  | "error"
+  | "pending"
+  | "disabled";
 export type UpstreamBasis = "auto" | "local";
 export type UpstreamStatus =
   | "ok"
@@ -52,27 +61,32 @@ export type UpstreamSummary = {
   upstream_only_amount?: string;
   refund_amount?: string;
   ratio?: string | null;
+  // Added with automatic source discovery; snapshots computed before that lack them.
+  auth?: UpstreamAuth | null;
+  tool_amount?: string;
+  tool_count?: number;
+  refunds_available?: boolean;
+  daily_matched_count?: number;
 };
-/** Admin view of an upstream source; the credential itself is never returned, only has_credential. */
+/** Read-only admin view of an automatically discovered upstream source (credentials come from Sub2API/Sub2Ops). */
 export type UpstreamSource = {
   account_id: number;
-  account_name?: string | null;
-  kind: UpstreamKind;
-  base_url?: string;
-  has_credential?: boolean;
-  token_name?: string | null;
-  user_id?: string | null;
-  enabled?: boolean;
-  version?: number;
-  generation?: number;
-  updated_at?: string | null;
+  account_name: string | null;
+  kind: UpstreamKind | null;
+  auth: UpstreamAuth | null;
+  discovery: UpstreamDiscovery;
+  discovery_error: string | null;
+  origin: string | null;
+  generation: number | null;
   covered_from: string | null;
   covered_until: string | null;
-  last_attempt_at: string | null;
   last_success_at: string | null;
   last_error_code: string | null;
   latest_rate: string | null;
   latest_record_at: string | null;
+  refunds_available: boolean;
+  daily_days: number | null;
+  checked_at: string | null;
 };
 export type Cycle = {
   allocation_pending?: boolean;
