@@ -6,7 +6,17 @@ import {
   ReceiptText,
   X,
 } from "./Icons";
-import { billedMoney, consumption, date, money, ratio, usd } from "./format";
+import {
+  billedMoney,
+  consumption,
+  date,
+  money,
+  pendingShare,
+  ratio,
+  shareMoney,
+  sharePercent,
+  usd,
+} from "./format";
 import type {
   Calculation,
   ExpenseCalculation,
@@ -341,7 +351,9 @@ function UpstreamRowDetail({
       {share.estimated_amount != null &&
         Number(share.estimated_amount) !== 0 &&
         ` · 估算 ${usd(share.estimated_amount)}`}
-      {local > 0 && ` · 等效倍率 ${ratio(weight / local)}`}
+      {local > 0 &&
+        !pendingShare(share) &&
+        ` · 等效倍率 ${ratio(weight / local)}`}
     </small>
   );
 }
@@ -356,6 +368,7 @@ export function AllocationRows({
   // With an upstream basis, a consumer can owe nothing (e.g. fully refunded upstream); keep that row visible.
   const visible = (allocations || []).filter(
     (a) =>
+      pendingShare(a) ||
       a.amount_fen !== 0 ||
       Number(a.share) !== 0 ||
       (!!upstream && Number(a.consumption) > 0),
@@ -371,8 +384,8 @@ export function AllocationRows({
             {a.self_covered && <small className="self">自行承担</small>}
             {detail && <UpstreamRowDetail share={a} upstream={detail} />}
           </span>
-          <span>{(Number(a.share) * 100).toFixed(2)}%</span>
-          <b className="amount">{money(a.amount_fen)}</b>
+          <span>{sharePercent(a)}</span>
+          <b className="amount">{shareMoney(a)}</b>
         </div>
       ))}
     </div>

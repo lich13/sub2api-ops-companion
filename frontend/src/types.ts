@@ -13,12 +13,14 @@ export type Actor = {
   csrf: string;
   version?: string;
 };
+/** amount_fen/share are null with pending=true while an upstream-blocked cycle cannot be allocated yet. */
 export type Share = {
   user_id: number;
   user_name: string;
   consumption: string;
-  amount_fen: number;
-  share: string;
+  amount_fen: number | null;
+  share: string | null;
+  pending?: boolean;
   self_covered: boolean;
   upstream_amount?: string | null;
   estimated_amount?: string | null;
@@ -62,6 +64,7 @@ export type UpstreamSource = {
   user_id?: string | null;
   enabled?: boolean;
   version?: number;
+  generation?: number;
   updated_at?: string | null;
   covered_from: string | null;
   covered_until: string | null;
