@@ -1036,6 +1036,7 @@ async fn basis_switches_respect_csv_precedence_disable_and_delete() {
     let local = s.preview(&[cycle], 3600).await;
     let calc = &local["cycles"][0];
     assert_eq!(calc["upstream"]["basis"], "local");
+    assert_eq!(calc["cycle"]["upstream_basis"], "local");
     assert!(calc["upstream"]["status"].is_null());
     assert_eq!(allocation(calc, 2)["amount_fen"], 7000);
     assert_eq!(allocation(calc, 3)["amount_fen"], 10500);
@@ -1045,6 +1046,7 @@ async fn basis_switches_respect_csv_precedence_disable_and_delete() {
     assert_eq!(status, StatusCode::OK);
     let auto = s.preview(&[cycle], 3600).await;
     assert_eq!(auto["cycles"][0]["upstream"]["basis"], "auto");
+    assert_eq!(auto["cycles"][0]["cycle"]["upstream_basis"], "auto");
     assert_eq!(auto["cycles"][0]["upstream"]["status"], "partial");
 
     let other = s.create_cycle(700, "10.00", -3600).await;
