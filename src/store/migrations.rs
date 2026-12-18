@@ -3,7 +3,7 @@ use crate::{backup, json::hash, time};
 use serde::Serialize;
 
 const HISTORY: &str = "CREATE TABLE IF NOT EXISTS rust_schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL)";
-const LATEST: i64 = 10;
+const LATEST: i64 = 11;
 
 const SYNC_SCHEMA: &str = r#"CREATE TABLE IF NOT EXISTS rust_sync_state (
     id INTEGER PRIMARY KEY CHECK(id=1),
@@ -223,6 +223,36 @@ CREATE INDEX upstream_rate_span_time ON upstream_rate_spans(generation,start_at)
 ALTER TABLE cycles ADD COLUMN upstream_basis TEXT NOT NULL DEFAULT 'auto' CHECK(upstream_basis IN ('auto','local'));
 "#;
 
+/// Automatic upstream discovery: credentials from the companion service, new-api
+/// key-mode logs, sub2api daily rates and tool-call surcharges. Earlier new-api
+/// rows stored the access token as `credential`; it moves to `access_token`.
+pub const UPSTREAM_AUTO_SCHEMA: &str = r#"ALTER TABLE upstream_sources ADD COLUMN access_token TEXT;
+ALTER TABLE upstream_sources ADD COLUMN auth TEXT CHECK(auth IS NULL OR auth IN ('access_token','api_key'));
+UPDATE upstream_sources SET access_token=credential, credential=NULL, auth='access_token' WHERE kind='new_api' AND credential IS NOT NULL;
+UPDATE upstream_sources SET auth='api_key' WHERE kind='sub2api_rate' AND credential IS NOT NULL;
+ALTER TABLE upstream_records ADD COLUMN tool_amount TEXT NOT NULL DEFAULT '0';
+CREATE TABLE upstream_daily_rates (
+    generation INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    cost TEXT NOT NULL,
+    actual_cost TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY(generation,date)
+);
+CREATE TABLE upstream_discovery (
+    account_id INTEGER PRIMARY KEY,
+    origin TEXT,
+    kind TEXT CHECK(kind IS NULL OR kind IN ('new_api','sub2api_rate')),
+    auth TEXT CHECK(auth IS NULL OR auth IN ('access_token','api_key')),
+    status TEXT NOT NULL CHECK(status IN ('ok','unsupported','error','pending','disabled')),
+    error TEXT,
+    checked_at TEXT,
+    updated_at TEXT NOT NULL
+);
+"#;
+
 const INDEX_CONVERGENCE: &str = r#"
 DROP INDEX IF EXISTS usage_account_time;
 DROP INDEX IF EXISTS rust_stage_root;
@@ -298,6 +328,7 @@ fn checksum(version: i64) -> String {
         8 => VENDOR_SCHEMA,
         9 => MANUAL_BILLING_SCHEMA,
         10 => UPSTREAM_SCHEMA,
+        11 => UPSTREAM_AUTO_SCHEMA,
         _ => "",
     };
     hash(bytes.as_bytes())
@@ -448,6 +479,11 @@ pub(super) async fn apply(db: &mut SqliteConnection) -> Result<()> {
             10 => {
                 sqlx::raw_sql(UPSTREAM_SCHEMA).execute(&mut *db).await?;
             }
+            11 => {
+                sqlx::raw_sql(UPSTREAM_AUTO_SCHEMA)
+                    .execute(&mut *db)
+                    .await?;
+            }
             _ => unreachable!(),
         }
         exec(
@@ -496,6 +532,7 @@ mod tests {
             "82f898a4551e9db353c389a5f5d08b8de42ff4235cc763a29af7234c59d909e6",
             "59cdd9454199bb9eec9f4b76c866780d4a7975d82974cf95c44e1f6fd549f29b",
             "8630585678f90358026fb7d5e944cc5a147a0b0e5268a563a9274477bcf0edb3",
+            "7db5dd9bb081375ddf06e4c7325947cbf1e8caa112fc6a441250d96e948197bd",
         ];
         for (idx, expected_checksum) in expected.iter().enumerate() {
             assert_eq!(checksum(idx as i64 + 1), *expected_checksum);
