@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import { ChevronDown } from "./Icons";
-import { consumption, date, money } from "./format";
+import { consumption, date, money, pendingShare } from "./format";
 import { Status } from "./ui";
 import type { Account, Overview, Vendor, VendorPeriod } from "./types";
 
@@ -195,9 +195,13 @@ export const VendorGroups = memo(function VendorGroups({
                       ? "待账单拆分"
                       : !matchedCycle || a?.data_error
                         ? "—"
-                        : money(
-                            personal?.amount_fen ?? a?.mine?.amount_fen ?? 0,
-                          );
+                        : personal?.amount_fen == null &&
+                            a?.mine &&
+                            pendingShare(a.mine)
+                          ? "待定"
+                          : money(
+                              personal?.amount_fen ?? a?.mine?.amount_fen ?? 0,
+                            );
                 const multiplier = matchedCycle
                   ? a?.display?.cost_multiplier
                   : null;
