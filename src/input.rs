@@ -197,9 +197,79 @@ fn normalize_vendor(kind: &str, mut v: Value) -> Result<Value> {
     }
     Ok(v)
 }
+fn optional_text(v: &mut Value, k: &str, max: usize, valid: fn(char) -> bool) -> Result<()> {
+    match v.get(k) {
+        None | Some(Value::Null) => v[k] = Value::Null,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.chars().count() > max || !trimmed.chars().all(valid) {
+                return Err(Error::invalid(format!("字段 {k} 格式无效")));
+            }
+            v[k] = if trimmed.is_empty() {
+                Value::Null
+            } else {
+                json!(trimmed)
+            };
+        }
+        Some(_) => return Err(Error::invalid(format!("字段 {k} 必须是文本"))),
+    }
+    Ok(())
+}
+fn normalize_upstream_source(kind: &str, mut v: Value) -> Result<Value> {
+    let fields: &[&str] = if kind == "upstream-source-delete" {
+        &["version"]
+    } else {
+        &[
+            "version",
+            "kind",
+            "base_url",
+            "credential",
+            "token_name",
+            "user_id",
+            "enabled",
+        ]
+    };
+    let object = v
+        .as_object()
+        .ok_or_else(|| Error::invalid("请求必须是对象"))?;
+    for key in object.keys() {
+        if !fields.contains(&key.as_str()) {
+            return Err(Error::invalid(format!("不支持的字段：{key}")));
+        }
+    }
+    required(&v, "version")?;
+    if kind == "upstream-source-delete" || !v["version"].is_null() {
+        positive(&mut v, "version")?;
+    }
+    if kind == "upstream-source-delete" {
+        return Ok(v);
+    }
+    required(&v, "kind")?;
+    choice(&v, "kind", &["new_api", "sub2api_rate"], false)?;
+    string(&v, "base_url", 1, 512)?;
+    v["base_url"] = json!(text(&v, "base_url").trim());
+    if !v.get("enabled").is_some_and(Value::is_boolean) {
+        return Err(Error::invalid("字段 enabled 必须是布尔值"));
+    }
+    // The credential is never echoed: errors name the field only.
+    optional_text(&mut v, "credential", 512, |c| c.is_ascii_graphic())?;
+    if v["credential"].is_null()
+        && let Some(object) = v.as_object_mut()
+    {
+        object.remove("credential");
+    }
+    optional_text(&mut v, "token_name", 128, |c| !c.is_control())?;
+    optional_text(&mut v, "user_id", 64, |c| {
+        c.is_ascii_alphanumeric() || c == '-' || c == '_'
+    })?;
+    Ok(v)
+}
 pub fn normalize(kind: &str, mut v: Value) -> Result<Value> {
     if kind == "vendor-bill-confirm" {
         return normalize("bill-confirm", v);
+    }
+    if matches!(kind, "upstream-source-save" | "upstream-source-delete") {
+        return normalize_upstream_source(kind, v);
     }
     if matches!(
         kind,
@@ -390,7 +460,7 @@ pub fn normalize(kind: &str, mut v: Value) -> Result<Value> {
         )?;
     }
     if fields.contains(&"cost_source") {
-        choice(&v, "cost_source", &["manual"], true)?;
+        choice(&v, "cost_source", &["manual", "upstream_feed"], true)?;
     }
     if fields.contains(&"start_mode") {
         choice(

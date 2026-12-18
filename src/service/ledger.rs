@@ -308,6 +308,8 @@ impl Service {
                 .map(|s| s["cycle"]["id"].clone())
                 .collect::<Vec<_>>();
             self.sync_selection(&ids, end, None).await?;
+            let cycle_ids: Vec<i64> = ids.iter().filter_map(Value::as_i64).collect();
+            self.refresh_upstream(&cycle_ids, end).await?;
         }
         let mut db = self.store.read().await?;
         let names = Self::names(&mut db).await?;
@@ -376,6 +378,13 @@ impl Service {
             };
             prepared.calculations.insert(cid, (calc, revision));
         }
+        let accounts: Vec<i64> = cycle_rows
+            .values()
+            .map(|c| int(c, "account_id"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        prepared.upstream_versions = crate::upstream::versions(&mut db, &accounts).await?;
         let expense_snaps: Vec<_> = array(&snaps)
             .iter()
             .filter(|s| s["source_type"] == "fixed_expense")
@@ -454,6 +463,16 @@ impl Service {
         )
         .await?;
         let vendor_periods = self.validate_vendor_settlement(db, &snaps, data).await?;
+        let snapshot_accounts: Vec<i64> = array(&snaps)
+            .iter()
+            .filter(|s| s.get("cycle").is_some())
+            .map(|s| int(&s["cycle"], "account_id"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if crate::upstream::versions(db, &snapshot_accounts).await? != prepared.upstream_versions {
+            return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
+        }
         let cycle_id_list: Vec<i64> = cycle_ids.iter().copied().collect();
         let mut delete_account_ids = BTreeSet::new();
         let mut enqueued_delete_accounts = BTreeSet::new();
@@ -542,6 +561,11 @@ impl Service {
                 || calc["digest"] != snap["digest"]
             {
                 return Err(Error::conflict("消费记录已更新，请重新预览"));
+            }
+            if calc["upstream"]["digest"] != snap["upstream"]["digest"]
+                || calc["upstream"]["basis"] != snap["upstream"]["basis"]
+            {
+                return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
             }
             // Freeze the current upstream name with this new settlement, without rewriting history.
             let renewal_name = c["name"].clone();

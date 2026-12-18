@@ -16,6 +16,7 @@ pub mod service;
 pub mod source;
 pub mod store;
 pub mod time;
+pub mod upstream;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -128,12 +128,15 @@ async fn run() -> Result<()> {
         println!("{{\"status\":\"rotated\"}}");
         return Ok(());
     }
+    if arguments.get(1).map(String::as_str) == Some("upstream-import") {
+        return upstream_import(&config, &ledger, &arguments[2..]).await;
+    }
     if arguments.get(1).map(String::as_str) == Some("healthcheck") {
         return tcp_healthcheck(config.bind);
     }
     if arguments.len() != 1 {
         return Err(settlement::error::Error::invalid(
-            "命令无效，可用命令：healthcheck、backup、migrate、rotate-session-key",
+            "命令无效，可用命令：healthcheck、backup、migrate、rotate-session-key、upstream-import",
         ));
     }
     let app = App::new(config).await?;
@@ -145,8 +148,11 @@ async fn run() -> Result<()> {
     if app.config.background {
         app.service.inventory.set_background_running(true);
     }
-    for kind in ["sync", "accounts", "deletions", "reminders"] {
+    for kind in ["sync", "accounts", "deletions", "reminders", "upstream"] {
         if kind == "reminders" && !app.reminders.enabled() {
+            continue;
+        }
+        if kind == "upstream" && (app.config.read_only || app.config.test) {
             continue;
         }
         if kind != "deletions" && !app.config.background {
@@ -172,6 +178,7 @@ async fn run() -> Result<()> {
                             else { Err(settlement::error::Error::unavailable()) }
                         },
                         "reminders" => app.reminders.tick(&app).await,
+                        "upstream" => app.service.upstream_tick().await,
                         _ => app.pending_deletions().await,
                     }
                 }).catch_unwind().await;
@@ -187,7 +194,11 @@ async fn run() -> Result<()> {
                 failures = if ok { 0 } else { (failures + 1).min(4) };
                 tracing::debug!(task=kind, failures, request_capacity=app.requests.available_permits(), calculation_capacity=app.service.cpu.available_permits());
                 if kind != "deletions" {
-                    let delay = if kind == "sync" || kind == "reminders" { 60 + failures * 5 } else { 5 };
+                    let delay = match kind {
+                        "sync" | "reminders" => 60 + failures * 5,
+                        "upstream" => 60 + failures * 30,
+                        _ => 5,
+                    };
                     tokio::select! {
                         _ = wait_stop(cancel.clone()) => break,
                         _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
@@ -220,6 +231,57 @@ async fn run() -> Result<()> {
     app.service.source.close().await;
     app.service.store.close().await;
     result?;
+    Ok(())
+}
+
+const UPSTREAM_IMPORT_USAGE: &str = "用法：settlement upstream-import --account-id ID --file PATH [--utc-offset +08:00] [--covered-from TIME] [--covered-until TIME]";
+
+/// Import a new-api console CSV export while the service is stopped.
+async fn upstream_import(
+    config: &Config,
+    ledger: &std::path::Path,
+    arguments: &[String],
+) -> Result<()> {
+    let usage = || settlement::error::Error::invalid(UPSTREAM_IMPORT_USAGE);
+    let mut options = std::collections::BTreeMap::new();
+    for pair in arguments.chunks(2) {
+        let [flag, value] = pair else {
+            return Err(usage());
+        };
+        if !matches!(
+            flag.as_str(),
+            "--account-id" | "--file" | "--utc-offset" | "--covered-from" | "--covered-until"
+        ) || options.insert(flag.as_str(), value.as_str()).is_some()
+        {
+            return Err(usage());
+        }
+    }
+    let account_id = options
+        .get("--account-id")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(usage)?;
+    let file = options.get("--file").ok_or_else(usage)?;
+    let offset =
+        settlement::upstream::parse_utc_offset(options.get("--utc-offset").unwrap_or(&"+08:00"))?;
+    if config.read_only {
+        return Err(settlement::error::Error::new(403, "当前实例仅用于只读核验"));
+    }
+    let bytes =
+        std::fs::read(file).map_err(|_| settlement::error::Error::invalid("无法读取导入文件"))?;
+    let _lock = settlement::keys::LedgerLock::acquire(&config.data_dir)?;
+    let store = settlement::store::Store::open(ledger).await?;
+    let result = settlement::upstream::import_csv(
+        &store,
+        account_id,
+        &bytes,
+        offset,
+        options.get("--covered-from").copied(),
+        options.get("--covered-until").copied(),
+    )
+    .await;
+    store.close().await;
+    println!("{}", serde_json::to_string(&result?)?);
     Ok(())
 }
 

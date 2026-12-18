@@ -326,6 +326,13 @@ impl Service {
                 }
                 row["can_settle"] = calc.get("can_settle").cloned().unwrap_or(json!(true));
                 row["cost_warning"] = calc["cost_warning"].clone();
+                if calc.get("upstream").is_some_and(Value::is_object) {
+                    row["upstream"] = if text(actor, "role") == "admin" {
+                        crate::json::without(calc["upstream"].clone(), &["digest"])
+                    } else {
+                        crate::upstream::public(&calc["upstream"])
+                    };
+                }
                 row["mine"] = array(&calc["allocations"])
                     .iter()
                     .find(|s| s["user_id"] == actor["id"])

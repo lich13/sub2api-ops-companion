@@ -146,7 +146,20 @@ CREATE TABLE manual_bill_drafts (
 );
 "#;
 
-pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_state (
+pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_sources (
+    account_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
+    base_url TEXT NOT NULL,
+    credential TEXT,
+    token_name TEXT,
+    user_id TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by INTEGER
+);
+CREATE TABLE upstream_state (
     account_id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
     covered_from TEXT,
@@ -461,7 +474,7 @@ mod tests {
             "f6a9788b9fb5818fef31c4866aa8716d43f9d2ecd637c09129658a45c5efb53b",
             "82f898a4551e9db353c389a5f5d08b8de42ff4235cc763a29af7234c59d909e6",
             "59cdd9454199bb9eec9f4b76c866780d4a7975d82974cf95c44e1f6fd549f29b",
-            "fab838ec7c2cdc8dec04a2b3be897ada7de06a0db46bce683a20fab443f6dcb3",
+            "3f2d3be92d5dfa5f7febbd2cab4bce2428cfa542777dd46e93ffed6a6a369b09",
         ];
         for (idx, expected_checksum) in expected.iter().enumerate() {
             assert_eq!(checksum(idx as i64 + 1), *expected_checksum);

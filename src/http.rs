@@ -79,12 +79,13 @@ impl App {
             )?))
         };
         let store = Store::open(&config.data_dir.join("settlement.sqlite3")).await?;
-        let cipher = crate::keys::Keyring::load(&config.data_dir, &store).await?;
+        let cipher = Arc::new(crate::keys::Keyring::load(&config.data_dir, &store).await?);
         let limiter = crate::rate::Limiter::environment(config.test)?;
         let metrics = crate::metrics::Metrics::environment(config.test)?;
         let reminders = crate::reminders::Reminders::environment(config.test, config.read_only)?;
         let source = Source::new(&config).await?;
-        let service = Service::new(store, source).await?;
+        let upstream = Arc::new(crate::upstream::Upstream::new(cipher.clone(), config.test)?);
+        let service = Service::new(store, source, upstream).await?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
@@ -97,7 +98,7 @@ impl App {
             config,
             service,
             client,
-            cipher: Arc::new(cipher),
+            cipher,
             limiter: Arc::new(limiter),
             metrics: Arc::new(metrics),
             reminders: Arc::new(reminders),
@@ -463,6 +464,10 @@ impl App {
             Route::InboxRead => ("inbox_read", None),
             Route::DeletionRetry(jid) => ("delete-retry", Some(path_id(jid)?)),
             Route::DeletionCancel(jid) => ("delete-cancel", Some(path_id(jid)?)),
+            Route::UpstreamSource(aid) if method == "DELETE" => {
+                ("upstream-source-delete", Some(path_id(aid)?))
+            }
+            Route::UpstreamSource(aid) => ("upstream-source-save", Some(path_id(aid)?)),
             _ => return Err(Error::new(404, "Not Found")),
         };
         if route.requires_admin_write() {
@@ -547,6 +552,13 @@ impl App {
         };
         if (kind == "settle" && !array(&result["deletions"]).is_empty()) || kind == "delete-retry" {
             self.deletion_wake.notify_one();
+        }
+        if kind == "upstream-source-save" && self.config.background && !self.config.read_only {
+            let service = s.clone();
+            let account_id = required_entity(entity)?;
+            tokio::spawn(async move {
+                let _ = service.upstream.refresh(&service.store, account_id).await;
+            });
         }
         Ok(result)
     }
@@ -662,6 +674,7 @@ enum Route<'a> {
     Orders,
     Order(&'a str),
     OrderActions(&'a str),
+    UpstreamSource(&'a str),
 }
 impl<'a> Route<'a> {
     fn parse(path: &'a str) -> Option<Self> {
@@ -734,6 +747,7 @@ impl<'a> Route<'a> {
             ["orders"] => Self::Orders,
             ["orders", oid] => Self::Order(oid),
             ["orders", oid, "actions"] => Self::OrderActions(oid),
+            ["upstream-sources", aid] => Self::UpstreamSource(aid),
             _ => return None,
         })
     }
@@ -764,6 +778,7 @@ impl<'a> Route<'a> {
             }
             Self::Expense(_) => (&["GET", "PATCH"], "GET, PATCH"),
             Self::AccountFree(_) => (&["PUT"], "PUT"),
+            Self::UpstreamSource(_) => (&["PUT", "DELETE"], "PUT, DELETE"),
             Self::Cycles
             | Self::Previews
             | Self::Settlements
@@ -802,6 +817,7 @@ impl<'a> Route<'a> {
                 | Self::VendorStartConfirm(_)
                 | Self::VendorBillConfirm(_)
                 | Self::VendorPeriodVoid(_)
+                | Self::UpstreamSource(_)
         )
     }
 }

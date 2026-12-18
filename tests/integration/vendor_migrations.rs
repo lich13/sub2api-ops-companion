@@ -490,6 +490,7 @@ async fn published_v9_upgrade_adds_upstream_tables_without_touching_history() {
     assert_eq!(foreign_key_check(&ledger).await, 0);
     let names = table_names(&ledger).await;
     for table in [
+        "upstream_sources",
         "upstream_state",
         "upstream_records",
         "upstream_refunds",

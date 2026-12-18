@@ -256,6 +256,7 @@ impl Service {
         admin(actor)?;
         accurate_cost(data)?;
         let local_basis = data["cost_source"] == "manual";
+        let upstream_feed = data["cost_source"] == "upstream_feed";
         let c = one(db, "SELECT * FROM cycles WHERE id=?", &[json!(cid)]).await?;
         Self::independent_cycle(&c)?;
         if c["status"] != "open" {
@@ -266,6 +267,17 @@ impl Service {
         }
         if local_basis && c["cost_kind"] != "exact" {
             return Err(Error::invalid("请先确认准确成本，再按本地消费比例分摊"));
+        }
+        if upstream_feed {
+            if c["cost_kind"] != "exact" {
+                return Err(Error::invalid("请先确认准确成本，再按上游实扣比例分摊"));
+            }
+            if crate::upstream::source_state(db, int(&c, "account_id"))
+                .await?
+                .is_none()
+            {
+                return Err(Error::conflict("该账号未配置启用的上游来源"));
+            }
         }
         let requested_mode = if text(data, "start_mode").is_empty() {
             "exact"
@@ -318,11 +330,23 @@ impl Service {
             return Err(Error::invalid("请填写账号公开名称"));
         }
         exec(db,"UPDATE cycles SET name=?,cost_fen=?,creditor_id=?,start=?,start_mode=?,start_lower=?,start_upper=?,start_confirmed=?,start_confirmed_by=?,start_confirmed_at=?,start_source_usage_id=?,start_anchor=?,cost_kind='exact',version=version+1 WHERE id=?",&[json!(title),json!(cost),data["creditor_id"].clone(),start["start"].clone(),start["start_mode"].clone(),start["start_lower"].clone(),start["start_upper"].clone(),start["start_confirmed"].clone(),start["start_confirmed_by"].clone(),start["start_confirmed_at"].clone(),start["start_source_usage_id"].clone(),if same{c["start_anchor"].clone()}else{Value::Null},json!(cid)]).await?;
-        if cost != int(&c, "cost_fen") || local_basis {
+        if cost != int(&c, "cost_fen") || local_basis || upstream_feed {
             exec(
                 db,
                 "UPDATE cycles SET cost_source='manual',bill_import_id=NULL,manual_basis_id=NULL,bill_end=NULL,bill_digest=NULL,bill_difference_confirmed=0,bill_allocation_mode='proportional',billable_cost_fen=NULL WHERE id=?",
                 &[json!(cid)],
+            )
+            .await?;
+        }
+        if local_basis || upstream_feed {
+            // "Local proportions" keeps its literal meaning on accounts with an upstream feed.
+            exec(
+                db,
+                "UPDATE cycles SET upstream_basis=? WHERE id=?",
+                &[
+                    json!(if upstream_feed { "auto" } else { "local" }),
+                    json!(cid),
+                ],
             )
             .await?;
         }

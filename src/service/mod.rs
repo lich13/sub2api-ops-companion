@@ -4,6 +4,7 @@ mod ledger;
 pub mod operations;
 mod reads;
 mod sync;
+mod upstream_sources;
 pub mod vendor_billing;
 mod vendor_groups;
 mod vendors;
@@ -54,6 +55,9 @@ pub(super) struct CycleCacheKey {
     pub bill_allocation_mode: String,
     pub bill_difference_confirmed: bool,
     pub has_gap: bool,
+    pub upstream_basis: String,
+    /// Enabled source kind with source and fetch versions.
+    pub upstream: Option<(&'static str, i64, i64)>,
 }
 
 impl CycleCacheKey {
@@ -504,20 +508,28 @@ pub struct Service {
     pub(super) sync_state: Arc<RwLock<SyncHealthState>>,
     pub(super) overview_cache: Arc<std::sync::Mutex<OverviewCalcCache>>,
     pub cpu: Arc<Semaphore>,
+    pub upstream: Arc<crate::upstream::Upstream>,
 }
 
 #[derive(Default)]
 pub struct Prepared {
     pub calculations: BTreeMap<i64, (Value, i64)>,
+    /// Upstream source and fetch versions read with `calculations`.
+    pub upstream_versions: BTreeMap<i64, (i64, i64)>,
     pub expenses: BTreeMap<i64, Value>,
     pub bill: Option<(Value, i64)>,
     pub vendor_bill: Option<Value>,
 }
 
 impl Service {
-    pub async fn new(store: Store, source: Source) -> Result<Self> {
+    pub async fn new(
+        store: Store,
+        source: Source,
+        upstream: Arc<crate::upstream::Upstream>,
+    ) -> Result<Self> {
         let inventory = Inventory::new(store.clone(), source.clone()).await?;
         Ok(Self {
+            upstream,
             store,
             source,
             inventory,
@@ -718,6 +730,14 @@ impl Service {
                     .await?
             }
             "void" => self.void(&mut db, actor, id).await?,
+            "upstream-source-save" => {
+                self.save_upstream_source(&mut db, actor, id, payload)
+                    .await?
+            }
+            "upstream-source-delete" => {
+                self.delete_upstream_source(&mut db, actor, id, payload)
+                    .await?
+            }
             "netting-payment" => self.pay_netting(&mut db, actor, payload).await?,
             "transition" => {
                 self.transition(
@@ -886,6 +906,8 @@ mod tests {
             bill_allocation_mode: "proportional".into(),
             bill_difference_confirmed: false,
             has_gap: false,
+            upstream_basis: "auto".into(),
+            upstream: None,
         }
     }
 

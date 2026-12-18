@@ -271,8 +271,9 @@ impl Service {
         )
         .await?;
         let (last_sync, sync_error) = self.sync_health(&mut db).await?;
+        let upstream_sources = crate::upstream::list(&mut db, None).await?;
         Ok(
-            json!({"last_sync":last_sync,"sync_error":sync_error,"accounts":accounts,"checkpoint":checkpoint,"pending_deletions":jobs["count"]}),
+            json!({"last_sync":last_sync,"sync_error":sync_error,"accounts":accounts,"checkpoint":checkpoint,"pending_deletions":jobs["count"],"upstream_sources":upstream_sources}),
         )
     }
 }

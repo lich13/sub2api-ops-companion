@@ -366,10 +366,15 @@ async fn legacy_written_ledger_and_session_continue_across_rust_restart() {
                 assert_eq!(row.get("vendor_id"), Some(&Value::Null));
                 assert_eq!(row.get("vendor_period_id"), Some(&Value::Null));
                 assert_eq!(row.get("manual_basis_id"), Some(&Value::Null));
+                assert_eq!(
+                    row.get("upstream_basis"),
+                    Some(&Value::String("auto".into()))
+                );
                 let object = row.as_object_mut().expect("cycle row object");
                 object.remove("vendor_id");
                 object.remove("vendor_period_id");
                 object.remove("manual_basis_id");
+                object.remove("upstream_basis");
             }
         }
         assert_eq!(

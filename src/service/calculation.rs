@@ -5,6 +5,7 @@ use crate::{
     money::{Decimal, allocate},
     service::cycles::{estimate, start_meta},
     store::{all, exec},
+    upstream::{self, Evaluation, Kind, VIEW_GRACE},
 };
 use num_bigint::BigInt;
 
@@ -159,6 +160,59 @@ impl Service {
         }
         Self::finish_consumption_allocations(&weights, c, names)
     }
+    fn decorate_upstream(
+        shares: &mut Value,
+        matched: Option<&BTreeMap<i64, Decimal>>,
+        estimated: Option<&BTreeMap<i64, Decimal>>,
+    ) {
+        let amount = |map: Option<&BTreeMap<i64, Decimal>>, uid: i64| {
+            map.map_or(Value::Null, |m| {
+                json!(m.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain))
+            })
+        };
+        if let Some(items) = shares.as_array_mut() {
+            for item in items {
+                let uid = int(item, "user_id");
+                item["upstream_amount"] = amount(matched, uid);
+                item["estimated_amount"] = amount(estimated, uid);
+            }
+        }
+    }
+    /// Split the cost by upstream-weighted consumption while reporting local consumption.
+    fn upstream_allocations(
+        c: &Value,
+        evaluation: &Evaluation,
+        weights: &BTreeMap<i64, Decimal>,
+        names: &BTreeMap<i64, String>,
+    ) -> Result<Value> {
+        let creditor = int(c, "creditor_id");
+        let mut shares = allocate(int(c, "cost_fen"), weights, creditor, 60)?;
+        let items = shares.as_array_mut().ok_or_else(Error::unavailable)?;
+        let present: std::collections::BTreeSet<i64> =
+            items.iter().map(|s| int(s, "user_id")).collect();
+        for item in items.iter_mut() {
+            let uid = int(item, "user_id");
+            item["consumption"] = json!(
+                evaluation
+                    .local
+                    .get(&uid)
+                    .map_or_else(|| "0".to_owned(), Decimal::to_string)
+            );
+        }
+        for (uid, local) in &evaluation.local {
+            if !present.contains(uid) && local.positive() {
+                items.push(json!({"user_id":uid,"consumption":local.to_string(),"amount_fen":0,"share":"0","self_covered":*uid==creditor}));
+            }
+        }
+        items.sort_by_key(|s| int(s, "user_id"));
+        Self::decorate_upstream(
+            &mut shares,
+            Some(&evaluation.matched),
+            Some(&evaluation.estimated),
+        );
+        Self::apply_names(&mut shares, names);
+        Ok(shares)
+    }
     pub(super) fn check_coverage_gap(c: &Value, gap: Option<&str>) -> Result<()> {
         if let Some(gap) = gap
             && !estimate(text(c, "start_mode"))
@@ -206,6 +260,43 @@ impl Service {
         has_gap: bool,
         names: &Arc<BTreeMap<i64, String>>,
     ) -> Result<Value> {
+        let upstream_meta = if c["manual_basis_id"].is_null()
+            && c["vendor_period_id"].is_null()
+            && c["cost_source"] == "manual"
+        {
+            upstream::source_state(db, int(c, "account_id")).await?
+        } else {
+            None
+        };
+        let mut result = self
+            .overview_calculation_cached(
+                db,
+                c,
+                end,
+                fixed_end,
+                root_version,
+                has_gap,
+                names,
+                upstream_meta.as_ref(),
+            )
+            .await?;
+        if upstream_meta.is_some() {
+            Self::upstream_health(db, &mut result, c, end, VIEW_GRACE).await?;
+        }
+        Ok(result)
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn overview_calculation_cached(
+        &self,
+        db: &mut Db,
+        c: &Value,
+        end: &str,
+        fixed_end: bool,
+        root_version: i64,
+        has_gap: bool,
+        names: &Arc<BTreeMap<i64, String>>,
+        upstream_meta: Option<&upstream::SourceState>,
+    ) -> Result<Value> {
         let cid = int(c, "id");
         let cache_key = CycleCacheKey {
             cycle_version: int(c, "version"),
@@ -229,6 +320,14 @@ impl Service {
                 .to_owned(),
             bill_difference_confirmed: flag(c, "bill_difference_confirmed"),
             has_gap,
+            upstream_basis: text(c, "upstream_basis").to_owned(),
+            upstream: upstream_meta.map(|m| {
+                (
+                    m.kind.as_str(),
+                    m.source_version,
+                    m.state.as_ref().map_or(-1, |s| s.version),
+                )
+            }),
         };
         let guard = loop {
             match OverviewCalcCache::begin_cycle(
@@ -269,6 +368,8 @@ impl Service {
                 || (c["cost_source"] == "upstream_bill" && int(c, "bill_import_id") != 0)
             {
                 self.calculate_with_names(db, c, end, names.clone()).await?
+            } else if upstream_meta.is_some() {
+                self.calculate_inner(db, c, end, names.clone()).await?
             } else {
                 let permit = self
                     .cpu
@@ -482,9 +583,12 @@ impl Service {
         .await
         .map_err(|_| Error::unavailable())?
     }
+    /// Read-only views: tolerate a short fetch lag before calling the feed stale.
     pub async fn preview_calculation(&self, db: &mut Db, c: &Value, end: &str) -> Result<Value> {
         let names = Self::names(db).await?;
-        self.calculate_inner(db, c, end, names).await
+        let mut result = self.calculate_inner(db, c, end, names).await?;
+        Self::upstream_health(db, &mut result, c, end, VIEW_GRACE).await?;
+        Ok(result)
     }
     pub(super) async fn calculate_with_names(
         &self,
@@ -493,7 +597,9 @@ impl Service {
         end: &str,
         names: Arc<BTreeMap<i64, String>>,
     ) -> Result<Value> {
-        self.calculate_inner(db, c, end, names).await
+        let mut result = self.calculate_inner(db, c, end, names).await?;
+        Self::upstream_health(db, &mut result, c, end, 0).await?;
+        Ok(result)
     }
     async fn calculate_inner(
         &self,
@@ -533,7 +639,30 @@ impl Service {
             None
         };
         let manual = Self::manual_config(db, c).await?;
-        let details = if bill.is_some() || manual.is_some() {
+        let upstream_meta = if bill.is_none() && manual.is_none() && c["cost_source"] == "manual" {
+            upstream::source_state(db, int(c, "account_id")).await?
+        } else {
+            None
+        };
+        let upstream_context = match &upstream_meta {
+            Some(meta) if c["upstream_basis"] != "local" => Some(
+                upstream::load_context(
+                    db,
+                    meta.clone(),
+                    int(c, "account_id"),
+                    text(c, "start"),
+                    end,
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        let details = if bill.is_some()
+            || manual.is_some()
+            || upstream_context
+                .as_ref()
+                .is_some_and(|u| u.meta.kind == Kind::NewApi)
+        {
             Self::details(db, c, end).await?
         } else {
             BTreeMap::new()
@@ -578,6 +707,32 @@ impl Service {
             if c.get("cost_kind").is_some_and(|k| k != "exact") {
                 result["can_settle"] = json!(false);
                 result["cost_warning"] = json!("请先确认准确成本或导入上游账单");
+            }
+            if let Some(context) = &upstream_context {
+                let evaluation =
+                    upstream::evaluate(context, &rows, &details, text(&c, "start"), &end)?;
+                if let Some(weights) = &evaluation.weights {
+                    result["allocations"] =
+                        Self::upstream_allocations(&c, &evaluation, weights, &names)?;
+                } else {
+                    Self::decorate_upstream(
+                        &mut result["allocations"],
+                        Some(&evaluation.matched),
+                        Some(&BTreeMap::new()),
+                    );
+                }
+                if evaluation.blocked {
+                    result["can_settle"] = json!(false);
+                    if result["cost_warning"].is_null() {
+                        result["cost_warning"] = json!(
+                            "已匹配的本地消费为 0，无法按上游实扣估算未匹配记录，请改按本地消费比例分摊"
+                        );
+                    }
+                }
+                result["upstream"] = evaluation.upstream;
+            } else if let Some(meta) = &upstream_meta {
+                Self::decorate_upstream(&mut result["allocations"], None, None);
+                result["upstream"] = upstream::local_basis(meta);
             }
             if has_override {
                 let mut bill = bill.unwrap_or(json!({"rows":"[]"}));
@@ -705,6 +860,9 @@ impl Service {
         result = without(result, &["records"]);
         if text(actor, "role") != "admin" {
             result = without(result, &["vendor_basis"]);
+            if result.get("upstream").is_some_and(Value::is_object) {
+                result["upstream"] = upstream::public(&result["upstream"]);
+            }
             result["allocations"] = json!(
                 array(&result["allocations"])
                     .iter()
@@ -747,6 +905,8 @@ impl Service {
         }
         if !ids.is_empty() {
             self.sync_selection(ids, &end, None).await?;
+            let cycle_ids: Vec<i64> = ids.iter().filter_map(Value::as_i64).collect();
+            self.refresh_upstream(&cycle_ids, &end).await?;
         }
         let mut db = self.store.read().await?;
         if !ids.is_empty() {
@@ -871,9 +1031,13 @@ impl Service {
                 expenses.push(Self::expense_calculation_with_names(e, &names)?);
             }
         }
+        let upstream_versions = upstream::versions(&mut db, &root_ids).await?;
         db.commit().await?;
         let payload = dumps(&cycles.iter().chain(expenses.iter()).collect::<Vec<_>>());
         let mut write = self.store.write().await?;
+        if upstream::versions(&mut write, &root_ids).await? != upstream_versions {
+            return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
+        }
         if !versions.is_empty() {
             let check_cids: Vec<i64> = versions.iter().map(|(cid, _, _, _)| *cid).collect();
             let check_roots: Vec<i64> = versions.iter().map(|(_, _, root, _)| *root).collect();
