@@ -550,6 +550,8 @@ export const SettleForm = memo(function SettleForm({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState("");
+  // Set when the server rejected the preview as outdated; re-preview once the form is no longer busy.
+  const [repreview, setRepreview] = useState(false);
 
   function markEdited() {
     setTouched(true);
@@ -707,8 +709,14 @@ export const SettleForm = memo(function SettleForm({
     await inspect();
   }
 
+  useEffect(() => {
+    if (!repreview || busy) return;
+    setRepreview(false);
+    void inspect();
+  }, [repreview, busy]);
+
   async function settle() {
-    if (busyRef.current) return;
+    if (busyRef.current || repreview) return;
     if (hasBillDraft) {
       setError("请先预览并确认已修改的计费依据");
       return;
@@ -803,10 +811,17 @@ export const SettleForm = memo(function SettleForm({
               : undefined,
       );
     } catch (e) {
-      setError(errorMessage(e));
+      const conflict = e instanceof ApiError && e.status === 409;
+      setError(
+        conflict
+          ? `${errorMessage(e)}（已自动重新核算，请核对后再次确认）`
+          : errorMessage(e),
+      );
       if (e instanceof ApiError && e.status < 500) {
         setPendingPayload(null);
       }
+      // The preview id is spent: a conflict means its basis changed (e.g. an upstream refund).
+      if (conflict) setRepreview(true);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -1281,6 +1296,7 @@ export const SettleForm = memo(function SettleForm({
               disabled={
                 hasBillDraft ||
                 busy ||
+                repreview ||
                 (!pendingPayload &&
                   (loading ||
                     !preview ||
