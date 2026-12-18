@@ -3,7 +3,8 @@ import { ChevronDown } from "./Icons";
 import { Empty, FormError, SkeletonList } from "./ui";
 import { Select } from "./Modal";
 import { api, downloadCsv, errorMessage, isAbortError } from "./api";
-import { date, fromInput, money } from "./format";
+import { date, fromInput, money, ratio } from "./format";
+import type { UpstreamSource } from "./types";
 
 const activeActions: [string, string][] = [
   ["add_vendor_members", "追加账号组成员"],
@@ -72,7 +73,55 @@ type Status = {
     watermark: number;
     last_reconciled: string;
   };
+  upstream_sources?: UpstreamSource[];
 };
+const upstreamKinds: Record<string, string> = {
+  new_api: "new-api · 上游实扣",
+  sub2api_rate: "Sub2API · 倍率估算",
+};
+
+function UpstreamSources({ sources }: { sources: UpstreamSource[] }) {
+  return (
+    <div className="upstream-sources" aria-label="上游来源">
+      {sources.map((s) => (
+        <div key={s.account_id}>
+          <strong>
+            账号 #{s.account_id} · {upstreamKinds[s.kind] ?? s.kind}
+          </strong>
+          <span>
+            覆盖{" "}
+            <b>
+              {s.covered_from
+                ? `${date(s.covered_from)} — ${s.covered_until ? date(s.covered_until) : "—"}`
+                : "尚未覆盖"}
+            </b>
+          </span>
+          <span>
+            最后成功{" "}
+            <b>{s.last_success_at ? date(s.last_success_at) : "尚未成功"}</b>
+          </span>
+          {s.kind === "sub2api_rate" ? (
+            <span>
+              最新倍率{" "}
+              <b>{s.latest_rate != null ? ratio(s.latest_rate) : "—"}</b>
+            </span>
+          ) : (
+            <span>
+              最新记录{" "}
+              <b>{s.latest_record_at ? date(s.latest_record_at) : "—"}</b>
+            </span>
+          )}
+          {s.last_error_code && (
+            <span className="is-warning">
+              错误 <b>{s.last_error_code}</b>
+              {s.last_attempt_at && `（最后尝试 ${date(s.last_attempt_at)}）`}
+            </span>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function OperationStatus() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -154,6 +203,9 @@ export function OperationStatus() {
           <span>全量对账</span>
           <b>{date(status.checkpoint.last_reconciled)}</b>
         </div>
+      )}
+      {!!status?.upstream_sources?.length && (
+        <UpstreamSources sources={status.upstream_sources} />
       )}
       {alerts.map((msg) => (
         <FormError key={msg} error={msg} />
