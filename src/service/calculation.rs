@@ -9,6 +9,11 @@ use crate::{
 };
 use num_bigint::BigInt;
 
+fn shift_seconds(at: &str, seconds: i64) -> Result<String> {
+    Ok(crate::time::format(
+        crate::time::parse(at)? + crate::time::Duration::seconds(seconds),
+    ))
+}
 fn multiplier(cost_fen: i64, consumption: Option<&str>) -> Option<String> {
     let total = Decimal::parse(consumption?).ok()?;
     if cost_fen < 0 || !total.positive() {
@@ -213,6 +218,47 @@ impl Service {
         Self::apply_names(&mut shares, names);
         Ok(shares)
     }
+    /// Rows for a split that cannot be computed yet: everyone with local consumption
+    /// or matched upstream deductions is listed, with the share left pending.
+    fn pending_allocations(
+        c: &Value,
+        evaluation: &Evaluation,
+        names: &BTreeMap<i64, String>,
+    ) -> Value {
+        let creditor = int(c, "creditor_id");
+        let users: std::collections::BTreeSet<i64> = evaluation
+            .local
+            .iter()
+            .filter(|(_, v)| v.positive())
+            .map(|(uid, _)| *uid)
+            .chain(
+                evaluation
+                    .matched
+                    .iter()
+                    .filter(|(_, v)| v.positive())
+                    .map(|(uid, _)| *uid),
+            )
+            .collect();
+        let mut shares = Value::Array(
+            users
+                .into_iter()
+                .map(|uid| {
+                    json!({
+                        "user_id": uid,
+                        "consumption": evaluation.local.get(&uid).map_or_else(|| "0".to_owned(), Decimal::to_string),
+                        "amount_fen": null,
+                        "share": null,
+                        "pending": true,
+                        "self_covered": uid == creditor,
+                        "upstream_amount": evaluation.matched.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
+                        "estimated_amount": null,
+                    })
+                })
+                .collect(),
+        );
+        Self::apply_names(&mut shares, names);
+        shares
+    }
     pub(super) fn check_coverage_gap(c: &Value, gap: Option<&str>) -> Result<()> {
         if let Some(gap) = gap
             && !estimate(text(c, "start_mode"))
@@ -259,12 +305,13 @@ impl Service {
         root_version: i64,
         has_gap: bool,
         names: &Arc<BTreeMap<i64, String>>,
+        source: Option<&upstream::SourceState>,
     ) -> Result<Value> {
         let upstream_meta = if c["manual_basis_id"].is_null()
             && c["vendor_period_id"].is_null()
             && c["cost_source"] == "manual"
         {
-            upstream::source_state(db, int(c, "account_id")).await?
+            source.cloned()
         } else {
             None
         };
@@ -281,7 +328,7 @@ impl Service {
             )
             .await?;
         if upstream_meta.is_some() {
-            Self::upstream_health(db, &mut result, c, end, VIEW_GRACE).await?;
+            Self::upstream_health_with(&mut result, upstream_meta.as_ref(), c, end, VIEW_GRACE)?;
         }
         Ok(result)
     }
@@ -465,10 +512,13 @@ impl Service {
         }
     }
     pub(super) async fn usage(db: &mut Db, c: &Value, end: &str) -> Result<Vec<UsageRow>> {
+        Self::usage_between(db, int(c, "account_id"), text(c, "start"), end).await
+    }
+    async fn usage_between(db: &mut Db, root: i64, from: &str, to: &str) -> Result<Vec<UsageRow>> {
         use futures_util::TryStreamExt;
         use sqlx::Row;
         let mut stream = sqlx::query("SELECT account_id,amount,created_at,id,root_id,user_id FROM usage WHERE root_id=? AND created_at>=? AND created_at<? ORDER BY id")
-            .bind(int(c,"account_id")).bind(text(c,"start")).bind(end).fetch(db);
+            .bind(root).bind(from).bind(to).fetch(db);
         let mut rows = Vec::new();
         while let Some(r) = stream.try_next().await? {
             rows.push(UsageRow {
@@ -487,18 +537,35 @@ impl Service {
         c: &Value,
         end: &str,
     ) -> Result<BTreeMap<i64, RequestDetail>> {
+        let mut details = BTreeMap::new();
+        Self::details_between(
+            db,
+            int(c, "account_id"),
+            text(c, "start"),
+            end,
+            &mut details,
+        )
+        .await?;
+        Ok(details)
+    }
+    async fn details_between(
+        db: &mut Db,
+        root: i64,
+        from: &str,
+        to: &str,
+        details: &mut BTreeMap<i64, RequestDetail>,
+    ) -> Result<()> {
         use futures_util::TryStreamExt;
         use sqlx::Row;
         let mut stream = sqlx::query("SELECT d.usage_id,d.payload FROM usage_details d JOIN usage u ON u.id=d.usage_id WHERE u.root_id=? AND u.created_at>=? AND u.created_at<?")
-            .bind(int(c,"account_id")).bind(text(c,"start")).bind(end).fetch(db);
-        let mut details = BTreeMap::new();
+            .bind(root).bind(from).bind(to).fetch(db);
         while let Some(r) = stream.try_next().await? {
             details.insert(
                 r.try_get(0)?,
                 serde_json::from_str(r.try_get::<&str, _>(1)?)?,
             );
         }
-        Ok(details)
+        Ok(())
     }
     pub(super) async fn cycle_digest(&self, db: &mut Db, c: &Value, end: &str) -> Result<String> {
         let permit = self
@@ -645,28 +712,34 @@ impl Service {
             None
         };
         let upstream_context = match &upstream_meta {
-            Some(meta) if c["upstream_basis"] != "local" => Some(
-                upstream::load_context(
-                    db,
-                    meta.clone(),
-                    int(c, "account_id"),
-                    text(c, "start"),
-                    end,
-                )
-                .await?,
-            ),
+            Some(meta) if c["upstream_basis"] != "local" => {
+                Some(upstream::load_context(db, meta.clone(), text(c, "start"), end).await?)
+            }
             _ => None,
         };
-        let details = if bill.is_some()
-            || manual.is_some()
-            || upstream_context
-                .as_ref()
-                .is_some_and(|u| u.meta.kind == Kind::NewApi)
-        {
+        let new_api = upstream_context
+            .as_ref()
+            .is_some_and(|u| u.meta.kind == Kind::NewApi);
+        let mut details = if bill.is_some() || manual.is_some() || new_api {
             Self::details(db, c, end).await?
         } else {
             BTreeMap::new()
         };
+        // Local records just outside the cycle compete for the widened upstream window.
+        let mut boundary = Vec::new();
+        if new_api {
+            let root = int(c, "account_id");
+            for (from, to) in [
+                (
+                    shift_seconds(text(c, "start"), -upstream::WINDOW_SLACK)?,
+                    text(c, "start").to_owned(),
+                ),
+                (end.to_owned(), shift_seconds(end, upstream::WINDOW_SLACK)?),
+            ] {
+                boundary.extend(Self::usage_between(db, root, &from, &to).await?);
+                Self::details_between(db, root, &from, &to, &mut details).await?;
+            }
+        }
         let c = c.clone();
         let end = end.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -709,11 +782,19 @@ impl Service {
                 result["cost_warning"] = json!("请先确认准确成本或导入上游账单");
             }
             if let Some(context) = &upstream_context {
-                let evaluation =
-                    upstream::evaluate(context, &rows, &details, text(&c, "start"), &end)?;
+                let evaluation = upstream::evaluate(
+                    context,
+                    &rows,
+                    &boundary,
+                    &details,
+                    text(&c, "start"),
+                    &end,
+                )?;
                 if let Some(weights) = &evaluation.weights {
                     result["allocations"] =
                         Self::upstream_allocations(&c, &evaluation, weights, &names)?;
+                } else if evaluation.blocked {
+                    result["allocations"] = Self::pending_allocations(&c, &evaluation, &names);
                 } else {
                     Self::decorate_upstream(
                         &mut result["allocations"],
@@ -1031,11 +1112,17 @@ impl Service {
                 expenses.push(Self::expense_calculation_with_names(e, &names)?);
             }
         }
-        let upstream_versions = upstream::versions(&mut db, &root_ids).await?;
+        // Only cycles that can split by an upstream feed depend on its versions.
+        let upstream_accounts: std::collections::BTreeSet<i64> = cycle_rows
+            .values()
+            .filter(|c| upstream::eligible(c))
+            .map(|c| int(c, "account_id"))
+            .collect();
+        let upstream_versions = upstream::versions(&mut db, &upstream_accounts).await?;
         db.commit().await?;
         let payload = dumps(&cycles.iter().chain(expenses.iter()).collect::<Vec<_>>());
         let mut write = self.store.write().await?;
-        if upstream::versions(&mut write, &root_ids).await? != upstream_versions {
+        if upstream::versions(&mut write, &upstream_accounts).await? != upstream_versions {
             return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
         }
         if !versions.is_empty() {

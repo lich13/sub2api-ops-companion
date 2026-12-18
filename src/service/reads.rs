@@ -216,6 +216,7 @@ impl Service {
             .map(|r| (int(&r, "root_id"), int(&r, "version")))
             .collect()
         };
+        let upstream_sources = crate::upstream::source_states(db, &open_independent_roots).await?;
         let settled_ids: Vec<i64> = latest_cycles
             .values()
             .filter(|c| c["status"] == "settled" && !c["settlement_id"].is_null())
@@ -314,7 +315,14 @@ impl Service {
                     };
                     let root_ver = root_versions.get(&aid).copied().unwrap_or(0);
                     self.overview_calculation_with_names(
-                        db, &c, end, fixed_end, root_ver, has_gap, &names,
+                        db,
+                        &c,
+                        end,
+                        fixed_end,
+                        root_ver,
+                        has_gap,
+                        &names,
+                        upstream_sources.get(&aid),
                     )
                     .await?
                 };

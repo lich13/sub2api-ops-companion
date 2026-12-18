@@ -7,8 +7,10 @@ use std::{
 
 use axum::{
     Json, Router,
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use reqwest::Method;
@@ -30,6 +32,18 @@ struct Feed {
     fail_logs: bool,
     fail_on_page: Option<u64>,
     requests: Vec<String>,
+    /// `quota_per_unit` reported by `/api/status` (default 500000).
+    per_unit: Option<i64>,
+    /// Stream an oversized `/api/status` body without Content-Length.
+    huge_status: bool,
+    /// Delay every log listing response.
+    delay_ms: u64,
+    /// Later pages start one row early, repeating the previous page's last row.
+    shift_pages: bool,
+    /// Report page 1 for every page.
+    wrong_page: bool,
+    /// Listings spanning more seconds than this report the 10000-row cap.
+    cap_window: Option<i64>,
 }
 
 type Shared = Arc<Mutex<Feed>>;
@@ -73,9 +87,17 @@ impl Drop for FakeUpstream {
     }
 }
 
-async fn status(State(feed): State<Shared>, uri: Uri) -> Json<Value> {
-    feed.lock().unwrap().requests.push(uri.to_string());
-    Json(json!({"success":true,"message":"","data":{"quota_per_unit":QUOTA_PER_UNIT}}))
+async fn status(State(feed): State<Shared>, uri: Uri) -> Response {
+    let (huge, per_unit) = {
+        let mut feed = feed.lock().unwrap();
+        feed.requests.push(uri.to_string());
+        (feed.huge_status, feed.per_unit.unwrap_or(QUOTA_PER_UNIT))
+    };
+    if huge {
+        let chunks = (0..17).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![b' '; 1 << 20])));
+        return Body::from_stream(futures_util::stream::iter(chunks)).into_response();
+    }
+    Json(json!({"success":true,"message":"","data":{"quota_per_unit":per_unit}})).into_response()
 }
 
 fn bearer(headers: &HeaderMap, expected: &str) -> bool {
@@ -90,9 +112,19 @@ async fn logs(
     uri: Uri,
     headers: HeaderMap,
 ) -> (StatusCode, Json<Value>) {
-    let mut feed = feed.lock().unwrap();
+    let (delay, response) = {
+        let mut feed = feed.lock().unwrap();
+        (feed.delay_ms, list_logs(&mut feed, &uri, &headers))
+    };
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    response
+}
+
+fn list_logs(feed: &mut Feed, uri: &Uri, headers: &HeaderMap) -> (StatusCode, Json<Value>) {
     feed.requests.push(uri.to_string());
-    if !bearer(&headers, TOKEN) {
+    if !bearer(headers, TOKEN) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"success":false})));
     }
     let query: HashMap<String, String> =
@@ -124,12 +156,28 @@ async fn logs(
         })
         .cloned()
         .collect();
-    items.sort_by_key(|item| std::cmp::Reverse(item["created_at"].as_i64().unwrap()));
-    let total = items.len();
+    items.sort_by_key(|item| {
+        (
+            std::cmp::Reverse(item["created_at"].as_i64().unwrap()),
+            item["request_id"].as_str().unwrap_or("").to_owned(),
+        )
+    });
+    let mut total = items.len();
+    if feed.cap_window.is_some_and(|cap| to - from > cap) && total > 0 {
+        total = 10_000;
+    }
+    let skip =
+        ((page as usize - 1) * size).saturating_sub(usize::from(feed.shift_pages && page > 1));
+    let reported_page = if feed.wrong_page { 1 } else { page };
+    let take = if feed.shift_pages {
+        size.min(items.len().saturating_sub((page as usize - 1) * size))
+    } else {
+        size
+    };
     let items: Vec<Value> = items
         .into_iter()
-        .skip((page as usize - 1) * size)
-        .take(size)
+        .skip(skip)
+        .take(take)
         .enumerate()
         .map(|(index, mut item)| {
             item["id"] = json!(index + 1);
@@ -139,7 +187,7 @@ async fn logs(
     (
         StatusCode::OK,
         Json(
-            json!({"success":true,"message":"","data":{"items":items,"total":total,"page":page,"page_size":size}}),
+            json!({"success":true,"message":"","data":{"items":items,"total":total,"page":reported_page,"page_size":size}}),
         ),
     )
 }
@@ -217,6 +265,18 @@ fn now_unix() -> i64 {
     time::parse(&time::now()).unwrap().unix_timestamp()
 }
 
+/// Boundary between the two adjacent windows used for account 1100.
+const EDGE: i64 = 1800;
+
+fn edge(created_at: String, id: i64, user: i64, model: &str, request_id: &str) -> Value {
+    json!({
+        "id": id, "account_id": 1100, "user_id": user, "amount": "1",
+        "created_at": created_at, "request_id": request_id, "model": model,
+        "input_tokens": 7, "output_tokens": 8, "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+    })
+}
+
 fn local_source(clock: &Clock) -> Value {
     let account = |id: i64, parent: Option<i64>| {
         json!({
@@ -246,7 +306,7 @@ fn local_source(clock: &Clock) -> Value {
     json!({
         "accounts": [
             account(600, None), account(601, Some(600)), account(700, None),
-            account(800, None), account(900, None),
+            account(800, None), account(900, None), account(1100, None),
         ],
         "users": support::legacy::fixture_data()["users"].clone(),
         "usage": [
@@ -259,6 +319,10 @@ fn local_source(clock: &Clock) -> Value {
             usage(clock, 22, 800, 3, "10", 600, "rate-2", 0),
             usage(clock, 31, 900, 2, "0", 60, "zero-1", 0),
             usage(clock, 32, 900, 3, "1", 120, "zero-2", 0),
+            usage(clock, 41, 1100, 2, "1", 60, "edge-start", 0),
+            edge(clock.at(EDGE - 3), 42, 2, "edge-model", "edge-0"),
+            edge(clock.at(EDGE).replace(".000000+", ".200000+"), 43, 3, "edge-model", "edge-1"),
+            edge(clock.at(EDGE).replace(".000000+", ".400000+"), 44, 4, "edge-model-2", "edge-2"),
         ],
         "cleanups": [],
     })
@@ -705,7 +769,8 @@ async fn new_api_feed_weights_partial_matches_and_freezes_the_settlement_snapsho
 
     // Later refunds neither change the frozen snapshot nor mark local drift.
     s.execute(&format!(
-        "INSERT INTO upstream_refunds VALUES(600,'late','req-a','1','{}')",
+        "INSERT INTO upstream_refunds(account_id,generation,refund_key,original_request_id,refund_amount,created_at,origin) \
+         SELECT 600,generation,'late','req-a','1','{}','api' FROM upstream_sources WHERE account_id=600",
         s.clock.at(4000)
     ))
     .await;
@@ -1015,6 +1080,19 @@ async fn fallback_statuses_and_blocked_estimates_follow_matching_results() {
     let blocked_calc = by_id(stuck);
     assert_eq!(blocked_calc["upstream"]["status"], "blocked");
     assert_eq!(blocked_calc["can_settle"], false);
+    // Users with upstream deductions but no local consumption stay listed; shares are pending.
+    assert_eq!(blocked_calc["allocations"].as_array().unwrap().len(), 2);
+    for (user, local, matched) in [(2, "0", "1"), (3, "1", "0")] {
+        let row = allocation(&blocked_calc, user);
+        assert_eq!(row["consumption"], local, "{row}");
+        assert_eq!(row["upstream_amount"], matched, "{row}");
+        assert_eq!(row["pending"], true, "{row}");
+        assert!(
+            row["amount_fen"].is_null() && row["share"].is_null(),
+            "{row}"
+        );
+        assert!(row["estimated_amount"].is_null(), "{row}");
+    }
     assert!(
         blocked_calc["cost_warning"]
             .as_str()
@@ -1178,7 +1256,7 @@ async fn sanitized_production_sample_parses_tokens_amounts_and_refund_keys() {
     let refund_at = shifted_times[4];
     assert_eq!(
         refunds[0]["refund_key"],
-        format!("202612180000000000050abcdef0sample05:{refund_at}:0.000188")
+        format!("202612180000000000050abcdef0sample05:{refund_at}")
     );
     assert_eq!(
         refunds
@@ -1282,7 +1360,7 @@ async fn csv_import_converts_local_time_filters_types_and_is_idempotent() {
         .unix_timestamp();
     assert_eq!(
         s.rows("SELECT refund_key FROM upstream_refunds").await[0]["refund_key"],
-        format!("20261217082400003500000000sampleA03:{refund_at}:0.000188")
+        format!("20261217082400003500000000sampleA03:{refund_at}")
     );
     let version = s
         .rows("SELECT version FROM upstream_state WHERE account_id=600")
@@ -1410,7 +1488,7 @@ async fn upstream_import_command_requires_a_configured_new_api_source() {
     let opened = store::Store::open(&ledger).await.unwrap();
     {
         let mut db = opened.write().await.unwrap();
-        sqlx::query("INSERT INTO upstream_sources(account_id,kind,base_url,created_at,updated_at) VALUES(600,'new_api','https://example.invalid','2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00')")
+        sqlx::query("INSERT INTO upstream_sources(account_id,kind,base_url,version,generation,created_at,updated_at) VALUES(600,'new_api','https://example.invalid',1,1,'2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00')")
             .execute(&mut *db)
             .await
             .unwrap();
@@ -1431,6 +1509,13 @@ async fn upstream_import_command_requires_a_configured_new_api_source() {
             .unwrap()
     };
     let file = file.to_str().unwrap();
+    // A sparse file over the limit: rejected by size before anything is read.
+    let big = temporary.path().join("big.csv");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(upstream::MAX_IMPORT_BYTES + 1)
+        .unwrap();
+    let big = big.to_str().unwrap();
     let output = run(&[
         "--account-id",
         "600",
@@ -1454,6 +1539,7 @@ async fn upstream_import_command_requires_a_configured_new_api_source() {
             "时区",
         ),
         (vec!["--account-id", "600", "--file"], "upstream-import"),
+        (vec!["--account-id", "600", "--file", big], "64 MiB"),
     ] {
         let output = run(&args);
         assert!(!output.status.success(), "{args:?}");
@@ -1461,4 +1547,590 @@ async fn upstream_import_command_requires_a_configured_new_api_source() {
         assert!(printed.contains(reason), "{args:?}: {printed}");
         assert!(!printed.contains("imported"), "{printed}");
     }
+}
+
+async fn current_state(s: &Setup, account: i64) -> Value {
+    s.rows(&format!(
+        "SELECT st.* FROM upstream_state st JOIN upstream_sources s ON st.generation=s.generation WHERE s.account_id={account}"
+    ))
+    .await
+    .into_iter()
+    .next()
+    .unwrap_or(Value::Null)
+}
+
+fn source_body(version: &Value, kind: &str, base: &str, token_name: Value) -> Value {
+    json!({
+        "version": version, "kind": kind, "base_url": base,
+        "token_name": token_name, "user_id": null, "enabled": true,
+    })
+}
+
+fn with_credential(mut body: Value, credential: &str) -> Value {
+    body["credential"] = json!(credential);
+    body
+}
+
+fn rate_body(observed_at: String) -> Value {
+    json!({
+        "object": "sub2api.key_billing", "effective_rate_multiplier": 0.06,
+        "observed_at": observed_at,
+    })
+}
+
+async fn rate_source(s: &Setup, account: i64, feed: &FakeUpstream) -> Value {
+    s.put_source(
+        account,
+        with_credential(
+            source_body(&Value::Null, "sub2api_rate", &feed.base, Value::Null),
+            RATE_KEY,
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn re_pointing_a_source_needs_a_new_credential_and_starts_a_new_generation() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let other = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let created = s.new_api_source(600, &feed).await;
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    let first = s.preview(&[cycle], 3600).await;
+    assert_eq!(first["cycles"][0]["upstream"]["status"], "partial");
+
+    // Another site: the stored token must not follow the address.
+    let (status, value) = s
+        .write(
+            Method::PUT,
+            "upstream-sources/600",
+            source_body(&created["version"], "new_api", &other.base, json!("1")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    assert_eq!(value["detail"], "更换上游地址需要重新填写令牌");
+    // Same site, another path: the credential stays, the feed starts over.
+    let moved = s
+        .put_source(
+            600,
+            source_body(
+                &created["version"],
+                "new_api",
+                &format!("{}/relay", feed.base),
+                json!("1"),
+            ),
+        )
+        .await;
+    assert_eq!(moved["has_credential"], true);
+    assert_ne!(moved["generation"], created["generation"]);
+    assert!(moved["covered_until"].is_null());
+    // Another token on the original address: again a new generation, used alone.
+    let renamed = s
+        .put_source(
+            600,
+            source_body(&moved["version"], "new_api", &feed.base, json!("2")),
+        )
+        .await;
+    assert!(renamed["generation"].as_i64() > moved["generation"].as_i64());
+    let preview = s.preview(&[cycle], 3600).await;
+    let summary = &preview["cycles"][0]["upstream"];
+    assert_eq!(summary["status"], "no_match", "{summary}");
+    assert_eq!(summary["matched_count"], 0);
+    assert_eq!(summary["upstream_only_count"], 1);
+    assert_eq!(summary["upstream_only_amount"], "1.8");
+    assert_eq!(
+        s.rows(
+            "SELECT generation,COUNT(*) AS n FROM upstream_records WHERE account_id=600 GROUP BY generation ORDER BY generation"
+        )
+        .await,
+        vec![
+            json!({"generation": created["generation"], "n": 4}),
+            json!({"generation": renamed["generation"], "n": 1}),
+        ]
+    );
+    assert!(other.requests().is_empty());
+    // Switching back to the first token is still a new generation with its own coverage.
+    let back = s
+        .put_source(
+            600,
+            source_body(&renamed["version"], "new_api", &feed.base, json!("1")),
+        )
+        .await;
+    assert!(back["generation"].as_i64() > renamed["generation"].as_i64());
+    assert!(back["covered_until"].is_null());
+
+    // Import-only sources hold no credential and may move freely.
+    let import_only = s
+        .put_source(
+            700,
+            source_body(&Value::Null, "new_api", &feed.base, Value::Null),
+        )
+        .await;
+    let relocated = s
+        .put_source(
+            700,
+            source_body(&import_only["version"], "new_api", &other.base, Value::Null),
+        )
+        .await;
+    assert_eq!(relocated["has_credential"], false);
+
+    // Versions and generations are never reused after a delete.
+    s.ok(
+        Method::DELETE,
+        "upstream-sources/700",
+        json!({"version": relocated["version"]}),
+    )
+    .await;
+    let recreated = s
+        .put_source(
+            700,
+            with_credential(
+                source_body(&Value::Null, "new_api", &feed.base, Value::Null),
+                TOKEN,
+            ),
+        )
+        .await;
+    assert!(recreated["version"].as_i64() > relocated["version"].as_i64());
+    assert!(recreated["generation"].as_i64() > relocated["generation"].as_i64());
+    for (method, body) in [
+        (Method::DELETE, json!({"version": relocated["version"]})),
+        (
+            Method::PUT,
+            source_body(&relocated["version"], "new_api", &feed.base, Value::Null),
+        ),
+    ] {
+        let (status, _) = s.write(method, "upstream-sources/700", body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+}
+
+#[tokio::test]
+async fn fetches_started_before_a_source_change_are_discarded() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        account_600_feed(&s.clock, f);
+        f.delay_ms = 300;
+    });
+    let created = s.new_api_source(600, &feed).await;
+    s.create_cycle(600, "315.00", 0).await;
+    let service = &s.harness.app.service;
+    let (upstream, store) = (service.upstream.clone(), service.store.clone());
+    let pending = tokio::spawn(async move { upstream.refresh(&store, 600).await });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !feed
+        .requests()
+        .iter()
+        .any(|r| r.starts_with("/api/log/self"))
+    {
+        assert!(std::time::Instant::now() < deadline, "fetch never started");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    s.put_source(
+        600,
+        source_body(&created["version"], "new_api", &feed.base, json!("2")),
+    )
+    .await;
+    assert!(pending.await.unwrap().is_ok());
+    assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
+    assert!(
+        s.rows("SELECT * FROM upstream_state")
+            .await
+            .iter()
+            .all(|row| row["covered_until"].is_null())
+    );
+}
+
+fn edge_upstream(request_id: &str, created_at: i64, model: &str) -> Value {
+    let mut row = consumption(request_id, created_at, 500_000, 7, 8, json!({}));
+    row["model_name"] = json!(model);
+    row
+}
+
+#[tokio::test]
+async fn deductions_next_to_a_cycle_boundary_are_matched_once() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        f.consumption = vec![
+            edge_upstream("up-u", s.clock.unix(EDGE - 1), "edge-model"),
+            edge_upstream("up-u2", s.clock.unix(EDGE - 1), "edge-model-2"),
+        ];
+    });
+    s.new_api_source(1100, &feed).await;
+    let cycle = s.create_cycle(1100, "10.00", 0).await;
+    // Window before the boundary: `up-u` fits a record on each side, so it is
+    // ambiguous; `up-u2` belongs to the record just after the boundary.
+    let before = s.preview(&[cycle], EDGE).await;
+    let summary = &before["cycles"][0]["upstream"];
+    assert_eq!(summary["matched_count"], 0, "{summary}");
+    assert_eq!(summary["unmatched_local_count"], 2);
+    assert_eq!(summary["upstream_only_count"], 1);
+    assert_eq!(summary["upstream_only_amount"], "1");
+
+    // The adjacent window starting at the boundary sees the same candidates.
+    let (_, detail) = s.harness.get(&s.admin, &format!("cycles/{cycle}")).await;
+    s.ok(
+        Method::PATCH,
+        &format!("cycles/{cycle}"),
+        json!({
+            "account_id": 1100, "name": "Upstream 1100", "cost": "10.00", "creditor_id": 2,
+            "start": s.clock.at(EDGE), "start_mode": "exact", "cost_kind": "exact",
+            "cost_source": "upstream_feed", "version": detail["cycle"]["version"],
+        }),
+    )
+    .await;
+    let after = s.preview(&[cycle], 3600).await;
+    let calc = &after["cycles"][0];
+    assert_eq!(calc["upstream"]["matched_count"], 1, "{calc}");
+    assert_eq!(calc["upstream"]["matched_upstream_amount"], "1");
+    assert_eq!(calc["upstream"]["unmatched_local_count"], 1);
+    assert_eq!(calc["upstream"]["upstream_only_count"], 0);
+    assert_eq!(allocation(calc, 4)["upstream_amount"], "1");
+    assert_eq!(allocation(calc, 3)["upstream_amount"], "0");
+}
+
+#[tokio::test]
+async fn shifted_or_mislabelled_pages_never_advance_coverage() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        for n in 0..150 {
+            f.consumption.push(consumption(
+                &format!("p-{n:03}"),
+                s.clock.unix(400 + n),
+                1_000,
+                1,
+                1,
+                json!({}),
+            ));
+        }
+    });
+    s.new_api_source(600, &feed).await;
+    s.create_cycle(600, "1.00", 0).await;
+    for fault in ["shift", "label"] {
+        feed.with(|f| {
+            f.shift_pages = fault == "shift";
+            f.wrong_page = fault == "label";
+        });
+        assert!(!s.refresh(600).await, "{fault}");
+        let state = current_state(&s, 600).await;
+        assert_eq!(state["last_error_code"], "incomplete_pages", "{fault}");
+        assert!(state["covered_until"].is_null());
+        assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
+    }
+    feed.with(|f| {
+        f.shift_pages = false;
+        f.wrong_page = false;
+    });
+    assert!(s.refresh(600).await);
+    assert_eq!(s.rows("SELECT * FROM upstream_records").await.len(), 150);
+}
+
+#[tokio::test]
+async fn oversized_windows_are_split_until_they_fit() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let dense = FakeUpstream::start().await;
+    feed.with(|f| {
+        for (n, offset) in [100, 900, 1700, 2500].into_iter().enumerate() {
+            f.consumption.push(consumption(
+                &format!("w-{n}"),
+                s.clock.unix(offset),
+                1_000,
+                1,
+                1,
+                json!({}),
+            ));
+        }
+        f.refunds = vec![refund("w-0", s.clock.unix(2600), 500)];
+        f.cap_window = Some(600);
+    });
+    dense.with(|f| {
+        f.consumption = vec![consumption(
+            "d-0",
+            s.clock.unix(100),
+            1_000,
+            1,
+            1,
+            json!({}),
+        )];
+        f.cap_window = Some(30);
+    });
+    s.new_api_source(600, &feed).await;
+    s.new_api_source(900, &dense).await;
+    s.create_cycle(600, "1.00", 0).await;
+    s.create_cycle(900, "1.00", 0).await;
+
+    assert!(s.refresh(600).await);
+    assert_eq!(s.rows("SELECT * FROM upstream_records").await.len(), 4);
+    assert_eq!(s.rows("SELECT * FROM upstream_refunds").await.len(), 1);
+    let windows: std::collections::BTreeSet<String> = feed
+        .requests()
+        .into_iter()
+        .filter(|r| r.starts_with("/api/log/self") && r.contains("type=2"))
+        .collect();
+    assert!(windows.len() > 4, "{windows:?}");
+    assert!(!current_state(&s, 600).await["covered_until"].is_null());
+
+    // Windows never shrink below a minute; a listing still too large there fails.
+    assert!(!s.refresh(900).await);
+    let state = current_state(&s, 900).await;
+    assert_eq!(state["last_error_code"], "window_too_large");
+    assert!(state["covered_until"].is_null());
+}
+
+#[tokio::test]
+async fn api_precision_wins_over_csv_rounding_in_either_order() {
+    let s = setup().await;
+    let first = FakeUpstream::start().await;
+    let second = FakeUpstream::start().await;
+    for (feed, request) in [(&first, "req-b"), (&second, "zero-1")] {
+        feed.with(|f| {
+            f.per_unit = Some(300_000);
+            f.consumption = vec![consumption(
+                request,
+                s.clock.unix(119),
+                1_000,
+                10,
+                20,
+                json!({}),
+            )];
+            f.refunds = vec![refund(request, s.clock.unix(3000), 100)];
+        });
+    }
+    let csv = |request: &str| {
+        format!(
+            "{}\n\"{}\",\"消耗\",\"1\",\"g\",\"fixture-model\",\"是\",\"10\",\"20\",\"0\",\"0\",\"$0.003333\",\"1s\",\"\",\"{request}\",\"\"\n\"{}\",\"退款\",\"1\",\"g\",\"fixture-model\",\"否\",\"0\",\"0\",\"0\",\"0\",\"$0.000333\",\"\",\"\",\"{request}\",\"\"\n",
+            csv_header(),
+            local_time(s.clock.unix(119)),
+            local_time(s.clock.unix(3000)),
+        )
+    };
+    s.new_api_source(600, &first).await;
+    s.new_api_source(900, &second).await;
+    s.create_cycle(600, "1.00", 0).await;
+    s.create_cycle(900, "1.00", 0).await;
+
+    // API first: the CSV import keeps the full-precision values.
+    assert!(s.refresh(600).await);
+    let summary = import(&s, 600, &csv("req-b"), None).await.unwrap();
+    assert_eq!(
+        summary["consumption"],
+        json!({"inserted":0,"updated":0,"unchanged":1})
+    );
+    assert_eq!(summary["refunds"], json!({"inserted":0,"duplicate":1}));
+    // CSV first: the API values replace the rounded ones.
+    let summary = import(&s, 900, &csv("zero-1"), None).await.unwrap();
+    assert_eq!(summary["consumption"]["inserted"], 1);
+    assert_eq!(summary["refunds"]["inserted"], 1);
+    assert_eq!(
+        s.rows("SELECT amount,origin FROM upstream_records WHERE account_id=900")
+            .await,
+        vec![json!({"amount":"0.003333","origin":"csv"})]
+    );
+    assert!(s.refresh(900).await);
+
+    for account in [600, 900] {
+        let record = &s
+            .rows(&format!(
+                "SELECT amount,origin FROM upstream_records WHERE account_id={account}"
+            ))
+            .await[0];
+        let amount = record["amount"].as_str().unwrap();
+        assert!(amount.starts_with("0.0033333333"), "{amount}");
+        assert_eq!(record["origin"], "api");
+        let refunds = s
+            .rows(&format!(
+                "SELECT refund_amount,origin FROM upstream_refunds WHERE account_id={account}"
+            ))
+            .await;
+        assert_eq!(refunds.len(), 1, "{refunds:?}");
+        let amount = refunds[0]["refund_amount"].as_str().unwrap();
+        assert!(amount.starts_with("0.0003333333"), "{amount}");
+        assert_eq!(refunds[0]["origin"], "api");
+    }
+}
+
+#[tokio::test]
+async fn csv_import_follows_the_source_token_filter() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    s.put_source(
+        600,
+        source_body(&Value::Null, "new_api", &feed.base, json!("1")),
+    )
+    .await;
+    let mixed = SAMPLE_CSV.replace(
+        "\"2026-12-18 10:36:35\",\"消耗\",\"1\"",
+        "\"2026-12-18 10:36:35\",\"消耗\",\"2\"",
+    );
+    let summary = import(&s, 600, &mixed, None).await.unwrap();
+    assert_eq!(summary["consumption"]["inserted"], 1);
+    assert_eq!(summary["ignored"], 4);
+    let without_token = "\"时间\",\"类型\",\"模型\",\"输入 Token\",\"输出 Token\",\"缓存读取\",\"缓存写入\",\"费用\",\"请求 ID\"\n\"2026-12-18 10:00:00\",\"消耗\",\"m\",\"1\",\"1\",\"0\",\"0\",\"$0.1\",\"t-1\"\n";
+    let error = import(&s, 600, without_token, None).await.unwrap_err();
+    assert_eq!(error.message, "CSV 缺少必要字段：令牌");
+    // Without a token filter the column is not needed.
+    s.put_source(
+        700,
+        source_body(&Value::Null, "new_api", &feed.base, Value::Null),
+    )
+    .await;
+    assert_eq!(
+        import(&s, 700, without_token, None).await.unwrap()["consumption"]["inserted"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn rate_span_gaps_use_sub_second_precision() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    rate_source(&s, 800, &feed).await;
+    // 300.8 seconds apart: whole seconds would say 300 and wrongly extend the span.
+    for observed in [
+        s.clock.at(30).replace(".000000+00:00", ".100000Z"),
+        s.clock.at(330).replace(".000000+00:00", ".900000Z"),
+    ] {
+        feed.with(|f| f.rate = Some(rate_body(observed)));
+        assert!(s.refresh(800).await);
+    }
+    assert_eq!(s.rows("SELECT * FROM upstream_rate_spans").await.len(), 2);
+}
+
+#[tokio::test]
+async fn settlement_version_checks_cover_only_cycles_that_can_use_a_feed() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| f.rate = Some(rate_body(s.clock.at(30))));
+    rate_source(&s, 800, &feed).await;
+    assert!(s.refresh(800).await);
+    let service = &s.harness.app.service;
+    let actor = json!({"id": 1, "name": "Fixture Admin", "role": "admin"});
+    let settle = async |payload: Value, change: &str| {
+        let prepared = service.prepare_settlement(&actor, &payload).await.unwrap();
+        s.execute(change).await;
+        service
+            .mutate(
+                &actor,
+                &uuid::Uuid::new_v4().to_string(),
+                "settle",
+                &payload,
+                prepared,
+                None,
+            )
+            .await
+    };
+
+    // A cycle split by local proportions ignores feed progress (e.g. an equal-rate span extension).
+    let local = s.create_cycle(800, "10.00", 0).await;
+    let (status, _) = s.edit_basis(local, 800, "10.00", "manual").await;
+    assert_eq!(status, StatusCode::OK);
+    let preview = s.preview(&[local], 3600).await;
+    settle(
+        json!({"preview_id": preview["id"]}),
+        "UPDATE upstream_state SET version=version+1 WHERE account_id=800",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s.rows("SELECT version FROM upstream_state WHERE account_id=800")
+            .await
+            .len(),
+        1
+    );
+
+    // A cycle that can use a feed notices a source added while it was being settled.
+    let open = s.create_cycle(700, "10.00", -3600).await;
+    let preview = s.preview(&[open], 3600).await;
+    let error = settle(
+        json!({"preview_id": preview["id"]}),
+        "INSERT INTO upstream_sources(account_id,kind,base_url,version,generation,created_at,updated_at) \
+         VALUES(700,'new_api','https://example.invalid',999,999,'2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00')",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.status, 409);
+    assert_eq!(error.message, "上游实扣记录已更新，请重新预览");
+}
+
+#[tokio::test]
+async fn clearing_a_bill_without_a_source_keeps_the_cycle_ready_for_a_later_feed() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let cycle = s.create_cycle(700, "10.00", -3600).await;
+    let version = s.preview(&[cycle], 3600).await["cycles"][0]["cycle"]["version"].clone();
+    let csv = format!(
+        "Time,Billed Cost,Model,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Request ID\n{},5.00,fixture-model,10,20,0,0,anchor-1\n",
+        s.clock.at(-3600)
+    );
+    let bill = s
+        .ok(
+            Method::POST,
+            &format!("cycles/{cycle}/bill-previews"),
+            json!({"version": version, "end": s.clock.at(3600), "allocation_mode": "matched_only", "csv": csv}),
+        )
+        .await;
+    s.ok(
+        Method::POST,
+        &format!("cycles/{cycle}/bill-confirm"),
+        json!({"version": version, "preview_id": bill["id"]}),
+    )
+    .await;
+    let (status, _) = s.edit_basis(cycle, 700, "10.00", "manual").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        s.rows(&format!(
+            "SELECT upstream_basis FROM cycles WHERE id={cycle}"
+        ))
+        .await[0]["upstream_basis"],
+        "auto"
+    );
+    s.new_api_source(700, &feed).await;
+    let preview = s.preview(&[cycle], 3600).await;
+    assert!(preview["cycles"][0]["bill"].is_null());
+    assert_eq!(preview["cycles"][0]["upstream"]["basis"], "auto");
+    assert_eq!(preview["cycles"][0]["upstream"]["status"], "no_match");
+}
+
+#[tokio::test]
+async fn each_source_polls_on_its_own_schedule() {
+    let s = setup().await;
+    let failing = FakeUpstream::start().await;
+    let healthy = FakeUpstream::start().await;
+    healthy.with(|f| f.rate = Some(rate_body(s.clock.at(30))));
+    rate_source(&s, 800, &failing).await;
+    rate_source(&s, 900, &healthy).await;
+    let service = &s.harness.app.service;
+    let started = service.upstream.tick(&service.store).await.unwrap();
+    assert_eq!(started.len(), 2);
+    for task in started {
+        task.await.unwrap();
+    }
+    assert_eq!(current_state(&s, 800).await["last_error_code"], "http_5xx");
+    let healthy_state = current_state(&s, 900).await;
+    assert!(healthy_state["last_error_code"].is_null());
+    assert!(!healthy_state["last_success_at"].is_null());
+    // Neither source is due again right away, whatever the other one did.
+    assert!(
+        service
+            .upstream
+            .tick(&service.store)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn oversized_bodies_without_length_are_cut_off() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| f.huge_status = true);
+    s.new_api_source(600, &feed).await;
+    s.create_cycle(600, "1.00", 0).await;
+    assert!(!s.refresh(600).await);
+    assert_eq!(current_state(&s, 600).await["last_error_code"], "too_large");
 }

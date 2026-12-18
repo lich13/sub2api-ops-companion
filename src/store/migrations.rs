@@ -146,7 +146,12 @@ CREATE TABLE manual_bill_drafts (
 );
 "#;
 
-pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_sources (
+pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_sequence (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    value INTEGER NOT NULL
+);
+INSERT INTO upstream_sequence(id,value) VALUES(1,0);
+CREATE TABLE upstream_sources (
     account_id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
     base_url TEXT NOT NULL,
@@ -154,13 +159,24 @@ pub const UPSTREAM_SCHEMA: &str = r#"CREATE TABLE upstream_sources (
     token_name TEXT,
     user_id TEXT,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
-    version INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     updated_by INTEGER
 );
+CREATE TABLE upstream_generations (
+    generation INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
+    base_url TEXT NOT NULL,
+    token_name TEXT,
+    user_id TEXT,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE upstream_state (
-    account_id INTEGER PRIMARY KEY,
+    generation INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('new_api','sub2api_rate')),
     covered_from TEXT,
     covered_until TEXT,
@@ -171,6 +187,7 @@ CREATE TABLE upstream_state (
 );
 CREATE TABLE upstream_records (
     account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
     request_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
     model TEXT NOT NULL,
@@ -179,26 +196,30 @@ CREATE TABLE upstream_records (
     cache_read_tokens INTEGER NOT NULL,
     cache_creation_tokens INTEGER NOT NULL,
     amount TEXT NOT NULL,
-    PRIMARY KEY(account_id,request_id)
+    origin TEXT NOT NULL CHECK(origin IN ('api','csv')),
+    PRIMARY KEY(generation,request_id)
 );
-CREATE INDEX upstream_record_time ON upstream_records(account_id,created_at);
+CREATE INDEX upstream_record_time ON upstream_records(generation,created_at);
 CREATE TABLE upstream_refunds (
     account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
     refund_key TEXT NOT NULL,
     original_request_id TEXT NOT NULL,
     refund_amount TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    PRIMARY KEY(account_id,refund_key)
+    origin TEXT NOT NULL CHECK(origin IN ('api','csv')),
+    PRIMARY KEY(generation,refund_key)
 );
-CREATE INDEX upstream_refund_original ON upstream_refunds(account_id,original_request_id);
+CREATE INDEX upstream_refund_original ON upstream_refunds(generation,original_request_id);
 CREATE TABLE upstream_rate_spans (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
     rate TEXT NOT NULL,
     start_at TEXT NOT NULL,
     end_at TEXT NOT NULL
 );
-CREATE INDEX upstream_rate_span_time ON upstream_rate_spans(account_id,start_at);
+CREATE INDEX upstream_rate_span_time ON upstream_rate_spans(generation,start_at);
 ALTER TABLE cycles ADD COLUMN upstream_basis TEXT NOT NULL DEFAULT 'auto' CHECK(upstream_basis IN ('auto','local'));
 "#;
 
@@ -474,7 +495,7 @@ mod tests {
             "f6a9788b9fb5818fef31c4866aa8716d43f9d2ecd637c09129658a45c5efb53b",
             "82f898a4551e9db353c389a5f5d08b8de42ff4235cc763a29af7234c59d909e6",
             "59cdd9454199bb9eec9f4b76c866780d4a7975d82974cf95c44e1f6fd549f29b",
-            "3f2d3be92d5dfa5f7febbd2cab4bce2428cfa542777dd46e93ffed6a6a369b09",
+            "8630585678f90358026fb7d5e944cc5a147a0b0e5268a563a9274477bcf0edb3",
         ];
         for (idx, expected_checksum) in expected.iter().enumerate() {
             assert_eq!(checksum(idx as i64 + 1), *expected_checksum);

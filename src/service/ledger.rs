@@ -378,11 +378,11 @@ impl Service {
             };
             prepared.calculations.insert(cid, (calc, revision));
         }
-        let accounts: Vec<i64> = cycle_rows
+        // Only cycles that can split by an upstream feed depend on its versions.
+        let accounts: BTreeSet<i64> = cycle_rows
             .values()
+            .filter(|c| crate::upstream::eligible(c))
             .map(|c| int(c, "account_id"))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
             .collect();
         prepared.upstream_versions = crate::upstream::versions(&mut db, &accounts).await?;
         let expense_snaps: Vec<_> = array(&snaps)
@@ -463,14 +463,8 @@ impl Service {
         )
         .await?;
         let vendor_periods = self.validate_vendor_settlement(db, &snaps, data).await?;
-        let snapshot_accounts: Vec<i64> = array(&snaps)
-            .iter()
-            .filter(|s| s.get("cycle").is_some())
-            .map(|s| int(&s["cycle"], "account_id"))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if crate::upstream::versions(db, &snapshot_accounts).await? != prepared.upstream_versions {
+        let upstream_accounts: BTreeSet<i64> = prepared.upstream_versions.keys().copied().collect();
+        if crate::upstream::versions(db, &upstream_accounts).await? != prepared.upstream_versions {
             return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
         }
         let cycle_id_list: Vec<i64> = cycle_ids.iter().copied().collect();

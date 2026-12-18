@@ -8,6 +8,16 @@ fn host(base_url: &str) -> Value {
         .map_or(Value::Null, Value::String)
 }
 
+/// Next value of the ledger-wide sequence: versions and generations are never reused,
+/// so requests or fetches aimed at a deleted or re-pointed source cannot match a new one.
+async fn next_sequence(db: &mut Db) -> Result<i64> {
+    Ok(sqlx::query_scalar::<_, i64>(
+        "UPDATE upstream_sequence SET value=value+1 WHERE id=1 RETURNING value",
+    )
+    .fetch_one(&mut *db)
+    .await?)
+}
+
 impl Service {
     pub(super) async fn save_upstream_source(
         &self,
@@ -29,7 +39,7 @@ impl Service {
             upstream::normalize_base_url(text(data, "base_url"), self.upstream.allow_loopback())?;
         let existing = store::optional(
             db,
-            "SELECT kind,base_url,credential,enabled,version FROM upstream_sources WHERE account_id=?",
+            "SELECT kind,base_url,credential,token_name,user_id,enabled,version,generation FROM upstream_sources WHERE account_id=?",
             &[json!(account_id)],
         )
         .await?;
@@ -42,63 +52,76 @@ impl Service {
         let kind_changed = existing
             .as_ref()
             .is_some_and(|row| row["kind"] != kind.as_str());
-        let credential = match (supplied, &existing) {
-            (Some(plain), _) => Some(self.upstream.seal(plain)),
-            (None, Some(row)) if !kind_changed => row["credential"].as_str().map(str::to_owned),
-            _ => None,
+        let site_changed = existing
+            .as_ref()
+            .is_some_and(|row| upstream::site(text(row, "base_url")) != upstream::site(&base_url));
+        let kept = existing
+            .as_ref()
+            .filter(|_| !kind_changed)
+            .and_then(|row| row["credential"].as_str());
+        if supplied.is_none() && kept.is_some() && site_changed {
+            // A stored credential is only ever sent to the site it was entered for.
+            return Err(Error::new(400, "更换上游地址需要重新填写令牌"));
+        }
+        let credential = match supplied {
+            Some(plain) => Some(self.upstream.seal(plain)),
+            None => kept.map(str::to_owned),
         };
         if kind == Kind::Sub2apiRate && credential.is_none() {
             return Err(Error::new(400, "需要填写 sk 密钥"));
         }
         let enabled = i64::from(data["enabled"] == true);
         let now = time::now();
-        let version = if let Some(row) = &existing {
-            store::exec(
-                db,
-                "UPDATE upstream_sources SET kind=?,base_url=?,credential=?,token_name=?,user_id=?,enabled=?,version=version+1,updated_at=?,updated_by=? WHERE account_id=?",
-                &[
-                    json!(kind.as_str()),
-                    json!(base_url),
-                    json!(credential),
-                    data["token_name"].clone(),
-                    data["user_id"].clone(),
-                    json!(enabled),
-                    json!(now),
-                    actor["id"].clone(),
-                    json!(account_id),
-                ],
-            )
-            .await?;
-            if kind_changed {
-                // Coverage belongs to the previous feed; fetched rows are kept.
+        let version = next_sequence(db).await?;
+        // A different kind, address, user or token is a different feed: start a new
+        // generation so its coverage is rebuilt and earlier rows stay for tracing only.
+        let generation = match &existing {
+            Some(row)
+                if !kind_changed
+                    && row["base_url"] == base_url
+                    && row["token_name"] == data["token_name"]
+                    && row["user_id"] == data["user_id"] =>
+            {
+                int(row, "generation")
+            }
+            _ => {
                 store::exec(
                     db,
-                    "UPDATE upstream_state SET kind=?,covered_from=NULL,covered_until=NULL,last_error_code=NULL,version=version+1 WHERE account_id=?",
-                    &[json!(kind.as_str()), json!(account_id)],
+                    "INSERT INTO upstream_generations(generation,account_id,kind,base_url,token_name,user_id,created_at) VALUES(?,?,?,?,?,?,?)",
+                    &[
+                        json!(version),
+                        json!(account_id),
+                        json!(kind.as_str()),
+                        json!(base_url),
+                        data["token_name"].clone(),
+                        data["user_id"].clone(),
+                        json!(now),
+                    ],
                 )
                 .await?;
+                version
             }
-            int(row, "version") + 1
-        } else {
-            store::exec(
-                db,
-                "INSERT INTO upstream_sources(account_id,kind,base_url,credential,token_name,user_id,enabled,version,created_at,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,1,?,?,?)",
-                &[
-                    json!(account_id),
-                    json!(kind.as_str()),
-                    json!(base_url),
-                    json!(credential),
-                    data["token_name"].clone(),
-                    data["user_id"].clone(),
-                    json!(enabled),
-                    json!(now),
-                    json!(now),
-                    actor["id"].clone(),
-                ],
-            )
-            .await?;
-            1
         };
+        store::exec(
+            db,
+            "INSERT INTO upstream_sources(account_id,kind,base_url,credential,token_name,user_id,enabled,version,generation,created_at,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) \
+             ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind,base_url=excluded.base_url,credential=excluded.credential,token_name=excluded.token_name,user_id=excluded.user_id,enabled=excluded.enabled,version=excluded.version,generation=excluded.generation,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+            &[
+                json!(account_id),
+                json!(kind.as_str()),
+                json!(base_url),
+                json!(credential),
+                data["token_name"].clone(),
+                data["user_id"].clone(),
+                json!(enabled),
+                json!(version),
+                json!(generation),
+                json!(now),
+                json!(now),
+                actor["id"].clone(),
+            ],
+        )
+        .await?;
         audit(
             db,
             actor,
@@ -111,6 +134,7 @@ impl Service {
                 "enabled": enabled == 1,
                 "credential_updated": supplied.is_some(),
                 "version": version,
+                "generation": generation,
             }),
         )
         .await?;
@@ -131,7 +155,7 @@ impl Service {
         admin(actor)?;
         let row = store::one(
             db,
-            "SELECT kind,base_url,enabled,version FROM upstream_sources WHERE account_id=?",
+            "SELECT kind,base_url,enabled,version,generation FROM upstream_sources WHERE account_id=?",
             &[json!(account_id)],
             "上游来源不存在",
         )
@@ -139,6 +163,7 @@ impl Service {
         if row["version"] != data["version"] {
             return Err(Error::conflict("上游来源已更新，请刷新后重试"));
         }
+        next_sequence(db).await?;
         store::exec(
             db,
             "DELETE FROM upstream_sources WHERE account_id=?",
@@ -155,14 +180,16 @@ impl Service {
                 "kind": row["kind"],
                 "base_url_host": host(text(&row, "base_url")),
                 "enabled": int(&row, "enabled") == 1,
+                "generation": row["generation"],
             }),
         )
         .await?;
         Ok(json!({"account_id": account_id, "deleted": true}))
     }
 
+    /// Start due background polls; each source runs and backs off on its own.
     pub async fn upstream_tick(&self) -> Result<()> {
-        self.upstream.tick(&self.store).await
+        self.upstream.tick(&self.store).await.map(drop)
     }
 
     /// Fetch upstream records for the selected cycles before a preview or settlement.
@@ -213,5 +240,16 @@ impl Service {
         }
         let meta = upstream::source_state(db, int(c, "account_id")).await?;
         upstream::apply_health(calc, meta.as_ref(), text(c, "start"), end, grace)
+    }
+
+    /// Like `upstream_health`, with the source state already loaded by the caller.
+    pub(super) fn upstream_health_with(
+        calc: &mut Value,
+        meta: Option<&upstream::SourceState>,
+        c: &Value,
+        end: &str,
+        grace: i64,
+    ) -> Result<()> {
+        upstream::apply_health(calc, meta, text(c, "start"), end, grace)
     }
 }

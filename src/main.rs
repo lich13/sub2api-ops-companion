@@ -196,7 +196,8 @@ async fn run() -> Result<()> {
                 if kind != "deletions" {
                     let delay = match kind {
                         "sync" | "reminders" => 60 + failures * 5,
-                        "upstream" => 60 + failures * 30,
+                        // Sources keep their own 60-second schedules and backoff.
+                        "upstream" => 10,
                         _ => 5,
                     };
                     tokio::select! {
@@ -267,8 +268,20 @@ async fn upstream_import(
     if config.read_only {
         return Err(settlement::error::Error::new(403, "当前实例仅用于只读核验"));
     }
-    let bytes =
-        std::fs::read(file).map_err(|_| settlement::error::Error::invalid("无法读取导入文件"))?;
+    let unreadable = || settlement::error::Error::invalid("无法读取导入文件");
+    let size = std::fs::metadata(file).map_err(|_| unreadable())?.len();
+    if size > settlement::upstream::MAX_IMPORT_BYTES {
+        return Err(settlement::error::Error::invalid("CSV 不能超过 64 MiB"));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(
+            std::fs::File::open(file).map_err(|_| unreadable())?,
+            settlement::upstream::MAX_IMPORT_BYTES + 1,
+        ),
+        &mut bytes,
+    )
+    .map_err(|_| unreadable())?;
     let _lock = settlement::keys::LedgerLock::acquire(&config.data_dir)?;
     let store = settlement::store::Store::open(ledger).await?;
     let result = settlement::upstream::import_csv(

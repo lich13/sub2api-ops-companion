@@ -268,14 +268,14 @@ impl Service {
         if local_basis && c["cost_kind"] != "exact" {
             return Err(Error::invalid("请先确认准确成本，再按本地消费比例分摊"));
         }
+        let has_source = crate::upstream::source_state(db, int(&c, "account_id"))
+            .await?
+            .is_some();
         if upstream_feed {
             if c["cost_kind"] != "exact" {
                 return Err(Error::invalid("请先确认准确成本，再按上游实扣比例分摊"));
             }
-            if crate::upstream::source_state(db, int(&c, "account_id"))
-                .await?
-                .is_none()
-            {
+            if !has_source {
                 return Err(Error::conflict("该账号未配置启用的上游来源"));
             }
         }
@@ -338,8 +338,9 @@ impl Service {
             )
             .await?;
         }
-        if local_basis || upstream_feed {
-            // "Local proportions" keeps its literal meaning on accounts with an upstream feed.
+        if (local_basis && has_source) || upstream_feed {
+            // "Local proportions" keeps its literal meaning on accounts with an upstream feed;
+            // without one it only clears the bill, so a source added later still applies.
             exec(
                 db,
                 "UPDATE cycles SET upstream_basis=? WHERE id=?",

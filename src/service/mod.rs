@@ -515,7 +515,7 @@ pub struct Service {
 pub struct Prepared {
     pub calculations: BTreeMap<i64, (Value, i64)>,
     /// Upstream source and fetch versions read with `calculations`.
-    pub upstream_versions: BTreeMap<i64, (i64, i64)>,
+    pub upstream_versions: BTreeMap<i64, Option<(i64, i64)>>,
     pub expenses: BTreeMap<i64, Value>,
     pub bill: Option<(Value, i64)>,
     pub vendor_bill: Option<Value>,

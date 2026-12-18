@@ -17,7 +17,7 @@ use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -35,10 +35,20 @@ pub(crate) const WINDOW_SLACK: i64 = 10;
 pub(crate) const VIEW_GRACE: i64 = 180;
 const DAY: i64 = 86_400;
 const PAGE_SIZE: u64 = 100;
+/// new-api caps listing totals; a window this large is split before fetching.
 const MAX_WINDOW_ROWS: u64 = 10_000;
+/// Smallest window (seconds) a too-large listing is split into before giving up.
+const MIN_SPLIT: i64 = 60;
 const MAX_PAGES: u64 = 200;
-const RATE_SPAN_GAP: i64 = 300;
+/// Equal rate observations at most this far apart (microseconds) extend one span.
+const RATE_SPAN_GAP: i64 = 300_000_000;
 const MAX_BODY: usize = 16 * 1024 * 1024;
+/// Upper bound on the size of an imported CSV file.
+pub const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
+/// Background polling: each source on its own schedule, a few at a time.
+const POLL_SECONDS: u64 = 60;
+const POLL_BACKOFF_SECONDS: u64 = 30;
+const POLL_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -155,14 +165,47 @@ fn unix(value: &str) -> Result<i64> {
     Ok(time::parse(value)?.unix_timestamp())
 }
 
+/// Full-precision instant in microseconds (rate observations keep sub-second time).
+fn micros(value: &str) -> Result<i64> {
+    Ok(time::timestamp_micros(time::parse(value)?))
+}
+
 fn shift(value: &str, seconds: i64) -> Result<String> {
     Ok(time::format(
         time::parse(value)? + time::Duration::seconds(seconds),
     ))
 }
 
-pub(crate) fn refund_key(original_request_id: &str, created_unix: i64, amount: &str) -> String {
-    format!("{original_request_id}:{created_unix}:{amount}")
+/// Scheme, host and port: a credential is only ever sent to the site it was entered for.
+pub(crate) fn site(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    Some(format!(
+        "{}://{}:{}",
+        url.scheme(),
+        url.host_str()?,
+        url.port_or_known_default()?
+    ))
+}
+
+/// One refund per original request and refund second, whichever source reported it.
+pub(crate) fn refund_key(original_request_id: &str, created_unix: i64) -> String {
+    format!("{original_request_id}:{created_unix}")
+}
+
+/// Where a stored row came from: API values carry full precision and win over CSV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Api,
+    Csv,
+}
+
+impl Origin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::Csv => "csv",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,29 +234,38 @@ struct WriteStats {
     updated: u64,
     unchanged: u64,
     refunds_inserted: u64,
+    refunds_updated: u64,
     refunds_duplicate: u64,
 }
 
 impl WriteStats {
     fn changed(&self) -> bool {
-        self.inserted + self.updated + self.refunds_inserted > 0
+        self.inserted + self.updated + self.refunds_inserted + self.refunds_updated > 0
     }
 }
 
 type RecordValues = (String, String, i64, i64, i64, i64, String);
 
+/// Upsert one generation's rows. API rows replace CSV rows (full precision);
+/// CSV rows never overwrite what the API reported.
 async fn write_records(
     db: &mut Db,
-    account_id: i64,
+    (account_id, generation): (i64, i64),
     records: &[Record],
     refunds: &[Refund],
+    origin: Origin,
 ) -> Result<WriteStats> {
     let mut stats = WriteStats::default();
+    let mut seen = HashSet::new();
     for r in records {
-        let current = sqlx::query_as::<_, RecordValues>(
-            "SELECT created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount FROM upstream_records WHERE account_id=? AND request_id=?",
+        if !seen.insert(r.request_id.as_str()) {
+            stats.unchanged += 1;
+            continue;
+        }
+        let current = sqlx::query_as::<_, (String, String, i64, i64, i64, i64, String, String)>(
+            "SELECT created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,origin FROM upstream_records WHERE generation=? AND request_id=?",
         )
-        .bind(account_id)
+        .bind(generation)
         .bind(&r.request_id)
         .fetch_optional(&mut *db)
         .await?;
@@ -227,10 +279,18 @@ async fn write_records(
             r.amount.clone(),
         );
         match current {
-            Some(current) if current == wanted => stats.unchanged += 1,
-            Some(_) => {
+            Some((a, b, c, d, e, f, g, stored)) => {
+                let same = (a, b, c, d, e, f, g) == wanted;
+                if origin == Origin::Csv && stored == "api" {
+                    stats.unchanged += 1;
+                    continue;
+                }
+                if same && stored == origin.as_str() {
+                    stats.unchanged += 1;
+                    continue;
+                }
                 sqlx::query(
-                    "UPDATE upstream_records SET created_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_creation_tokens=?,amount=? WHERE account_id=? AND request_id=?",
+                    "UPDATE upstream_records SET created_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_creation_tokens=?,amount=?,origin=? WHERE generation=? AND request_id=?",
                 )
                 .bind(&r.created_at)
                 .bind(&r.model)
@@ -239,17 +299,23 @@ async fn write_records(
                 .bind(r.cache_read_tokens)
                 .bind(r.cache_creation_tokens)
                 .bind(&r.amount)
-                .bind(account_id)
+                .bind(origin.as_str())
+                .bind(generation)
                 .bind(&r.request_id)
                 .execute(&mut *db)
                 .await?;
-                stats.updated += 1;
+                if same {
+                    stats.unchanged += 1;
+                } else {
+                    stats.updated += 1;
+                }
             }
             None => {
                 sqlx::query(
-                    "INSERT INTO upstream_records(account_id,request_id,created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO upstream_records(account_id,generation,request_id,created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,origin) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 )
                 .bind(account_id)
+                .bind(generation)
                 .bind(&r.request_id)
                 .bind(&r.created_at)
                 .bind(&r.model)
@@ -258,27 +324,60 @@ async fn write_records(
                 .bind(r.cache_read_tokens)
                 .bind(r.cache_creation_tokens)
                 .bind(&r.amount)
+                .bind(origin.as_str())
                 .execute(&mut *db)
                 .await?;
                 stats.inserted += 1;
             }
         }
     }
+    let mut seen = HashSet::new();
     for f in refunds {
-        let done = sqlx::query(
-            "INSERT INTO upstream_refunds(account_id,refund_key,original_request_id,refund_amount,created_at) VALUES(?,?,?,?,?) ON CONFLICT(account_id,refund_key) DO NOTHING",
-        )
-        .bind(account_id)
-        .bind(&f.refund_key)
-        .bind(&f.original_request_id)
-        .bind(&f.refund_amount)
-        .bind(&f.created_at)
-        .execute(&mut *db)
-        .await?;
-        if done.rows_affected() > 0 {
-            stats.refunds_inserted += 1;
-        } else {
+        if !seen.insert(f.refund_key.as_str()) {
             stats.refunds_duplicate += 1;
+            continue;
+        }
+        let current = sqlx::query_as::<_, (String, String)>(
+            "SELECT refund_amount,origin FROM upstream_refunds WHERE generation=? AND refund_key=?",
+        )
+        .bind(generation)
+        .bind(&f.refund_key)
+        .fetch_optional(&mut *db)
+        .await?;
+        match current {
+            None => {
+                sqlx::query(
+                    "INSERT INTO upstream_refunds(account_id,generation,refund_key,original_request_id,refund_amount,created_at,origin) VALUES(?,?,?,?,?,?,?)",
+                )
+                .bind(account_id)
+                .bind(generation)
+                .bind(&f.refund_key)
+                .bind(&f.original_request_id)
+                .bind(&f.refund_amount)
+                .bind(&f.created_at)
+                .bind(origin.as_str())
+                .execute(&mut *db)
+                .await?;
+                stats.refunds_inserted += 1;
+            }
+            Some((amount, stored))
+                if origin == Origin::Api && (stored != "api" || amount != f.refund_amount) =>
+            {
+                sqlx::query(
+                    "UPDATE upstream_refunds SET refund_amount=?,origin='api' WHERE generation=? AND refund_key=?",
+                )
+                .bind(&f.refund_amount)
+                .bind(generation)
+                .bind(&f.refund_key)
+                .execute(&mut *db)
+                .await?;
+                if amount == f.refund_amount {
+                    stats.refunds_duplicate += 1;
+                } else {
+                    stats.refunds_updated += 1;
+                }
+            }
+            Some(_) => stats.refunds_duplicate += 1,
         }
     }
     Ok(stats)
@@ -291,11 +390,12 @@ pub(crate) struct State {
     pub covered_until: Option<String>,
 }
 
-async fn load_state(db: &mut Db, account_id: i64) -> Result<Option<State>> {
+/// Fetch coverage of one source generation.
+async fn load_state(db: &mut Db, generation: i64) -> Result<Option<State>> {
     Ok(sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
-        "SELECT version,covered_from,covered_until FROM upstream_state WHERE account_id=?",
+        "SELECT version,covered_from,covered_until FROM upstream_state WHERE generation=?",
     )
-    .bind(account_id)
+    .bind(generation)
     .fetch_optional(&mut *db)
     .await?
     .map(|(version, covered_from, covered_until)| State {
@@ -307,15 +407,16 @@ async fn load_state(db: &mut Db, account_id: i64) -> Result<Option<State>> {
 
 async fn save_state(
     db: &mut Db,
-    account_id: i64,
+    (account_id, generation): (i64, i64),
     kind: Kind,
     covered: (Option<&str>, Option<&str>),
     changed: bool,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO upstream_state(account_id,kind,covered_from,covered_until,version) VALUES(?,?,?,?,?) \
-         ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind,covered_from=excluded.covered_from,covered_until=excluded.covered_until,version=upstream_state.version+excluded.version",
+        "INSERT INTO upstream_state(generation,account_id,kind,covered_from,covered_until,version) VALUES(?,?,?,?,?,?) \
+         ON CONFLICT(generation) DO UPDATE SET covered_from=excluded.covered_from,covered_until=excluded.covered_until,version=upstream_state.version+excluded.version",
     )
+    .bind(generation)
     .bind(account_id)
     .bind(kind.as_str())
     .bind(covered.0)
@@ -326,20 +427,16 @@ async fn save_state(
     Ok(())
 }
 
-async fn mark_attempt(
-    store: &Store,
-    account_id: i64,
-    kind: Kind,
-    error: Option<Code>,
-) -> Result<()> {
+async fn mark_attempt(store: &Store, source: &SourceRow, error: Option<Code>) -> Result<()> {
     let now = time::now();
     let mut db = store.write().await?;
     sqlx::query(
-        "INSERT INTO upstream_state(account_id,kind,last_attempt_at,last_success_at,last_error_code) VALUES(?,?,?,?,?) \
-         ON CONFLICT(account_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_success_at=coalesce(excluded.last_success_at,upstream_state.last_success_at),last_error_code=excluded.last_error_code",
+        "INSERT INTO upstream_state(generation,account_id,kind,last_attempt_at,last_success_at,last_error_code) VALUES(?,?,?,?,?,?) \
+         ON CONFLICT(generation) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_success_at=coalesce(excluded.last_success_at,upstream_state.last_success_at),last_error_code=excluded.last_error_code",
     )
-    .bind(account_id)
-    .bind(kind.as_str())
+    .bind(source.generation)
+    .bind(source.account_id)
+    .bind(source.kind.as_str())
     .bind(&now)
     .bind(error.is_none().then_some(&now))
     .bind(error)
@@ -358,7 +455,7 @@ struct SourceRow {
     token_name: Option<String>,
     user_id: Option<String>,
     enabled: bool,
-    version: i64,
+    generation: i64,
 }
 
 type SourceValues = (
@@ -373,13 +470,13 @@ type SourceValues = (
 
 async fn load_source(db: &mut Db, account_id: i64) -> Result<Option<SourceRow>> {
     let row = sqlx::query_as::<_, SourceValues>(
-        "SELECT kind,base_url,credential,token_name,user_id,enabled,version FROM upstream_sources WHERE account_id=?",
+        "SELECT kind,base_url,credential,token_name,user_id,enabled,generation FROM upstream_sources WHERE account_id=?",
     )
     .bind(account_id)
     .fetch_optional(&mut *db)
     .await?;
     Ok(row.and_then(
-        |(kind, base_url, credential, token_name, user_id, enabled, version)| {
+        |(kind, base_url, credential, token_name, user_id, enabled, generation)| {
             Some(SourceRow {
                 account_id,
                 kind: Kind::parse(&kind)?,
@@ -388,21 +485,22 @@ async fn load_source(db: &mut Db, account_id: i64) -> Result<Option<SourceRow>> 
                 token_name,
                 user_id,
                 enabled: enabled == 1,
-                version,
+                generation,
             })
         },
     ))
 }
 
-/// The source may have been edited or disabled while a fetch was in flight.
+/// A fetch belongs to the generation it started with; results for a source that
+/// was re-pointed, deleted or disabled in the meantime are discarded.
 async fn source_current(db: &mut Db, source: &SourceRow) -> Result<bool> {
     Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT version FROM upstream_sources WHERE account_id=? AND enabled=1",
+        "SELECT generation FROM upstream_sources WHERE account_id=? AND enabled=1",
     )
     .bind(source.account_id)
     .fetch_optional(&mut *db)
     .await?
-        == Some(source.version))
+        == Some(source.generation))
 }
 
 /// Earliest instant still needed by an open cycle that allocates by upstream deductions.
@@ -484,36 +582,46 @@ fn parse_refund(item: &Value, per_unit: &BigInt) -> std::result::Result<Refund, 
         .or_else(|| integer(&item["quota"]))
         .filter(|q| *q >= 0)
         .ok_or("bad_json")?;
-    let amount = quota_amount(quota, per_unit);
     Ok(Refund {
-        refund_key: refund_key(original, created, &amount),
+        refund_key: refund_key(original, created),
         original_request_id: original.to_owned(),
-        refund_amount: amount,
+        refund_amount: quota_amount(quota, per_unit),
         created_at: stamp(created).map_err(|_| "bad_json")?,
     })
 }
 
-/// Parse a new-api log listing: either paginated `{items,total}` or a bare array.
-fn log_page(body: &Value) -> std::result::Result<(Vec<Value>, u64), Code> {
+/// One page of a paginated new-api log listing: `(items, total, page)`.
+fn log_page(body: &Value) -> std::result::Result<(Vec<Value>, u64, Option<u64>), Code> {
     if body["success"] != true {
         return Err("success_false");
     }
-    match &body["data"] {
-        Value::Array(items) => Ok((items.clone(), items.len() as u64)),
-        Value::Object(data) => {
-            let items = data
-                .get("items")
-                .and_then(Value::as_array)
-                .ok_or("bad_json")?;
-            let total = data
-                .get("total")
-                .and_then(integer)
-                .and_then(|t| u64::try_from(t).ok())
-                .ok_or("bad_json")?;
-            Ok((items.clone(), total))
-        }
-        _ => Err("bad_json"),
+    let data = body["data"].as_object().ok_or("bad_json")?;
+    let items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("bad_json")?;
+    let number = |key: &str| {
+        data.get(key)
+            .and_then(integer)
+            .and_then(|v| u64::try_from(v).ok())
+    };
+    let total = number("total").ok_or("bad_json")?;
+    Ok((items.clone(), total, number("page")))
+}
+
+/// Identity of a listed row across pages: consumption rows by request ID; refund
+/// rows by their whole content (several refunds may share one original request).
+fn row_identity(log_type: u8, item: &Value) -> std::result::Result<String, Code> {
+    if log_type == 2 {
+        return nonempty(&item["request_id"])
+            .map(str::to_owned)
+            .ok_or("missing_request_id");
     }
+    let mut row = item.clone();
+    if let Some(object) = row.as_object_mut() {
+        object.remove("id");
+    }
+    Ok(digest(&row))
 }
 
 fn parse_rate(body: &Value) -> std::result::Result<(String, String), Code> {
@@ -537,17 +645,18 @@ fn parse_rate(body: &Value) -> std::result::Result<(String, String), Code> {
     Ok((plain(&rate), observed))
 }
 
-async fn record_rate(db: &mut Db, account_id: i64, rate: &str, observed: &str) -> Result<bool> {
+async fn record_rate(db: &mut Db, source: &SourceRow, rate: &str, observed: &str) -> Result<bool> {
     let last = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT id,rate,end_at FROM upstream_rate_spans WHERE account_id=? ORDER BY end_at DESC,id DESC LIMIT 1",
+        "SELECT id,rate,end_at FROM upstream_rate_spans WHERE generation=? ORDER BY end_at DESC,id DESC LIMIT 1",
     )
-    .bind(account_id)
+    .bind(source.generation)
     .fetch_optional(&mut *db)
     .await?;
+    let observed_at = micros(observed)?;
     match last {
-        Some((_, _, end)) if observed <= end.as_str() => Ok(false),
+        Some((_, _, end)) if observed_at <= micros(&end)? => Ok(false),
         Some((id, last_rate, end))
-            if last_rate == rate && unix(observed)? - unix(&end)? <= RATE_SPAN_GAP =>
+            if last_rate == rate && observed_at - micros(&end)? <= RATE_SPAN_GAP =>
         {
             sqlx::query("UPDATE upstream_rate_spans SET end_at=? WHERE id=?")
                 .bind(observed)
@@ -558,9 +667,10 @@ async fn record_rate(db: &mut Db, account_id: i64, rate: &str, observed: &str) -
         }
         _ => {
             sqlx::query(
-                "INSERT INTO upstream_rate_spans(account_id,rate,start_at,end_at) VALUES(?,?,?,?)",
+                "INSERT INTO upstream_rate_spans(account_id,generation,rate,start_at,end_at) VALUES(?,?,?,?,?)",
             )
-            .bind(account_id)
+            .bind(source.account_id)
+            .bind(source.generation)
             .bind(rate)
             .bind(observed)
             .bind(observed)
@@ -573,11 +683,20 @@ async fn record_rate(db: &mut Db, account_id: i64, rate: &str, observed: &str) -
 
 type Fetched<T> = Result<std::result::Result<T, Code>>;
 
+/// Background polling state of one source, kept in memory.
+struct Due {
+    next: std::time::Instant,
+    failures: u32,
+    running: bool,
+}
+
 pub struct Upstream {
     cipher: Arc<Keyring>,
     client: reqwest::Client,
     allow_loopback: bool,
     locks: std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    schedule: std::sync::Mutex<HashMap<i64, Due>>,
+    permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl Upstream {
@@ -596,6 +715,8 @@ impl Upstream {
             client,
             allow_loopback,
             locks: std::sync::Mutex::new(HashMap::new()),
+            schedule: std::sync::Mutex::new(HashMap::new()),
+            permits: Arc::new(tokio::sync::Semaphore::new(POLL_CONCURRENCY)),
         })
     }
     pub fn allow_loopback(&self) -> bool {
@@ -613,8 +734,11 @@ impl Upstream {
             .clone()
     }
 
-    /// Poll every enabled source that has a credential (import-only sources are skipped).
-    pub async fn tick(&self, store: &Store) -> Result<()> {
+    /// Start a poll for every enabled source with a credential whose own schedule
+    /// is due (import-only sources are skipped). Each source backs off on its own
+    /// failures, and at most a few run at once, so a slow or failing source never
+    /// delays the others. Returns the started tasks without waiting for them.
+    pub async fn tick(self: &Arc<Self>, store: &Store) -> Result<Vec<tokio::task::JoinHandle<()>>> {
         let mut db = store.read().await?;
         let ids: Vec<i64> = sqlx::query_scalar(
             "SELECT account_id FROM upstream_sources WHERE enabled=1 AND credential IS NOT NULL ORDER BY account_id",
@@ -622,17 +746,40 @@ impl Upstream {
         .fetch_all(&mut *db)
         .await?;
         db.commit().await?;
-        let mut failed = false;
+        let now = std::time::Instant::now();
+        let mut started = Vec::new();
+        let mut schedule = self.schedule.lock().unwrap_or_else(|e| e.into_inner());
+        let active: HashSet<i64> = ids.iter().copied().collect();
+        schedule.retain(|id, due| due.running || active.contains(id));
         for id in ids {
-            if self.refresh(store, id).await.is_err() {
-                failed = true;
+            let due = schedule.entry(id).or_insert(Due {
+                next: now,
+                failures: 0,
+                running: false,
+            });
+            if due.running || due.next > now {
+                continue;
             }
+            due.running = true;
+            let this = self.clone();
+            let store = store.clone();
+            started.push(tokio::spawn(async move {
+                let ok = match this.permits.clone().acquire_owned().await {
+                    Ok(_permit) => this.refresh(&store, id).await.is_ok(),
+                    Err(_) => false,
+                };
+                let mut schedule = this.schedule.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(due) = schedule.get_mut(&id) {
+                    due.running = false;
+                    due.failures = if ok { 0 } else { (due.failures + 1).min(4) };
+                    due.next = std::time::Instant::now()
+                        + Duration::from_secs(
+                            POLL_SECONDS + u64::from(due.failures) * POLL_BACKOFF_SECONDS,
+                        );
+                }
+            }));
         }
-        if failed {
-            Err(Error::new(503, "上游记录抓取失败"))
-        } else {
-            Ok(())
-        }
+        Ok(started)
     }
 
     /// Fetch what open cycles still need. Concurrent calls for one source are
@@ -647,7 +794,7 @@ impl Upstream {
             db.commit().await?;
             return Ok(());
         };
-        let state = load_state(&mut db, account_id).await?;
+        let state = load_state(&mut db, source.generation).await?;
         let needed = needed_from(&mut db, account_id).await?;
         db.commit().await?;
         let token = source
@@ -663,13 +810,10 @@ impl Upstream {
                 self.refresh_new_api(store, &source, &token, state, needed, requested)
                     .await?
             }
-            Kind::Sub2apiRate => {
-                self.refresh_rate(store, &source, &token, state, requested)
-                    .await?
-            }
+            Kind::Sub2apiRate => self.refresh_rate(store, &source, &token, state).await?,
         };
         match outcome {
-            Ok(true) => mark_attempt(store, account_id, source.kind, None).await,
+            Ok(true) => mark_attempt(store, &source, None).await,
             Ok(false) => Ok(()),
             Err(code) => self.fail(store, &source, code).await,
         }
@@ -682,7 +826,7 @@ impl Upstream {
             code,
             "upstream fetch failed"
         );
-        mark_attempt(store, source.account_id, source.kind, Some(code)).await?;
+        mark_attempt(store, source, Some(code)).await?;
         Err(Error::new(503, "上游记录抓取失败"))
     }
 
@@ -708,7 +852,7 @@ impl Upstream {
                 "network"
             }
         };
-        let response = request.send().await.map_err(failure)?;
+        let mut response = request.send().await.map_err(failure)?;
         let status = response.status();
         if !status.is_success() {
             return Err(match status.as_u16() {
@@ -726,9 +870,13 @@ impl Upstream {
         {
             return Err("too_large");
         }
-        let bytes = response.bytes().await.map_err(failure)?;
-        if bytes.len() > MAX_BODY {
-            return Err("too_large");
+        // Read chunk by chunk so a body without Content-Length cannot grow past the limit.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failure)? {
+            if bytes.len() + chunk.len() > MAX_BODY {
+                return Err("too_large");
+            }
+            bytes.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&bytes).map_err(|_| "bad_json")
     }
@@ -744,6 +892,9 @@ impl Upstream {
             .ok_or("bad_status")
     }
 
+    /// Every page of one listing. Coverage only advances when the pages provably
+    /// add up: each response is the requested page, the total never changes, no
+    /// row repeats across pages and the row count equals the total.
     async fn fetch_logs(
         &self,
         source: &SourceRow,
@@ -753,6 +904,7 @@ impl Upstream {
         to: i64,
     ) -> std::result::Result<Vec<Value>, Code> {
         let mut items = Vec::new();
+        let mut seen = HashSet::new();
         let mut expected: Option<u64> = None;
         for page in 1..=MAX_PAGES {
             let mut query = vec![
@@ -768,14 +920,19 @@ impl Upstream {
             let body = self
                 .send(self.get(source, "/api/log/self", Some(token)).query(&query))
                 .await?;
-            let (page_items, total) = log_page(&body)?;
+            let (page_items, total, returned_page) = log_page(&body)?;
             if total >= MAX_WINDOW_ROWS {
                 return Err("window_too_large");
             }
-            if expected.is_some_and(|t| t != total) {
+            if returned_page != Some(page) || expected.is_some_and(|t| t != total) {
                 return Err("incomplete_pages");
             }
             expected = Some(total);
+            for item in &page_items {
+                if !seen.insert(row_identity(log_type, item)?) {
+                    return Err("incomplete_pages");
+                }
+            }
             let empty = page_items.is_empty();
             items.extend(page_items);
             if items.len() as u64 >= total || empty {
@@ -788,6 +945,32 @@ impl Upstream {
         Ok(items)
     }
 
+    /// A listing too large for one window is split in halves (inclusive whole
+    /// seconds, no overlap) down to `MIN_SPLIT` seconds.
+    async fn fetch_split(
+        &self,
+        source: &SourceRow,
+        token: &str,
+        log_type: u8,
+        from: i64,
+        to: i64,
+    ) -> std::result::Result<Vec<Value>, Code> {
+        let mut pending = vec![(from, to)];
+        let mut items = Vec::new();
+        while let Some((a, b)) = pending.pop() {
+            match self.fetch_logs(source, token, log_type, a, b).await {
+                Ok(found) => items.extend(found),
+                Err("window_too_large") if b - a + 1 >= 2 * MIN_SPLIT => {
+                    let mid = a + (b - a) / 2;
+                    pending.push((mid + 1, b));
+                    pending.push((a, mid));
+                }
+                Err(code) => return Err(code),
+            }
+        }
+        Ok(items)
+    }
+
     async fn fetch_window(
         &self,
         source: &SourceRow,
@@ -796,8 +979,8 @@ impl Upstream {
         to: i64,
         per_unit: &BigInt,
     ) -> std::result::Result<(Vec<Record>, Vec<Refund>), Code> {
-        let consumption = self.fetch_logs(source, token, 2, from, to).await?;
-        let refunds = self.fetch_logs(source, token, 6, from, to).await?;
+        let consumption = self.fetch_split(source, token, 2, from, to).await?;
+        let refunds = self.fetch_split(source, token, 6, from, to).await?;
         let of_type =
             |item: &&Value, expected: i64| integer(&item["type"]).is_none_or(|t| t == expected);
         let records = consumption
@@ -823,11 +1006,12 @@ impl Upstream {
         if !source_current(&mut db, source).await? {
             return Ok(false);
         }
-        let stats = write_records(&mut db, source.account_id, &batch.0, &batch.1).await?;
+        let key = (source.account_id, source.generation);
+        let stats = write_records(&mut db, key, &batch.0, &batch.1, Origin::Api).await?;
         let (from, until) = (stamp(covered.0)?, stamp(covered.1)?);
         save_state(
             &mut db,
-            source.account_id,
+            key,
             source.kind,
             (Some(&from), Some(&until)),
             stats.changed(),
@@ -909,10 +1093,9 @@ impl Upstream {
         source: &SourceRow,
         token: &str,
         state: Option<State>,
-        requested: i64,
     ) -> Fetched<bool> {
         if let Some(until) = state.as_ref().and_then(|s| s.covered_until.as_deref())
-            && unix(until)? >= requested
+            && micros(until)? >= micros(&time::now())? - SETTLE_DELAY * 1_000_000
         {
             return Ok(Ok(false));
         }
@@ -931,21 +1114,26 @@ impl Upstream {
         if !source_current(&mut db, source).await? {
             return Ok(Ok(false));
         }
-        let changed = record_rate(&mut db, source.account_id, &rate, &observed).await?;
-        let state = load_state(&mut db, source.account_id)
+        let changed = record_rate(&mut db, source, &rate, &observed).await?;
+        let state = load_state(&mut db, source.generation)
             .await?
             .unwrap_or_default();
-        let from = state
-            .covered_from
-            .filter(|f| f.as_str() <= observed.as_str())
-            .unwrap_or_else(|| observed.clone());
-        let until = state
-            .covered_until
-            .filter(|u| u.as_str() >= observed.as_str())
-            .unwrap_or_else(|| observed.clone());
+        let observed_at = micros(&observed)?;
+        let mut from = observed.clone();
+        if let Some(f) = state.covered_from
+            && micros(&f)? <= observed_at
+        {
+            from = f;
+        }
+        let mut until = observed.clone();
+        if let Some(u) = state.covered_until
+            && micros(&u)? >= observed_at
+        {
+            until = u;
+        }
         save_state(
             &mut db,
-            source.account_id,
+            (source.account_id, source.generation),
             source.kind,
             (Some(&from), Some(&until)),
             changed,
@@ -961,50 +1149,95 @@ impl Upstream {
 pub(crate) struct SourceState {
     pub kind: Kind,
     pub source_version: i64,
+    pub generation: i64,
     pub state: Option<State>,
 }
 
-type SourceStateValues = (String, i64, Option<i64>, Option<String>, Option<String>);
+type SourceStateValues = (
+    i64,
+    String,
+    i64,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
 
-pub(crate) async fn source_state(db: &mut Db, account_id: i64) -> Result<Option<SourceState>> {
-    let row = sqlx::query_as::<_, SourceStateValues>(
-        "SELECT s.kind,s.version,st.version,st.covered_from,st.covered_until FROM upstream_sources s LEFT JOIN upstream_state st ON st.account_id=s.account_id WHERE s.account_id=? AND s.enabled=1",
-    )
-    .bind(account_id)
-    .fetch_optional(&mut *db)
-    .await?;
-    Ok(row.and_then(
-        |(kind, source_version, version, covered_from, covered_until)| {
-            Some(SourceState {
-                kind: Kind::parse(&kind)?,
-                source_version,
-                state: version.map(|version| State {
-                    version,
-                    covered_from,
-                    covered_until,
-                }),
-            })
-        },
-    ))
-}
+const SOURCE_STATE_SQL: &str = "SELECT s.account_id,s.kind,s.version,s.generation,st.version,st.covered_from,st.covered_until \
+     FROM upstream_sources s LEFT JOIN upstream_state st ON st.generation=s.generation \
+     WHERE s.enabled=1 AND s.account_id IN (SELECT value FROM json_each(?))";
 
-/// Source and fetch versions; any change between read and write means the result is stale.
-pub(crate) async fn versions(
+/// Enabled sources of the given accounts and their current-generation coverage, in one query.
+pub(crate) async fn source_states(
     db: &mut Db,
     account_ids: &[i64],
-) -> Result<BTreeMap<i64, (i64, i64)>> {
+) -> Result<BTreeMap<i64, SourceState>> {
     if account_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
-        "SELECT s.account_id,s.version,st.version FROM upstream_sources s LEFT JOIN upstream_state st ON st.account_id=s.account_id WHERE s.account_id IN (SELECT value FROM json_each(?))",
-    )
-    .bind(serde_json::to_string(account_ids)?)
-    .fetch_all(&mut *db)
-    .await?;
+    let rows = sqlx::query_as::<_, SourceStateValues>(SOURCE_STATE_SQL)
+        .bind(serde_json::to_string(account_ids)?)
+        .fetch_all(&mut *db)
+        .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, source, state)| (id, (source, state.unwrap_or(-1))))
+        .filter_map(
+            |(
+                account_id,
+                kind,
+                source_version,
+                generation,
+                version,
+                covered_from,
+                covered_until,
+            )| {
+                Some((
+                    account_id,
+                    SourceState {
+                        kind: Kind::parse(&kind)?,
+                        source_version,
+                        generation,
+                        state: version.map(|version| State {
+                            version,
+                            covered_from,
+                            covered_until,
+                        }),
+                    },
+                ))
+            },
+        )
+        .collect())
+}
+
+pub(crate) async fn source_state(db: &mut Db, account_id: i64) -> Result<Option<SourceState>> {
+    Ok(source_states(db, &[account_id]).await?.remove(&account_id))
+}
+
+/// Whether a cycle's split can depend on an upstream feed (now or once one is added).
+pub(crate) fn eligible(cycle: &Value) -> bool {
+    cycle["vendor_period_id"].is_null()
+        && cycle["cost_source"] == "manual"
+        && cycle["manual_basis_id"].is_null()
+        && cycle["upstream_basis"] != "local"
+}
+
+/// Source and fetch versions of the given accounts, `None` where no source is
+/// enabled; any difference between read and write means the result is stale,
+/// including a source added or disabled in between.
+pub(crate) async fn versions(
+    db: &mut Db,
+    account_ids: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, Option<(i64, i64)>>> {
+    let ids: Vec<i64> = account_ids.iter().copied().collect();
+    let states = source_states(db, &ids).await?;
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let version = states
+                .get(&id)
+                .map(|m| (m.source_version, m.state.as_ref().map_or(-1, |s| s.version)));
+            (id, version)
+        })
         .collect())
 }
 
@@ -1035,13 +1268,14 @@ type RecordRefundValues = (
     Option<String>,
 );
 
+/// Current-generation upstream data for one cycle window.
 pub(crate) async fn load_context(
     db: &mut Db,
     meta: SourceState,
-    account_id: i64,
     start: &str,
     end: &str,
 ) -> Result<Context> {
+    let generation = meta.generation;
     let mut context = Context {
         meta,
         records: Vec::new(),
@@ -1053,10 +1287,10 @@ pub(crate) async fn load_context(
         Kind::NewApi => {
             let rows = sqlx::query_as::<_, RecordRefundValues>(
                 "SELECT r.request_id,r.created_at,r.model,r.input_tokens,r.output_tokens,r.cache_read_tokens,r.cache_creation_tokens,r.amount,f.refund_amount \
-                 FROM upstream_records r LEFT JOIN upstream_refunds f ON f.account_id=r.account_id AND f.original_request_id=r.request_id \
-                 WHERE r.account_id=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at,r.request_id",
+                 FROM upstream_records r LEFT JOIN upstream_refunds f ON f.generation=r.generation AND f.original_request_id=r.request_id \
+                 WHERE r.generation=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at,r.request_id",
             )
-            .bind(account_id)
+            .bind(generation)
             .bind(shift(start, -WINDOW_SLACK)?)
             .bind(shift(end, WINDOW_SLACK)?)
             .fetch_all(&mut *db)
@@ -1103,8 +1337,8 @@ pub(crate) async fn load_context(
                 } else {
                     if in_window {
                         context.refund_total.add(&gross);
+                        context.over_refunded += 1;
                     }
-                    context.over_refunded += 1;
                     row.amount = "0".to_owned();
                 }
                 context.records.push(row);
@@ -1112,9 +1346,9 @@ pub(crate) async fn load_context(
         }
         Kind::Sub2apiRate => {
             let rows = sqlx::query_as::<_, (String, String, String)>(
-                "SELECT start_at,end_at,rate FROM upstream_rate_spans WHERE account_id=? AND end_at>=? AND start_at<? ORDER BY start_at,id",
+                "SELECT start_at,end_at,rate FROM upstream_rate_spans WHERE generation=? AND end_at>=? AND start_at<? ORDER BY start_at,id",
             )
-            .bind(account_id)
+            .bind(generation)
             .bind(start)
             .bind(end)
             .fetch_all(&mut *db)
@@ -1151,9 +1385,14 @@ pub(crate) struct Evaluation {
     pub blocked: bool,
 }
 
+/// Match the cycle's local records to upstream deductions. `boundary` holds local
+/// records within `WINDOW_SLACK` outside the cycle: they compete for the widened
+/// upstream window so a deduction next to a boundary is matched once across
+/// adjacent cycles, but only matches of the cycle's own records count here.
 pub(crate) fn evaluate(
     context: &Context,
     rows: &[UsageRow],
+    boundary: &[UsageRow],
     details: &BTreeMap<i64, RequestDetail>,
     start: &str,
     end: &str,
@@ -1165,16 +1404,18 @@ pub(crate) fn evaluate(
     let mut upstream_only_amount = Decimal::zero();
     match kind {
         Kind::NewApi => {
+            let candidates: Vec<UsageRow> = rows.iter().chain(boundary).cloned().collect();
+            let own: HashSet<i64> = rows.iter().map(|r| r.id).collect();
             let (result, matched) = billing::reconcile_compact(
                 &context.records,
-                rows,
+                &candidates,
                 details,
                 &shift(start, -WINDOW_SLACK)?,
                 &shift(end, WINDOW_SLACK)?,
                 "proportional",
                 true,
             )?;
-            for m in matched {
+            for m in matched.into_iter().filter(|m| own.contains(&m.usage_id)) {
                 applied_digest.push((m.usage_id, plain(&m.amount)));
                 applied.insert(m.usage_id, m.amount);
             }
@@ -1338,12 +1579,22 @@ pub(crate) fn apply_health(
     let backfilling = meta.kind == Kind::NewApi
         && match state.and_then(|s| s.covered_from.as_deref()) {
             None => true,
-            Some(from) => unix(from)? > unix(start)? - WINDOW_SLACK,
+            Some(from) => micros(from)? > micros(start)? - WINDOW_SLACK * 1_000_000,
         };
+    // new-api logs carry whole seconds, so coverage through second `until` includes
+    // everything before `until + 1s`; rate observations keep full precision.
+    let covered_before = |until: &str| -> Result<i64> {
+        let exclusive = if meta.kind == Kind::NewApi {
+            1_000_000
+        } else {
+            1
+        };
+        Ok(micros(until)? + exclusive + grace * 1_000_000)
+    };
     let stale = !backfilling
         && match covered_until.as_deref() {
             None => true,
-            Some(until) => until < end && unix(&last_local)? > unix(until)? + grace,
+            Some(until) => until < end && micros(&last_local)? >= covered_before(until)?,
         };
     let (status, warning) = if backfilling {
         ("backfilling", "上游实扣记录正在回补，请稍后重新预览")
@@ -1376,11 +1627,11 @@ pub(crate) fn public(upstream: &Value) -> Value {
 pub(crate) async fn list(db: &mut Db, account_id: Option<i64>) -> Result<Vec<Value>> {
     let rows = crate::store::all(
         db,
-        "SELECT s.account_id,a.name AS account_name,s.kind,s.base_url,s.credential IS NOT NULL AS has_credential,s.token_name,s.user_id,s.enabled,s.version,s.updated_at, \
+        "SELECT s.account_id,a.name AS account_name,s.kind,s.base_url,s.credential IS NOT NULL AS has_credential,s.token_name,s.user_id,s.enabled,s.version,s.generation,s.updated_at, \
                 st.covered_from,st.covered_until,st.last_attempt_at,st.last_success_at,st.last_error_code, \
-                (SELECT rate FROM upstream_rate_spans r WHERE r.account_id=s.account_id ORDER BY r.end_at DESC,r.id DESC LIMIT 1) AS latest_rate, \
-                (SELECT MAX(created_at) FROM upstream_records u WHERE u.account_id=s.account_id) AS latest_record_at \
-         FROM upstream_sources s LEFT JOIN accounts a ON a.id=s.account_id LEFT JOIN upstream_state st ON st.account_id=s.account_id \
+                (SELECT rate FROM upstream_rate_spans r WHERE r.generation=s.generation ORDER BY r.end_at DESC,r.id DESC LIMIT 1) AS latest_rate, \
+                (SELECT MAX(created_at) FROM upstream_records u WHERE u.generation=s.generation) AS latest_record_at \
+         FROM upstream_sources s LEFT JOIN accounts a ON a.id=s.account_id LEFT JOIN upstream_state st ON st.generation=s.generation \
          WHERE ? IS NULL OR s.account_id=? ORDER BY s.account_id",
         &[json!(account_id), json!(account_id)],
     )
@@ -1441,6 +1692,8 @@ const CSV_COLUMNS: [&str; 9] = [
 
 /// Import a new-api console CSV export for one account in a single write transaction.
 /// Any invalid row rejects the whole file; errors name the line and column only.
+/// Rows go to the source's current generation; when the source filters by token
+/// name, rows of other tokens are ignored.
 pub async fn import_csv(
     store: &Store,
     account_id: i64,
@@ -1449,9 +1702,14 @@ pub async fn import_csv(
     covered_from: Option<&str>,
     covered_until: Option<&str>,
 ) -> Result<Value> {
-    if input.len() > 64 * 1024 * 1024 {
+    if input.len() as u64 > MAX_IMPORT_BYTES {
         return Err(Error::invalid("CSV 不能超过 64 MiB"));
     }
+    let mut db = store.write().await?;
+    let source = load_source(&mut db, account_id)
+        .await?
+        .filter(|s| s.kind == Kind::NewApi)
+        .ok_or_else(|| Error::invalid("该账号未配置 new_api 上游来源"))?;
     let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     let mut reader = csv::ReaderBuilder::new().flexible(false).from_reader(input);
     let header = reader
@@ -1469,6 +1727,14 @@ pub async fn import_csv(
             return Err(Error::invalid(format!("CSV 缺少必要字段：{name}")));
         }
     }
+    let token_column = match &source.token_name {
+        Some(_) => Some(
+            *columns
+                .get("令牌")
+                .ok_or_else(|| Error::invalid("CSV 缺少必要字段：令牌"))?,
+        ),
+        None => None,
+    };
     let mut records: Vec<Record> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut refunds: Vec<Refund> = Vec::new();
@@ -1487,7 +1753,10 @@ pub async fn import_csv(
         first = Some(first.map_or(at, |v| v.min(at)));
         last = Some(last.map_or(at, |v| v.max(at)));
         let kind = field("类型");
-        if kind != "消耗" && kind != "退款" {
+        let other_token = token_column
+            .zip(source.token_name.as_deref())
+            .is_some_and(|(column, name)| row.get(column).unwrap_or("").trim() != name);
+        if (kind != "消耗" && kind != "退款") || other_token {
             ignored += 1;
             continue;
         }
@@ -1506,7 +1775,7 @@ pub async fn import_csv(
         if kind == "退款" {
             refund_total.add(&fee);
             refunds.push(Refund {
-                refund_key: refund_key(request_id, at, &amount),
+                refund_key: refund_key(request_id, at),
                 original_request_id: request_id.to_owned(),
                 refund_amount: amount,
                 created_at,
@@ -1555,12 +1824,10 @@ pub async fn import_csv(
     if from > until {
         return Err(Error::invalid("覆盖起点不能晚于覆盖终点"));
     }
-    let mut db = store.write().await?;
-    let source = load_source(&mut db, account_id).await?;
-    if source.as_ref().is_none_or(|s| s.kind != Kind::NewApi) {
-        return Err(Error::invalid("该账号未配置 new_api 上游来源"));
-    }
-    let state = load_state(&mut db, account_id).await?.unwrap_or_default();
+    let key = (account_id, source.generation);
+    let state = load_state(&mut db, source.generation)
+        .await?
+        .unwrap_or_default();
     let (new_from, new_until) = match (
         state.covered_from.as_deref().map(unix).transpose()?,
         state.covered_until.as_deref().map(unix).transpose()?,
@@ -1575,13 +1842,13 @@ pub async fn import_csv(
         }
         _ => (from, until),
     };
-    let stats = write_records(&mut db, account_id, &records, &refunds).await?;
+    let stats = write_records(&mut db, key, &records, &refunds, Origin::Csv).await?;
     let (new_from, new_until) = (stamp(new_from)?, stamp(new_until)?);
     let coverage_changed = state.covered_from.as_deref() != Some(new_from.as_str())
         || state.covered_until.as_deref() != Some(new_until.as_str());
     save_state(
         &mut db,
-        account_id,
+        key,
         Kind::NewApi,
         (Some(&new_from), Some(&new_until)),
         stats.changed() || coverage_changed,
