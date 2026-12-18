@@ -14,6 +14,12 @@ import {
 
 const dom = renderWithDialog();
 
+function sourceRows() {
+  return Array.from(
+    dom.host!.querySelectorAll<HTMLElement>(".upstream-sources > div:not(.upstream-sources-head)"),
+  );
+}
+
 async function mount(element: ReactNode) {
   await dom.render(element);
   await flush();
@@ -170,7 +176,7 @@ describe("OperationStatus", () => {
     );
 
     await mount(<OperationStatus />);
-    const rows = Array.from(dom.host!.querySelectorAll<HTMLElement>(".upstream-sources > div"));
+    const rows = sourceRows();
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("账号 #468 · new-api · 上游实扣");
     expect(rows[0].textContent).toContain("最新记录");
