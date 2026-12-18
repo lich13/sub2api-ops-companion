@@ -476,6 +476,65 @@ describe("App account visibility", () => {
     expect(Array.from(dom.host!.querySelectorAll("button")).some(value => value.textContent?.trim() === "升级付费")).toBe(false);
   });
 
+  it("never offers upstream source management to an ordinary user", async () => {
+    const setup = setupFetch({ currentActor: { ...actor, role: "user" } });
+    await renderApp();
+    await flush();
+
+    const buttons = Array.from(dom.host!.querySelectorAll("button")).map(value => value.textContent?.trim());
+    expect(buttons).not.toContain("管理");
+    expect(buttons).not.toContain("新增来源");
+    expect(dom.host!.querySelector(".upstream-sources")).toBeNull();
+    expect(setup.fetcher.mock.calls.some(([input]) => String(input).includes("/operations/status"))).toBe(false);
+  });
+
+  it("offers only unconfigured catalog parent accounts in the admin upstream source form", async () => {
+    const setup = setupFetch();
+    const base = setup.fetcher.getMockImplementation()!;
+    setup.fetcher.mockImplementation(async (input, init) =>
+      String(input).endsWith("/operations/status")
+        ? response({
+          last_sync: null,
+          sync_error: null,
+          accounts: { checked_at: null, error: null },
+          pending_deletions: 0,
+          checkpoint: null,
+          upstream_sources: [{
+            account_id: 1,
+            account_name: "Removed account",
+            kind: "new_api",
+            base_url: "https://ai.example.invalid",
+            has_credential: false,
+            token_name: null,
+            user_id: null,
+            enabled: true,
+            version: 1,
+            updated_at: null,
+            covered_from: null,
+            covered_until: null,
+            last_attempt_at: null,
+            last_success_at: null,
+            last_error_code: null,
+            latest_rate: null,
+            latest_record_at: null,
+          }],
+        })
+        : base(input, init),
+    );
+    await renderApp();
+    await click(topButton("管理"));
+    await flush();
+    await flush();
+
+    expect(dom.host!.querySelector(".upstream-sources")?.textContent).toContain("未设置令牌，仅命令导入");
+    await click(topButton("新增来源"));
+    await flush();
+    const label = Array.from(dom.host!.querySelectorAll("dialog[open] label"))
+      .find(value => value.textContent?.includes("母账号"));
+    const options = Array.from(label?.querySelectorAll("option") ?? []).map(value => value.textContent);
+    expect(options).toEqual(["Active account"]);
+  });
+
   it("keeps an unconfigured account editable while polling a new name without losing its cost draft", async () => {
     vi.useFakeTimers();
     const accounts = rosterAccounts();

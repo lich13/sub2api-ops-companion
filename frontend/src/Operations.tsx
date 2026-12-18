@@ -4,6 +4,8 @@ import { Empty, FormError, SkeletonList } from "./ui";
 import { Select } from "./Modal";
 import { api, downloadCsv, errorMessage, isAbortError } from "./api";
 import { date, fromInput, money } from "./format";
+import type { UpstreamSource } from "./types";
+import { type SourceAccount, UpstreamSources } from "./UpstreamSources";
 
 const activeActions: [string, string][] = [
   ["add_vendor_members", "追加账号组成员"],
@@ -72,18 +74,29 @@ type Status = {
     watermark: number;
     last_reconciled: string;
   };
+  upstream_sources?: UpstreamSource[];
 };
 
-export function OperationStatus() {
+export function OperationStatus({
+  accounts,
+  loadAccounts,
+}: {
+  accounts?: SourceAccount[];
+  loadAccounts?: () => void;
+} = {}) {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
+  const reload = useRef(() => {});
+  // Bumped on local source edits so a poll that started earlier cannot roll the list back.
+  const edits = useRef(0);
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     async function load() {
       if (document.visibilityState === "hidden" || inFlight.current) return;
       inFlight.current = true;
+      const seq = edits.current;
       try {
         const value = await api<Status>(
           "/operations/status",
@@ -92,11 +105,13 @@ export function OperationStatus() {
           controller.signal,
         );
         if (active) {
-          setStatus((prev) =>
-            prev && JSON.stringify(prev) === JSON.stringify(value)
-              ? prev
-              : value,
-          );
+          if (seq === edits.current) {
+            setStatus((prev) =>
+              prev && JSON.stringify(prev) === JSON.stringify(value)
+                ? prev
+                : value,
+            );
+          }
           setError("");
         }
       } catch (e) {
@@ -107,15 +122,25 @@ export function OperationStatus() {
       }
     }
     void load();
+    reload.current = () => void load();
     const timer = setInterval(() => void load(), 15_000);
     document.addEventListener("visibilitychange", load);
     return () => {
       active = false;
+      reload.current = () => {};
       controller.abort();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
   }, []);
+  function updateSources(
+    change: (sources: UpstreamSource[]) => UpstreamSource[],
+  ) {
+    ++edits.current;
+    setStatus((prev) =>
+      prev ? { ...prev, upstream_sources: change(prev.upstream_sources || []) } : prev,
+    );
+  }
   const alerts = [
     ...new Set(
       [error, status?.sync_error, status?.accounts?.error].filter(
@@ -154,6 +179,24 @@ export function OperationStatus() {
           <span>全量对账</span>
           <b>{date(status.checkpoint.last_reconciled)}</b>
         </div>
+      )}
+      {status?.upstream_sources && (
+        <UpstreamSources
+          sources={status.upstream_sources}
+          accounts={accounts}
+          loadAccounts={loadAccounts}
+          onSaved={(saved) =>
+            updateSources((list) =>
+              list.some((s) => s.account_id === saved.account_id)
+                ? list.map((s) => (s.account_id === saved.account_id ? saved : s))
+                : [...list, saved],
+            )
+          }
+          onDeleted={(accountId) =>
+            updateSources((list) => list.filter((s) => s.account_id !== accountId))
+          }
+          onConflict={() => reload.current()}
+        />
       )}
       {alerts.map((msg) => (
         <FormError key={msg} error={msg} />

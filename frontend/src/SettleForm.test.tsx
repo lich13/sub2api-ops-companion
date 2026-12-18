@@ -12,7 +12,7 @@ import {
   setInputValue,
   setSelectValue,
 } from "./test-utils";
-import type { Calculation, Catalog, Cycle, Preview, VendorPeriod } from "./types";
+import type { Calculation, Catalog, Cycle, Preview, Share, UpstreamSummary, VendorPeriod } from "./types";
 
 const dom = renderWithDialog();
 const render = dom.render;
@@ -1339,5 +1339,216 @@ describe("SettleForm preview integration", () => {
       ?.querySelector<HTMLSelectElement>("select")!;
     expect(creditorSelect.value).toBe("88");
     expect(Array.from(creditorSelect.options).some((opt) => opt.value === "88" && opt.textContent?.includes("Former Payer"))).toBe(true);
+  });
+});
+
+function upstreamSummary(overrides: Partial<UpstreamSummary> = {}): UpstreamSummary {
+  return {
+    kind: "new_api",
+    label: "上游实扣",
+    status: "ok",
+    basis: "auto",
+    covered_until: "2026-10-01T00:00:00Z",
+    available: true,
+    matched_count: 12,
+    matched_local_amount: "2.5",
+    matched_upstream_amount: "0.375",
+    unmatched_local_count: 0,
+    unmatched_local_amount: "0",
+    upstream_only_count: 0,
+    upstream_only_amount: "0",
+    refund_amount: "0",
+    ratio: "0.15",
+    ...overrides,
+  };
+}
+
+const upstreamAllocations: Share[] = [
+  { user_id: 1, user_name: "Alice", consumption: "2.00", amount_fen: 5_000, share: "1", self_covered: false, upstream_amount: "0.3", estimated_amount: "0" },
+  { user_id: 2, user_name: "Refunded Bob", consumption: "0.50", amount_fen: 0, share: "0", self_covered: false, upstream_amount: "0", estimated_amount: "0" },
+  { user_id: 3, user_name: "Idle Carol", consumption: "0", amount_fen: 0, share: "0", self_covered: false },
+];
+
+function upstreamPreview(value: Cycle, id: string, overrides: Partial<Calculation> = {}): Preview {
+  return {
+    id,
+    expires_at: new Date(Date.now() + 120_000).toISOString(),
+    cycles: [calculation(value, { allocations: upstreamAllocations, upstream: upstreamSummary(), ...overrides })],
+  };
+}
+
+function patchBodies(fetcher: { mock: { calls: Parameters<typeof fetch>[] } }) {
+  return fetcher.mock.calls
+    .filter(([, init]) => init?.method === "PATCH")
+    .map(([, init]) => JSON.parse(String(init?.body)));
+}
+
+describe("SettleForm upstream feed basis", () => {
+  it("shows upstream coverage and per-user amounts, keeps zero-share consumers, and switches basis both ways", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    let basis: "auto" | "local" = "auto";
+    let version = 1;
+    let previewCalls = 0;
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith("/previews")) {
+        previewCalls += 1;
+        const value = cycle({ version, cost_source: "manual", upstream_basis: basis });
+        return response(upstreamPreview(value, `upstream-preview-${previewCalls}`, {
+          upstream: upstreamSummary({ basis, status: basis === "local" ? null : "ok" }),
+        }));
+      }
+      if (path.endsWith("/cycles/7") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        basis = body.cost_source === "upstream_feed" ? "auto" : "local";
+        version += 1;
+        return response({ id: 7, version });
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await render(<SettleForm {...formProps({ cycles: [cycle({ cost_source: "manual", upstream_basis: "auto" })] })} />);
+    await advance(0);
+
+    const allocation = dom.host!.querySelector<HTMLElement>(".allocation")!;
+    expect(allocation.textContent).toContain("分摊依据 上游实扣");
+    expect(allocation.textContent).toContain("上游状态 已全部匹配");
+    expect(allocation.textContent).toContain("上游平均倍率 0.15×");
+    expect(allocation.textContent).toContain("已匹配 12 条 · 本地 $2.50 → 上游实扣 $0.375");
+    const rows = Array.from(allocation.querySelectorAll<HTMLElement>(".allocation-list > div"));
+    expect(rows.map(row => row.querySelector("span")?.firstChild?.textContent)).toEqual(["Alice", "Refunded Bob"]);
+    expect(rows[0].textContent).toContain("本地 $2.00 · 上游实扣 $0.30 · 等效倍率 0.15×");
+    expect(rows[1].textContent).toContain("本地 $0.50 · 上游实扣 $0.00 · 等效倍率 0×");
+    expect(rows[1].textContent).toContain("¥0.00");
+    expect(allocation.textContent).not.toContain("Idle Carol");
+    expect(dom.host!.querySelector(".bill-import-summary")?.textContent).toContain("按上游实扣比例分摊");
+    expect(() => button("改按上游实扣比例")).toThrow();
+    expect(button("按本地消费比例分摊").disabled).toBe(false);
+    expect(button("确认结算").disabled).toBe(false);
+
+    await click(button("按本地消费比例分摊"));
+    await advance(0);
+    expect(patchBodies(fetcher)[0]).toEqual({
+      account_id: 1,
+      version: 1,
+      name: "Shared account",
+      cost: "50.00",
+      creditor_id: 1,
+      start: "2026-09-01T00:00:00Z",
+      start_mode: "exact",
+      cost_kind: "exact",
+      cost_source: "manual",
+    });
+    expect(previewCalls).toBe(2);
+    expect(dom.host!.querySelector(".allocation")?.textContent).toContain("分摊依据 本地消费比例（已手动切换）");
+    expect(dom.host!.querySelector(".allocation")?.textContent).not.toContain("等效倍率");
+    expect(dom.host!.querySelector(".bill-import-summary")?.textContent).toContain("已改按本地消费比例分摊");
+    expect(button("按本地消费比例分摊").disabled).toBe(true);
+
+    await click(button("改按上游实扣比例"));
+    await advance(0);
+    expect(patchBodies(fetcher)[1]).toMatchObject({ version: 2, cost: "50.00", cost_kind: "exact", cost_source: "upstream_feed" });
+    expect(previewCalls).toBe(3);
+    expect(() => button("改按上游实扣比例")).toThrow();
+    expect(dom.host!.querySelector(".allocation")?.textContent).toContain("分摊依据 上游实扣");
+  });
+
+  it.each([
+    ["no_match", "上游无覆盖，按本地消费比例分摊"],
+    ["zero_upstream", "上游命中记录扣费合计为 0，按本地消费比例分摊"],
+  ] as const)("falls back to local consumption for %s with a hint and keeps settlement open", async (status, hint) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async input => {
+      if (String(input).endsWith("/previews")) {
+        return response(upstreamPreview(cycle({ cost_source: "manual" }), `fallback-${status}`, {
+          upstream: upstreamSummary({ status, matched_count: status === "no_match" ? 0 : 3, ratio: null }),
+        }));
+      }
+      return response({});
+    }));
+
+    await render(<SettleForm {...formProps({ cycles: [cycle({ cost_source: "manual" })] })} />);
+    await advance(0);
+
+    const allocation = dom.host!.querySelector<HTMLElement>(".allocation")!;
+    expect(allocation.querySelector(".upstream-notice")?.textContent).toBe(hint);
+    expect(allocation.textContent).toContain("分摊依据 本地消费比例");
+    expect(allocation.textContent).not.toContain("等效倍率");
+    expect(allocation.textContent).not.toContain("上游平均倍率");
+    expect(() => button("重新抓取并核算")).toThrow();
+    expect(button("确认结算").disabled).toBe(false);
+  });
+
+  it.each([
+    ["stale", "上游记录尚未覆盖到截止时间，请重新抓取（服务端）"],
+    ["backfilling", null],
+    ["blocked", null],
+  ] as const)("blocks %s cycles and force re-fetches the preview with the same cutoff", async (status, warning) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    let previewCalls = 0;
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      if (String(input).endsWith("/previews")) {
+        previewCalls += 1;
+        const blocked = previewCalls === 1;
+        return response(upstreamPreview(cycle({ cost_source: "manual" }), `blocked-${status}-${previewCalls}`, {
+          can_settle: !blocked,
+          cost_warning: blocked ? warning : null,
+          upstream: upstreamSummary({ status: blocked ? status : "ok" }),
+        }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await render(<SettleForm {...formProps({ cycles: [cycle({ cost_source: "manual" })] })} />);
+    await advance(0);
+
+    const fallback = {
+      stale: "上游记录尚未覆盖到截止时间，请重新抓取并核算",
+      backfilling: "正在回补上游记录，完成前不能出单，请稍后重新抓取并核算",
+      blocked: "上游记录无法用于分摊，暂不能出单",
+    }[status];
+    const alert = dom.host!.querySelector(".upstream-refresh [role=alert]");
+    expect(alert?.textContent).toBe(warning ?? fallback);
+    expect(dom.host!.querySelectorAll("[role=alert]")).toHaveLength(1);
+    expect(dom.host!.querySelector(".allocation .is-warning")).not.toBeNull();
+    expect(button("确认结算").disabled).toBe(true);
+
+    await click(button("重新抓取并核算"));
+    await advance(0);
+
+    const previewBodies = fetcher.mock.calls
+      .filter(([input]) => String(input).endsWith("/previews"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(previewBodies).toHaveLength(2);
+    expect(previewBodies[1]).toEqual(previewBodies[0]);
+    expect(() => button("重新抓取并核算")).toThrow();
+    expect(dom.host!.querySelector(".upstream-refresh")).toBeNull();
+    expect(button("确认结算").disabled).toBe(false);
+  });
+
+  it("leaves CSV bill cycles on their existing bill switch even when an upstream source exists", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    const value = cycle({ cost_source: "upstream_bill", bill_import_id: 33, upstream_basis: "local" });
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      if (String(input).endsWith("/previews")) {
+        return response(upstreamPreview(value, "csv-with-upstream", { upstream: upstreamSummary({ basis: "local", status: null }) }));
+      }
+      return response({ id: 7, version: 2 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await render(<SettleForm {...formProps({ cycles: [value] })} />);
+    await advance(0);
+
+    expect(dom.host!.querySelector(".bill-import-summary")?.textContent).toContain("替换账单");
+    expect(() => button("改按上游实扣比例")).toThrow();
+    await click(button("按本地消费比例分摊"));
+    expect(patchBodies(fetcher)).toEqual([expect.objectContaining({ cost_source: "manual" })]);
   });
 });

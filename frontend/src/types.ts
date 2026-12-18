@@ -20,6 +20,56 @@ export type Share = {
   amount_fen: number;
   share: string;
   self_covered: boolean;
+  upstream_amount?: string | null;
+  estimated_amount?: string | null;
+};
+export type UpstreamKind = "new_api" | "sub2api_rate";
+export type UpstreamBasis = "auto" | "local";
+export type UpstreamStatus =
+  | "ok"
+  | "partial"
+  | "backfilling"
+  | "stale"
+  | "no_match"
+  | "zero_upstream"
+  | "blocked";
+/** Amounts are decimal strings in upstream USD quota units, not CNY. Non-admin views only carry kind/label/status/basis/covered_until. */
+export type UpstreamSummary = {
+  kind: UpstreamKind;
+  label: string;
+  status: UpstreamStatus | null;
+  basis: UpstreamBasis;
+  covered_until?: string | null;
+  available?: boolean;
+  matched_count?: number;
+  matched_local_amount?: string;
+  matched_upstream_amount?: string;
+  unmatched_local_count?: number;
+  unmatched_local_amount?: string;
+  upstream_only_count?: number;
+  upstream_only_amount?: string;
+  refund_amount?: string;
+  ratio?: string | null;
+};
+/** Admin view of an upstream source; the credential itself is never returned, only has_credential. */
+export type UpstreamSource = {
+  account_id: number;
+  account_name?: string | null;
+  kind: UpstreamKind;
+  base_url?: string;
+  has_credential?: boolean;
+  token_name?: string | null;
+  user_id?: string | null;
+  enabled?: boolean;
+  version?: number;
+  updated_at?: string | null;
+  covered_from: string | null;
+  covered_until: string | null;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error_code: string | null;
+  latest_rate: string | null;
+  latest_record_at: string | null;
 };
 export type Cycle = {
   allocation_pending?: boolean;
@@ -55,6 +105,7 @@ export type Cycle = {
   billable_cost_fen?: number | null;
   start_warning?: string | null;
   can_settle?: boolean;
+  upstream_basis?: UpstreamBasis;
 };
 export type Account = {
   vendor_id?: number | null;
@@ -154,6 +205,7 @@ export type Calculation = {
   can_settle?: boolean;
   cost_kind?: CostKind;
   cost_warning?: string | null;
+  upstream?: UpstreamSummary;
   bill?: {
     manual_basis?: ManualBasis;
     manual_summary?: ManualSummary;

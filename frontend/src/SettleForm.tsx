@@ -6,6 +6,8 @@ import {
   errorMessage,
   exportUnmatchedCsv,
   readCsvFile,
+  setCycleCostSource,
+  type CycleCostSource,
 } from "./api";
 import {
   amountPattern,
@@ -27,7 +29,12 @@ import type {
 import { useAutoPreview } from "./useAutoPreview";
 import { VendorBillPanel } from "./VendorBillPanel";
 import { Modal, Select } from "./Modal";
-import { Allocation, AllocationRows, FormError } from "./ui";
+import {
+  Allocation,
+  AllocationRows,
+  FormError,
+  upstreamBlockingMessage,
+} from "./ui";
 import { StartConfirmation } from "./StartConfirmation";
 
 function BillAllocation({
@@ -78,6 +85,18 @@ function BillImportPanel({
   const startConfirmed = calculation
     ? calculation.start_confirmed !== false
     : effectiveCycle.start_confirmed !== false;
+  const csvBasis =
+    effectiveCycle.cost_source === "upstream_bill" ||
+    effectiveCycle.cost_source === "manual_bill";
+  // A saved CSV bill takes precedence; the upstream-feed toggle only applies to cycles without one.
+  const upstream =
+    !csvBasis &&
+    calculation &&
+    effectiveCycle === calculation.cycle &&
+    calculation.upstream?.available
+      ? calculation.upstream
+      : undefined;
+  const upstreamAuto = upstream?.basis === "auto";
   const [open, setOpen] = useState(
     effectiveCycle.cost_source === "upstream_bill" ||
       effectiveCycle.cost_source === "manual_bill",
@@ -221,14 +240,11 @@ function BillImportPanel({
     }
   }
 
-  async function useLocalConsumption() {
+  async function switchCostSource(costSource: CycleCostSource) {
     if (confirming.current) return;
     invalidate();
     ++fileRead.current;
-    if (
-      effectiveCycle.cost_source !== "upstream_bill" &&
-      effectiveCycle.cost_source !== "manual_bill"
-    ) {
+    if (costSource === "manual" && !csvBasis && !upstreamAuto) {
       setCsv("");
       setFileName("");
       if (csvInput.current) csvInput.current.value = "";
@@ -241,17 +257,7 @@ function BillImportPanel({
     setBusy(true);
     setError("");
     try {
-      await api(`/cycles/${effectiveCycle.id}`, "PATCH", {
-        account_id: effectiveCycle.account_id,
-        version: effectiveCycle.version,
-        name: effectiveCycle.name,
-        cost: costInput(effectiveCycle.cost_fen),
-        creditor_id: effectiveCycle.creditor_id,
-        start: effectiveCycle.start,
-        start_mode: effectiveCycle.start_mode || "exact",
-        cost_kind: "exact",
-        cost_source: "manual",
-      });
+      await setCycleCostSource(effectiveCycle, costSource);
       if (!mounted.current) return;
       setCsv("");
       setFileName("");
@@ -280,25 +286,39 @@ function BillImportPanel({
             {effectiveCycle.name} ·{" "}
             {effectiveCycle.cost_source === "upstream_bill"
               ? "替换账单"
-              : "默认按本地消费分摊"}
+              : upstream
+                ? upstreamAuto
+                  ? `按${upstream.label}比例分摊`
+                  : "已改按本地消费比例分摊"
+                : "默认按本地消费分摊"}
           </span>
         </div>
         <ChevronDown size={16} />
       </summary>
-      <button
-        type="button"
-        className="button"
-        disabled={
-          busy ||
-          effectiveCycle.cost_kind === "estimated" ||
-          (effectiveCycle.cost_source !== "upstream_bill" &&
-            effectiveCycle.cost_source !== "manual_bill" &&
-            !hasDraft)
-        }
-        onClick={useLocalConsumption}
-      >
-        按本地消费比例分摊
-      </button>
+      <div className="start-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={
+            busy ||
+            effectiveCycle.cost_kind === "estimated" ||
+            (!csvBasis && !upstreamAuto && !hasDraft)
+          }
+          onClick={() => void switchCostSource("manual")}
+        >
+          按本地消费比例分摊
+        </button>
+        {upstream && !upstreamAuto && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy || effectiveCycle.cost_kind === "estimated"}
+            onClick={() => void switchCostSource("upstream_feed")}
+          >
+            改按上游实扣比例
+          </button>
+        )}
+      </div>
       <label>
         分摊方式
         <Select
@@ -1041,6 +1061,10 @@ export const SettleForm = memo(function SettleForm({
             const isDeleted = Boolean(
               mergedCycle?.account_deleted || c.cycle.account_deleted,
             );
+            const upstreamBlock =
+              !c.bill && !c.vendor_period
+                ? upstreamBlockingMessage(c.upstream)
+                : null;
             return (
               <div key={c.cycle.id}>
                 <Allocation
@@ -1058,7 +1082,21 @@ export const SettleForm = memo(function SettleForm({
                     c.data_quality === "incomplete") && (
                     <FormError error={c.start_warning} />
                   )}
-                {c.cost_warning && <FormError error={c.cost_warning} />}
+                {upstreamBlock ? (
+                  <div className="start-actions upstream-refresh">
+                    <FormError error={c.cost_warning || upstreamBlock} />
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || loading}
+                      onClick={() => void inspect()}
+                    >
+                      重新抓取并核算
+                    </button>
+                  </div>
+                ) : (
+                  c.cost_warning && <FormError error={c.cost_warning} />
+                )}
                 {isDeleted ? (
                   <p className="muted deletion-status">主站已删除</p>
                 ) : (
