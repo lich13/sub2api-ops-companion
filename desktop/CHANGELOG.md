@@ -2,6 +2,11 @@
 
 这里记录公开版本的主要变化。每个版本按“新增、改进、修复、兼容”说明实际影响；构建包和校验值以对应 GitHub Release 为准。
 
+## 0.1.115 · 2026-12-18
+
+- 服务端新增结算服务（sub2api-settlement）使用的内部只读接口 `GET /api/internal/v1/settlement/upstream-credentials`：按账号 ID 升序列出未删除的 API Key 账号及其生效上游地址与密钥（子账号沿用父账号凭据，空凭据不列出），并附上客户端保存的账户访问令牌，供结算服务按上游实扣金额分摊费用。接口仅在设置 `SUB2OPS_SETTLEMENT_TOKEN`（32–256 位可见 ASCII）后存在，只接受 `Authorization: Bearer` 令牌，响应禁止缓存，不写审计与日志；未设置时返回 404，与 0.1.114 一致。该路径不属于桌面接口，Nginx 片段不转发。
+- macOS 与 Android 客户端、桌面接口及数据格式没有变化，客户端仅同步版本号，无需更新。启用接口时在 `/srv/sub2api-ops-companion/.env` 加入 `SUB2OPS_SETTLEMENT_TOKEN` 后部署 Companion，并在结算服务设置同值的 `SETTLEMENT_COMPANION_TOKEN`（详见 `docs/settlement-credentials.md`、`UPGRADING.md`）；回退可直接使用 `rollback-0.1.114`。
+
 ## 0.1.114 · 2026-12-12
 
 - macOS 客户端修复 API Key 余额识别：New API 等供应商的 Key 账号（如 DeepSeek、Kimi 平台的 API Key）快照中余额为空列表时，原生端从不读取用量，也不定时刷新，导致 Android 能显示余额而 macOS 显示为空。现与 Android 一致：所有 API Key 账号按“余额刷新”间隔定时读取，到期时间取“上次查询 + 间隔”与上游重试时间的较晚者，间隔为 0 时只手动刷新；Gemini、Antigravity 等原生用量账号在快照变化时重读、回到前台时立即重读。Key 额度区块对齐 Android（状态标题、来源、更新时间、Key 状态、订阅、已用 / 上限、Key 到期、累计用量），快捷面板显示简要余额。
