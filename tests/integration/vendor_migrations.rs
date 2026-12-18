@@ -588,7 +588,8 @@ async fn published_v10_upgrade_moves_access_tokens_and_adds_discovery_tables() {
         assert!(names.iter().any(|name| name == table), "missing {table}");
     }
     let mut db = connect(&ledger).await;
-    let sources: Vec<(i64, Option<String>, Option<String>, Option<String>, i64)> =
+    type SourceRow = (i64, Option<String>, Option<String>, Option<String>, i64);
+    let sources: Vec<SourceRow> =
         sqlx::query_as(
             "SELECT account_id,credential,access_token,auth,generation FROM upstream_sources ORDER BY account_id",
         )

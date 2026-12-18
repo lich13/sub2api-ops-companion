@@ -730,14 +730,6 @@ impl Service {
                     .await?
             }
             "void" => self.void(&mut db, actor, id).await?,
-            "upstream-source-save" => {
-                self.save_upstream_source(&mut db, actor, id, payload)
-                    .await?
-            }
-            "upstream-source-delete" => {
-                self.delete_upstream_source(&mut db, actor, id, payload)
-                    .await?
-            }
             "netting-payment" => self.pay_netting(&mut db, actor, payload).await?,
             "transition" => {
                 self.transition(

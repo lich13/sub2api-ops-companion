@@ -148,11 +148,21 @@ async fn run() -> Result<()> {
     if app.config.background {
         app.service.inventory.set_background_running(true);
     }
-    for kind in ["sync", "accounts", "deletions", "reminders", "upstream"] {
+    for kind in [
+        "sync",
+        "accounts",
+        "deletions",
+        "reminders",
+        "upstream",
+        "discovery",
+    ] {
         if kind == "reminders" && !app.reminders.enabled() {
             continue;
         }
-        if kind == "upstream" && (app.config.read_only || app.config.test) {
+        if matches!(kind, "upstream" | "discovery") && (app.config.read_only || app.config.test) {
+            continue;
+        }
+        if kind == "discovery" && app.service.upstream.companion().is_none() {
             continue;
         }
         if kind != "deletions" && !app.config.background {
@@ -179,6 +189,7 @@ async fn run() -> Result<()> {
                         },
                         "reminders" => app.reminders.tick(&app).await,
                         "upstream" => app.service.upstream_tick().await,
+                        "discovery" => app.service.upstream_discover().await,
                         _ => app.pending_deletions().await,
                     }
                 }).catch_unwind().await;
@@ -196,8 +207,10 @@ async fn run() -> Result<()> {
                 if kind != "deletions" {
                     let delay = match kind {
                         "sync" | "reminders" => 60 + failures * 5,
-                        // Sources keep their own 60-second schedules and backoff.
+                        // Sources keep their own schedules and backoff.
                         "upstream" => 10,
+                        // Companion credentials are read at start-up and every five minutes.
+                        "discovery" => 300 + failures * 60,
                         _ => 5,
                     };
                     tokio::select! {

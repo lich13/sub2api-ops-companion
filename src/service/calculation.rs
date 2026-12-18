@@ -169,6 +169,7 @@ impl Service {
         shares: &mut Value,
         matched: Option<&BTreeMap<i64, Decimal>>,
         estimated: Option<&BTreeMap<i64, Decimal>>,
+        tools: Option<&BTreeMap<i64, Decimal>>,
     ) {
         let amount = |map: Option<&BTreeMap<i64, Decimal>>, uid: i64| {
             map.map_or(Value::Null, |m| {
@@ -180,6 +181,7 @@ impl Service {
                 let uid = int(item, "user_id");
                 item["upstream_amount"] = amount(matched, uid);
                 item["estimated_amount"] = amount(estimated, uid);
+                item["tool_amount"] = amount(tools, uid);
             }
         }
     }
@@ -214,6 +216,7 @@ impl Service {
             &mut shares,
             Some(&evaluation.matched),
             Some(&evaluation.estimated),
+            Some(&evaluation.tools),
         );
         Self::apply_names(&mut shares, names);
         Ok(shares)
@@ -252,6 +255,7 @@ impl Service {
                         "self_covered": uid == creditor,
                         "upstream_amount": evaluation.matched.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
                         "estimated_amount": null,
+                        "tool_amount": evaluation.tools.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
                     })
                 })
                 .collect(),
@@ -800,6 +804,7 @@ impl Service {
                         &mut result["allocations"],
                         Some(&evaluation.matched),
                         Some(&BTreeMap::new()),
+                        Some(&evaluation.tools),
                     );
                 }
                 if evaluation.blocked {
@@ -812,7 +817,7 @@ impl Service {
                 }
                 result["upstream"] = evaluation.upstream;
             } else if let Some(meta) = &upstream_meta {
-                Self::decorate_upstream(&mut result["allocations"], None, None);
+                Self::decorate_upstream(&mut result["allocations"], None, None, None);
                 result["upstream"] = upstream::local_basis(meta);
             }
             if has_override {
