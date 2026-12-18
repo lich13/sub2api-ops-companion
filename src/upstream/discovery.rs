@@ -12,11 +12,19 @@
 //! switching between token and key mode keep the feed. Accounts that leave the list
 //! have their source disabled; stored records stay. Credentials are sealed with the
 //! session keyring and never logged or returned.
+//!
+//! Sub2Ops keeps an access token per account, not per site. A token is therefore
+//! bound to the origin it was first seen with (by fingerprint) and never sent to
+//! another one: after an origin change the same token leaves the source in key mode
+//! (`token_origin_changed`) until Sub2Ops lists a different token.
 use super::*;
+use futures_util::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 
 const COMPANION_PATH: &str = "/api/internal/v1/settlement/upstream-credentials";
 const IDENTITY_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Accounts probed at the same time in one discovery round.
+const DISCOVERY_CONCURRENCY: usize = 4;
 
 /// Where to read upstream credentials from: `SETTLEMENT_COMPANION_URL` (the
 /// companion's root including its base path) and `SETTLEMENT_COMPANION_TOKEN`.
@@ -133,6 +141,15 @@ fn fingerprint(listed: &Listed) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Fingerprint binding an access token to an origin (domain-separated SHA-256).
+fn token_print(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sub2api-settlement upstream access token\0");
+    hasher.update(token.as_bytes());
+    let bytes: [u8; 32] = hasher.finalize().into();
+    hex::encode(bytes)
+}
+
 /// Transport failures leave an identification open; any definite answer that is
 /// neither upstream kind means the account is unsupported.
 fn inconclusive(result: &std::result::Result<Value, Code>) -> Option<Code> {
@@ -174,6 +191,8 @@ type ExistingSource = (
     i64,
     i64,
     i64,
+    Option<String>,
+    Option<String>,
 );
 
 impl Upstream {
@@ -237,13 +256,23 @@ impl Upstream {
             .into_iter()
             .collect();
         db.commit().await?;
+        // Each account once per round, a few probed at a time.
+        let outcomes: Vec<Result<Option<&'static str>>> = stream::iter(in_scope.iter().copied())
+            .map(|account_id| {
+                let listed = listing.get(&account_id);
+                async move {
+                    match listed {
+                        Some(listed) => self.discover_one(store, account_id, listed).await,
+                        None => self.retire(store, account_id).await,
+                    }
+                }
+            })
+            .buffer_unordered(DISCOVERY_CONCURRENCY)
+            .collect()
+            .await;
         let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
-        for account_id in &in_scope {
-            let status = match listing.get(account_id) {
-                Some(listed) => self.discover_one(store, *account_id, listed).await?,
-                None => self.retire(store, *account_id).await?,
-            };
-            if let Some(status) = status {
+        for outcome in outcomes {
+            if let Some(status) = outcome? {
                 *counts.entry(status).or_default() += 1;
             }
         }
@@ -276,9 +305,9 @@ impl Upstream {
                 self.request(base_url, "/api/status", None, None),
             )
             .await;
+        // The same response checks as the fetches use.
         if let Ok(body) = &status
-            && body["success"] == true
-            && integer(&body["data"]["quota_per_unit"]).is_some_and(|v| v > 0)
+            && parse_quota_per_unit(body).is_ok()
         {
             return Ok(Some(Kind::NewApi));
         }
@@ -289,7 +318,7 @@ impl Upstream {
             )
             .await;
         if let Ok(body) = &billing
-            && body["effective_rate_multiplier"].is_number()
+            && parse_rate(body).is_ok()
         {
             return Ok(Some(Kind::Sub2apiRate));
         }
@@ -476,6 +505,8 @@ impl Upstream {
 
     /// Create or update the source of an identified account. Credentials are only
     /// re-sealed when they change; only a new kind or origin starts a generation.
+    /// Switching between token and key mode keeps the stored coverage: token mode
+    /// reads again what only key mode listed (see `State::refund_from`).
     #[allow(clippy::too_many_arguments)]
     async fn adopt(
         &self,
@@ -490,7 +521,7 @@ impl Upstream {
         let now = time::now();
         let mut db = store.write().await?;
         let existing = sqlx::query_as::<_, ExistingSource>(
-            "SELECT kind,base_url,credential,access_token,auth,enabled,version,generation FROM upstream_sources WHERE account_id=?",
+            "SELECT kind,base_url,credential,access_token,auth,enabled,version,generation,token_origin,token_fingerprint FROM upstream_sources WHERE account_id=?",
         )
         .bind(account_id)
         .fetch_optional(&mut *db)
@@ -499,10 +530,43 @@ impl Upstream {
             .as_ref()
             .and_then(|e| self.open(e.2.as_deref()))
             .is_some_and(|key| key == listed.api_key);
-        let stored_token = existing.as_ref().and_then(|e| self.open(e.3.as_deref()));
-        let same_token = stored_token == listed.access_token;
+        // The stored token's fingerprint and the origin it is bound to. A token
+        // stored before fingerprints existed belongs to the source's origin then;
+        // one that can no longer be read stays bound there too.
+        let had_token = existing
+            .as_ref()
+            .is_some_and(|e| e.3.is_some() || e.9.is_some());
+        let stored_print = existing.as_ref().and_then(|e| {
+            e.9.clone()
+                .or_else(|| self.open(e.3.as_deref()).map(|t| token_print(&t)))
+        });
+        let stored_origin = existing
+            .as_ref()
+            .filter(|_| had_token)
+            .and_then(|e| e.8.clone().or_else(|| site(&e.1)));
+        let listed_print = listed.access_token.as_deref().map(token_print);
+        let same_token = listed_print == stored_print;
+        let (token_origin, token_fingerprint) = match &listed_print {
+            // Keep the binding for when the token is listed again.
+            None => (stored_origin, stored_print),
+            Some(print) if same_token || (had_token && stored_print.is_none()) => {
+                (stored_origin, Some(print.clone()))
+            }
+            // A token not seen before belongs to the current origin.
+            Some(print) => (origin.map(str::to_owned), Some(print.clone())),
+        };
+        let token_moved = kind == Kind::NewApi
+            && listed.access_token.is_some()
+            && token_origin.as_deref() != origin;
+        if token_moved {
+            tracing::warn!(
+                account_id,
+                "upstream origin changed but the access token did not; using key mode"
+            );
+        }
         let auth = match (kind, &listed.access_token) {
             (Kind::Sub2apiRate, _) | (Kind::NewApi, None) => Auth::ApiKey,
+            _ if token_moved => Auth::ApiKey,
             // A new token, or a periodic re-identification, tries token mode again.
             _ if fresh || !same_token => Auth::AccessToken,
             _ => existing
@@ -520,35 +584,35 @@ impl Upstream {
         };
         let access_token = match (&existing, &listed.access_token) {
             (_, None) => None,
-            (Some(e), Some(_)) if same_token => e.3.clone(),
+            (Some(e), Some(_)) if same_token && e.3.is_some() => e.3.clone(),
             (_, Some(token)) => Some(self.seal(token)),
         };
         match &existing {
             Some(e) if same_feed => {
                 let reenabled = e.5 != 1;
                 let auth_changed = e.4.as_deref() != Some(auth.as_str());
-                // Key-mode coverage holds no refunds: token mode reads the cycles again.
-                if auth_changed && auth == Auth::AccessToken {
-                    sqlx::query(
-                        "UPDATE upstream_state SET covered_from=NULL,covered_until=NULL,version=version+1 WHERE generation=?",
-                    )
-                    .bind(e.7)
-                    .execute(&mut *db)
-                    .await?;
-                }
+                let rebound = e.8 != token_origin || e.9 != token_fingerprint;
                 let version = if reenabled || auth_changed {
                     next_sequence(&mut db).await?
                 } else {
                     e.6
                 };
-                if reenabled || auth_changed || !same_key || !same_token || e.1 != base_url {
+                if reenabled
+                    || auth_changed
+                    || rebound
+                    || !same_key
+                    || e.3 != access_token
+                    || e.1 != base_url
+                {
                     sqlx::query(
-                        "UPDATE upstream_sources SET base_url=?,credential=?,access_token=?,auth=?,enabled=1,version=?,updated_at=?,updated_by=NULL WHERE account_id=?",
+                        "UPDATE upstream_sources SET base_url=?,credential=?,access_token=?,auth=?,token_origin=?,token_fingerprint=?,enabled=1,version=?,updated_at=?,updated_by=NULL WHERE account_id=?",
                     )
                     .bind(base_url)
                     .bind(&credential)
                     .bind(&access_token)
                     .bind(auth.as_str())
+                    .bind(&token_origin)
+                    .bind(&token_fingerprint)
                     .bind(version)
                     .bind(&now)
                     .bind(account_id)
@@ -569,9 +633,10 @@ impl Upstream {
                 .execute(&mut *db)
                 .await?;
                 sqlx::query(
-                    "INSERT INTO upstream_sources(account_id,kind,base_url,credential,access_token,auth,token_name,user_id,enabled,version,generation,created_at,updated_at,updated_by) \
-                     VALUES(?,?,?,?,?,?,NULL,NULL,1,?,?,?,?,NULL) \
+                    "INSERT INTO upstream_sources(account_id,kind,base_url,credential,access_token,auth,token_origin,token_fingerprint,token_name,user_id,enabled,version,generation,created_at,updated_at,updated_by) \
+                     VALUES(?,?,?,?,?,?,?,?,NULL,NULL,1,?,?,?,?,NULL) \
                      ON CONFLICT(account_id) DO UPDATE SET kind=excluded.kind,base_url=excluded.base_url,credential=excluded.credential,access_token=excluded.access_token,auth=excluded.auth, \
+                     token_origin=excluded.token_origin,token_fingerprint=excluded.token_fingerprint, \
                      token_name=NULL,user_id=NULL,enabled=1,version=excluded.version,generation=excluded.generation,updated_at=excluded.updated_at,updated_by=NULL",
                 )
                 .bind(account_id)
@@ -580,6 +645,8 @@ impl Upstream {
                 .bind(&credential)
                 .bind(&access_token)
                 .bind(auth.as_str())
+                .bind(&token_origin)
+                .bind(&token_fingerprint)
                 .bind(generation)
                 .bind(generation)
                 .bind(&now)
@@ -594,11 +661,13 @@ impl Upstream {
                 );
             }
         }
-        let keep_error = !fresh && same_token;
+        // A rejected token's error stays until the token changes or is retried.
+        let keep_error = !token_moved && !fresh && same_token;
+        let error = token_moved.then_some("token_origin_changed");
         sqlx::query(
-            "INSERT INTO upstream_discovery(account_id,origin,kind,auth,status,error,checked_at,updated_at) VALUES(?,?,?,?,'ok',NULL,?,?) \
+            "INSERT INTO upstream_discovery(account_id,origin,kind,auth,status,error,checked_at,updated_at) VALUES(?,?,?,?,'ok',?,?,?) \
              ON CONFLICT(account_id) DO UPDATE SET origin=excluded.origin,kind=excluded.kind,auth=excluded.auth,status='ok', \
-             error=CASE WHEN ? AND upstream_discovery.status='ok' THEN upstream_discovery.error ELSE NULL END, \
+             error=CASE WHEN ? AND upstream_discovery.status='ok' THEN upstream_discovery.error ELSE excluded.error END, \
              checked_at=CASE WHEN ? THEN excluded.checked_at ELSE coalesce(upstream_discovery.checked_at,excluded.checked_at) END, \
              updated_at=excluded.updated_at",
         )
@@ -606,6 +675,7 @@ impl Upstream {
         .bind(origin)
         .bind(kind.as_str())
         .bind(auth.as_str())
+        .bind(error)
         .bind(&now)
         .bind(&now)
         .bind(keep_error)
@@ -647,9 +717,13 @@ type StatusValues = (
     Option<String>,
     Option<i64>,
     Option<i64>,
+    Option<String>,
 );
 
 type CoverageValues = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -665,7 +739,7 @@ type CoverageValues = (
 pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
     let rows = sqlx::query_as::<_, StatusValues>(
         "SELECT ids.account_id,a.name,d.status,d.error,d.origin,d.kind,d.checked_at,s.kind,s.base_url,s.enabled,s.generation,s.auth, \
-                s.access_token IS NOT NULL,s.credential IS NOT NULL \
+                s.access_token IS NOT NULL,s.credential IS NOT NULL,s.token_origin \
          FROM (SELECT account_id FROM upstream_discovery UNION SELECT account_id FROM upstream_sources) ids \
          LEFT JOIN accounts a ON a.id=ids.account_id \
          LEFT JOIN upstream_discovery d ON d.account_id=ids.account_id \
@@ -690,9 +764,14 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
         auth,
         has_token,
         has_key,
+        token_origin,
     ) in rows
     {
         let enabled = enabled == Some(1);
+        // A token bound to another origin is never used (see `adopt`).
+        let source_origin = base_url.as_deref().and_then(site);
+        let has_token =
+            has_token == Some(1) && token_origin.or_else(|| source_origin.clone()) == source_origin;
         let source_kind = source_kind.as_deref().and_then(Kind::parse);
         let kind = if enabled {
             source_kind
@@ -705,7 +784,7 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             mode_of(
                 k,
                 auth.as_deref().and_then(Auth::parse),
-                has_token == Some(1),
+                has_token,
                 has_key == Some(1),
             )
         });
@@ -713,7 +792,7 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             discovery.unwrap_or_else(|| if enabled { "pending" } else { "disabled" }.to_owned());
         let coverage = match generation {
             Some(generation) => sqlx::query_as::<_, CoverageValues>(
-                "SELECT st.covered_from,st.covered_until,st.last_success_at,st.last_error_code, \
+                "SELECT st.covered_from,st.covered_until,st.refund_from,st.refund_until,st.last_success_at,st.last_error_code,st.daily_error_code, \
                         (SELECT rate FROM upstream_rate_spans r WHERE r.generation=g.generation ORDER BY r.end_at DESC,r.id DESC LIMIT 1), \
                         (SELECT cost FROM upstream_daily_rates x WHERE x.generation=g.generation ORDER BY x.date DESC LIMIT 1), \
                         (SELECT actual_cost FROM upstream_daily_rates x WHERE x.generation=g.generation ORDER BY x.date DESC LIMIT 1), \
@@ -726,8 +805,30 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             .await?,
             None => None,
         };
-        let (from, until, success, error, span, cost, actual, latest, days) =
-            coverage.unwrap_or_default();
+        let (
+            from,
+            until,
+            refund_from,
+            refund_until,
+            success,
+            error,
+            daily_error,
+            span,
+            cost,
+            actual,
+            latest,
+            days,
+        ) = coverage.unwrap_or_default();
+        // The coverage results rely on: with refunds outside new-api key mode.
+        let key_mode = mode == Some(Auth::ApiKey)
+            || (mode.is_none() && auth.as_deref() == Some(Auth::ApiKey.as_str()));
+        let (from, until) = if source_kind == Some(Kind::NewApi) && !key_mode {
+            (refund_from, refund_until)
+        } else {
+            (from, until)
+        };
+        // The rate request's error first; a failing daily summary shows otherwise.
+        let error = error.or_else(|| daily_error.map(|code| format!("daily:{code}")));
         let daily_rate = match (cost, actual) {
             (Some(cost), Some(actual)) => {
                 let cost = Decimal::parse(&cost)?;
@@ -745,7 +846,7 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             "auth": mode.map(Auth::as_str),
             "discovery": discovery,
             "discovery_error": discovery_error,
-            "origin": found_origin.or_else(|| base_url.as_deref().and_then(site)),
+            "origin": found_origin.or(source_origin),
             "generation": generation,
             "covered_from": from,
             "covered_until": until,

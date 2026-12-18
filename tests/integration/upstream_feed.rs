@@ -21,6 +21,8 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 const TOKEN: &str = "feed-token-0001";
+/// A second token the fake new-api also accepts.
+const OTHER_TOKEN: &str = "feed-token-0002";
 const API_KEY: &str = "sk-feed-key-0001";
 const RATE_KEY: &str = "sk-rate-key-0001";
 const COMPANION_TOKEN: &str = "companion-token-0001";
@@ -52,6 +54,14 @@ struct Feed {
     daily: Vec<Value>,
     /// Answer key-mode listings with 429 and `Retry-After`.
     limit_key: bool,
+    /// Answer `/api/status` with this status code and body instead.
+    status_failure: Option<(StatusCode, Value)>,
+    /// Leave `success` out of the `/api/status` body.
+    bare_status: bool,
+    /// Refuse the access token with `success: false` and an auth message (HTTP 200).
+    deny_logs: bool,
+    /// Answer `/v1/usage` with 503.
+    fail_daily: bool,
 }
 
 type Shared = Arc<Mutex<Feed>>;
@@ -103,17 +113,25 @@ impl Drop for FakeUpstream {
 }
 
 async fn status(State(feed): State<Shared>, uri: Uri) -> Response {
-    let (huge, per_unit, sub2api) = {
+    let (huge, per_unit, sub2api, failure, bare) = {
         let mut feed = feed.lock().unwrap();
         feed.requests.push(uri.to_string());
         (
             feed.huge_status,
             feed.per_unit.unwrap_or(QUOTA_PER_UNIT),
             feed.sub2api,
+            feed.status_failure.clone(),
+            feed.bare_status,
         )
     };
     if sub2api {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some((code, body)) = failure {
+        return (code, Json(body)).into_response();
+    }
+    if bare {
+        return Json(json!({"data":{"quota_per_unit":per_unit}})).into_response();
     }
     if huge {
         let chunks = (0..17).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![b' '; 1 << 20])));
@@ -146,8 +164,14 @@ async fn logs(
 
 fn list_logs(feed: &mut Feed, uri: &Uri, headers: &HeaderMap) -> (StatusCode, Json<Value>) {
     feed.requests.push(uri.to_string());
-    if !bearer(headers, TOKEN) {
+    if !bearer(headers, TOKEN) && !bearer(headers, OTHER_TOKEN) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"success":false})));
+    }
+    if feed.deny_logs {
+        return (
+            StatusCode::OK,
+            Json(json!({"success":false,"message":"无权进行此操作，access token 无效"})),
+        );
     }
     let query: HashMap<String, String> =
         serde_urlencoded::from_str(uri.query().unwrap_or("")).unwrap();
@@ -216,7 +240,17 @@ fn list_logs(feed: &mut Feed, uri: &Uri, headers: &HeaderMap) -> (StatusCode, Js
 
 /// new-api key mode: the key's latest consumption rows, newest first, at most 1000.
 async fn key_logs(State(feed): State<Shared>, uri: Uri, headers: HeaderMap) -> Response {
-    let mut feed = feed.lock().unwrap();
+    let (delay, response) = {
+        let mut feed = feed.lock().unwrap();
+        (feed.delay_ms, list_key_logs(&mut feed, &uri, &headers))
+    };
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
+    response
+}
+
+fn list_key_logs(feed: &mut Feed, uri: &Uri, headers: &HeaderMap) -> Response {
     feed.requests.push(uri.to_string());
     if feed.limit_key {
         return (
@@ -226,7 +260,7 @@ async fn key_logs(State(feed): State<Shared>, uri: Uri, headers: HeaderMap) -> R
         )
             .into_response();
     }
-    if !bearer(&headers, API_KEY) {
+    if !bearer(headers, API_KEY) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"success":false}))).into_response();
     }
     let mut items = feed.consumption.clone();
@@ -244,6 +278,9 @@ async fn usage(
     feed.requests.push(uri.to_string());
     if !bearer(&headers, RATE_KEY) {
         return (StatusCode::UNAUTHORIZED, Json(json!({})));
+    }
+    if feed.fail_daily {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
     }
     (StatusCode::OK, Json(json!({"daily_usage": feed.daily})))
 }
@@ -416,6 +453,7 @@ fn local_source(clock: &Clock) -> Value {
         "accounts": [
             account(600, None), account(601, Some(600)), account(700, None),
             account(800, None), account(900, None), account(1100, None),
+            account(1200, None),
         ],
         "users": support::legacy::fixture_data()["users"].clone(),
         "usage": [
@@ -429,6 +467,8 @@ fn local_source(clock: &Clock) -> Value {
             usage(clock, 31, 900, 2, "0", 60, "zero-1", 0),
             usage(clock, 32, 900, 3, "1", 120, "zero-2", 0),
             usage(clock, 41, 1100, 2, "1", 60, "edge-start", 0),
+            usage(clock, 51, 1200, 2, "3", 60, "tie-day", 0),
+            usage(clock, 52, 1200, 3, "2", 600, "tie-span", 0),
             edge(clock.at(EDGE - 3), 42, 2, "edge-model", "edge-0"),
             edge(clock.at(EDGE).replace(".000000+", ".200000+"), 43, 3, "edge-model", "edge-1"),
             edge(clock.at(EDGE).replace(".000000+", ".400000+"), 44, 4, "edge-model-2", "edge-2"),
@@ -535,7 +575,7 @@ impl Setup {
     }
     async fn source(&self, account: i64) -> Value {
         self.rows(&format!(
-            "SELECT kind,base_url,auth,credential,access_token,enabled,version,generation FROM upstream_sources WHERE account_id={account}"
+            "SELECT kind,base_url,auth,credential,access_token,token_origin,enabled,version,generation FROM upstream_sources WHERE account_id={account}"
         ))
         .await
         .into_iter()
@@ -934,7 +974,7 @@ async fn refund_fetched_after_preview_requires_a_new_preview() {
         f.refunds.push(refund("req-x", refunded_at, 100_000));
     });
     s.execute(&format!(
-        "UPDATE upstream_state SET covered_until='{}' WHERE account_id=600",
+        "UPDATE upstream_state SET covered_until='{0}',refund_until='{0}' WHERE account_id=600",
         stamp(refunded_at - 30)
     ))
     .await;
@@ -1001,7 +1041,7 @@ async fn failed_or_lagging_fetches_block_settlement_until_refetched() {
     // Coverage that stops before newer local records is stale until refetched.
     feed.with(|f| f.fail_logs = true);
     s.execute(&format!(
-        "UPDATE upstream_state SET covered_until='{}' WHERE account_id=600",
+        "UPDATE upstream_state SET covered_until='{0}',refund_until='{0}' WHERE account_id=600",
         s.clock.at(150)
     ))
     .await;
@@ -1018,7 +1058,7 @@ async fn failed_or_lagging_fetches_block_settlement_until_refetched() {
 
     // Moving coverage after the cycle start triggers an automatic backfill.
     s.execute(&format!(
-        "UPDATE upstream_state SET covered_from='{}' WHERE account_id=600",
+        "UPDATE upstream_state SET covered_from='{0}',refund_from='{0}' WHERE account_id=600",
         s.clock.at(100)
     ))
     .await;
@@ -1073,7 +1113,7 @@ async fn pagination_requires_every_page_and_overlap_refetches_are_idempotent() {
         .await[0]["version"]
         .clone();
     s.execute(&format!(
-        "UPDATE upstream_state SET covered_until='{}' WHERE account_id=600",
+        "UPDATE upstream_state SET covered_until='{0}',refund_until='{0}' WHERE account_id=600",
         s.clock.at(500)
     ))
     .await;
@@ -1720,16 +1760,52 @@ async fn key_changes_keep_the_generation_and_new_origins_start_one() {
     assert_eq!(summary["refunds_available"], false);
 
     // Another site starts a new generation with its own coverage; old rows stay.
+    // Sub2Ops keeps tokens per account: the token issued for the old site is not
+    // sent to the new one, which reads with the key until the token changes.
     s.list(600, &other.base, API_KEY, Some(TOKEN));
     s.discover().await;
     let moved = s.source(600).await;
     assert!(moved["generation"].as_i64() > created["generation"].as_i64());
-    assert_eq!(moved["auth"], "access_token");
+    assert_eq!(moved["auth"], "api_key");
+    assert_eq!(moved["token_origin"], feed.base);
     assert!(current_state(&s, 600).await["covered_until"].is_null());
+    let found = s.discovery(600).await;
+    assert_eq!(found["auth"], "api_key");
+    assert_eq!(found["discovery_error"], "token_origin_changed");
+    // The old generation's rows do not count; the key listing for the new site
+    // waits for the account's once-a-minute pace, so nothing is covered yet.
     let preview = s.preview(&[cycle], 3600).await;
     let summary = &preview["cycles"][0]["upstream"];
-    assert_eq!(summary["status"], "no_match", "{summary}");
+    assert_eq!(summary["status"], "stale", "{summary}");
     assert_eq!(summary["matched_count"], 0);
+    assert_eq!(summary["auth"], "api_key");
+    assert!(
+        other
+            .requests()
+            .iter()
+            .all(|r| !r.starts_with("/api/log/self")),
+        "the old site's token went to the new site"
+    );
+    assert_eq!(
+        s.rows("SELECT generation FROM upstream_sources WHERE account_id=600")
+            .await[0]["generation"],
+        moved["generation"]
+    );
+    // A different token in Sub2Ops is bound to the new site and used there.
+    s.list(600, &other.base, API_KEY, Some(OTHER_TOKEN));
+    s.discover().await;
+    let rebound = s.source(600).await;
+    assert_eq!(rebound["generation"], moved["generation"]);
+    assert_eq!(rebound["auth"], "access_token");
+    assert_eq!(rebound["token_origin"], other.base);
+    assert!(s.discovery(600).await["discovery_error"].is_null());
+    s.preview(&[cycle], 3600).await;
+    assert!(
+        other
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("/api/log/self"))
+    );
     assert_eq!(
         s.rows(
             "SELECT generation,COUNT(*) AS n FROM upstream_records WHERE account_id=600 GROUP BY generation ORDER BY generation"
@@ -2214,6 +2290,37 @@ async fn token_mode_falls_back_to_key_mode_when_the_token_is_rejected() {
     // Fewer than 1000 rows is the key's whole history: no lower bound.
     assert_eq!(found["covered_from"], "1970-01-01T00:00:00.000000+00:00");
     assert!(feed.requests().iter().any(|r| r == "/api/log/token"));
+    let keyed = current_state(&s, 600).await;
+
+    // A re-identification (forced here by another path on the same site) tries the
+    // rejected token again. The key-mode coverage stays meanwhile and stays when
+    // the token is refused once more.
+    s.list(
+        600,
+        &format!("{}/v1", feed.base),
+        API_KEY,
+        Some("rejected-token-0001"),
+    );
+    s.discover().await;
+    let retried = s.source(600).await;
+    assert_eq!(retried["auth"], "access_token");
+    assert_eq!(retried["generation"], created["generation"]);
+    let pending = current_state(&s, 600).await;
+    assert_eq!(pending["covered_from"], keyed["covered_from"]);
+    assert_eq!(pending["covered_until"], keyed["covered_until"]);
+    let preview = s.preview(&[cycle], 3600).await;
+    let calc = &preview["cycles"][0];
+    assert_eq!(calc["upstream"]["auth"], "api_key");
+    assert_eq!(calc["upstream"]["status"], "partial");
+    assert_eq!(calc["can_settle"], true);
+    assert_eq!(s.source(600).await["auth"], "api_key");
+    assert_eq!(
+        s.discovery(600).await["discovery_error"],
+        "token_rejected:http_401"
+    );
+    let after = current_state(&s, 600).await;
+    assert_eq!(after["covered_from"], keyed["covered_from"]);
+    assert!(after["refund_from"].is_null());
 
     // A new token in Sub2Ops is tried again and reads the cycle with its refunds.
     s.list(600, &feed.base, API_KEY, Some(TOKEN));
@@ -2228,6 +2335,43 @@ async fn token_mode_falls_back_to_key_mode_when_the_token_is_rejected() {
     assert_eq!(summary["refund_amount"], "1");
     assert_eq!(summary["matched_upstream_amount"], "3.5");
     assert!(s.discovery(600).await["discovery_error"].is_null());
+    // The key-mode coverage joined the token's: nothing was dropped.
+    let joined = current_state(&s, 600).await;
+    assert_eq!(joined["covered_from"], keyed["covered_from"]);
+    assert_eq!(joined["refund_from"], s.clock.at(-10));
+
+    // Only the log endpoint refusing the token switches modes: a failing
+    // `/api/status` (401, 403 or `success: false`) is an ordinary fetch error.
+    s.execute(&format!(
+        "UPDATE upstream_state SET covered_until='{0}',refund_until='{0}' WHERE account_id=600",
+        s.clock.at(150)
+    ))
+    .await;
+    for failure in [
+        (StatusCode::UNAUTHORIZED, json!({"success": false})),
+        (StatusCode::FORBIDDEN, json!({})),
+        (
+            StatusCode::OK,
+            json!({"success": false, "message": "未登录"}),
+        ),
+    ] {
+        feed.with(|f| f.status_failure = Some(failure.clone()));
+        s.refresh(600).await;
+        assert_eq!(s.source(600).await["auth"], "access_token", "{failure:?}");
+        assert!(s.discovery(600).await["discovery_error"].is_null());
+    }
+    assert_eq!(s.discovery(600).await["last_error_code"], "success_false");
+    // An explicit refusal with HTTP 200 does.
+    feed.with(|f| {
+        f.status_failure = None;
+        f.deny_logs = true;
+    });
+    s.refresh(600).await;
+    assert_eq!(s.source(600).await["auth"], "api_key");
+    assert_eq!(
+        s.discovery(600).await["discovery_error"],
+        "token_rejected:denied"
+    );
 }
 
 #[tokio::test]
@@ -2291,10 +2435,17 @@ async fn key_mode_covers_the_latest_rows_and_backs_off_when_rate_limited() {
         "上游接口限流，记录尚未覆盖到结束时间，请稍后重新预览"
     );
     assert_eq!(s.discovery(900).await["last_error_code"], "http_429");
-    // No request goes out while the Retry-After pause lasts.
+    // No request goes out while the Retry-After pause lasts, identification included.
     let sent = limited.requests().len();
     s.preview(&[capped], 3600).await;
     assert_eq!(limited.requests().len(), sent);
+    s.list(900, &format!("{}/v1", limited.base), API_KEY, None);
+    s.discover().await;
+    assert_eq!(limited.requests().len(), sent);
+    let probed = s.discovery(900).await;
+    assert_eq!(probed["discovery"], "error");
+    assert_eq!(probed["discovery_error"], "http_429");
+    assert_eq!(s.source(900).await["enabled"], 1);
 
     // An uncovered tail blocks settlement until the next fetch.
     s.execute(&format!(
@@ -2409,12 +2560,425 @@ async fn tool_fees_stay_with_the_requester_and_out_of_the_ratio() {
     let requester = allocation(calc, 2);
     assert_eq!(requester["upstream_amount"], "1");
     assert_eq!(requester["tool_amount"], "0.0075");
+    assert_eq!(requester["tool_count"], 1);
     let other = allocation(calc, 3);
     assert_eq!(other["tool_amount"], "0");
+    assert_eq!(other["tool_count"], 0);
     assert_eq!(other["estimated_amount"], "0.4365625");
     assert_eq!(
         s.rows("SELECT tool_amount FROM upstream_records WHERE request_id='req-a'")
             .await[0]["tool_amount"],
         "0.0075"
     );
+
+    // A different tool fee within the same deduction changes the weights: a
+    // preview made before it no longer settles.
+    s.execute("UPDATE upstream_records SET tool_amount='0.5' WHERE request_id='req-a'")
+        .await;
+    let (status, value) = s
+        .write(
+            Method::POST,
+            "settlements",
+            json!({"preview_id": preview["id"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["detail"], "上游实扣记录已更新，请重新预览");
+    let fresh = s.preview(&[cycle], 3600).await;
+    assert_eq!(fresh["cycles"][0]["upstream"]["tool_amount"], "0.5");
+    assert_eq!(
+        fresh["cycles"][0]["upstream"]["matched_upstream_amount"],
+        "3.5"
+    );
+    assert_ne!(
+        fresh["cycles"][0]["upstream"]["digest"],
+        calc["upstream"]["digest"]
+    );
+}
+
+#[tokio::test]
+async fn unknown_tool_fees_are_filled_in_but_known_ones_are_kept() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        f.consumption = vec![consumption(
+            "req-b",
+            s.clock.unix(119),
+            2043,
+            10,
+            20,
+            json!({}),
+        )];
+    });
+    s.create_cycle(600, "1.00", 0).await;
+    s.new_api_source(600, &feed).await;
+    assert!(s.refresh(600).await);
+    let record = |request: &'static str| {
+        let s = &s;
+        async move {
+            s.rows(&format!(
+                "SELECT amount,tool_amount,origin FROM upstream_records WHERE request_id='{request}'"
+            ))
+            .await[0]
+                .clone()
+        }
+    };
+    // The API reports a known zero.
+    assert_eq!(
+        record("req-b").await,
+        json!({"amount": "0.004086", "tool_amount": "0", "origin": "api"})
+    );
+    let csv = |request: &str, at: i64, detail: Option<&str>| {
+        let header = csv_header();
+        let (header, detail) = match detail {
+            Some(detail) => (header.to_owned(), format!(",\"{detail}\"")),
+            None => (
+                header.trim_end_matches(",\"详情\"").to_owned(),
+                String::new(),
+            ),
+        };
+        format!(
+            "{header}\n\"{}\",\"消耗\",\"1\",\"g\",\"fixture-model\",\"是\",\"10\",\"20\",\"0\",\"0\",\"$0.004086\",\"1s\",\"\",\"{request}\"{detail}\n",
+            local_time(s.clock.unix(at)),
+        )
+    };
+    // Rows stored before tool fees were tracked have none known.
+    s.execute("UPDATE upstream_records SET tool_amount=NULL WHERE request_id='req-b'")
+        .await;
+    let filled = import(
+        &s,
+        600,
+        &csv("req-b", 119, Some("web_search 调用 1 次，调用花费 $0.0005")),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        filled["consumption"],
+        json!({"inserted":0,"updated":1,"unchanged":0})
+    );
+    // Filled in on the API row, whose amount keeps the API's precision.
+    assert_eq!(
+        record("req-b").await,
+        json!({"amount": "0.004086", "tool_amount": "0.0005", "origin": "api"})
+    );
+    // A known fee is never replaced by a CSV.
+    let kept = import(
+        &s,
+        600,
+        &csv("req-b", 119, Some("web_search 调用 2 次，调用花费 $0.001")),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        kept["consumption"],
+        json!({"inserted":0,"updated":0,"unchanged":1})
+    );
+    assert_eq!(record("req-b").await["tool_amount"], "0.0005");
+
+    // Without a 详情 column the fee stays unknown until a file with one arrives.
+    import(&s, 600, &csv("csv-c", 130, None), None)
+        .await
+        .unwrap();
+    assert!(record("csv-c").await["tool_amount"].is_null());
+    import(
+        &s,
+        600,
+        &csv("csv-c", 130, Some("web_search 调用 1 次，调用花费 $0.0002")),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(record("csv-c").await["tool_amount"], "0.0002");
+    import(&s, 600, &csv("csv-c", 130, None), None)
+        .await
+        .unwrap();
+    assert_eq!(record("csv-c").await["tool_amount"], "0.0002");
+    // An amount in another notation makes the whole file invalid.
+    let err = import(
+        &s,
+        600,
+        &csv("csv-d", 131, Some("web_search 调用 1 次，调用花费 $1e-3")),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), "第 2 行字段「详情」无效");
+    assert!(
+        s.rows("SELECT * FROM upstream_records WHERE request_id='csv-d'")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn key_fetches_started_before_switching_to_token_mode_are_discarded() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        account_600_feed(&s.clock, f);
+        f.delay_ms = 300;
+    });
+    s.create_cycle(600, "315.00", 0).await;
+    s.list(600, &feed.base, API_KEY, None);
+    s.discover().await;
+    let keyed = s.source(600).await;
+    assert_eq!(keyed["auth"], "api_key");
+    let service = &s.harness.app.service;
+    let (upstream, store) = (service.upstream.clone(), service.store.clone());
+    let pending = tokio::spawn(async move { upstream.refresh(&store, 600).await });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !feed.requests().iter().any(|r| r == "/api/log/token") {
+        assert!(std::time::Instant::now() < deadline, "fetch never started");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // Sub2Ops lists a token while the key listing is in flight: same feed, new version.
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let switched = s.source(600).await;
+    assert_eq!(switched["auth"], "access_token");
+    assert_eq!(switched["generation"], keyed["generation"]);
+    assert!(switched["version"].as_i64() > keyed["version"].as_i64());
+    assert!(pending.await.unwrap().is_ok());
+    // The key listing (no refunds) was not written as the token feed's coverage.
+    assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
+    let state = current_state(&s, 600).await;
+    assert!(state["covered_until"].is_null(), "{state}");
+    assert!(state["refund_until"].is_null(), "{state}");
+}
+
+#[tokio::test]
+async fn upgraded_import_only_sources_keep_their_coverage_when_first_discovered() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    // A v0.16 source configured for CSV imports only (no credentials, auth NULL).
+    import_only_source(&s, 600, &feed.base, None).await;
+    let csv = format!(
+        "{}\n\"{}\",\"消耗\",\"1\",\"g\",\"fixture-model\",\"是\",\"10\",\"20\",\"0\",\"0\",\"$1\",\"1s\",\"\",\"req-a\",\"\"\n",
+        csv_header(),
+        local_time(s.clock.unix(59)),
+    );
+    let from = s.clock.at(-60);
+    let until = s.clock.at(3000);
+    upstream::import_csv(
+        &s.harness.app.service.store,
+        600,
+        csv.as_bytes(),
+        upstream::parse_utc_offset("+08:00").unwrap(),
+        Some(&from),
+        Some(&until),
+    )
+    .await
+    .unwrap();
+    let imported = s.source(600).await;
+    assert!(imported["auth"].is_null());
+    let before = current_state(&s, 600).await;
+    assert_eq!(before["refund_from"], from);
+    assert_eq!(before["refund_until"], until);
+
+    // First discovery after the upgrade: Sub2Ops lists a token for the same site.
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let found = s.source(600).await;
+    assert_eq!(found["auth"], "access_token");
+    assert_eq!(found["generation"], imported["generation"]);
+    let kept = current_state(&s, 600).await;
+    for column in [
+        "covered_from",
+        "covered_until",
+        "refund_from",
+        "refund_until",
+    ] {
+        assert_eq!(kept[column], before[column], "{column}");
+    }
+    // The token continues after the imported range instead of reading it again.
+    let preview = s.preview(&[cycle], 3600).await;
+    assert_ne!(preview["cycles"][0]["upstream"]["status"], "backfilling");
+    let starts: Vec<i64> = feed
+        .requests()
+        .iter()
+        .filter(|r| r.starts_with("/api/log/self"))
+        .filter_map(|r| {
+            let query: HashMap<String, String> =
+                serde_urlencoded::from_str(r.split_once('?')?.1).ok()?;
+            query.get("start_timestamp")?.parse().ok()
+        })
+        .collect();
+    assert!(!starts.is_empty());
+    assert!(
+        starts
+            .iter()
+            .all(|start| *start >= s.clock.unix(3000) - 120),
+        "{starts:?}"
+    );
+    let after = current_state(&s, 600).await;
+    assert_eq!(after["covered_from"], from);
+    assert_eq!(after["refund_from"], from);
+}
+
+#[tokio::test]
+async fn identification_accepts_what_fetches_accept() {
+    let s = setup().await;
+    let newapi = FakeUpstream::start().await;
+    let sub2api = FakeUpstream::sub2api().await;
+    newapi.with(|f| {
+        account_600_feed(&s.clock, f);
+        // No `success` field on `/api/status`.
+        f.bare_status = true;
+    });
+    // The rate as a string.
+    sub2api.with(|f| {
+        f.rate = Some(json!({
+            "object": "sub2api.key_billing", "effective_rate_multiplier": "0.06",
+            "observed_at": s.clock.at(3000),
+        }));
+    });
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    let rated = s.create_cycle(800, "10.00", 0).await;
+    s.list(600, &newapi.base, API_KEY, Some(TOKEN));
+    s.list(800, &sub2api.base, RATE_KEY, None);
+    s.discover().await;
+    assert_eq!(s.source(600).await["kind"], "new_api");
+    assert_eq!(s.source(800).await["kind"], "sub2api_rate");
+    let preview = s.preview(&[cycle, rated], 3600).await;
+    let statuses: Vec<&Value> = preview["cycles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["upstream"]["status"])
+        .collect();
+    assert!(statuses.contains(&&json!("partial")), "{statuses:?}");
+    assert_eq!(s.discovery(800).await["latest_rate"], "0.06");
+    assert!(s.discovery(600).await["last_error_code"].is_null());
+}
+
+#[tokio::test]
+async fn daily_rates_split_exactly_and_tie_with_rate_spans() {
+    let s = setup().await;
+    let feed = FakeUpstream::sub2api().await;
+    let cycle = s.create_cycle(1200, "0.03", 0).await;
+    let day = |offset: i64| {
+        time::format_date(
+            time::OffsetDateTime::from_unix_timestamp(s.clock.unix(offset))
+                .unwrap()
+                .to_offset(time::LOCAL_OFFSET)
+                .date(),
+        )
+    };
+    let dates: std::collections::BTreeSet<String> = [60, 600].map(day).into_iter().collect();
+    feed.with(|f| {
+        f.rate = Some(json!({
+            "object": "sub2api.key_billing", "effective_rate_multiplier": "0.5",
+            "observed_at": s.clock.at(3000),
+        }));
+        // actual / cost = 1/3, a repeating decimal.
+        f.daily = dates
+            .iter()
+            .map(|date| {
+                json!({
+                    "date": date, "requests": 1, "input_tokens": 1, "output_tokens": 1,
+                    "cache_read_tokens": 0, "cache_write_tokens": 0, "total_tokens": 2,
+                    "cost": 3, "actual_cost": 1,
+                })
+            })
+            .collect();
+    });
+    rate_source(&s, 1200, &feed).await;
+    // The record at 600 lies in an observed rate span; the one at 60 has only its day.
+    s.execute(&format!(
+        "INSERT INTO upstream_rate_spans(account_id,generation,rate,start_at,end_at)          SELECT 1200,generation,'0.5','{}','{}' FROM upstream_sources WHERE account_id=1200",
+        s.clock.at(590),
+        s.clock.at(610)
+    ))
+    .await;
+    let preview = s.preview(&[cycle], 3600).await;
+    let calc = &preview["cycles"][0];
+    let summary = &calc["upstream"];
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["daily_matched_count"], 1);
+    // 3 × 1/3 and 2 × 0.5: exactly equal deductions.
+    assert_eq!(summary["matched_upstream_amount"], "2");
+    let (day_user, span_user) = (allocation(calc, 2), allocation(calc, 3));
+    assert_eq!(day_user["upstream_amount"], "1");
+    assert_eq!(span_user["upstream_amount"], "1");
+    // 3 fen split 1.5 / 1.5: the tie goes to the lower user ID, as with any tie.
+    // A rounded 1/3 would have left user 2 just below user 3.
+    assert_eq!(day_user["amount_fen"], 2);
+    assert_eq!(span_user["amount_fen"], 1);
+    assert_eq!(calc["can_settle"], true);
+}
+
+#[tokio::test]
+async fn sub2api_rate_and_daily_usage_report_their_own_failures() {
+    let s = setup().await;
+    let day = time::format_date(
+        time::OffsetDateTime::from_unix_timestamp(s.clock.unix(60))
+            .unwrap()
+            .to_offset(time::LOCAL_OFFSET)
+            .date(),
+    );
+    let daily = json!([{
+        "date": day, "requests": 1, "input_tokens": 1, "output_tokens": 1,
+        "cache_read_tokens": 0, "cache_write_tokens": 0, "total_tokens": 2,
+        "cost": 20, "actual_cost": 1,
+    }]);
+    // The rate request fails; the daily summary is fetched all the same.
+    let failing_rate = FakeUpstream::sub2api().await;
+    failing_rate.with(|f| f.daily = serde_json::from_value(daily.clone()).unwrap());
+    s.create_cycle(800, "10.00", 0).await;
+    rate_source(&s, 800, &failing_rate).await;
+    assert!(!s.refresh(800).await);
+    assert_eq!(
+        s.rows("SELECT COUNT(*) AS n FROM upstream_daily_rates WHERE account_id=800")
+            .await[0]["n"],
+        1
+    );
+    assert_eq!(s.discovery(800).await["last_error_code"], "http_5xx");
+
+    // The daily summary fails while the rate works: its error shows, and a later
+    // successful rate request does not clear it.
+    let failing_daily = FakeUpstream::sub2api().await;
+    failing_daily.with(|f| {
+        f.rate = Some(rate_body(s.clock.at(3000)));
+        f.fail_daily = true;
+    });
+    s.create_cycle(900, "10.00", 0).await;
+    rate_source(&s, 900, &failing_daily).await;
+    assert!(s.refresh(900).await);
+    assert_eq!(s.discovery(900).await["last_error_code"], "daily:http_5xx");
+    failing_daily.with(|f| f.rate = Some(rate_body(s.clock.at(3100))));
+    assert!(s.refresh(900).await);
+    assert_eq!(s.discovery(900).await["last_error_code"], "daily:http_5xx");
+    // The summary keeps its own ten-minute pace.
+    assert_eq!(
+        failing_daily
+            .requests()
+            .iter()
+            .filter(|r| r.as_str() == "/v1/usage")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn key_pacing_starts_when_the_listing_is_sent() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    s.create_cycle(600, "315.00", 0).await;
+    s.list(600, &feed.base, API_KEY, None);
+    s.discover().await;
+    assert_eq!(s.source(600).await["auth"], "api_key");
+    feed.with(|f| f.status_failure = Some((StatusCode::BAD_GATEWAY, json!({}))));
+    assert!(!s.refresh(600).await);
+    assert!(feed.requests().iter().all(|r| r != "/api/log/token"));
+    assert_eq!(s.discovery(600).await["last_error_code"], "http_5xx");
+    // The listing was never sent, so the next attempt does not wait a minute.
+    feed.with(|f| f.status_failure = None);
+    assert!(s.refresh(600).await);
+    assert!(feed.requests().iter().any(|r| r == "/api/log/token"));
+    assert!(s.discovery(600).await["last_error_code"].is_null());
 }

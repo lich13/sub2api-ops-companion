@@ -549,6 +549,10 @@ async fn create_published_v10_ledger(path: &Path) {
          VALUES(800,'sub2api_rate','https://example.invalid','sealed-key',1,2,2,'2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00')",
         "INSERT INTO upstream_records(account_id,generation,request_id,created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,origin) \
          VALUES(600,1,'req-1','2026-12-18T00:00:00.000000+00:00','m',1,1,0,0,'0.5','api')",
+        "INSERT INTO upstream_state(generation,account_id,kind,covered_from,covered_until,version) \
+         VALUES(1,600,'new_api','2026-12-17T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00',3)",
+        "INSERT INTO upstream_state(generation,account_id,kind,covered_from,covered_until,version) \
+         VALUES(2,800,'sub2api_rate','2026-12-17T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00',1)",
     ] {
         sqlx::query(statement)
             .execute(&mut db)
@@ -615,12 +619,39 @@ async fn published_v10_upgrade_moves_access_tokens_and_adds_discovery_tables() {
             ),
         ]
     );
-    let tool: String =
+    // Earlier records have no known tool fee (NULL), unlike a fetched zero.
+    let tool: Option<String> =
         sqlx::query_scalar("SELECT tool_amount FROM upstream_records WHERE request_id='req-1'")
             .fetch_one(&mut db)
             .await
             .unwrap();
-    assert_eq!(tool, "0");
+    assert_eq!(tool, None);
+    // v0.16 new-api coverage came with refunds (token fetch or CSV); rate coverage has none.
+    type RefundCoverage = (i64, Option<String>, Option<String>);
+    let refunds: Vec<RefundCoverage> = sqlx::query_as(
+        "SELECT generation,refund_from,refund_until FROM upstream_state ORDER BY generation",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(
+        refunds,
+        vec![
+            (
+                1,
+                Some("2026-12-17T00:00:00.000000+00:00".to_owned()),
+                Some("2026-12-18T00:00:00.000000+00:00".to_owned())
+            ),
+            (2, None, None),
+        ]
+    );
+    let bindings: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT token_origin,token_fingerprint FROM upstream_sources ORDER BY account_id",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(bindings, vec![(None, None), (None, None)]);
     db.close().await.unwrap();
     let migrations = migration_pairs(&ledger).await;
     assert_eq!(migrations.len(), CURRENT_MIGRATION_VERSION as usize);

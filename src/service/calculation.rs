@@ -57,6 +57,9 @@ struct BillPreviewConfirm {
     rows: Box<serde_json::value::RawValue>,
 }
 
+/// Tool-call fees and the number of requests that carried them, by user.
+type ToolSplit<'a> = (&'a BTreeMap<i64, Decimal>, &'a BTreeMap<i64, u64>);
+
 impl Service {
     pub(super) fn display_meta(value: &Value, settled: bool) -> Value {
         let cost = value["bill"]["billable_cost_fen"]
@@ -169,7 +172,7 @@ impl Service {
         shares: &mut Value,
         matched: Option<&BTreeMap<i64, Decimal>>,
         estimated: Option<&BTreeMap<i64, Decimal>>,
-        tools: Option<&BTreeMap<i64, Decimal>>,
+        tools: Option<ToolSplit<'_>>,
     ) {
         let amount = |map: Option<&BTreeMap<i64, Decimal>>, uid: i64| {
             map.map_or(Value::Null, |m| {
@@ -181,7 +184,9 @@ impl Service {
                 let uid = int(item, "user_id");
                 item["upstream_amount"] = amount(matched, uid);
                 item["estimated_amount"] = amount(estimated, uid);
-                item["tool_amount"] = amount(tools, uid);
+                item["tool_amount"] = amount(tools.map(|t| t.0), uid);
+                item["tool_count"] =
+                    tools.map_or(Value::Null, |t| json!(t.1.get(&uid).copied().unwrap_or(0)));
             }
         }
     }
@@ -216,7 +221,7 @@ impl Service {
             &mut shares,
             Some(&evaluation.matched),
             Some(&evaluation.estimated),
-            Some(&evaluation.tools),
+            Some((&evaluation.tools, &evaluation.tool_counts)),
         );
         Self::apply_names(&mut shares, names);
         Ok(shares)
@@ -256,6 +261,7 @@ impl Service {
                         "upstream_amount": evaluation.matched.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
                         "estimated_amount": null,
                         "tool_amount": evaluation.tools.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
+                        "tool_count": evaluation.tool_counts.get(&uid).copied().unwrap_or(0),
                     })
                 })
                 .collect(),
@@ -804,7 +810,7 @@ impl Service {
                         &mut result["allocations"],
                         Some(&evaluation.matched),
                         Some(&BTreeMap::new()),
-                        Some(&evaluation.tools),
+                        Some((&evaluation.tools, &evaluation.tool_counts)),
                     );
                 }
                 if evaluation.blocked {

@@ -268,8 +268,9 @@ pub(crate) struct Record {
     pub cache_read_tokens: i64,
     pub cache_creation_tokens: i64,
     pub amount: String,
-    /// Tool-call surcharges included in `amount` (USD), not recorded locally.
-    pub tool_amount: String,
+    /// Tool-call surcharges included in `amount` (USD), not recorded locally;
+    /// `None` when unknown (rows stored before schema 11, CSV without 详情).
+    pub tool_amount: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,10 +297,22 @@ impl WriteStats {
     }
 }
 
-type RecordValues = (String, String, i64, i64, i64, i64, String, String);
+type RecordValues = (String, String, i64, i64, i64, i64, String, Option<String>);
+type StoredRecord = (
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    String,
+);
 
 /// Upsert one generation's rows. API rows replace CSV rows (full precision);
-/// CSV rows never overwrite what the API reported.
+/// CSV rows never overwrite what the API reported. A CSV only fills in a tool fee
+/// that is still unknown (`NULL`) and never replaces a known one.
 async fn write_records(
     db: &mut Db,
     (account_id, generation): (i64, i64),
@@ -314,30 +327,46 @@ async fn write_records(
             stats.unchanged += 1;
             continue;
         }
-        let current = sqlx::query_as::<_, (String, String, i64, i64, i64, i64, String, String, String)>(
+        let current = sqlx::query_as::<_, StoredRecord>(
             "SELECT created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,tool_amount,origin FROM upstream_records WHERE generation=? AND request_id=?",
         )
         .bind(generation)
         .bind(&r.request_id)
         .fetch_optional(&mut *db)
         .await?;
-        let wanted: RecordValues = (
-            r.created_at.clone(),
-            r.model.clone(),
-            r.input_tokens,
-            r.output_tokens,
-            r.cache_read_tokens,
-            r.cache_creation_tokens,
-            r.amount.clone(),
-            r.tool_amount.clone(),
-        );
         match current {
             Some((a, b, c, d, e, f, g, h, stored)) => {
-                let same = (a, b, c, d, e, f, g, h) == wanted;
                 if origin == Origin::Csv && stored == "api" {
-                    stats.unchanged += 1;
+                    if h.is_none() && r.tool_amount.is_some() {
+                        sqlx::query(
+                            "UPDATE upstream_records SET tool_amount=? WHERE generation=? AND request_id=?",
+                        )
+                        .bind(&r.tool_amount)
+                        .bind(generation)
+                        .bind(&r.request_id)
+                        .execute(&mut *db)
+                        .await?;
+                        stats.updated += 1;
+                    } else {
+                        stats.unchanged += 1;
+                    }
                     continue;
                 }
+                let tool = match origin {
+                    Origin::Api => r.tool_amount.clone().or_else(|| h.clone()),
+                    Origin::Csv => h.clone().or_else(|| r.tool_amount.clone()),
+                };
+                let wanted: RecordValues = (
+                    r.created_at.clone(),
+                    r.model.clone(),
+                    r.input_tokens,
+                    r.output_tokens,
+                    r.cache_read_tokens,
+                    r.cache_creation_tokens,
+                    r.amount.clone(),
+                    tool.clone(),
+                );
+                let same = (a, b, c, d, e, f, g, h) == wanted;
                 if same && stored == origin.as_str() {
                     stats.unchanged += 1;
                     continue;
@@ -352,7 +381,7 @@ async fn write_records(
                 .bind(r.cache_read_tokens)
                 .bind(r.cache_creation_tokens)
                 .bind(&r.amount)
-                .bind(&r.tool_amount)
+                .bind(&tool)
                 .bind(origin.as_str())
                 .bind(generation)
                 .bind(&r.request_id)
@@ -441,46 +470,94 @@ async fn write_records(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct State {
     pub version: i64,
+    /// Consumption coverage: what status and settlement checks rely on.
     pub covered_from: Option<String>,
     pub covered_until: Option<String>,
+    /// The part of the coverage that includes refunds (token fetches and CSV
+    /// imports); key-mode listings extend only the consumption coverage.
+    pub refund_from: Option<String>,
+    pub refund_until: Option<String>,
     pub last_error_code: Option<String>,
 }
 
+type StateValues = (
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 /// Fetch coverage of one source generation.
 async fn load_state(db: &mut Db, generation: i64) -> Result<Option<State>> {
-    Ok(sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
-        "SELECT version,covered_from,covered_until FROM upstream_state WHERE generation=?",
+    Ok(sqlx::query_as::<_, StateValues>(
+        "SELECT version,covered_from,covered_until,refund_from,refund_until FROM upstream_state WHERE generation=?",
     )
     .bind(generation)
     .fetch_optional(&mut *db)
     .await?
-    .map(|(version, covered_from, covered_until)| State {
-        version,
-        covered_from,
-        covered_until,
-        last_error_code: None,
-    }))
+    .map(
+        |(version, covered_from, covered_until, refund_from, refund_until)| State {
+            version,
+            covered_from,
+            covered_until,
+            refund_from,
+            refund_until,
+            last_error_code: None,
+        },
+    ))
+}
+
+/// Coverage to store: consumption always, refunds only when the fetch saw them.
+struct Coverage<'a> {
+    covered: (&'a str, &'a str),
+    refunds: Option<(&'a str, &'a str)>,
 }
 
 async fn save_state(
     db: &mut Db,
     (account_id, generation): (i64, i64),
     kind: Kind,
-    covered: (Option<&str>, Option<&str>),
+    coverage: Coverage<'_>,
     changed: bool,
 ) -> Result<()> {
+    let (refund_from, refund_until) = coverage.refunds.unzip();
     sqlx::query(
-        "INSERT INTO upstream_state(generation,account_id,kind,covered_from,covered_until,version) VALUES(?,?,?,?,?,?) \
-         ON CONFLICT(generation) DO UPDATE SET covered_from=excluded.covered_from,covered_until=excluded.covered_until,version=upstream_state.version+excluded.version",
+        "INSERT INTO upstream_state(generation,account_id,kind,covered_from,covered_until,refund_from,refund_until,version) VALUES(?,?,?,?,?,?,?,?) \
+         ON CONFLICT(generation) DO UPDATE SET covered_from=excluded.covered_from,covered_until=excluded.covered_until, \
+         refund_from=CASE WHEN ? THEN excluded.refund_from ELSE upstream_state.refund_from END, \
+         refund_until=CASE WHEN ? THEN excluded.refund_until ELSE upstream_state.refund_until END, \
+         version=upstream_state.version+excluded.version",
     )
     .bind(generation)
     .bind(account_id)
     .bind(kind.as_str())
-    .bind(covered.0)
-    .bind(covered.1)
+    .bind(coverage.covered.0)
+    .bind(coverage.covered.1)
+    .bind(refund_from)
+    .bind(refund_until)
     .bind(i64::from(changed))
+    .bind(coverage.refunds.is_some())
+    .bind(coverage.refunds.is_some())
     .execute(&mut *db)
     .await?;
+    Ok(())
+}
+
+/// Outcome of the sub2api daily-usage request, kept apart from the rate request.
+async fn mark_daily(store: &Store, source: &SourceRow, error: Option<Code>) -> Result<()> {
+    let mut db = store.write().await?;
+    sqlx::query(
+        "INSERT INTO upstream_state(generation,account_id,kind,daily_error_code) VALUES(?,?,?,?) \
+         ON CONFLICT(generation) DO UPDATE SET daily_error_code=excluded.daily_error_code",
+    )
+    .bind(source.generation)
+    .bind(source.account_id)
+    .bind(source.kind.as_str())
+    .bind(error)
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
     Ok(())
 }
 
@@ -513,19 +590,27 @@ struct SourceRow {
     /// Sealed new-api access token for `/api/log/self`.
     access_token: Option<String>,
     auth: Option<Auth>,
+    /// Origin the access token was issued for (`None`: the stored base URL's).
+    token_origin: Option<String>,
     token_name: Option<String>,
     user_id: Option<String>,
     enabled: bool,
+    version: i64,
     generation: i64,
 }
 
 impl SourceRow {
+    /// The access token is only ever sent to the site it was stored for.
+    fn token_usable(&self) -> bool {
+        self.access_token.is_some()
+            && self.token_origin.clone().or_else(|| site(&self.base_url)) == site(&self.base_url)
+    }
     /// The log mode a fetch uses now: the access token unless it was rejected.
     fn mode(&self) -> Option<Auth> {
         mode_of(
             self.kind,
             self.auth,
-            self.access_token.is_some(),
+            self.token_usable(),
             self.credential.is_some(),
         )
     }
@@ -549,13 +634,15 @@ type SourceValues = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    i64,
     i64,
     i64,
 );
 
 async fn load_source(db: &mut Db, account_id: i64) -> Result<Option<SourceRow>> {
     let row = sqlx::query_as::<_, SourceValues>(
-        "SELECT kind,base_url,credential,access_token,auth,token_name,user_id,enabled,generation FROM upstream_sources WHERE account_id=?",
+        "SELECT kind,base_url,credential,access_token,auth,token_origin,token_name,user_id,enabled,version,generation FROM upstream_sources WHERE account_id=?",
     )
     .bind(account_id)
     .fetch_optional(&mut *db)
@@ -567,9 +654,11 @@ async fn load_source(db: &mut Db, account_id: i64) -> Result<Option<SourceRow>> 
             credential,
             access_token,
             auth,
+            token_origin,
             token_name,
             user_id,
             enabled,
+            version,
             generation,
         )| {
             Some(SourceRow {
@@ -579,25 +668,28 @@ async fn load_source(db: &mut Db, account_id: i64) -> Result<Option<SourceRow>> 
                 credential,
                 access_token,
                 auth: auth.as_deref().and_then(Auth::parse),
+                token_origin,
                 token_name,
                 user_id,
                 enabled: enabled == 1,
+                version,
                 generation,
             })
         },
     ))
 }
 
-/// A fetch belongs to the generation it started with; results for a source that
-/// was re-pointed, deleted or disabled in the meantime are discarded.
+/// A fetch belongs to the source version it started with: results for a source
+/// that was re-pointed, switched between token and key mode, re-enabled, deleted
+/// or disabled in the meantime are discarded.
 async fn source_current(db: &mut Db, source: &SourceRow) -> Result<bool> {
-    Ok(sqlx::query_scalar::<_, i64>(
-        "SELECT generation FROM upstream_sources WHERE account_id=? AND enabled=1",
+    Ok(sqlx::query_as::<_, (i64, i64)>(
+        "SELECT generation,version FROM upstream_sources WHERE account_id=? AND enabled=1",
     )
     .bind(source.account_id)
     .fetch_optional(&mut *db)
     .await?
-        == Some(source.generation))
+        == Some((source.generation, source.version)))
 }
 
 /// Earliest instant still needed by an open cycle that allocates by upstream deductions.
@@ -691,23 +783,24 @@ fn tool_surcharge(other: &Value, gross: &Decimal) -> Decimal {
 }
 
 /// Tool-call fees in a CSV detail cell: every `<name> 调用 <N> 次，调用花费 [$＄]<amount>`.
+/// The amount must be a plain decimal (at most six places) ending the cell or
+/// followed by a separator; anything else makes the cell invalid.
 fn csv_tool_amount(detail: &str) -> Option<Decimal> {
     let mut total = Decimal::zero();
     for part in detail.split("调用花费").skip(1) {
         let rest = part.trim_start();
-        let rest = rest
-            .strip_prefix('$')
-            .or_else(|| rest.strip_prefix('＄'))
-            .unwrap_or(rest)
-            .trim_start();
-        let number: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
-        if !valid_decimal_ascii(&number, 12, 6, false) {
+        let rest = rest.strip_prefix('$').or_else(|| rest.strip_prefix('＄'))?;
+        let end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let (number, tail) = rest.split_at(end);
+        if !valid_decimal_ascii(number, 12, 6, false)
+            || !(tail.is_empty()
+                || tail.starts_with(|c: char| c.is_whitespace() || "，,；;。、|".contains(c)))
+        {
             return None;
         }
-        total.add(&Decimal::parse(&number).ok()?);
+        total.add(&Decimal::parse(number).ok()?);
     }
     Some(total)
 }
@@ -738,7 +831,7 @@ fn parse_consumption(item: &Value, per_unit: &BigInt) -> std::result::Result<Rec
         cache_read_tokens: cache_read,
         cache_creation_tokens: count(&other["cache_creation_tokens"]),
         amount: plain(&amount),
-        tool_amount: plain(&tool),
+        tool_amount: Some(plain(&tool)),
     })
 }
 
@@ -758,6 +851,34 @@ fn parse_refund(item: &Value, per_unit: &BigInt) -> std::result::Result<Refund, 
         refund_amount: quota_amount(quota, per_unit),
         created_at: stamp(created).map_err(|_| "bad_json")?,
     })
+}
+
+/// new-api `/api/status`: a positive `data.quota_per_unit` (an explicit
+/// `success: false` is a failure). Identification and fetches share this rule.
+fn parse_quota_per_unit(body: &Value) -> std::result::Result<BigInt, Code> {
+    if body["success"] == false {
+        return Err("success_false");
+    }
+    integer(&body["data"]["quota_per_unit"])
+        .filter(|v| *v > 0)
+        .map(BigInt::from)
+        .ok_or("bad_status")
+}
+
+/// A refusal of the access token itself (not of the request): new-api answers
+/// 401/403, or `success: false` with a login or access-token message.
+fn denied_message(body: &Value) -> bool {
+    let message = body["message"].as_str().unwrap_or("").to_lowercase();
+    [
+        "access token",
+        "access_token",
+        "未登录",
+        "无权进行此操作",
+        "unauthorized",
+        "new-api-user",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
 }
 
 /// One page of a paginated new-api log listing: `(items, total, page)`.
@@ -794,6 +915,7 @@ fn row_identity(log_type: u8, item: &Value) -> std::result::Result<String, Code>
     Ok(digest(&row))
 }
 
+/// sub2api `/v1/sub2api/billing`; identification and fetches share this rule.
 fn parse_rate(body: &Value) -> std::result::Result<(String, String), Code> {
     if body
         .get("object")
@@ -926,18 +1048,23 @@ pub struct Upstream {
     discovering: tokio::sync::Mutex<()>,
 }
 
-/// Rejections of an access token: the source falls back to key mode.
-/// Join a key-mode listing's coverage with the stored one when they overlap or
-/// touch (whole seconds); a disjoint listing replaces it, keeping the newer part.
-fn merge_coverage(stored: (Option<i64>, Option<i64>), (from, until): (i64, i64)) -> (i64, i64) {
+/// Join new coverage with the stored one when they overlap or touch (whole
+/// seconds); of two disjoint ranges the one reaching later is kept.
+fn combine(stored: (Option<i64>, Option<i64>), (from, until): (i64, i64)) -> (i64, i64) {
     match stored {
         (Some(f), Some(u)) if from <= u + 1 && f <= until + 1 => (f.min(from), u.max(until)),
+        (Some(f), Some(u)) if u > until => (f, u),
         _ => (from, until),
     }
 }
 
+fn seconds(from: Option<&str>, until: Option<&str>) -> Result<(Option<i64>, Option<i64>)> {
+    Ok((from.map(unix).transpose()?, until.map(unix).transpose()?))
+}
+
+/// Refusals of the access token by `/api/log/self`: the source falls back to key mode.
 fn token_rejected(code: Code) -> bool {
-    matches!(code, "http_401" | "http_403" | "success_false")
+    matches!(code, "token_http_401" | "token_http_403" | "token_denied")
 }
 
 /// Pause requested by a `Retry-After` header (seconds); a bare 429 waits a minute.
@@ -1017,22 +1144,33 @@ impl Upstream {
         self.with_pace(account_id, |p| p.retry_until)
             .filter(|until| *until > std::time::Instant::now())
     }
-    /// Claim a paced request slot: false while the last claim is younger than `gap`.
-    fn claim(
+    /// Whether a paced request may go out: the last one is at least `gap` old.
+    fn due(
         &self,
         account_id: i64,
         gap: Duration,
         slot: fn(&mut Pace) -> &mut Option<std::time::Instant>,
     ) -> bool {
-        self.with_pace(account_id, |p| {
-            let now = std::time::Instant::now();
-            let last = slot(p);
-            if last.is_some_and(|at| now.duration_since(at) < gap) {
-                return false;
+        self.with_pace(account_id, |p| slot(p).is_none_or(|at| at.elapsed() >= gap))
+    }
+    /// Note a paced request as it is sent.
+    fn sent(&self, account_id: i64, slot: fn(&mut Pace) -> &mut Option<std::time::Instant>) {
+        self.with_pace(account_id, |p| *slot(p) = Some(std::time::Instant::now()));
+    }
+    /// Poll interval for the source's current read mode.
+    async fn interval(&self, store: &Store, account_id: i64) -> u64 {
+        let source = match store.read().await {
+            Ok(mut db) => {
+                let source = load_source(&mut db, account_id).await.ok().flatten();
+                let _ = db.commit().await;
+                source
             }
-            *last = Some(now);
-            true
-        })
+            Err(_) => None,
+        };
+        match source {
+            Some(s) if s.kind == Kind::NewApi && s.mode() == Some(Auth::ApiKey) => KEY_POLL_SECONDS,
+            _ => POLL_SECONDS,
+        }
     }
 
     /// Start a poll for every enabled source with a credential whose own schedule
@@ -1047,16 +1185,6 @@ impl Upstream {
         )
         .fetch_all(&mut *db)
         .await?;
-        let mut intervals = HashMap::new();
-        for id in &ids {
-            let interval = match load_source(&mut db, *id).await? {
-                Some(s) if s.kind == Kind::NewApi && s.mode() == Some(Auth::ApiKey) => {
-                    KEY_POLL_SECONDS
-                }
-                _ => POLL_SECONDS,
-            };
-            intervals.insert(*id, interval);
-        }
         db.commit().await?;
         let now = std::time::Instant::now();
         let mut started = Vec::new();
@@ -1073,7 +1201,6 @@ impl Upstream {
                 continue;
             }
             due.running = true;
-            let interval = intervals.get(&id).copied().unwrap_or(POLL_SECONDS);
             let this = self.clone();
             let store = store.clone();
             started.push(tokio::spawn(async move {
@@ -1081,6 +1208,9 @@ impl Upstream {
                     Ok(_permit) => this.refresh(&store, id).await.is_ok(),
                     Err(_) => false,
                 };
+                // Schedule by the mode the source reads with now (a fetch may
+                // have fallen back from token to key mode).
+                let interval = this.interval(&store, id).await;
                 let paused = this.paused_until(id);
                 let mut schedule = this.schedule.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(due) = schedule.get_mut(&id) {
@@ -1120,6 +1250,7 @@ impl Upstream {
         if self.paused_until(account_id).is_some() {
             return Ok(());
         }
+        let mut source = source;
         let outcome = match (source.kind, mode) {
             (Kind::NewApi, Auth::AccessToken) => {
                 let Some(token) = self.open(source.access_token.as_deref()) else {
@@ -1130,12 +1261,22 @@ impl Upstream {
                     .await?
                 {
                     Err(code) if token_rejected(code) && source.credential.is_some() => {
-                        self.reject_token(store, &source, code).await?;
+                        // Read with the key from now on; the source version changes,
+                        // so continue with the stored row as it is now.
+                        if !self.reject_token(store, &source, code).await? {
+                            return Ok(());
+                        }
+                        let mut db = store.read().await?;
+                        let reloaded = load_source(&mut db, account_id).await?;
+                        db.commit().await?;
+                        let Some(reloaded) = reloaded.filter(|s| s.enabled) else {
+                            return Ok(());
+                        };
+                        source = reloaded;
                         let Some(key) = self.open(source.credential.as_deref()) else {
                             return self.fail(store, &source, "credential_unreadable").await;
                         };
-                        self.refresh_key_mode(store, &source, &key, state, needed)
-                            .await?
+                        self.refresh_key_mode(store, &source, &key, needed).await?
                     }
                     other => other,
                 }
@@ -1144,20 +1285,24 @@ impl Upstream {
                 let Some(key) = self.open(source.credential.as_deref()) else {
                     return self.fail(store, &source, "credential_unreadable").await;
                 };
-                self.refresh_key_mode(store, &source, &key, state, needed)
-                    .await?
+                self.refresh_key_mode(store, &source, &key, needed).await?
             }
             (Kind::Sub2apiRate, _) => {
                 let Some(key) = self.open(source.credential.as_deref()) else {
                     return self.fail(store, &source, "credential_unreadable").await;
                 };
-                match self.refresh_rate(store, &source, &key, state).await? {
-                    Err(code) => Err(code),
-                    Ok(rate) => match self.refresh_daily(store, &source, &key).await? {
-                        Err(code) => Err(code),
-                        Ok(daily) => Ok(rate || daily),
-                    },
+                // The rate and the daily summary are due and recorded separately;
+                // only a `Retry-After` pause is shared.
+                let rate = self.refresh_rate(store, &source, &key, state).await?;
+                match self.refresh_daily(store, &source, &key).await? {
+                    Ok(Some(())) => mark_daily(store, &source, None).await?,
+                    Ok(None) => {}
+                    Err(code) => {
+                        tracing::warn!(account_id, code, "upstream daily usage fetch failed");
+                        mark_daily(store, &source, Some(code)).await?;
+                    }
                 }
+                rate
             }
         };
         match outcome {
@@ -1180,14 +1325,15 @@ impl Upstream {
 
     /// The access token was refused: read with the API key from now on (until the
     /// next identification or a new token) and say why.
-    async fn reject_token(&self, store: &Store, source: &SourceRow, code: Code) -> Result<()> {
+    async fn reject_token(&self, store: &Store, source: &SourceRow, code: Code) -> Result<bool> {
         tracing::warn!(
             account_id = source.account_id,
             code,
             "upstream access token rejected; using key mode"
         );
         let mut db = store.write().await?;
-        if source_current(&mut db, source).await? {
+        let current = source_current(&mut db, source).await?;
+        if current {
             let version = next_sequence(&mut db).await?;
             sqlx::query(
                 "UPDATE upstream_sources SET auth='api_key',version=?,updated_at=? WHERE account_id=?",
@@ -1200,14 +1346,17 @@ impl Upstream {
             sqlx::query(
                 "UPDATE upstream_discovery SET auth='api_key',error=?,updated_at=? WHERE account_id=?",
             )
-            .bind(format!("token_rejected:{code}"))
+            .bind(format!(
+                "token_rejected:{}",
+                code.strip_prefix("token_").unwrap_or(code)
+            ))
             .bind(time::now())
             .bind(source.account_id)
             .execute(&mut *db)
             .await?;
         }
         db.commit().await?;
-        Ok(())
+        Ok(current)
     }
 
     fn get(&self, source: &SourceRow, path: &str, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -1248,6 +1397,12 @@ impl Upstream {
                 "network"
             }
         };
+        // Every request to an account honours its `Retry-After` pause.
+        if let Some(id) = account
+            && self.paused_until(id).is_some()
+        {
+            return Err("http_429");
+        }
         let mut response = request.send().await.map_err(failure)?;
         let status = response.status();
         if !status.is_success() {
@@ -1291,13 +1446,7 @@ impl Upstream {
                 self.get(source, "/api/status", None),
             )
             .await?;
-        if body["success"] == false {
-            return Err("success_false");
-        }
-        integer(&body["data"]["quota_per_unit"])
-            .filter(|v| *v > 0)
-            .map(BigInt::from)
-            .ok_or("bad_status")
+        parse_quota_per_unit(&body)
     }
 
     async fn fetch_logs(
@@ -1327,7 +1476,15 @@ impl Upstream {
                     Some(source.account_id),
                     self.get(source, "/api/log/self", Some(token)).query(&query),
                 )
-                .await?;
+                .await
+                .map_err(|code| match code {
+                    "http_401" => "token_http_401",
+                    "http_403" => "token_http_403",
+                    other => other,
+                })?;
+            if body["success"] == false && denied_message(&body) {
+                return Err("token_denied");
+            }
             let (page_items, total, returned_page) = log_page(&body)?;
             if total >= MAX_WINDOW_ROWS {
                 return Err("window_too_large");
@@ -1404,24 +1561,41 @@ impl Upstream {
         Ok((records, refunds))
     }
 
+    /// Store one fetched batch. Token listings carry refunds, so their range also
+    /// becomes the refund coverage; consumption coverage joins the stored one.
     async fn commit(
         store: &Store,
         source: &SourceRow,
         batch: (Vec<Record>, Vec<Refund>),
-        covered: (i64, i64),
+        range: (i64, i64),
+        refunds: bool,
     ) -> Result<bool> {
         let mut db = store.write().await?;
         if !source_current(&mut db, source).await? {
             return Ok(false);
         }
+        let state = load_state(&mut db, source.generation)
+            .await?
+            .unwrap_or_default();
+        let covered = combine(
+            seconds(
+                state.covered_from.as_deref(),
+                state.covered_until.as_deref(),
+            )?,
+            range,
+        );
         let key = (source.account_id, source.generation);
         let stats = write_records(&mut db, key, &batch.0, &batch.1, Origin::Api).await?;
         let (from, until) = (stamp(covered.0)?, stamp(covered.1)?);
+        let (refund_from, refund_until) = (stamp(range.0)?, stamp(range.1)?);
         save_state(
             &mut db,
             key,
             source.kind,
-            (Some(&from), Some(&until)),
+            Coverage {
+                covered: (&from, &until),
+                refunds: refunds.then_some((refund_from.as_str(), refund_until.as_str())),
+            },
             stats.changed(),
         )
         .await?;
@@ -1429,6 +1603,10 @@ impl Upstream {
         Ok(true)
     }
 
+    /// Token mode: consumption and refunds from the cycle start. What is still to
+    /// fetch follows the refund coverage, so ranges that only key mode listed are
+    /// read again (with their refunds); the consumption coverage they gave stays
+    /// in place meanwhile.
     async fn refresh_new_api(
         &self,
         store: &Store,
@@ -1442,8 +1620,7 @@ impl Upstream {
             return Ok(Ok(false));
         };
         let state = state.unwrap_or_default();
-        let from = state.covered_from.as_deref().map(unix).transpose()?;
-        let until = state.covered_until.as_deref().map(unix).transpose()?;
+        let (from, until) = seconds(state.refund_from.as_deref(), state.refund_until.as_deref())?;
         if let (Some(f), Some(u)) = (from, until)
             && f <= needed
             && u >= requested
@@ -1463,7 +1640,7 @@ impl Upstream {
                         Ok(batch) => batch,
                         Err(code) => return Ok(Err(code)),
                     };
-                    if !Self::commit(store, source, batch, (needed, b)).await? {
+                    if !Self::commit(store, source, batch, (needed, b), true).await? {
                         return Ok(Ok(false));
                     }
                 }
@@ -1477,7 +1654,7 @@ impl Upstream {
                     Err(code) => return Ok(Err(code)),
                 };
                 covered_from = covered_from.min(a);
-                if !Self::commit(store, source, batch, (covered_from, covered_until)).await? {
+                if !Self::commit(store, source, batch, (covered_from, covered_until), true).await? {
                     return Ok(Ok(false));
                 }
             }
@@ -1488,7 +1665,7 @@ impl Upstream {
                 Err(code) => return Ok(Err(code)),
             };
             covered_until = covered_until.max(b);
-            if !Self::commit(store, source, batch, (covered_from, covered_until)).await? {
+            if !Self::commit(store, source, batch, (covered_from, covered_until), true).await? {
                 return Ok(Ok(false));
             }
         }
@@ -1500,15 +1677,16 @@ impl Upstream {
     /// so coverage has no lower bound; a full listing covers from the second after
     /// its oldest row. Coverage ends five seconds before the request, and joins the
     /// stored coverage when they overlap or touch; otherwise the newer part is kept.
+    /// The rate limit counts from the moment the listing request goes out.
     async fn refresh_key_mode(
         &self,
         store: &Store,
         source: &SourceRow,
         key: &str,
-        state: Option<State>,
         needed: Option<i64>,
     ) -> Fetched<bool> {
-        if needed.is_none() || !self.claim(source.account_id, KEY_MIN_GAP, |p| &mut p.key_fetched) {
+        let slot: fn(&mut Pace) -> &mut Option<std::time::Instant> = |p| &mut p.key_fetched;
+        if needed.is_none() || !self.due(source.account_id, KEY_MIN_GAP, slot) {
             return Ok(Ok(false));
         }
         let per_unit = match self.quota_per_unit(source).await {
@@ -1516,6 +1694,7 @@ impl Upstream {
             Err(code) => return Ok(Err(code)),
         };
         let started = unix(&time::now())?;
+        self.sent(source.account_id, slot);
         let body = match self
             .send(
                 Some(source.account_id),
@@ -1551,15 +1730,7 @@ impl Upstream {
             Some(o) if items.len() >= KEY_LOG_LIMIT => (o + 1).min(until),
             _ => UNBOUNDED_FROM,
         };
-        let state = state.unwrap_or_default();
-        let covered = merge_coverage(
-            (
-                state.covered_from.as_deref().map(unix).transpose()?,
-                state.covered_until.as_deref().map(unix).transpose()?,
-            ),
-            (from, until),
-        );
-        if !Self::commit(store, source, (records, Vec::new()), covered).await? {
+        if !Self::commit(store, source, (records, Vec::new()), (from, until), false).await? {
             return Ok(Ok(false));
         }
         Ok(Ok(true))
@@ -1616,7 +1787,10 @@ impl Upstream {
             &mut db,
             (source.account_id, source.generation),
             source.kind,
-            (Some(&from), Some(&until)),
+            Coverage {
+                covered: (&from, &until),
+                refunds: None,
+            },
             changed,
         )
         .await?;
@@ -1626,12 +1800,20 @@ impl Upstream {
 
     /// sub2api daily usage (`/v1/usage`, the last few days by Beijing date): keep the
     /// latest figures per day so the history accumulates beyond the upstream window.
-    async fn refresh_daily(&self, store: &Store, source: &SourceRow, key: &str) -> Fetched<bool> {
+    /// Due every ten minutes on its own; `Ok(None)` when nothing was requested.
+    async fn refresh_daily(
+        &self,
+        store: &Store,
+        source: &SourceRow,
+        key: &str,
+    ) -> Fetched<Option<()>> {
+        let slot: fn(&mut Pace) -> &mut Option<std::time::Instant> = |p| &mut p.daily_fetched;
         if self.paused_until(source.account_id).is_some()
-            || !self.claim(source.account_id, DAILY_GAP, |p| &mut p.daily_fetched)
+            || !self.due(source.account_id, DAILY_GAP, slot)
         {
-            return Ok(Ok(false));
+            return Ok(Ok(None));
         }
+        self.sent(source.account_id, slot);
         let body = match self
             .send(
                 Some(source.account_id),
@@ -1649,7 +1831,7 @@ impl Upstream {
         let observed = time::now();
         let mut db = store.write().await?;
         if !source_current(&mut db, source).await? {
-            return Ok(Ok(false));
+            return Ok(Ok(None));
         }
         let mut changed = false;
         for day in &days {
@@ -1682,7 +1864,7 @@ impl Upstream {
             .await?;
         }
         db.commit().await?;
-        Ok(Ok(true))
+        Ok(Ok(Some(())))
     }
 }
 
@@ -1705,6 +1887,21 @@ impl SourceState {
     fn refunds_available(&self) -> bool {
         self.kind == Kind::NewApi && self.auth != Some(Auth::ApiKey)
     }
+    /// The coverage a result relies on: what the token (or CSV) fetched with
+    /// refunds for new-api outside key mode, the consumption coverage otherwise.
+    fn coverage(&self) -> (Option<&str>, Option<&str>) {
+        let Some(state) = self.state.as_ref() else {
+            return (None, None);
+        };
+        if self.kind == Kind::NewApi && !self.key_mode() {
+            (state.refund_from.as_deref(), state.refund_until.as_deref())
+        } else {
+            (
+                state.covered_from.as_deref(),
+                state.covered_until.as_deref(),
+            )
+        }
+    }
     /// The credential the feed reads with (`None` for an import-only new-api source).
     fn auth_label(&self) -> Option<&'static str> {
         match self.kind {
@@ -1717,6 +1914,8 @@ impl SourceState {
 type SourceStateValues = (
     i64,
     String,
+    String,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -1726,9 +1925,12 @@ type SourceStateValues = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
-const SOURCE_STATE_SQL: &str = "SELECT s.account_id,s.kind,s.auth,s.access_token,s.credential,s.version,s.generation,st.version,st.covered_from,st.covered_until,st.last_error_code \
+const SOURCE_STATE_SQL: &str = "SELECT s.account_id,s.kind,s.base_url,s.auth,s.access_token,s.token_origin,s.credential,s.version,s.generation, \
+            st.version,st.covered_from,st.covered_until,st.refund_from,st.refund_until,st.last_error_code \
      FROM upstream_sources s LEFT JOIN upstream_state st ON st.generation=s.generation \
      WHERE s.enabled=1 AND s.account_id IN (SELECT value FROM json_each(?))";
 
@@ -1750,21 +1952,26 @@ pub(crate) async fn source_states(
             |(
                 account_id,
                 kind,
+                base_url,
                 auth,
                 access_token,
+                token_origin,
                 credential,
                 source_version,
                 generation,
                 version,
                 covered_from,
                 covered_until,
+                refund_from,
+                refund_until,
                 last_error_code,
             )| {
                 let kind = Kind::parse(&kind)?;
+                let origin = site(&base_url);
                 let auth = mode_of(
                     kind,
                     auth.as_deref().and_then(Auth::parse),
-                    access_token.is_some(),
+                    access_token.is_some() && token_origin.or_else(|| origin.clone()) == origin,
                     credential.is_some(),
                 );
                 Some((
@@ -1778,6 +1985,8 @@ pub(crate) async fn source_states(
                             version,
                             covered_from,
                             covered_until,
+                            refund_from,
+                            refund_until,
                             last_error_code,
                         }),
                     },
@@ -1834,8 +2043,9 @@ pub(crate) struct Context {
     refund_total: Decimal,
     over_refunded: u64,
     spans: Vec<Span>,
-    /// sub2api daily rates (`actual_cost / cost`) by Beijing date, days with cost only.
-    daily: BTreeMap<String, Decimal>,
+    /// sub2api daily usage `(actual_cost, cost)` by Beijing date, days with cost
+    /// only: the day's rate is their exact ratio.
+    daily: BTreeMap<String, (Decimal, Decimal)>,
 }
 
 type RecordRefundValues = (
@@ -1847,7 +2057,7 @@ type RecordRefundValues = (
     i64,
     i64,
     String,
-    String,
+    Option<String>,
     Option<String>,
 );
 
@@ -1919,7 +2129,11 @@ pub(crate) async fn load_context(
                             row,
                         },
                         Decimal::zero(),
-                        Decimal::parse(&tool)?,
+                        // An unknown tool fee (older rows) counts as none.
+                        tool.as_deref()
+                            .map(Decimal::parse)
+                            .transpose()?
+                            .unwrap_or_else(Decimal::zero),
                     ));
                 }
                 if let Some(refund) = refund
@@ -1983,8 +2197,7 @@ pub(crate) async fn load_context(
             for (date, cost, actual) in days {
                 let cost = Decimal::parse(&cost)?;
                 if cost.positive() {
-                    let rate = divide(&Decimal::parse(&actual)?, &cost, 28);
-                    context.daily.insert(date, rate);
+                    context.daily.insert(date, (Decimal::parse(&actual)?, cost));
                 }
             }
         }
@@ -2011,7 +2224,15 @@ pub(crate) struct Evaluation {
     pub estimated: BTreeMap<i64, Decimal>,
     /// Tool-call surcharges within `matched`, by user.
     pub tools: BTreeMap<i64, Decimal>,
+    /// Matched requests that carried a tool-call surcharge, by user.
+    pub tool_counts: BTreeMap<i64, u64>,
     pub blocked: bool,
+}
+
+/// How a sub2api local record got its rate.
+enum Rate<'a> {
+    Span(&'a Decimal),
+    Day(String),
 }
 
 /// Match the cycle's local records to upstream deductions. `boundary` holds local
@@ -2021,6 +2242,10 @@ pub(crate) struct Evaluation {
 ///
 /// Tool-call surcharges stay with the request that incurred them; unmatched local
 /// records are estimated with the token-only ratio `(M − T) / L`.
+///
+/// Daily sub2api rates are exact fractions `actual / cost`: deductions and weights
+/// are kept multiplied by the product `D` of the costs of the days used, so the
+/// split stays exact; reported amounts divide `D` back out.
 pub(crate) fn evaluate(
     context: &Context,
     rows: &[UsageRow],
@@ -2033,7 +2258,12 @@ pub(crate) fn evaluate(
     let kind = meta.kind;
     let mut applied: BTreeMap<i64, Decimal> = BTreeMap::new();
     let mut applied_tools: HashMap<i64, Decimal> = HashMap::new();
-    let mut applied_digest: Vec<(i64, String)> = Vec::new();
+    // What each matched record contributes: the deduction and its tool fee, or
+    // the rate (exact fraction for a daily rate).
+    let mut applied_digest: Vec<(i64, String, String)> = Vec::new();
+    let one = Decimal::parse("1")?;
+    let mut scale = one.clone();
+    let mut exact = true;
     let mut upstream_only_count = 0_u64;
     let mut upstream_only_amount = Decimal::zero();
     let mut daily_matched = 0_u64;
@@ -2059,13 +2289,17 @@ pub(crate) fn evaluate(
                 .filter_map(|m| Some((m["usage_id"].as_i64()?, m["request_id"].as_str()?)))
                 .collect();
             for m in matched.into_iter().filter(|m| own.contains(&m.usage_id)) {
-                if let Some(tool) = requests
+                let tool = requests
                     .get(&m.usage_id)
-                    .and_then(|request| context.tools.get(*request))
-                {
+                    .and_then(|request| context.tools.get(*request));
+                applied_digest.push((
+                    m.usage_id,
+                    plain(&m.amount),
+                    tool.map_or_else(|| "0".to_owned(), plain),
+                ));
+                if let Some(tool) = tool {
                     applied_tools.insert(m.usage_id, tool.clone());
                 }
-                applied_digest.push((m.usage_id, plain(&m.amount)));
                 applied.insert(m.usage_id, m.amount);
             }
             for row in array(&result["unmatched"]) {
@@ -2077,27 +2311,62 @@ pub(crate) fn evaluate(
             }
         }
         Kind::Sub2apiRate => {
+            let mut picked = Vec::new();
+            let mut days = BTreeSet::new();
             for r in rows {
-                let rate = match span_rate(&context.spans, &r.created_at) {
-                    Some(rate) => Some(rate),
+                match span_rate(&context.spans, &r.created_at) {
+                    Some(rate) => picked.push((r, Rate::Span(rate))),
                     None => {
-                        let daily = context.daily.get(&local_date(&r.created_at)?);
-                        daily_matched += u64::from(daily.is_some());
-                        daily
+                        let date = local_date(&r.created_at)?;
+                        if context.daily.contains_key(&date) {
+                            daily_matched += 1;
+                            days.insert(date.clone());
+                            picked.push((r, Rate::Day(date)));
+                        }
+                    }
+                }
+            }
+            // D, and D / cost of each day as the product of the other days' costs.
+            let product = |skip: Option<&String>| {
+                days.iter()
+                    .filter(|d| Some(*d) != skip)
+                    .fold(one.clone(), |acc, d| acc.multiply(&context.daily[d].1))
+            };
+            scale = product(None);
+            exact = days.is_empty();
+            let others: HashMap<&String, Decimal> =
+                days.iter().map(|d| (d, product(Some(d)))).collect();
+            for (r, rate) in picked {
+                let amount = Decimal::parse(&r.amount)?;
+                let scaled = match &rate {
+                    Rate::Span(rate) => {
+                        applied_digest.push((r.id, plain(rate), String::new()));
+                        amount.multiply(rate).multiply(&scale)
+                    }
+                    Rate::Day(date) => {
+                        let (actual, cost) = &context.daily[date];
+                        applied_digest.push((r.id, plain(actual), plain(cost)));
+                        amount.multiply(actual).multiply(&others[date])
                     }
                 };
-                if let Some(rate) = rate {
-                    applied_digest.push((r.id, plain(rate)));
-                    applied.insert(r.id, Decimal::parse(&r.amount)?.multiply(rate));
-                }
+                applied.insert(r.id, scaled);
             }
         }
     }
     applied_digest.sort();
+    // Reported amounts: deductions with `D` divided back out.
+    let unscale = |value: &Decimal| {
+        if exact {
+            value.clone()
+        } else {
+            divide(value, &scale, 28)
+        }
+    };
     let mut local: BTreeMap<i64, Decimal> = BTreeMap::new();
     let mut matched_by_user: BTreeMap<i64, Decimal> = BTreeMap::new();
     let mut unmatched_by_user: BTreeMap<i64, Decimal> = BTreeMap::new();
     let mut tools_by_user: BTreeMap<i64, Decimal> = BTreeMap::new();
+    let mut tool_counts: BTreeMap<i64, u64> = BTreeMap::new();
     let (mut l_sum, mut m_sum, mut t_sum, mut unmatched_sum) = (
         Decimal::zero(),
         Decimal::zero(),
@@ -2124,6 +2393,7 @@ pub(crate) fn evaluate(
                 .add(a);
             if let Some(tool) = applied_tools.get(&r.id) {
                 tool_count += 1;
+                *tool_counts.entry(r.user_id).or_default() += 1;
                 t_sum.add(tool);
                 tools_by_user
                     .entry(r.user_id)
@@ -2140,7 +2410,9 @@ pub(crate) fn evaluate(
         }
     }
     // Tool fees belong to the requests that incurred them; estimates use tokens only.
-    let token_sum = m_sum.subtract(&t_sum);
+    // `token_sum`, `m_sum` and the matched amounts carry the factor `D`.
+    let token_sum = m_sum.subtract(&t_sum.multiply(&scale));
+    let l_scaled = l_sum.multiply(&scale);
     let mut estimated = BTreeMap::new();
     let (status, weights, blocked) = if matched_count == 0 {
         ("no_match", None, false)
@@ -2157,7 +2429,7 @@ pub(crate) fn evaluate(
                 .unwrap_or_else(Decimal::zero);
             if let Some(u) = unmatched_by_user.get(uid) {
                 let scaled = token_sum.multiply(u);
-                estimated.insert(*uid, divide(&scaled, &l_sum, 28));
+                estimated.insert(*uid, divide(&scaled, &l_scaled, 28));
                 w.add(&scaled);
             }
             weights.insert(*uid, w);
@@ -2166,7 +2438,7 @@ pub(crate) fn evaluate(
     } else {
         ("blocked", None, true)
     };
-    let covered_until = meta.state.as_ref().and_then(|s| s.covered_until.clone());
+    let covered_until = meta.coverage().1.map(str::to_owned);
     let upstream = json!({
         "kind": kind.as_str(),
         "label": kind.label(),
@@ -2178,7 +2450,7 @@ pub(crate) fn evaluate(
         "covered_until": covered_until,
         "matched_count": matched_count,
         "matched_local_amount": plain(&l_sum),
-        "matched_upstream_amount": plain(&m_sum),
+        "matched_upstream_amount": plain(&unscale(&m_sum)),
         "unmatched_local_count": unmatched_count,
         "unmatched_local_amount": plain(&unmatched_sum),
         "upstream_only_count": upstream_only_count,
@@ -2188,7 +2460,7 @@ pub(crate) fn evaluate(
         "tool_amount": plain(&t_sum),
         "tool_count": tool_count,
         "daily_matched_count": daily_matched,
-        "ratio": if l_sum.positive() { json!(plain(&divide(&token_sum, &l_sum, 12))) } else { Value::Null },
+        "ratio": if l_sum.positive() { json!(plain(&divide(&token_sum, &l_scaled, 12))) } else { Value::Null },
         "digest": digest(&json!([kind.as_str(), applied_digest])),
         "_last_local_at": last_local,
     });
@@ -2196,9 +2468,13 @@ pub(crate) fn evaluate(
         upstream,
         weights,
         local,
-        matched: matched_by_user,
+        matched: matched_by_user
+            .iter()
+            .map(|(uid, m)| (*uid, unscale(m)))
+            .collect(),
         estimated,
         tools: tools_by_user,
+        tool_counts,
         blocked,
     })
 }
@@ -2213,7 +2489,7 @@ pub(crate) fn local_basis(meta: &SourceState) -> Value {
         "auth": meta.auth_label(),
         "available": true,
         "refunds_available": meta.refunds_available(),
-        "covered_until": meta.state.as_ref().and_then(|s| s.covered_until.clone()),
+        "covered_until": meta.coverage().1,
         "matched_count": null,
         "matched_local_amount": null,
         "matched_upstream_amount": null,
@@ -2252,7 +2528,7 @@ pub(crate) fn apply_health(
         return Ok(());
     };
     let state = meta.state.as_ref();
-    let covered_until = state.and_then(|s| s.covered_until.clone());
+    let (covered_from, covered_until) = meta.coverage();
     upstream.insert("covered_until".into(), json!(covered_until));
     upstream.insert("auth".into(), json!(meta.auth_label()));
     upstream.insert("refunds_available".into(), json!(meta.refunds_available()));
@@ -2264,7 +2540,7 @@ pub(crate) fn apply_health(
     };
     let backfilling = meta.kind == Kind::NewApi
         && !meta.key_mode()
-        && match state.and_then(|s| s.covered_from.as_deref()) {
+        && match covered_from {
             None => true,
             Some(from) => micros(from)? > micros(start)? - WINDOW_SLACK * 1_000_000,
         };
@@ -2279,7 +2555,7 @@ pub(crate) fn apply_health(
         Ok(micros(until)? + exclusive + grace * 1_000_000)
     };
     let stale = !backfilling
-        && match covered_until.as_deref() {
+        && match covered_until {
             None => true,
             Some(until) => until < end && micros(&last_local)? >= covered_before(until)?,
         };
@@ -2461,17 +2737,20 @@ pub async fn import_csv(
         };
         let input_total = tokens("输入 Token")?;
         let cache_read = tokens("缓存读取")?;
+        // Without a 详情 column the tool fee stays unknown.
         let tool = match detail_column {
             Some(column) => {
-                csv_tool_amount(row.get(column).unwrap_or("")).ok_or_else(|| bad("详情"))?
+                Some(csv_tool_amount(row.get(column).unwrap_or("")).ok_or_else(|| bad("详情"))?)
             }
-            None => Decimal::zero(),
+            None => None,
         };
-        let tool = if non_negative(&fee.subtract(&tool)) {
-            tool
-        } else {
-            fee.clone()
-        };
+        let tool = tool.map(|tool| {
+            if non_negative(&fee.subtract(&tool)) {
+                tool
+            } else {
+                fee.clone()
+            }
+        });
         let record = Record {
             request_id: request_id.to_owned(),
             created_at,
@@ -2481,7 +2760,7 @@ pub async fn import_csv(
             cache_read_tokens: cache_read,
             cache_creation_tokens: tokens("缓存写入")?,
             amount,
-            tool_amount: plain(&tool),
+            tool_amount: tool.as_ref().map(plain),
         };
         if let Some(previous) = seen.get(request_id) {
             if records[*previous] != record {
@@ -2524,15 +2803,24 @@ pub async fn import_csv(
         }
         _ => (from, until),
     };
+    // The file lists refunds too: its range joins the refund coverage.
+    let refunds_covered = combine(
+        seconds(state.refund_from.as_deref(), state.refund_until.as_deref())?,
+        (from, until),
+    );
     let stats = write_records(&mut db, key, &records, &refunds, Origin::Csv).await?;
     let (new_from, new_until) = (stamp(new_from)?, stamp(new_until)?);
+    let (refund_from, refund_until) = (stamp(refunds_covered.0)?, stamp(refunds_covered.1)?);
     let coverage_changed = state.covered_from.as_deref() != Some(new_from.as_str())
         || state.covered_until.as_deref() != Some(new_until.as_str());
     save_state(
         &mut db,
         key,
         Kind::NewApi,
-        (Some(&new_from), Some(&new_until)),
+        Coverage {
+            covered: (&new_from, &new_until),
+            refunds: Some((&refund_from, &refund_until)),
+        },
         stats.changed() || coverage_changed,
     )
     .await?;
@@ -2689,8 +2977,18 @@ mod tests {
                 Some("0.0016"),
             ),
             ("GPT 缓存补差：已退 $0.000188", Some("0")),
+            (
+                "web_search 调用 1 次，调用花费 $0.0015 输入 12",
+                Some("0.0015"),
+            ),
             ("web_search 调用 1 次，调用花费 ＄abc", None),
             ("web_search 调用 1 次，调用花费 ＄0.0000001", None),
+            // The whole amount must be a plain decimal followed by a separator.
+            ("web_search 调用 1 次，调用花费 $1e-3", None),
+            ("web_search 调用 1 次，调用花费 $1.5x", None),
+            ("web_search 调用 1 次，调用花费 $1.2.3", None),
+            ("web_search 调用 1 次，调用花费 0.0015", None),
+            ("web_search 调用 1 次，调用花费 $", None),
         ] {
             assert_eq!(
                 csv_tool_amount(detail).map(|v| plain(&v)).as_deref(),
@@ -2701,12 +2999,38 @@ mod tests {
     }
 
     #[test]
-    fn key_mode_coverage_joins_touching_listings_and_keeps_the_newer_one() {
-        assert_eq!(merge_coverage((None, None), (100, 200)), (100, 200));
-        assert_eq!(merge_coverage((Some(50), Some(120)), (100, 200)), (50, 200));
-        assert_eq!(merge_coverage((Some(50), Some(99)), (100, 200)), (50, 200));
-        assert_eq!(merge_coverage((Some(50), Some(98)), (100, 200)), (100, 200));
-        assert_eq!(merge_coverage((Some(0), Some(150)), (0, 200)), (0, 200));
+    fn coverage_joins_touching_ranges_and_keeps_the_newer_one() {
+        assert_eq!(combine((None, None), (100, 200)), (100, 200));
+        assert_eq!(combine((Some(50), Some(120)), (100, 200)), (50, 200));
+        assert_eq!(combine((Some(50), Some(99)), (100, 200)), (50, 200));
+        assert_eq!(combine((Some(50), Some(98)), (100, 200)), (100, 200));
+        assert_eq!(combine((Some(0), Some(150)), (0, 200)), (0, 200));
+        // An older disjoint range (e.g. a token backfill) leaves newer coverage alone.
+        assert_eq!(combine((Some(300), Some(400)), (100, 200)), (300, 400));
+    }
+
+    #[test]
+    fn identification_and_fetches_share_response_rules() {
+        // A rate given as a string is accepted by both.
+        let rate = json!({"object":"sub2api.key_billing","effective_rate_multiplier":"0.06","observed_at":"2026-12-18T02:13:09.407128564Z"});
+        assert_eq!(parse_rate(&rate).unwrap().0, "0.06");
+        // `/api/status` without a `success` field still counts.
+        let status = json!({"data":{"quota_per_unit":500000}});
+        assert_eq!(parse_quota_per_unit(&status), Ok(BigInt::from(500000)));
+        assert_eq!(
+            parse_quota_per_unit(&json!({"success":false,"data":{"quota_per_unit":1}})),
+            Err("success_false")
+        );
+        assert_eq!(
+            parse_quota_per_unit(&json!({"success":true,"data":{"quota_per_unit":0}})),
+            Err("bad_status")
+        );
+        assert!(denied_message(
+            &json!({"success":false,"message":"无权进行此操作，access token 无效"})
+        ));
+        assert!(!denied_message(
+            &json!({"success":false,"message":"page_size 无效"})
+        ));
     }
 
     #[test]

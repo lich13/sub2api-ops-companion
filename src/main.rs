@@ -180,6 +180,7 @@ async fn run() -> Result<()> {
                         _ = tokio::time::sleep(Duration::from_secs(60)), if app.config.background => {},
                     }
                 }
+                let began = std::time::Instant::now();
                 let tick = AssertUnwindSafe(async {
                     match kind {
                         "sync" => app.service.sync(false).await,
@@ -209,9 +210,15 @@ async fn run() -> Result<()> {
                         "sync" | "reminders" => 60 + failures * 5,
                         // Sources keep their own schedules and backoff.
                         "upstream" => 10,
-                        // Companion credentials are read at start-up and every five minutes;
-                        // a failed read (e.g. Sub2Ops still starting) is retried sooner.
-                        "discovery" => if failures == 0 { 300 } else { 30 * failures },
+                        // Companion credentials are read at start-up and then every five
+                        // minutes counted from each start (a long probing round does not
+                        // push the next one back); a failed read (e.g. Sub2Ops still
+                        // starting) is retried sooner.
+                        "discovery" => if failures == 0 {
+                            300_u64.saturating_sub(began.elapsed().as_secs()).max(1)
+                        } else {
+                            30 * failures
+                        },
                         _ => 5,
                     };
                     tokio::select! {

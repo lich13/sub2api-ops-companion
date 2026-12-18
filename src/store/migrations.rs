@@ -230,7 +230,13 @@ pub const UPSTREAM_AUTO_SCHEMA: &str = r#"ALTER TABLE upstream_sources ADD COLUM
 ALTER TABLE upstream_sources ADD COLUMN auth TEXT CHECK(auth IS NULL OR auth IN ('access_token','api_key'));
 UPDATE upstream_sources SET access_token=credential, credential=NULL, auth='access_token' WHERE kind='new_api' AND credential IS NOT NULL;
 UPDATE upstream_sources SET auth='api_key' WHERE kind='sub2api_rate' AND credential IS NOT NULL;
-ALTER TABLE upstream_records ADD COLUMN tool_amount TEXT NOT NULL DEFAULT '0';
+ALTER TABLE upstream_sources ADD COLUMN token_origin TEXT;
+ALTER TABLE upstream_sources ADD COLUMN token_fingerprint TEXT;
+ALTER TABLE upstream_records ADD COLUMN tool_amount TEXT;
+ALTER TABLE upstream_state ADD COLUMN refund_from TEXT;
+ALTER TABLE upstream_state ADD COLUMN refund_until TEXT;
+ALTER TABLE upstream_state ADD COLUMN daily_error_code TEXT;
+UPDATE upstream_state SET refund_from=covered_from, refund_until=covered_until WHERE kind='new_api';
 CREATE TABLE upstream_daily_rates (
     generation INTEGER NOT NULL,
     account_id INTEGER NOT NULL,
@@ -532,7 +538,7 @@ mod tests {
             "82f898a4551e9db353c389a5f5d08b8de42ff4235cc763a29af7234c59d909e6",
             "59cdd9454199bb9eec9f4b76c866780d4a7975d82974cf95c44e1f6fd549f29b",
             "8630585678f90358026fb7d5e944cc5a147a0b0e5268a563a9274477bcf0edb3",
-            "7db5dd9bb081375ddf06e4c7325947cbf1e8caa112fc6a441250d96e948197bd",
+            "b3f82098d9e06727d3abcd91b73866cacc20f99f8204120f4440609c5afb0c05",
         ];
         for (idx, expected_checksum) in expected.iter().enumerate() {
             assert_eq!(checksum(idx as i64 + 1), *expected_checksum);
