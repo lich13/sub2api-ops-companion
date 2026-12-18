@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Edit3 } from "./Icons";
-import { money } from "./format";
+import { money, shareMoney, sharePercent } from "./format";
 import { Empty, SkeletonList, Status } from "./ui";
 import type { ExpenseCalculation } from "./types";
 
@@ -51,7 +51,7 @@ export const ExpensesList = memo(function ExpensesList({
                 {isAdmin ? `${item.allocations.length} 人参与` : "我的分摊"}{" "}
                 <b>
                   {mine
-                    ? `${(Number(mine.share) * 100).toFixed(2)}% · ${money(mine.amount_fen)}`
+                    ? `${sharePercent(mine)} · ${shareMoney(mine)}`
                     : "—"}
                 </b>
               </span>

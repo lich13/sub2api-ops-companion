@@ -43,6 +43,27 @@ export function money(fen: number) {
   );
 }
 
+type ShareAmount = {
+  amount_fen: number | null;
+  share: string | null;
+  pending?: boolean;
+};
+
+/** A share whose amount is not decided yet (e.g. upstream records blocked); never show it as ¥0.00. */
+export function pendingShare(value: ShareAmount) {
+  return !!value.pending || value.amount_fen == null || value.share == null;
+}
+
+export function shareMoney(value: ShareAmount) {
+  return pendingShare(value) ? "待定" : money(value.amount_fen!);
+}
+
+export function sharePercent(value: ShareAmount) {
+  return pendingShare(value)
+    ? "待定"
+    : `${(Number(value.share) * 100).toFixed(2)}%`;
+}
+
 export function costInput(fen: number) {
   return (fen / 100).toFixed(2);
 }

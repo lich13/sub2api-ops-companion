@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it, vi } from "vitest";
+import { AccountsTable } from "./AccountsView";
 import { DetailDialog } from "./DetailDialogs";
 import { Allocation } from "./ui";
 import { renderWithDialog } from "./test-utils";
-import type { Calculation, Cycle } from "./types";
+import type { Account, Calculation, Cycle, Share } from "./types";
 
 const dom = renderWithDialog();
 
@@ -107,5 +108,99 @@ describe("Allocation with an upstream basis", () => {
     expect(text).not.toContain("分摊依据");
     expect(text).not.toContain("等效倍率");
     expect(text).not.toContain("Zero share user");
+  });
+});
+
+const pendingShare = (userId: number, name: string, consumption: string, upstream: string): Share => ({
+  user_id: userId,
+  user_name: name,
+  consumption,
+  amount_fen: null,
+  share: null,
+  pending: true,
+  self_covered: false,
+  upstream_amount: upstream,
+  estimated_amount: null,
+});
+
+describe("pending shares of an upstream-blocked cycle", () => {
+  it("shows 待定 for share and amount instead of zero and skips the equivalent multiplier", async () => {
+    const blocked: Calculation = {
+      cycle,
+      end: "2026-12-18T00:00:00Z",
+      total_consumption: "2.50",
+      record_count: 5,
+      can_settle: false,
+      upstream: { kind: "new_api", label: "上游实扣", status: "blocked", basis: "auto", covered_until: null, available: true },
+      allocations: [
+        pendingShare(1, "Pending user", "2.50", "0.375"),
+        pendingShare(2, "Pending idle", "0", "0"),
+      ],
+    };
+
+    await dom.render(<Allocation value={blocked} />);
+    const rows = Array.from(dom.host!.querySelectorAll<HTMLElement>(".allocation-list > div"));
+    expect(rows.map(row => [row.children[1].textContent, row.children[2].textContent])).toEqual([
+      ["待定", "待定"],
+      ["待定", "待定"],
+    ]);
+    expect(rows[0].querySelector(".upstream-detail")?.textContent).toBe("本地 $2.50 · 上游实扣 $0.375");
+    const text = dom.host!.textContent ?? "";
+    expect(text).toContain("¥100.00");
+    expect(text).not.toContain("¥0.00");
+    expect(text).not.toContain("0.00%");
+    expect(text).not.toContain("NaN");
+  });
+
+  it("shows 待定 in the account table instead of a zero estimate", async () => {
+    const base: Account = {
+      id: 468,
+      name: "Blocked account",
+      platform: "openai",
+      kind: "paid",
+      deleted: false,
+      profile_version: 1,
+      cycle,
+      mine: pendingShare(9, "Viewer", "1.00", "0.15"),
+      total_consumption: "1.00",
+      record_count: 3,
+      can_settle: false,
+      creditor_name: "Admin",
+    };
+    const settled: Account = {
+      ...base,
+      id: 469,
+      name: "Allocated account",
+      cycle: { ...cycle, id: 30, account_id: 469 },
+      mine: { user_id: 9, user_name: "Viewer", consumption: "1.00", amount_fen: 1_234, share: "0.5", self_covered: false },
+    };
+
+    await dom.render(
+      <AccountsTable
+        accounts={[base, settled]}
+        isAdmin={false}
+        syncError={null}
+        hasActiveVendors={false}
+        selected={[]}
+        selectableCycleIds={[]}
+        allVisibleSelected={false}
+        onToggleAll={vi.fn()}
+        onToggle={vi.fn()}
+        onConfirmStart={vi.fn()}
+        onUpgrade={vi.fn()}
+        onEditCycle={vi.fn()}
+        onSettle={vi.fn()}
+        onDetail={vi.fn()}
+      />,
+    );
+    const cells = (name: string) => {
+      const row = Array.from(dom.host!.querySelectorAll("tbody tr")).find(value => value.textContent?.includes(name))!;
+      return [
+        row.querySelector('[data-label="我的占比"]')?.textContent,
+        row.querySelector('[data-label="预计分摊"]')?.textContent,
+      ];
+    };
+    expect(cells("Blocked account")).toEqual(["待定", "待定"]);
+    expect(cells("Allocated account")).toEqual(["50.00%", "¥12.34"]);
   });
 });

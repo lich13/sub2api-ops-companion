@@ -361,7 +361,7 @@ describe("Upstream source management", () => {
       const path = String(input);
       if (path.endsWith("/operations/status")) {
         return response(statusWith([
-          source({ account_id: 468, account_name: "Apizn", kind: "new_api", token_name: "team", user_id: null, version: 3 }),
+          source({ account_id: 468, account_name: "Apizn", kind: "new_api", base_url: "https://ai.example.invalid", token_name: "team", user_id: null, version: 3 }),
           source({ has_credential: false }),
         ]));
       }
@@ -385,7 +385,7 @@ describe("Upstream source management", () => {
     expect((fieldIn(dialog, "母账号") as HTMLInputElement).value).toBe("Apizn");
     expect((fieldIn(dialog, "访问令牌") as HTMLInputElement).placeholder).toBe("已设置，留空不修改");
     expect((fieldIn(dialog, "令牌名称") as HTMLInputElement).value).toBe("team");
-    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai2.example.invalid");
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://ai.example.invalid/v1");
     await press(fieldIn(dialog, "启用"));
     expect(dialog.textContent).toContain("停用后不再抓取");
     await press(buttonIn(dialog, "保存"));
@@ -395,14 +395,14 @@ describe("Upstream source management", () => {
     expect(put.body).toEqual({
       version: 3,
       kind: "new_api",
-      base_url: "https://ai2.example.invalid",
+      base_url: "https://ai.example.invalid/v1",
       token_name: "team",
       user_id: null,
       enabled: false,
     });
     expect(put.body).not.toHaveProperty("credential");
     expect(sourceRows()[0].textContent).toContain("已停用");
-    expect(sourceRows()[0].textContent).toContain("https://ai2.example.invalid");
+    expect(sourceRows()[0].textContent).toContain("https://ai.example.invalid/v1");
   });
 
   it("asks for confirmation before deleting and then removes the row", async () => {
@@ -456,6 +456,102 @@ describe("Upstream source management", () => {
     expect(secret.value).toBe("");
     expect(statusCalls).toBe(2);
     expect(dom.host!.querySelector("dialog[open]")).not.toBeNull();
+  });
+
+  it("requires a new credential when the upstream origin changes but not for a path-only change", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) {
+        return response(statusWith([source({ account_id: 468, account_name: "Apizn", kind: "new_api", base_url: "https://ai.example.invalid" })]));
+      }
+      if (init?.method === "PUT") {
+        return response(source({ account_id: 468, account_name: "Apizn", kind: "new_api", ...JSON.parse(String(init.body)), version: 4 }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    let dialog = openDialog();
+    const baseUrl = fieldIn(dialog, "上游地址") as HTMLInputElement;
+    const secret = fieldIn(dialog, "访问令牌") as HTMLInputElement;
+
+    for (const moved of ["https://other.example.invalid", "https://ai.example.invalid:8443", "http://ai.example.invalid"]) {
+      setInputValue(baseUrl, moved);
+      expect(dialog.textContent).toContain("更换上游地址需要重新填写令牌");
+      expect(secret.placeholder).toBe("必填");
+    }
+    setInputValue(baseUrl, "https://other.example.invalid/api");
+    await press(buttonIn(dialog, "保存"));
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("更换上游地址需要重新填写令牌");
+    expect(requests(fetcher, "PUT")).toHaveLength(0);
+
+    setInputValue(secret, "tok-moved");
+    await press(buttonIn(dialog, "保存"));
+    expect(requests(fetcher, "PUT")[0].body).toMatchObject({ base_url: "https://other.example.invalid/api", credential: "tok-moved", version: 3 });
+
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    dialog = openDialog();
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://other.example.invalid/v2/");
+    expect(dialog.textContent).not.toContain("更换上游地址需要重新填写令牌");
+    expect((fieldIn(dialog, "访问令牌") as HTMLInputElement).placeholder).toBe("已设置，留空不修改");
+    await press(buttonIn(dialog, "保存"));
+    const second = requests(fetcher, "PUT")[1].body;
+    expect(second).toMatchObject({ base_url: "https://other.example.invalid/v2/", version: 4 });
+    expect(second).not.toHaveProperty("credential");
+  });
+
+  it("renders a source reset to a new generation with empty coverage after saving", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) {
+        return response(statusWith([source({
+          account_id: 468,
+          account_name: "Apizn",
+          kind: "new_api",
+          base_url: "https://ai.example.invalid",
+          generation: 1,
+          covered_from: "2026-12-16T03:07:50.000Z",
+          covered_until: "2026-12-18T00:00:00.000Z",
+          last_success_at: "2026-12-18T00:00:30.000Z",
+          latest_record_at: "2026-12-17T23:59:58.000Z",
+        })]));
+      }
+      if (init?.method === "PUT") {
+        return response(source({
+          account_id: 468,
+          account_name: "Apizn",
+          kind: "new_api",
+          base_url: "https://other.example.invalid",
+          generation: 2,
+          version: 4,
+          covered_from: null,
+          covered_until: null,
+          last_attempt_at: null,
+          last_success_at: null,
+          last_error_code: null,
+          latest_rate: null,
+          latest_record_at: null,
+        }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    expect(sourceRows()[0].textContent).not.toContain("尚未覆盖");
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    const dialog = openDialog();
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://other.example.invalid");
+    setInputValue(fieldIn(dialog, "访问令牌") as HTMLInputElement, "tok-next");
+    await press(buttonIn(dialog, "保存"));
+
+    const row = sourceRows()[0].textContent ?? "";
+    expect(row).toContain("覆盖 尚未覆盖");
+    expect(row).toContain("最后成功 尚未成功");
+    expect(row).toContain("最新记录 —");
+    for (const broken of ["Invalid Date", "NaN", "undefined", "null", "进行中"]) {
+      expect(row).not.toContain(broken);
+    }
   });
 
   it("requires https and an sk key for new sub2api sources before sending anything", async () => {
@@ -602,6 +698,34 @@ describe("AuditLog", () => {
       expect(optionValues).not.toContain(key);
       expect(dom.host!.textContent).toContain(label);
     }
+  });
+
+  it("labels upstream source audit actions in Chinese and filters by them", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const path = String(input);
+      if (path.includes("action=upstream_source_deleted")) {
+        return response({ items: [audit(2, "upstream_source_deleted", "removed")], next_before: null });
+      }
+      return response({
+        items: [audit(1, "upstream_source_saved", "saved"), audit(2, "upstream_source_deleted", "removed")],
+        next_before: null,
+      });
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<AuditLog />);
+    const titles = () => Array.from(dom.host!.querySelectorAll(".audit-list strong")).map(el => el.textContent);
+    expect(titles()).toEqual(["保存上游来源", "删除上游来源"]);
+    expect(dom.host!.textContent).not.toContain("upstream_source_saved");
+
+    const select = dom.host!.querySelector<HTMLSelectElement>("select")!;
+    const options = Array.from(select.options).map(opt => [opt.value, opt.textContent]);
+    expect(options).toContainEqual(["upstream_source_saved", "保存上游来源"]);
+    expect(options).toContainEqual(["upstream_source_deleted", "删除上游来源"]);
+    setSelectValue(select, "upstream_source_deleted");
+    await flush();
+    expect(String(fetcher.mock.calls.at(-1)?.[0])).toBe("/settlement/api/v1/audit?action=upstream_source_deleted");
+    expect(titles()).toEqual(["删除上游来源"]);
   });
 
   it("builds clean pagination query strings without stray ?& when unfiltered", async () => {

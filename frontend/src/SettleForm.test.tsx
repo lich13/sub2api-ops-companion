@@ -1531,6 +1531,52 @@ describe("SettleForm upstream feed basis", () => {
     expect(button("确认结算").disabled).toBe(false);
   });
 
+  it("re-previews with the same cutoff after a settlement conflict and requires a fresh confirmation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    let previewCalls = 0;
+    let settleCalls = 0;
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const path = String(input);
+      if (path.endsWith("/previews")) {
+        previewCalls += 1;
+        return response(upstreamPreview(cycle({ cost_source: "manual" }), `refund-preview-${previewCalls}`));
+      }
+      if (path.endsWith("/settlements")) {
+        settleCalls += 1;
+        return settleCalls === 1
+          ? response({ detail: "上游实扣记录已更新，请重新预览" }, 409)
+          : response({});
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const done = vi.fn();
+
+    await render(<SettleForm {...formProps({ cycles: [cycle({ cost_source: "manual" })], done })} />);
+    await advance(0);
+    await click(button("确认结算"));
+    await advance(0);
+
+    const previewBodies = fetcher.mock.calls
+      .filter(([input]) => String(input).endsWith("/previews"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(previewBodies).toHaveLength(2);
+    expect(previewBodies[1]).toEqual(previewBodies[0]);
+    expect(dom.host!.querySelector(".modal-footer [role=alert]")?.textContent)
+      .toContain("上游实扣记录已更新，请重新预览（已自动重新核算，请核对后再次确认）");
+    expect(done).not.toHaveBeenCalled();
+    expect(settleCalls).toBe(1);
+    expect(button("确认结算").disabled).toBe(false);
+
+    await click(button("确认结算"));
+    const settleBodies = fetcher.mock.calls
+      .filter(([input]) => String(input).endsWith("/settlements"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(settleBodies.map(body => body.preview_id)).toEqual(["refund-preview-1", "refund-preview-2"]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves CSV bill cycles on their existing bill switch even when an upstream source exists", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));

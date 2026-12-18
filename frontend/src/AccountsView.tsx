@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react";
 import { ChevronRight, CircleAlert, Edit3 } from "./Icons";
-import { date, money } from "./format";
+import { date, money, pendingShare, shareMoney } from "./format";
 import { Empty, Status } from "./ui";
 import type { Account, Cycle } from "./types";
 
@@ -119,6 +119,8 @@ export const AccountsTable = memo(function AccountsTable({
                 a.data_error ||
                 a.allocation_pending ? (
                   "—"
+                ) : a.mine && pendingShare(a.mine) ? (
+                  "待定"
                 ) : (
                   <div className="share-meter">
                     <span>
@@ -143,7 +145,9 @@ export const AccountsTable = memo(function AccountsTable({
                         a.data_error ||
                         (syncError && a.cycle.status === "open")
                       ? "—"
-                      : money(a.mine?.amount_fen || 0)}
+                      : a.mine
+                        ? shareMoney(a.mine)
+                        : money(0)}
                 </strong>
                 {a.mine?.self_covered && a.kind === "paid" && (
                   <small>自行承担</small>
