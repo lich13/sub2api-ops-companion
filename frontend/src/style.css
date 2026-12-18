@@ -633,6 +633,15 @@ td small { display: block; margin-top: 4px; line-height: 1.45; }
 .allocation-list > div:last-child { border: 0; }
 .allocation-list > div > span:nth-child(2), .allocation-list > div > b { text-align: right; }
 .self { margin-left: 8px; font-size: 11px; color: var(--accent); display: inline-block; }
+.detail-facts b.is-warning { color: var(--warning); }
+.upstream-notice {
+  margin: 0;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--warning);
+  border-bottom: 1px solid var(--line);
+}
+.upstream-detail { display: block; margin-top: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .toast {
   position: fixed;
   bottom: 28px;

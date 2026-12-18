@@ -51,6 +51,25 @@ export function consumption(value: string) {
   return "$" + decimal2Format.format(Number(value));
 }
 
+const usdFormat = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+/** Upstream quota amounts are USD-denominated and often tiny, so keep up to 4 decimals. */
+export function usd(value: string) {
+  return "$" + usdFormat.format(Number(value));
+}
+
+const ratioFormat = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 4,
+  useGrouping: false,
+});
+
+export function ratio(value: number | string) {
+  return ratioFormat.format(Number(value)) + "×";
+}
+
 export function billedMoney(value: string) {
   const number = Number(value);
   if (number > 0 && number < 0.005) return "不足 ¥0.01";
