@@ -2049,7 +2049,8 @@ pub(crate) fn evaluate(
                 &shift(end, WINDOW_SLACK)?,
                 "proportional",
                 false,
-                true,
+                // Matched rows (with request IDs) are only needed to place tool fees.
+                !context.tools.is_empty(),
                 true,
                 true,
             )?;
