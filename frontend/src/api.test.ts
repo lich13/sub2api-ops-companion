@@ -12,9 +12,14 @@ import {
   fromInput,
   inputDate,
   date,
+  saveUpstreamSource,
 } from "./api";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe("amount presentation", () => {
   it("retains exact cents including zero and large amounts", () => {
@@ -144,5 +149,73 @@ it("omits mutation headers on GET, handles non-JSON responses safely, dispatches
   await expect(api("/overview")).rejects.toMatchObject({
     message: "服务器返回格式异常，请稍后重试",
     status: 200,
+  });
+});
+
+describe("credential-bearing writes", () => {
+  const secret = "sk-fixture-plaintext";
+  const body = {
+    version: null,
+    kind: "sub2api_rate" as const,
+    base_url: "https://rate.example.invalid",
+    credential: secret,
+    token_name: null,
+    user_id: null,
+    enabled: true,
+  };
+  const failed = { ok: false, status: 503, json: async () => ({}) };
+  const ok = { ok: true, status: 200, json: async () => ({ account_id: 452 }) };
+  const keys = (fetcher: ReturnType<typeof vi.fn>) =>
+    fetcher.mock.calls.map((c) => c[1].headers["Idempotency-Key"]);
+
+  it("retries with the same key while only a digest of the request is remembered", async () => {
+    const sets = vi.spyOn(Map.prototype, "set");
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce(ok)
+      .mockResolvedValueOnce(ok);
+    vi.stubGlobal("fetch", fetcher);
+    setCsrf("csrf-fixture", 11);
+
+    await expect(saveUpstreamSource(452, body)).rejects.toThrow("connection lost");
+    await expect(saveUpstreamSource(452, body)).rejects.toMatchObject({ status: 503 });
+    await saveUpstreamSource(452, { ...body, credential: "sk-other-fixture" });
+    await saveUpstreamSource(452, body);
+
+    const [first, retry, other, afterSuccess] = keys(fetcher);
+    expect(retry).toBe(first);
+    expect(other).not.toBe(first);
+    expect(afterSuccess).toBe(first);
+    const remembered = sets.mock.calls.map((call) => JSON.stringify(call));
+    expect(remembered.length).toBeGreaterThan(0);
+    expect(remembered.some((value) => value.includes(secret))).toBe(false);
+    expect(remembered.some((value) => value.includes("sha256:"))).toBe(true);
+  });
+
+  it("expires a remembered credential retry key and never tracks it without hashing support", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-18T00:00:00.000Z"));
+    const fetcher = vi.fn().mockResolvedValue(failed);
+    vi.stubGlobal("fetch", fetcher);
+    setCsrf("csrf-fixture", 12);
+
+    await expect(saveUpstreamSource(452, body)).rejects.toMatchObject({ status: 503 });
+    vi.setSystemTime(new Date("2026-12-18T00:09:59.000Z"));
+    await expect(saveUpstreamSource(452, body)).rejects.toMatchObject({ status: 503 });
+    vi.setSystemTime(new Date("2026-12-18T00:20:00.000Z"));
+    await expect(saveUpstreamSource(452, body)).rejects.toMatchObject({ status: 503 });
+    const [first, beforeExpiry, afterExpiry] = keys(fetcher);
+    expect(beforeExpiry).toBe(first);
+    expect(afterExpiry).not.toBe(first);
+
+    let uuid = 0;
+    vi.stubGlobal("crypto", { randomUUID: () => `fixture-key-${++uuid}` });
+    const sets = vi.spyOn(Map.prototype, "set");
+    await expect(saveUpstreamSource(468, body)).rejects.toMatchObject({ status: 503 });
+    await expect(saveUpstreamSource(468, body)).rejects.toMatchObject({ status: 503 });
+    expect(keys(fetcher).slice(3)).toEqual(["fixture-key-1", "fixture-key-2"]);
+    expect(sets).not.toHaveBeenCalled();
   });
 });
