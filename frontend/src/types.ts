@@ -26,6 +26,8 @@ export type Share = {
   estimated_amount?: string | null;
   /** Upstream tool-call fees of this user's requests, already included in upstream_amount. */
   tool_amount?: string | null;
+  /** Number of this user's requests with tool-call fees; null like tool_amount. */
+  tool_count?: number | null;
 };
 export type UpstreamKind = "new_api" | "sub2api_rate";
 export type UpstreamAuth = "access_token" | "api_key";
