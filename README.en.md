@@ -99,6 +99,7 @@ docker compose up -d --build
 | `OAUTH_USAGE_REFRESH_CONCURRENCY` | Concurrency limit for active usage refreshes (default `4`). |
 | `OAUTH_RECOVERY_TEST_CONCURRENCY` | Concurrency limit for account recovery tests (default `2`). |
 | `OAUTH_RECOVERY_TEST_MODEL_ID` | Model ID used for recovery health checks (default `gpt-5.6-luna`). |
+| `SUB2OPS_SETTLEMENT_TOKEN` | Bearer token for the internal read-only settlement feed (32–256 visible ASCII characters); set the same value as the settlement service's `SETTLEMENT_COMPANION_TOKEN`. Empty leaves the route undefined; an invalid value stops startup. See [docs/settlement-credentials.md](docs/settlement-credentials.md). |
 
 ---
 
@@ -114,5 +115,6 @@ docker compose up -d --build
 ## Security
 
 - **Minimal Exposure**: Sub2Ops holds administrative scheduling privileges and must never be exposed directly to the public internet. Bind only to loopback or internal container networks behind a TLS reverse proxy.
+- **Internal Settlement Feed**: With `SUB2OPS_SETTLEMENT_TOKEN` set, `/api/internal/v1/settlement/upstream-credentials` returns API Key accounts' plaintext upstream keys to the settlement service holding the same token. Reach it only from the shared container network; the Nginx snippet does not forward this path, and it must not be exposed elsewhere.
 - **Credential Protection**: Server state and config files (`USAGE_QUERY_STATE_PATH`, `BARK_CONFIG_PATH`) and their lockfiles are written atomically with `0600` permissions. Secrets are never logged or echoed. Client instance API Keys are stored per `base_url` in `0600`-protected `credentials.json` on macOS and in Android Keystore-backed private storage on Android.
 - **Bark SSRF Guards**: Bark HTTPS targets reject non-public literal IP addresses (including IPv4-mapped IPv6 and alternate numeric forms), supporting `api.day.app` and public self-hosted domains while preserving HTTP loopback for local testing.

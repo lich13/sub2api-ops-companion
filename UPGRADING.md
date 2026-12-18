@@ -1,5 +1,13 @@
 # 升级与回退
 
+## 0.1.115 结算服务凭据接口
+
+从 0.1.114 升级时只需更新 Companion，macOS 与 Android 客户端没有变化。沿用现有桌面接口、业务数据库结构及服务端 JSON 状态文件格式，无需数据库迁移或调整 Nginx。
+
+- **新增可选环境变量 `SUB2OPS_SETTLEMENT_TOKEN`**：设置后启用结算服务（sub2api-settlement）使用的内部只读接口 `GET /api/internal/v1/settlement/upstream-credentials`，返回 API Key 账号的生效上游地址、密钥与已保存的账户访问令牌，详见 `docs/settlement-credentials.md`。未设置或留空时接口不存在（404），行为与 0.1.114 相同。值须为 32–256 位可见 ASCII 字符，格式不符时服务拒绝启动，日志为 `startup_diagnostic resource=settlement_token error_code=invalid_format`。
+- **部署步骤**：`docker-compose.yml` 经 `env_file: .env` 传入全部变量，无需修改。在 `/srv/sub2api-ops-companion/.env` 加入 `SUB2OPS_SETTLEMENT_TOKEN=<新值>` 后部署（部署脚本会重建容器）；结算服务设置 `SETTLEMENT_COMPANION_URL=http://sub2api-ops-companion:18081` 与同值的 `SETTLEMENT_COMPANION_TOKEN`。只改 `.env` 时需 `docker compose up -d` 重建容器，`restart` 不会读取新值。
+- **回退 `rollback-0.1.114` 说明**：状态文件与数据格式未变，可直接回退；0.1.114 忽略 `SUB2OPS_SETTLEMENT_TOKEN`，接口随之返回 404，结算服务届时无法自动取得上游凭据。
+
 ## 0.1.112 LM Detector 更新修复（`c111a913` / `lmfpd-0.2.2`）、服务端内存与历史瘦身、双端缺陷修复
 
 从 0.1.111 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。沿用现有 HTTP 接口、业务数据库结构及服务端 JSON 状态文件格式，无需数据库迁移或调整 Nginx。
