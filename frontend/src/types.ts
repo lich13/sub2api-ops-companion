@@ -51,9 +51,18 @@ export type UpstreamSummary = {
   refund_amount?: string;
   ratio?: string | null;
 };
+/** Admin view of an upstream source; the credential itself is never returned, only has_credential. */
 export type UpstreamSource = {
   account_id: number;
+  account_name?: string | null;
   kind: UpstreamKind;
+  base_url?: string;
+  has_credential?: boolean;
+  token_name?: string | null;
+  user_id?: string | null;
+  enabled?: boolean;
+  version?: number;
+  updated_at?: string | null;
   covered_from: string | null;
   covered_until: string | null;
   last_attempt_at: string | null;

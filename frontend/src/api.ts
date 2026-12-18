@@ -1,5 +1,5 @@
 import { costInput, errorMessage } from "./format";
-import type { Cycle } from "./types";
+import type { Cycle, UpstreamKind, UpstreamSource } from "./types";
 
 export {
   APP_VERSION,
@@ -104,6 +104,28 @@ export function setCycleCostSource(cycle: Cycle, costSource: CycleCostSource) {
     cost_kind: "exact",
     cost_source: costSource,
   });
+}
+
+/** Omitting credential keeps the stored token/key; version is null when creating. */
+export type UpstreamSourceInput = {
+  version: number | null;
+  kind: UpstreamKind;
+  base_url: string;
+  credential?: string;
+  token_name: string | null;
+  user_id: string | null;
+  enabled: boolean;
+};
+
+export function saveUpstreamSource(
+  accountId: number,
+  input: UpstreamSourceInput,
+) {
+  return api<UpstreamSource>(`/upstream-sources/${accountId}`, "PUT", input);
+}
+
+export function deleteUpstreamSource(accountId: number, version: number) {
+  return api(`/upstream-sources/${accountId}`, "DELETE", { version });
 }
 
 export async function downloadCsv(
