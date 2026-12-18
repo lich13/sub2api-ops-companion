@@ -62,6 +62,10 @@ PRIVATE_ERROR = "fixture-error-token"
 PRIVATE_ERROR_HEADER = "fixture-error-header"
 PRIVATE_ERROR_BODY = "fixture-error-request-body"
 PRIVATE_PASSWORD = "fixture-password-not-for-response"
+SETTLEMENT_PATH = "/api/internal/v1/settlement/upstream-credentials"
+SETTLEMENT_TOKEN = "fixture-settlement-token-040-0123456789abcdef"
+SETTLEMENT_API_KEY = "sk-fixture-settlement-key-040"
+SETTLEMENT_ACCESS_TOKEN = "nap_fixture_settlement_access_040"
 
 
 class CheckFailure(RuntimeError):
@@ -475,9 +479,14 @@ class ContractSuite:
         self,
         client: HttpClient,
         mocks: ExternalMocks | None = None,
+        *,
+        database_url: str | None = None,
+        service_log: Path | None = None,
     ) -> None:
         self.client = client
         self.mocks = mocks
+        self.database_url = database_url
+        self.service_log = service_log
         self.cases: list[dict[str, object]] = []
         self.request_ids: set[str] = set()
 
@@ -528,6 +537,7 @@ class ContractSuite:
         self.case("unknown_route_semantics", self._unknown_route)
         self.case("retired_routes_remain_unavailable", self._retired_routes)
         self.case("all_declared_http_routes_resolve", self._route_inventory)
+        self.case("settlement_credentials_internal_route", self._settlement_credentials)
         self.case("external_calls_are_measured", self._external_calls)
 
     def _health(self) -> dict[str, object]:
@@ -821,6 +831,47 @@ class ContractSuite:
         require(not missing, f"{len(missing)} declared routes did not resolve under unauthenticated probes")
         return {"declared_routes": len(ROUTE_PROBES), "missing_routes": 0}
 
+    def _settlement_credentials(self) -> dict[str, object]:
+        require(self.database_url is not None and self.service_log is not None,
+                "command mode has no database or service log")
+        import psycopg
+
+        insert = ("INSERT INTO accounts (id, name, platform, type, credentials, parent_account_id) "
+                  "VALUES (%s, %s, 'openai', 'apikey', %s::jsonb, %s)")
+        with psycopg.connect(self.database_url, autocommit=True) as connection:
+            connection.execute(insert, (4952, "fixture-settlement-child-040", "{}", 4951))
+            connection.execute(insert, (4951, "fixture-settlement-parent-040", json.dumps(
+                {"base_url": "http://127.0.0.1:9/", "api_key": SETTLEMENT_API_KEY}), None))
+        try:
+            bearer = {"Authorization": "Bearer " + SETTLEMENT_TOKEN}
+            for headers in (None, self.admin_headers(), {"Authorization": "Bearer " + WRONG_ADMIN_KEY},
+                            {"x-api-key": SETTLEMENT_TOKEN}):
+                denied = self.expect_status("GET", SETTLEMENT_PATH, (401,), headers=headers)
+                require(denied.body == {"detail": "Unauthorized"}, "settlement 401 carries details")
+                require(denied.headers.get("cache-control") == "no-store", "settlement 401 is cacheable")
+            for method in ("POST", "PUT", "DELETE"):
+                refused = self.expect_status(method, SETTLEMENT_PATH, (405,), headers=bearer)
+                require(refused.headers.get("allow") == "GET", "settlement 405 lacks Allow: GET")
+            listed = self.expect_status("GET", SETTLEMENT_PATH, (200,), headers=bearer)
+        finally:
+            with psycopg.connect(self.database_url, autocommit=True) as connection:
+                connection.execute("DELETE FROM accounts WHERE id IN (4951, 4952)")
+        require(listed.content_type == "application/json", "settlement list is not application/json")
+        require(listed.headers.get("cache-control") == "no-store", "settlement list is cacheable")
+        upstream = {"base_url": "http://127.0.0.1:9", "api_key": SETTLEMENT_API_KEY}
+        expected = {"accounts": [
+            {"account_id": 4951, "name": "fixture-settlement-parent-040", "platform": "openai",
+             "parent_account_id": None, **upstream, "access_token": SETTLEMENT_ACCESS_TOKEN},
+            {"account_id": 4952, "name": "fixture-settlement-child-040", "platform": "openai",
+             "parent_account_id": 4951, **upstream, "access_token": None},
+        ]}
+        require(listed.body == expected, "settlement list differs from the effective API Key credentials")
+        log = self.service_log.read_text(encoding="utf-8", errors="replace")
+        require(not any(secret in log for secret in (SETTLEMENT_TOKEN, SETTLEMENT_API_KEY, SETTLEMENT_ACCESS_TOKEN)),
+                "service log recorded a settlement credential")
+        return {"listed_accounts": 2, "oauth_account_listed": False, "denied_status": 401,
+                "other_methods_status": 405, "secrets_in_service_log": 0}
+
     def _external_calls(self) -> dict[str, object]:
         require(self.mocks is not None, "command mode has no external mock recorder")
         counts = self.mocks.snapshot()
@@ -913,6 +964,7 @@ class ServiceProcess:
             "BARK_ENABLED": "false",
             "BARK_DEVICE_KEY": "fixture-bark-device-key-040",
             "BARK_SERVER_URL": self.mocks.url,
+            "SUB2OPS_SETTLEMENT_TOKEN": SETTLEMENT_TOKEN,
         })
         (state / "bark-config.json").write_text(json.dumps({
             "enabled": False, "device_key": "fixture-bark-device-key-040", "server_url": self.mocks.url,
@@ -1021,6 +1073,8 @@ def run_owned(args: argparse.Namespace) -> dict[str, object]:
             state_dir = temporary_path / "state"
             state_dir.mkdir(mode=0o700)
             seed_fingerprint_cache(state_dir)
+            (state_dir / "api-key-quota-config.json").write_text(json.dumps(
+                {"seconds": 60, "accounts": {"4951": SETTLEMENT_ACCESS_TOKEN}}), encoding="utf-8")
             postgres = TemporaryPostgres(temporary_path, args.postgres_bin_dir)
             postgres.start()
             result["database"] = {
@@ -1037,7 +1091,8 @@ def run_owned(args: argparse.Namespace) -> dict[str, object]:
                 result["service"] = {"owned_by_runner": True, "host": "127.0.0.1", "pid": None}
                 service.start()
                 result["service"]["pid"] = service.process.pid if service.process else None
-                suite = ContractSuite(HttpClient(service.server_url), mocks)
+                suite = ContractSuite(HttpClient(service.server_url), mocks,
+                                      database_url=postgres.url, service_log=service.log_path)
                 suite.run_primary()
                 result["cases"] = suite.cases
                 failed = [case for case in suite.cases if case["status"] == "failed"]
