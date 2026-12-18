@@ -1,5 +1,5 @@
 import { date, ratio } from "./format";
-import type { UpstreamSource } from "./types";
+import type { UpstreamCompanion, UpstreamSource } from "./types";
 
 const kindNames: Record<string, string> = {
   new_api: "上游实扣",
@@ -21,14 +21,40 @@ function label(names: Record<string, string>, value: string | null | undefined) 
   return value ? (names[value] ?? value) : "—";
 }
 
+function CompanionStatus({ value }: { value: UpstreamCompanion }) {
+  if (!value.enabled) {
+    return <p className="upstream-companion">未连接 Sub2Ops（未设置）</p>;
+  }
+  if (value.last_error_code) {
+    return (
+      <p className="upstream-companion is-warning">
+        读取 Sub2Ops 失败：{value.last_error_code}
+      </p>
+    );
+  }
+  return (
+    <p className="upstream-companion">
+      Sub2Ops 已连接，{value.accounts ?? "—"} 个 API Key 账号，最后读取{" "}
+      {value.last_success_at ? date(value.last_success_at) : "—"}
+    </p>
+  );
+}
+
 /** Read-only: sources and their credentials are discovered from Sub2API and Sub2Ops by the backend. */
-export function UpstreamSources({ sources }: { sources: UpstreamSource[] }) {
+export function UpstreamSources({
+  sources,
+  companion,
+}: {
+  sources: UpstreamSource[];
+  companion?: UpstreamCompanion | null;
+}) {
   return (
     <div className="upstream-sources" aria-label="上游来源">
       <div className="upstream-sources-head">
         <span>上游来源</span>
         <small>来源自动从 Sub2API 与 Sub2Ops 读取，无需手动设置</small>
       </div>
+      {companion && <CompanionStatus value={companion} />}
       {!sources.length && <span>尚未识别到上游来源</span>}
       {sources.map((s) => (
         <div key={s.account_id}>

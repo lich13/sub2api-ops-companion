@@ -269,6 +269,107 @@ describe("OperationStatus", () => {
     expect(section.textContent).toContain("来源自动从 Sub2API 与 Sub2Ops 读取，无需手动设置");
     expect(section.textContent).toContain("尚未识别到上游来源");
     expect(sourceRows()).toHaveLength(0);
+    expect(section.querySelector(".upstream-companion")).toBeNull();
+  });
+
+  it.each([
+    [
+      "not configured",
+      { enabled: false, last_attempt_at: null, last_success_at: null, last_error_code: null, accounts: null },
+      "未连接 Sub2Ops（未设置）",
+      false,
+    ],
+    [
+      "failing",
+      { enabled: true, last_attempt_at: "2026-12-18T00:05:00.000Z", last_success_at: "2026-12-18T00:00:00.000Z", last_error_code: "http_503", accounts: 4 },
+      "读取 Sub2Ops 失败：http_503",
+      true,
+    ],
+    [
+      "connected",
+      { enabled: true, last_attempt_at: "2026-12-18T00:05:00.000Z", last_success_at: "2026-12-18T00:05:00.000Z", last_error_code: null, accounts: 4 },
+      "Sub2Ops 已连接，4 个 API Key 账号，最后读取 ",
+      false,
+    ],
+    [
+      "connected before the first read",
+      { enabled: true, last_attempt_at: null, last_success_at: null, last_error_code: null, accounts: null },
+      "Sub2Ops 已连接，— 个 API Key 账号，最后读取 —",
+      false,
+    ],
+  ])("shows the Sub2Ops companion status when %s", async (_name, companion, expected, warning) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        response({
+          last_sync: null,
+          sync_error: null,
+          accounts: { checked_at: null, error: null },
+          pending_deletions: 0,
+          checkpoint: null,
+          upstream_sources: [],
+          upstream_companion: companion,
+        }),
+      ),
+    );
+
+    await mount(<OperationStatus />);
+    const line = dom.host!.querySelector<HTMLElement>(".upstream-sources .upstream-companion")!;
+    expect(line.textContent).toContain(expected);
+    expect(line.classList.contains("is-warning")).toBe(warning);
+    for (const broken of ["undefined", "null", "NaN", "Invalid Date"]) {
+      expect(line.textContent).not.toContain(broken);
+    }
+    // The status line sits above the source rows, right after the heading.
+    expect(line.previousElementSibling?.classList.contains("upstream-sources-head")).toBe(true);
+  });
+
+  it("shows a CSV-only source without credentials and raw discovery errors as-is", async () => {
+    const base = {
+      account_name: null,
+      kind: null,
+      auth: null,
+      discovery: "error",
+      origin: null,
+      generation: null,
+      covered_from: null,
+      covered_until: null,
+      last_success_at: null,
+      last_error_code: null,
+      latest_rate: null,
+      latest_record_at: null,
+      refunds_available: false,
+      daily_days: null,
+      checked_at: null,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        response({
+          last_sync: null,
+          sync_error: null,
+          accounts: { checked_at: null, error: null },
+          pending_deletions: 0,
+          checkpoint: null,
+          upstream_sources: [
+            { ...base, account_id: 468, account_name: "CSV only", kind: "new_api", discovery: "ok", discovery_error: null },
+            { ...base, account_id: 469, discovery: "unsupported", discovery_error: "not_listed" },
+            { ...base, account_id: 470, discovery_error: "token_rejected:http_401" },
+          ],
+        }),
+      ),
+    );
+
+    await mount(<OperationStatus />);
+    const rows = sourceRows().map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain("CSV only");
+    expect(rows[0]).toContain("类型 上游实扣");
+    expect(rows[0]).toContain("凭据 —");
+    expect(rows[1]).toContain("识别 不支持（not_listed）");
+    expect(rows[2]).toContain("识别 错误（token_rejected:http_401）");
+    for (const broken of ["undefined", "null", "NaN", "Invalid Date"]) {
+      expect(rows.join("")).not.toContain(broken);
+    }
   });
 
   it("omits the upstream section when the status has no sources", async () => {

@@ -63,10 +63,11 @@ export type UpstreamSummary = {
   ratio?: string | null;
   // Added with automatic source discovery; snapshots computed before that lack them.
   auth?: UpstreamAuth | null;
-  tool_amount?: string;
-  tool_count?: number;
+  // null when the cycle uses local consumption (basis "local").
+  tool_amount?: string | null;
+  tool_count?: number | null;
   refunds_available?: boolean;
-  daily_matched_count?: number;
+  daily_matched_count?: number | null;
 };
 /** Read-only admin view of an automatically discovered upstream source (credentials come from Sub2API/Sub2Ops). */
 export type UpstreamSource = {
@@ -87,6 +88,14 @@ export type UpstreamSource = {
   refunds_available: boolean;
   daily_days: number | null;
   checked_at: string | null;
+};
+/** Connection to Sub2Ops, which supplies API-key credentials for upstream discovery. */
+export type UpstreamCompanion = {
+  enabled: boolean;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error_code: string | null;
+  accounts: number | null;
 };
 export type Cycle = {
   allocation_pending?: boolean;

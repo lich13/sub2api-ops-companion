@@ -191,6 +191,39 @@ describe("Allocation with an upstream basis", () => {
     await dom.render(<Allocation value={{ ...withTools, upstream: { ...withTools.upstream!, basis: "local", status: null } }} />);
     expect(dom.host!.textContent).not.toContain("未含退款");
   });
+
+  it("renders a local-basis cycle of a CSV-only source with null auth and null tool/daily fields", async () => {
+    const local: Calculation = {
+      cycle: { ...cycle, upstream_basis: "local" },
+      end: "2026-12-18T00:00:00Z",
+      total_consumption: "2.00",
+      record_count: 2,
+      allocations: [
+        { user_id: 1, user_name: "Local user", consumption: "2.00", amount_fen: 10_000, share: "1", self_covered: false, upstream_amount: null, estimated_amount: null, tool_amount: null },
+      ],
+      upstream: {
+        kind: "new_api",
+        label: "上游实扣",
+        status: null,
+        basis: "local",
+        covered_until: null,
+        available: true,
+        auth: null,
+        tool_amount: null,
+        tool_count: null,
+        refunds_available: true,
+        daily_matched_count: null,
+      },
+    };
+
+    await dom.render(<Allocation value={local} />);
+    const text = dom.host!.textContent ?? "";
+    expect(text).toContain("分摊依据 本地消费比例（已手动切换）");
+    expect(text).toContain("¥100.00");
+    for (const absent of ["工具调用", "按日倍率", "未含退款", "等效倍率", "undefined", "null", "NaN"]) {
+      expect(text).not.toContain(absent);
+    }
+  });
 });
 
 const pendingShare = (userId: number, name: string, consumption: string, upstream: string): Share => ({

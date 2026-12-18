@@ -4,7 +4,7 @@ import { Empty, FormError, SkeletonList } from "./ui";
 import { Select } from "./Modal";
 import { api, downloadCsv, errorMessage, isAbortError } from "./api";
 import { date, fromInput, money } from "./format";
-import type { UpstreamSource } from "./types";
+import type { UpstreamCompanion, UpstreamSource } from "./types";
 import { UpstreamSources } from "./UpstreamSources";
 
 const activeActions: [string, string][] = [
@@ -78,6 +78,7 @@ type Status = {
     last_reconciled: string;
   };
   upstream_sources?: UpstreamSource[];
+  upstream_companion?: UpstreamCompanion | null;
 };
 
 export function OperationStatus() {
@@ -162,7 +163,10 @@ export function OperationStatus() {
         </div>
       )}
       {status?.upstream_sources && (
-        <UpstreamSources sources={status.upstream_sources} />
+        <UpstreamSources
+          sources={status.upstream_sources}
+          companion={status.upstream_companion}
+        />
       )}
       {alerts.map((msg) => (
         <FormError key={msg} error={msg} />
