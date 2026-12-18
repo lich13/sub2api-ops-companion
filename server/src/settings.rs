@@ -152,6 +152,11 @@ fn env_map() -> BTreeMap<String, String> {
 
 impl Settings {
     pub fn load() -> Result<Self> {
+        // `env_map` drops non-UTF-8 values; this one must not silently disable its route.
+        if std::env::var_os(crate::settlement::TOKEN_ENV).is_some_and(|v| v.to_str().is_none()) {
+            eprintln!("startup_diagnostic resource=settlement_token error_code=invalid_format");
+            return Err(Error::new(503, "结算服务令牌格式无效"));
+        }
         Self::from_env(&env_map())
     }
 

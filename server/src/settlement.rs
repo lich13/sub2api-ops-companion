@@ -77,17 +77,17 @@ struct Reply {
 }
 
 fn accounts_sql(cols: OptionalColumns) -> Cow<'static, str> {
-    // Same parent resolution as the per-account usage and key-quota reads.
+    // Same parent resolution as the per-account usage and key-quota reads,
+    // except that a non-numeric `extra.parent_account_id` cannot fail the
+    // whole listing; such rows are skipped below.
+    let extra = "CASE WHEN (a.extra->>'parent_account_id') ~ '^[0-9]{1,18}$' THEN (a.extra->>'parent_account_id')::bigint END";
     let (declared, parent) = if cols.account_parent_id {
         (
-            "nullif(a.parent_account_id::text,'')::bigint",
-            "coalesce(nullif(a.parent_account_id::text,'')::bigint,nullif(a.extra->>'parent_account_id','')::bigint)",
+            "nullif(a.parent_account_id::text,'')::bigint".to_owned(),
+            format!("coalesce(nullif(a.parent_account_id::text,'')::bigint,{extra})"),
         )
     } else {
-        (
-            "NULL::bigint",
-            "nullif(a.extra->>'parent_account_id','')::bigint",
-        )
+        ("NULL::bigint".to_owned(), extra.to_owned())
     };
     Cow::Owned(format!(
         "SELECT a.id,a.name,a.platform,a.extra,a.credentials,{declared} AS parent_account_id, \
@@ -104,6 +104,13 @@ impl Runtime {
         let mut accounts = Vec::new();
         for row in &rows {
             let account_id = integer(&row["id"]).ok_or_else(Error::internal)?;
+            let extra_parent = &row["extra"]["parent_account_id"];
+            if row["parent_account_id"].is_null()
+                && !(extra_parent.is_null() || extra_parent == "")
+                && integer(extra_parent).is_none()
+            {
+                continue; // malformed parent reference: upstream unknown
+            }
             // A child whose parent is gone has no effective upstream.
             let Ok((parent_account_id, credentials)) = crate::key_quota::effective_credentials(row)
             else {
@@ -255,6 +262,8 @@ mod tests {
             };
             let sql = accounts_sql(cols);
             assert!(sql.contains("WHERE a.deleted_at IS NULL AND a.type='apikey' ORDER BY a.id"));
+            assert!(sql.contains("~ '^[0-9]{1,18}$'"));
+            assert!(!sql.contains("nullif(a.extra->>'parent_account_id','')::bigint"));
             assert!(sql.contains("p.deleted_at IS NULL"));
             assert_eq!(sql.contains("a.parent_account_id"), parent_column);
         }

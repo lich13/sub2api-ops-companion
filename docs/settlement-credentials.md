@@ -31,7 +31,7 @@ SETTLEMENT_COMPANION_TOKEN=<与 SUB2OPS_SETTLEMENT_TOKEN 相同>
 - 鉴权：`Authorization: Bearer <令牌>`，只接受一个该请求头，比较令牌摘要，耗时与令牌内容无关。缺少或错误返回 401 `{"detail":"Unauthorized"}` 与 `WWW-Authenticate: Bearer`，不说明原因；不接受 `x-api-key`。
 - 其他方法（含 `HEAD`）返回 405 与 `Allow: GET`。
 - 不属于 `/api/desktop/v1`，不进入桌面路由表与能力协商，没有 `x-request-id`。
-- 每次请求即时读取数据库与 `api-key-quota-config.json`，不缓存；所有响应带 `Cache-Control: no-store`。
+- 每次请求即时查询数据库；访问令牌沿用余额设置的读取方式，`api-key-quota-config.json` 变化后的下一次请求即读到新值；接口本身不另设缓存。启用后该路径的所有响应带 `Cache-Control: no-store`。
 
 200 响应为 `application/json`：
 
@@ -43,11 +43,11 @@ SETTLEMENT_COMPANION_TOKEN=<与 SUB2OPS_SETTLEMENT_TOKEN 相同>
 ```
 
 - 只列未删除、`type='apikey'` 的账号，按 `account_id` 升序。
-- `base_url`、`api_key` 与余额查询使用同一套生效规则：设置了父账号（`parent_account_id` 列或 `extra.parent_account_id`）的子账号整体沿用父账号凭据；父账号已删除或不存在时该子账号不列出。`base_url` 去掉末尾的 `/`。
+- `base_url`、`api_key` 与余额查询使用同一套生效规则：设置了父账号（`parent_account_id` 列或 `extra.parent_account_id`）的子账号整体沿用父账号凭据；父账号已删除或不存在时该子账号不列出；`extra.parent_account_id` 不是数字（且没有 `parent_account_id` 列值）的账号无法确定上游，同样不列出，也不影响其他账号。`base_url` 去掉末尾的 `/`。
 - 生效后 `base_url` 或 `api_key` 为空的账号不列出。
 - `parent_account_id` 为声明的父账号 ID，没有则为 `null`。
 - `access_token` 取自数据目录 `api-key-quota-config.json` 中该账号 ID 自己的值（客户端“账户访问令牌”），子账号不继承父账号的令牌；未配置为 `null`。
-- 保存的访问令牌格式损坏时整个请求返回 503 `余额查询凭据配置无效`；数据库失败返回 500 `internal_error`。错误信息不包含任何令牌或密钥。
+- 保存的访问令牌格式损坏时整个请求返回 503（`余额查询凭据配置无效` 或 `余额查询配置无效`）；数据库失败返回 500 `internal_error`，日志只记错误分类。错误信息与日志不包含任何令牌或密钥。
 
 ## 轮换
 
@@ -57,14 +57,16 @@ SETTLEMENT_COMPANION_TOKEN=<与 SUB2OPS_SETTLEMENT_TOKEN 相同>
 
    ```bash
    sudo sed -n 's/^SUB2OPS_SETTLEMENT_TOKEN=/Authorization: Bearer /p' /srv/sub2api-ops-companion/.env \
-     | curl -s -o /dev/null -w '%{http_code}\n' -H @- \
+     | curl -q --noproxy '*' -s -o /dev/null -w '%{http_code}\n' -H @- \
        http://127.0.0.1:18081/api/internal/v1/settlement/upstream-credentials
    ```
+
+   `-q` 忽略 `.curlrc`，`--noproxy '*'` 避免令牌经环境变量中的代理发出。
 
 4. 停用接口：清空或删除 `SUB2OPS_SETTLEMENT_TOKEN` 后重建 Companion 容器，接口恢复为 404。
 
 ## 安全
 
-- 令牌在进程内只保存 SHA-256 摘要；响应内容不写日志、不写审计、不进入错误信息。
+- Companion 解析配置后只保留令牌的 SHA-256 摘要用于比较；原值仍在 `.env` 与容器环境变量中，按同等机密保管。响应内容不写日志、不写审计、不进入错误信息。
 - 接口只读，不修改账号或配置，也不向上游发请求。
 - 该接口返回明文上游密钥：只在受控容器网络内使用，不要映射到公网或加到 Nginx；`.env` 保持仅管理员可读。

@@ -21,17 +21,21 @@ struct Service {
     runtime: Arc<Runtime>,
     server: JoinHandle<()>,
     dir: tempfile::TempDir,
+    database: test_harness::IsolatedDatabase,
     client: reqwest::Client,
 }
 
 impl Service {
-    async fn start(token: Option<&str>, quota: Value) -> Self {
+    /// A fresh loopback fixture database per service, so the listing only
+    /// ever contains synthetic accounts.
+    async fn start(token: Option<&str>, quota: Value, seed: Option<&str>) -> Self {
+        let database = test_harness::IsolatedDatabase::new("settlement", None, seed).await;
         let dir = tempfile::tempdir().expect("owned settlement state directory");
         write_quota(&dir, &quota);
         let settings = Settings {
             settlement_token: Token::parse(token).expect("fixture token format"),
             ..test_harness::runtime_settings(
-                std::env::var("DATABASE_URL").expect("server_test.py provides DATABASE_URL"),
+                database.runtime_url("settlement_runtime"),
                 dir.path(),
                 "http://127.0.0.1:9",
             )
@@ -47,6 +51,7 @@ impl Service {
             runtime,
             server,
             dir,
+            database,
             client,
         }
     }
@@ -67,10 +72,12 @@ impl Service {
         }
     }
 
-    async fn close(self) {
+    async fn close(mut self) {
         self.server.abort();
         let _ = self.server.await;
         self.runtime.close().await;
+        drop(self.runtime);
+        self.database.close(true).await;
         drop(self.dir);
     }
 }
@@ -141,7 +148,7 @@ fn settlement_token_is_validated_at_startup() {
 
 #[tokio::test]
 async fn unset_token_leaves_the_route_undefined() {
-    let service = Service::start(None, json!({"seconds": 60, "accounts": {}})).await;
+    let service = Service::start(None, json!({"seconds": 60, "accounts": {}}), None).await;
     let unknown = service
         .send(Method::GET, "/api/internal/v1/settlement/unknown", &[])
         .await;
@@ -175,10 +182,9 @@ async fn configured_route_authenticates_and_lists_effective_credentials() {
         "8808": "nap_fixture_oauth_token",
         "8810": "nap_fixture_standalone_token",
     }});
-    let service = Service::start(Some(TOKEN), quota).await;
     // Rows go in out of ID order so the listing's ordering is observable.
-    sqlx::query(
-        r#"INSERT INTO accounts (id,name,platform,type,credentials,extra,parent_account_id,deleted_at) VALUES
+    let seed = r#"INSERT INTO accounts (id,name,platform,type,credentials,extra,parent_account_id,deleted_at) VALUES
+        (8812,'fixture-malformed-parent','openai','apikey','{"base_url":"https://upstream-h.example.invalid","api_key":"sk-fixture-malformed"}','{"parent_account_id":"not-a-number"}',NULL,NULL),
         (8810,'fixture-standalone','anthropic','apikey','{"base_url":"https://upstream-b.example.invalid","api_key":"sk-fixture-standalone"}','{}',NULL,NULL),
         (8808,'fixture-oauth','openai','oauth','{"base_url":"https://upstream-c.example.invalid","api_key":"sk-fixture-oauth"}','{}',NULL,NULL),
         (8803,'fixture-extra-child','openai','apikey','{}','{"parent_account_id":"8801"}',NULL,NULL),
@@ -189,11 +195,8 @@ async fn configured_route_authenticates_and_lists_effective_credentials() {
         (8811,'fixture-slash-url','openai','apikey','{"base_url":"/","api_key":"sk-fixture-slash"}','{}',NULL,NULL),
         (8807,'fixture-deleted-parent','openai','apikey','{"base_url":"https://upstream-e.example.invalid","api_key":"sk-fixture-deleted-parent"}','{}',NULL,now()),
         (8806,'fixture-orphan-child','openai','apikey','{"base_url":"https://upstream-f.example.invalid","api_key":"sk-fixture-orphan"}','{}',8807,NULL),
-        (8809,'fixture-deleted','openai','apikey','{"base_url":"https://upstream-g.example.invalid","api_key":"sk-fixture-deleted"}','{}',NULL,now())"#,
-    )
-    .execute(&service.runtime.db.pool)
-    .await
-    .unwrap();
+        (8809,'fixture-deleted','openai','apikey','{"base_url":"https://upstream-g.example.invalid","api_key":"sk-fixture-deleted"}','{}',NULL,now())"#;
+    let service = Service::start(Some(TOKEN), quota, Some(seed)).await;
 
     let wrong = bearer(WRONG_TOKEN);
     let short = bearer(&TOKEN[..TOKEN.len() - 1]);
@@ -283,17 +286,20 @@ async fn configured_route_authenticates_and_lists_effective_credentials() {
         r#"{"accounts":[{"account_id":8801,"name":"fixture-parent","platform":"openai","parent_account_id":null,"base_url":"https://upstream-a.example.invalid","api_key":"sk-fixture-parent","access_token":"nap_fixture_parent_token"}"#
     ));
 
-    // A malformed saved token fails the read without echoing any secret.
-    write_quota(
-        &service.dir,
-        &json!({"seconds": 60, "accounts": {"8801": "nap fixture leaked value"}}),
-    );
-    let broken = service
-        .send(Method::GET, PATH, &[("authorization", auth.as_str())])
-        .await;
-    assert_eq!(broken.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(broken.header(header::CACHE_CONTROL), Some("no-store"));
-    assert!(!broken.body.contains("fixture") && !broken.body.contains("sk-"));
+    // A malformed saved token, or a token map replaced by another shape,
+    // fails the read without echoing any secret.
+    for quota in [
+        json!({"seconds": 60, "accounts": {"8801": "nap fixture leaked value"}}),
+        json!({"seconds": 60, "accounts": ["nap_fixture_parent_token"]}),
+    ] {
+        write_quota(&service.dir, &quota);
+        let broken = service
+            .send(Method::GET, PATH, &[("authorization", auth.as_str())])
+            .await;
+        assert_eq!(broken.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(broken.header(header::CACHE_CONTROL), Some("no-store"));
+        assert!(!broken.body.contains("fixture") && !broken.body.contains("sk-"));
+    }
 
     // Desktop routes keep their own authentication and envelope.
     let desktop = service
@@ -305,10 +311,5 @@ async fn configured_route_authenticates_and_lists_effective_credentials() {
         .await;
     assert_eq!(desktop.status, StatusCode::UNAUTHORIZED);
     assert!(desktop.header("x-request-id").is_some());
-
-    sqlx::query("DELETE FROM accounts WHERE id BETWEEN 8801 AND 8811")
-        .execute(&service.runtime.db.pool)
-        .await
-        .unwrap();
     service.close().await;
 }

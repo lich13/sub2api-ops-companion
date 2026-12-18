@@ -354,6 +354,9 @@ impl Service {
     /// Saved account access tokens, all read from one snapshot of the config.
     pub(crate) fn access_tokens(&self) -> Result<impl Fn(i64) -> Result<Option<String>>> {
         let raw = self.config.read_shared()?;
+        if !raw["accounts"].is_object() {
+            return Err(Error::new(503, "余额查询配置无效"));
+        }
         Ok(move |id| token(&raw, id))
     }
 
