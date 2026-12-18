@@ -21,7 +21,9 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 const TOKEN: &str = "feed-token-0001";
+const API_KEY: &str = "sk-feed-key-0001";
 const RATE_KEY: &str = "sk-rate-key-0001";
+const COMPANION_TOKEN: &str = "companion-token-0001";
 const QUOTA_PER_UNIT: i64 = 500_000;
 
 #[derive(Default)]
@@ -44,6 +46,12 @@ struct Feed {
     wrong_page: bool,
     /// Listings spanning more seconds than this report the 10000-row cap.
     cap_window: Option<i64>,
+    /// Behave like a sub2api upstream: no new-api `/api/status`.
+    sub2api: bool,
+    /// `/v1/usage` daily rows.
+    daily: Vec<Value>,
+    /// Answer key-mode listings with 429 and `Retry-After`.
+    limit_key: bool,
 }
 
 type Shared = Arc<Mutex<Feed>>;
@@ -60,7 +68,9 @@ impl FakeUpstream {
         let router = Router::new()
             .route("/api/status", get(status))
             .route("/api/log/self", get(logs))
+            .route("/api/log/token", get(key_logs))
             .route("/v1/sub2api/billing", get(billing))
+            .route("/v1/usage", get(usage))
             .with_state(feed.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -72,6 +82,11 @@ impl FakeUpstream {
             feed,
             task,
         }
+    }
+    async fn sub2api() -> Self {
+        let upstream = Self::start().await;
+        upstream.with(|f| f.sub2api = true);
+        upstream
     }
     fn with<R>(&self, change: impl FnOnce(&mut Feed) -> R) -> R {
         change(&mut self.feed.lock().unwrap())
@@ -88,11 +103,18 @@ impl Drop for FakeUpstream {
 }
 
 async fn status(State(feed): State<Shared>, uri: Uri) -> Response {
-    let (huge, per_unit) = {
+    let (huge, per_unit, sub2api) = {
         let mut feed = feed.lock().unwrap();
         feed.requests.push(uri.to_string());
-        (feed.huge_status, feed.per_unit.unwrap_or(QUOTA_PER_UNIT))
+        (
+            feed.huge_status,
+            feed.per_unit.unwrap_or(QUOTA_PER_UNIT),
+            feed.sub2api,
+        )
     };
+    if sub2api {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if huge {
         let chunks = (0..17).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![b' '; 1 << 20])));
         return Body::from_stream(futures_util::stream::iter(chunks)).into_response();
@@ -189,6 +211,93 @@ fn list_logs(feed: &mut Feed, uri: &Uri, headers: &HeaderMap) -> (StatusCode, Js
         Json(
             json!({"success":true,"message":"","data":{"items":items,"total":total,"page":reported_page,"page_size":size}}),
         ),
+    )
+}
+
+/// new-api key mode: the key's latest consumption rows, newest first, at most 1000.
+async fn key_logs(State(feed): State<Shared>, uri: Uri, headers: HeaderMap) -> Response {
+    let mut feed = feed.lock().unwrap();
+    feed.requests.push(uri.to_string());
+    if feed.limit_key {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "30")],
+            Json(json!({})),
+        )
+            .into_response();
+    }
+    if !bearer(&headers, API_KEY) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"success":false}))).into_response();
+    }
+    let mut items = feed.consumption.clone();
+    items.sort_by_key(|item| std::cmp::Reverse(item["created_at"].as_i64().unwrap()));
+    items.truncate(1000);
+    Json(json!({"success":true,"message":"","data":items})).into_response()
+}
+
+async fn usage(
+    State(feed): State<Shared>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    let mut feed = feed.lock().unwrap();
+    feed.requests.push(uri.to_string());
+    if !bearer(&headers, RATE_KEY) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({})));
+    }
+    (StatusCode::OK, Json(json!({"daily_usage": feed.daily})))
+}
+
+type Listing = Arc<Mutex<Vec<Value>>>;
+
+/// Sub2Ops stand-in serving the credential list under a base path.
+struct FakeCompanion {
+    url: String,
+    accounts: Listing,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeCompanion {
+    async fn start() -> Self {
+        let accounts: Listing = Arc::default();
+        let router = Router::new()
+            .route(
+                "/ops/api/internal/v1/settlement/upstream-credentials",
+                get(credentials),
+            )
+            .with_state(accounts.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        Self {
+            url: format!("http://{address}/ops"),
+            accounts,
+            task,
+        }
+    }
+}
+
+impl Drop for FakeCompanion {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn credentials(
+    State(accounts): State<Listing>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    if !bearer(&headers, COMPANION_TOKEN) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"accounts": accounts.lock().unwrap().clone()})),
     )
 }
 
@@ -329,8 +438,7 @@ fn local_source(clock: &Clock) -> Value {
 }
 
 /// Upstream rows for account 600: two ID matches (one Anthropic, one refunded),
-/// one token fallback with OpenAI cache semantics, one upstream-only row and a
-/// row for another token that the token filter must exclude.
+/// one token fallback with OpenAI cache semantics and one upstream-only row.
 fn account_600_feed(clock: &Clock, feed: &mut Feed) {
     feed.consumption = vec![
         consumption(
@@ -352,9 +460,6 @@ fn account_600_feed(clock: &Clock, feed: &mut Feed) {
         ),
         consumption("req-x", clock.unix(300), 100_000, 999, 1, json!({})),
     ];
-    let mut foreign = consumption("foreign-token", clock.unix(200), 900_000, 1, 1, json!({}));
-    foreign["token_name"] = json!("2");
-    feed.consumption.push(foreign);
     feed.refunds = vec![refund("req-b", clock.unix(3000), 500_000)];
 }
 
@@ -362,6 +467,7 @@ struct Setup {
     clock: Clock,
     harness: HttpHarness,
     admin: Session,
+    companion: FakeCompanion,
 }
 
 async fn setup() -> Setup {
@@ -372,6 +478,7 @@ async fn setup() -> Setup {
         clock,
         harness,
         admin,
+        companion: FakeCompanion::start().await,
     }
 }
 
@@ -401,19 +508,58 @@ impl Setup {
         assert_eq!(status, StatusCode::OK, "{path}: {value}");
         value
     }
-    async fn put_source(&self, account: i64, body: Value) -> Value {
-        self.ok(Method::PUT, &format!("upstream-sources/{account}"), body)
-            .await
+    /// List an account in the fake Sub2Ops, replacing an earlier entry.
+    fn list(&self, account: i64, base: &str, api_key: &str, access_token: Option<&str>) {
+        let mut accounts = self.companion.accounts.lock().unwrap();
+        accounts.retain(|a| a["account_id"] != account);
+        accounts.push(json!({
+            "account_id": account, "name": format!("Upstream fixture {account}"),
+            "platform": "openai", "parent_account_id": null, "base_url": base,
+            "api_key": api_key, "access_token": access_token,
+        }));
     }
-    async fn new_api_source(&self, account: i64, upstream: &FakeUpstream) -> Value {
-        self.put_source(
-            account,
-            json!({
-                "version": null, "kind": "new_api", "base_url": upstream.base,
-                "credential": TOKEN, "token_name": "1", "user_id": null, "enabled": true,
-            }),
-        )
+    fn unlist(&self, account: i64) {
+        self.companion
+            .accounts
+            .lock()
+            .unwrap()
+            .retain(|a| a["account_id"] != account);
+    }
+    async fn discover_with(&self, token: &str) -> settlement::error::Result<Value> {
+        let service = &self.harness.app.service;
+        let companion = upstream::Companion::new(&self.companion.url, token).unwrap();
+        service.upstream.discover(&service.store, &companion).await
+    }
+    async fn discover(&self) -> Value {
+        self.discover_with(COMPANION_TOKEN).await.unwrap()
+    }
+    async fn source(&self, account: i64) -> Value {
+        self.rows(&format!(
+            "SELECT kind,base_url,auth,credential,access_token,enabled,version,generation FROM upstream_sources WHERE account_id={account}"
+        ))
         .await
+        .into_iter()
+        .next()
+        .unwrap_or(Value::Null)
+    }
+    async fn discovery(&self, account: i64) -> Value {
+        let (_, view) = self.harness.get(&self.admin, "operations/status").await;
+        view["upstream_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["account_id"] == account)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+    /// A new-api account listed with token and key and found by discovery, which
+    /// only looks at root accounts with an open cycle: create the cycle first.
+    async fn new_api_source(&self, account: i64, upstream: &FakeUpstream) -> Value {
+        self.list(account, &upstream.base, API_KEY, Some(TOKEN));
+        self.discover().await;
+        let source = self.source(account).await;
+        assert_eq!(source["kind"], "new_api", "{source}");
+        source
     }
     async fn create_cycle(&self, account: i64, cost: &str, start: i64) -> i64 {
         self.ok(
@@ -492,168 +638,137 @@ fn allocation(calc: &Value, user: i64) -> Value {
 }
 
 #[tokio::test]
-async fn source_settings_are_admin_only_versioned_and_never_echo_credentials() {
+async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     let s = setup().await;
-    let feed = FakeUpstream::start().await;
-    let payer = s.harness.login("fixture-payer-token", 3).await;
-    let body = |version: Value, kind: &str, credential: Option<&str>| {
-        let mut body = json!({
-            "version": version, "kind": kind, "base_url": format!("{}/", feed.base),
-            "token_name": " 1 ", "user_id": null, "enabled": true,
-        });
-        if let Some(credential) = credential {
-            body["credential"] = json!(credential);
-        }
-        body
-    };
-    let (status, _) = s
-        .write_as(
-            &payer,
-            Method::PUT,
-            "upstream-sources/600",
-            body(Value::Null, "new_api", Some(TOKEN)),
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    for account in [601, 999] {
-        let (status, value) = s
-            .write(
-                Method::PUT,
-                &format!("upstream-sources/{account}"),
-                body(Value::Null, "new_api", Some(TOKEN)),
-            )
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let newapi = FakeUpstream::start().await;
+    let rate = FakeUpstream::sub2api().await;
+    rate.with(|f| f.rate = Some(rate_body(s.clock.at(30))));
+    for account in [600, 700, 800, 900] {
+        s.create_cycle(account, "1.00", 0).await;
     }
-    let (status, value) = s
-        .write(
-            Method::PUT,
-            "upstream-sources/800",
-            body(Value::Null, "sub2api_rate", None),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(value["detail"], "需要填写 sk 密钥");
-    let mut insecure = body(Value::Null, "new_api", Some(TOKEN));
-    insecure["base_url"] = json!("http://example.invalid");
-    let (status, _) = s.write(Method::PUT, "upstream-sources/600", insecure).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let spaced = body(Value::Null, "new_api", Some("has space"));
-    let (status, value) = s.write(Method::PUT, "upstream-sources/600", spaced).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(!value.to_string().contains("has space"));
+    s.list(600, &format!("{}/v1/", newapi.base), API_KEY, Some(TOKEN));
+    // A child account is never in scope; 700 is in scope but not listed.
+    s.list(601, &newapi.base, API_KEY, None);
+    s.list(800, &rate.base, RATE_KEY, None);
+    // Neither protocol accepts this key: unsupported, not an error.
+    s.list(900, &rate.base, "sk-unknown-0001", None);
 
-    let created = s
-        .put_source(600, body(Value::Null, "new_api", Some(TOKEN)))
-        .await;
-    assert_eq!(created["version"], 1);
-    assert_eq!(created["has_credential"], true);
-    assert_eq!(created["base_url"], feed.base);
-    assert_eq!(created["token_name"], "1");
-    assert_eq!(created["account_name"], "Upstream fixture 600");
-    assert!(created.get("credential").is_none());
-    let (status, _) = s
-        .write(
-            Method::PUT,
-            "upstream-sources/600",
-            body(Value::Null, "new_api", Some(TOKEN)),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let sealed = s
-        .rows("SELECT credential FROM upstream_sources WHERE account_id=600")
-        .await[0]["credential"]
-        .clone();
-    assert_ne!(sealed, json!(TOKEN));
-
-    let kept = s.put_source(600, body(json!(1), "new_api", Some(""))).await;
-    assert_eq!(kept["version"], 2);
-    assert_eq!(kept["has_credential"], true);
+    let error = s.discover_with("wrong-token").await.unwrap_err();
+    assert_eq!(error.status, 503);
+    assert!(s.rows("SELECT * FROM upstream_sources").await.is_empty());
+    let (_, status_view) = s.harness.get(&s.admin, "operations/status").await;
     assert_eq!(
-        s.rows("SELECT credential FROM upstream_sources WHERE account_id=600")
-            .await[0]["credential"],
-        sealed
+        status_view["upstream_companion"]["last_error_code"],
+        "http_401"
     );
-    let (status, value) = s
-        .write(
-            Method::PUT,
-            "upstream-sources/600",
-            body(json!(2), "sub2api_rate", None),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(value["detail"], "需要填写 sk 密钥");
-    let switched = s
-        .put_source(600, body(json!(2), "sub2api_rate", Some(RATE_KEY)))
-        .await;
-    assert_eq!(switched["kind"], "sub2api_rate");
-    let back = s.put_source(600, body(json!(3), "new_api", None)).await;
-    assert_eq!(back["has_credential"], false);
-    assert_eq!(back["version"], 4);
-
-    let (_, status_view) = s.harness.get(&s.admin, "operations/status").await;
-    let sources = status_view["upstream_sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 1);
-    for key in [
-        "account_id",
-        "account_name",
-        "kind",
-        "base_url",
-        "has_credential",
-        "token_name",
-        "user_id",
-        "enabled",
-        "version",
-        "updated_at",
-        "covered_from",
-        "covered_until",
-        "last_attempt_at",
-        "last_success_at",
-        "last_error_code",
-        "latest_rate",
-        "latest_record_at",
-    ] {
-        assert!(sources[0].get(key).is_some(), "missing {key}");
-    }
-    let (status, _) = s.harness.get(&payer, "operations/status").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let (status, _) = s
-        .write(
-            Method::DELETE,
-            "upstream-sources/600",
-            json!({"version": 3}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let deleted = s
-        .ok(
-            Method::DELETE,
-            "upstream-sources/600",
-            json!({"version": 4}),
-        )
-        .await;
-    assert_eq!(deleted["deleted"], true);
-    let (_, status_view) = s.harness.get(&s.admin, "operations/status").await;
     assert_eq!(status_view["upstream_sources"], json!([]));
 
-    let audit = s
-        .rows("SELECT action,payload FROM audit WHERE action LIKE 'upstream_source_%' ORDER BY id")
-        .await;
-    assert_eq!(audit.len(), 5);
-    assert_eq!(audit[4]["action"], "upstream_source_deleted");
-    let saved: Value = serde_json::from_str(audit[0]["payload"].as_str().unwrap()).unwrap();
-    assert_eq!(saved["base_url_host"], "127.0.0.1");
-    assert_eq!(saved["credential_updated"], true);
-    for table in ["audit", "requests"] {
+    let counts = s.discover().await;
+    assert_eq!(
+        counts,
+        json!({"listed": 4, "statuses": {"ok": 2, "unsupported": 1}})
+    );
+    let (_, status_view) = s.harness.get(&s.admin, "operations/status").await;
+    assert!(status_view["upstream_companion"]["last_error_code"].is_null());
+    assert_eq!(status_view["upstream_companion"]["accounts"], 4);
+    let sources = status_view["upstream_sources"].as_array().unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|r| r["account_id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [600, 800, 900]
+    );
+    for row in sources {
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "account_id",
+                "account_name",
+                "auth",
+                "checked_at",
+                "covered_from",
+                "covered_until",
+                "daily_days",
+                "discovery",
+                "discovery_error",
+                "generation",
+                "kind",
+                "last_error_code",
+                "last_success_at",
+                "latest_rate",
+                "latest_record_at",
+                "origin",
+                "refunds_available",
+            ]
+        );
+    }
+    let found = &sources[0];
+    assert_eq!(found["account_name"], "Upstream fixture 600");
+    assert_eq!(found["kind"], "new_api");
+    assert_eq!(found["auth"], "access_token");
+    assert_eq!(found["discovery"], "ok");
+    assert_eq!(found["origin"], newapi.base);
+    assert_eq!(found["refunds_available"], true);
+    assert!(found["daily_days"].is_null());
+    assert!(found["generation"].is_i64());
+    assert!(!found["checked_at"].is_null());
+    let rated = &sources[1];
+    assert_eq!(rated["kind"], "sub2api_rate");
+    assert_eq!(rated["auth"], "api_key");
+    assert_eq!(rated["refunds_available"], false);
+    assert_eq!(rated["daily_days"], 0);
+    let unsupported = &sources[2];
+    assert_eq!(unsupported["discovery"], "unsupported");
+    assert!(unsupported["kind"].is_null() && unsupported["auth"].is_null());
+    assert!(unsupported["generation"].is_null());
+    assert!(unsupported["discovery_error"].is_null());
+    assert_eq!(unsupported["origin"], rate.base);
+    // The `/v1` suffix stays on the stored address; new-api paths drop it.
+    assert_eq!(
+        s.source(600).await["base_url"],
+        format!("{}/v1", newapi.base)
+    );
+    assert!(newapi.requests().iter().any(|r| r == "/api/status"));
+    assert!(newapi.requests().iter().all(|r| !r.starts_with("/v1/")));
+
+    let secrets = [TOKEN, API_KEY, RATE_KEY, "sk-unknown-0001", COMPANION_TOKEN];
+    let mut texts = vec![status_view.to_string()];
+    for table in [
+        "upstream_sources",
+        "upstream_discovery",
+        "audit",
+        "requests",
+    ] {
         for row in s.rows(&format!("SELECT * FROM {table}")).await {
-            let text = row.to_string();
-            assert!(
-                !text.contains(TOKEN) && !text.contains(RATE_KEY),
-                "{table}: {text}"
-            );
+            texts.push(row.to_string());
         }
     }
+    for text in &texts {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    let stored = s.source(600).await;
+    assert!(stored["credential"].is_string() && stored["access_token"].is_string());
+
+    // Sources are no longer edited by hand.
+    for method in [Method::PUT, Method::DELETE] {
+        let (status, _) = s
+            .write(method, "upstream-sources/600", json!({"version": 1}))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let payer = s.harness.login("fixture-payer-token", 3).await;
+    let (status, _) = s.harness.get(&payer, "operations/status").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -661,8 +776,8 @@ async fn new_api_feed_weights_partial_matches_and_freezes_the_settlement_snapsho
     let s = setup().await;
     let feed = FakeUpstream::start().await;
     feed.with(|f| account_600_feed(&s.clock, f));
-    s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
 
     let preview = s.preview(&[cycle], 3600).await;
     let calc = &preview["cycles"][0];
@@ -672,6 +787,11 @@ async fn new_api_feed_weights_partial_matches_and_freezes_the_settlement_snapsho
     assert_eq!(summary["status"], "partial", "{calc}");
     assert_eq!(summary["basis"], "auto");
     assert_eq!(summary["available"], true);
+    assert_eq!(summary["auth"], "access_token");
+    assert_eq!(summary["refunds_available"], true);
+    assert_eq!(summary["tool_amount"], "0");
+    assert_eq!(summary["tool_count"], 0);
+    assert_eq!(summary["daily_matched_count"], 0);
     assert_eq!(summary["matched_count"], 3);
     assert_eq!(summary["matched_local_amount"], "8");
     assert_eq!(summary["matched_upstream_amount"], "3.5");
@@ -695,6 +815,7 @@ async fn new_api_feed_weights_partial_matches_and_freezes_the_settlement_snapsho
         assert_eq!(row["consumption"], local, "{row}");
         assert_eq!(row["upstream_amount"], matched, "{row}");
         assert_eq!(row["estimated_amount"], estimated, "{row}");
+        assert_eq!(row["tool_amount"], "0", "{row}");
     }
 
     let records = s
@@ -724,7 +845,7 @@ async fn new_api_feed_weights_partial_matches_and_freezes_the_settlement_snapsho
         .into_iter()
         .filter(|r| r.starts_with("/api/log/self"))
         .collect();
-    assert!(log_requests.iter().all(|r| r.contains("token_name=1")));
+    assert!(log_requests.iter().all(|r| !r.contains("token_name")));
     assert!(log_requests.iter().any(|r| r.contains("type=6")));
 
     let (_, overview) = s.harness.get(&s.admin, "overview").await;
@@ -800,8 +921,8 @@ async fn refund_fetched_after_preview_requires_a_new_preview() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
     feed.with(|f| account_600_feed(&s.clock, f));
-    s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
     let preview = s.preview(&[cycle], 3600).await;
     assert_eq!(preview["cycles"][0]["can_settle"], true);
 
@@ -850,8 +971,8 @@ async fn failed_or_lagging_fetches_block_settlement_until_refetched() {
         account_600_feed(&s.clock, f);
         f.fail_logs = true;
     });
-    s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
 
     let blocked = s.preview(&[cycle], 3600).await;
     let calc = &blocked["cycles"][0];
@@ -928,8 +1049,8 @@ async fn pagination_requires_every_page_and_overlap_refetches_are_idempotent() {
         }
         f.fail_on_page = Some(2);
     });
-    s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
     assert!(!s.refresh(600).await);
     assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
     assert!(
@@ -975,15 +1096,9 @@ async fn pagination_requires_every_page_and_overlap_refetches_are_idempotent() {
 #[tokio::test]
 async fn rate_spans_extend_on_equal_close_observations_and_estimate_gaps() {
     let s = setup().await;
-    let feed = FakeUpstream::start().await;
-    s.put_source(
-        800,
-        json!({
-            "version": null, "kind": "sub2api_rate", "base_url": feed.base,
-            "credential": RATE_KEY, "token_name": null, "user_id": null, "enabled": true,
-        }),
-    )
-    .await;
+    let feed = FakeUpstream::sub2api().await;
+    let cycle = s.create_cycle(800, "10.00", 0).await;
+    rate_source(&s, 800, &feed).await;
     let observe = |offset: i64, rate: &str| {
         let observed = s.clock.at(offset).replace(".000000+00:00", ".407128564Z");
         feed.with(|f| {
@@ -1010,13 +1125,12 @@ async fn rate_spans_extend_on_equal_close_observations_and_estimate_gaps() {
             json!({"rate":"0.08","start_at":at(760),"end_at":at(760)}),
         ]
     );
-    assert!(
-        feed.requests()
+    assert!(feed.requests().iter().all(|r| {
+        ["/api/status", "/v1/sub2api/billing", "/v1/usage"]
             .iter()
-            .all(|r| r.starts_with("/v1/sub2api/billing"))
-    );
+            .any(|path| r.starts_with(path))
+    }));
 
-    let cycle = s.create_cycle(800, "10.00", 0).await;
     let preview = s.preview(&[cycle], 3600).await;
     let calc = &preview["cycles"][0];
     assert_eq!(calc["upstream"]["kind"], "sub2api_rate");
@@ -1049,12 +1163,12 @@ async fn fallback_statuses_and_blocked_estimates_follow_matching_results() {
             json!({}),
         )];
     });
-    s.new_api_source(700, &empty).await;
-    s.new_api_source(600, &zero).await;
-    s.new_api_source(900, &blocked).await;
     let none = s.create_cycle(700, "10.00", -3600).await;
     let zeroed = s.create_cycle(600, "90.00", 0).await;
     let stuck = s.create_cycle(900, "10.00", 0).await;
+    s.new_api_source(700, &empty).await;
+    s.new_api_source(600, &zero).await;
+    s.new_api_source(900, &blocked).await;
     let preview = s.preview(&[none, zeroed, stuck], 3600).await;
     let by_id = |id: i64| {
         preview["cycles"]
@@ -1106,8 +1220,8 @@ async fn basis_switches_respect_csv_precedence_disable_and_delete() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
     feed.with(|f| account_600_feed(&s.clock, f));
-    let created = s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
 
     let (status, _) = s.edit_basis(cycle, 600, "315.00", "manual").await;
     assert_eq!(status, StatusCode::OK);
@@ -1158,37 +1272,31 @@ async fn basis_switches_respect_csv_precedence_disable_and_delete() {
     let restored = s.preview(&[cycle], 3600).await;
     assert_eq!(restored["cycles"][0]["upstream"]["status"], "partial");
 
-    // Disabled sources are neither polled nor applied; settings apply without restart.
-    let mut disabled = json!({
-        "version": created["version"], "kind": "new_api", "base_url": feed.base,
-        "token_name": "1", "user_id": null, "enabled": false,
-    });
-    let saved = s.put_source(600, disabled.clone()).await;
+    // Accounts that leave the Sub2Ops list are neither polled nor applied.
+    s.unlist(600);
+    s.discover().await;
+    assert_eq!(s.source(600).await["enabled"], 0);
+    let found = s.discovery(600).await;
+    assert_eq!(found["discovery"], "disabled");
+    assert_eq!(found["discovery_error"], "not_listed");
+    assert!(found["kind"].is_null());
     let before = feed.requests().len();
     s.harness.app.service.upstream_tick().await.unwrap();
     assert_eq!(feed.requests().len(), before);
     let off = s.preview(&[cycle], 3600).await;
     assert!(off["cycles"][0].get("upstream").is_none());
-    disabled["version"] = saved["version"].clone();
-    disabled["enabled"] = json!(true);
-    let enabled = s.put_source(600, disabled).await;
-    let on = s.preview(&[cycle], 3600).await;
-    assert_eq!(on["cycles"][0]["upstream"]["status"], "partial");
-    s.ok(
-        Method::DELETE,
-        "upstream-sources/600",
-        json!({"version": enabled["version"]}),
-    )
-    .await;
-    let gone = s.preview(&[cycle], 3600).await;
-    assert!(gone["cycles"][0].get("upstream").is_none());
-    assert_eq!(allocation(&gone["cycles"][0], 3)["amount_fen"], 10500);
+    assert_eq!(allocation(&off["cycles"][0], 3)["amount_fen"], 10500);
     assert!(
         !s.rows("SELECT * FROM upstream_records WHERE account_id=600")
             .await
             .is_empty(),
-        "deleting a source keeps fetched rows"
+        "disabling a source keeps fetched rows"
     );
+    // Listed again, the same feed resumes.
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let on = s.preview(&[cycle], 3600).await;
+    assert_eq!(on["cycles"][0]["upstream"]["status"], "partial");
 }
 
 #[tokio::test]
@@ -1228,17 +1336,10 @@ async fn sanitized_production_sample_parses_tokens_amounts_and_refund_keys() {
             }
         }
     });
-    s.put_source(
-        600,
-        json!({
-            "version": null, "kind": "new_api", "base_url": feed.base,
-            "credential": TOKEN, "token_name": "sample-token", "user_id": null, "enabled": true,
-        }),
-    )
-    .await;
     let earliest = *shifted_times.iter().min().unwrap();
     s.create_cycle(600, "1.00", earliest - s.clock.base - 60)
         .await;
+    s.new_api_source(600, &feed).await;
     assert!(s.refresh(600).await);
     let first = &s
         .rows("SELECT * FROM upstream_records WHERE request_id LIKE '%sample01'")
@@ -1312,14 +1413,16 @@ async fn import(
     .await
 }
 
-async fn import_only_source(s: &Setup, account: i64, base: &str) {
-    s.put_source(
-        account,
-        json!({
-            "version": null, "kind": "new_api", "base_url": base,
-            "token_name": null, "user_id": null, "enabled": true,
-        }),
-    )
+/// A new-api source without credentials, as an upgraded ledger may hold one:
+/// CSV imports land there and it is never polled.
+async fn import_only_source(s: &Setup, account: i64, base: &str, token_name: Option<&str>) {
+    s.execute("UPDATE upstream_sequence SET value=value+1 WHERE id=1")
+        .await;
+    let token_name = token_name.map_or("NULL".to_owned(), |name| format!("'{name}'"));
+    s.execute(&format!(
+        "INSERT INTO upstream_sources(account_id,kind,base_url,token_name,version,generation,created_at,updated_at) \
+         SELECT {account},'new_api','{base}',{token_name},value,value,'2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00' FROM upstream_sequence"
+    ))
     .await;
 }
 
@@ -1327,7 +1430,7 @@ async fn import_only_source(s: &Setup, account: i64, base: &str) {
 async fn csv_import_converts_local_time_filters_types_and_is_idempotent() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
-    import_only_source(&s, 600, &feed.base).await;
+    import_only_source(&s, 600, &feed.base, None).await;
     let summary = import(&s, 600, SAMPLE_CSV, None).await.unwrap();
     assert_eq!(
         summary,
@@ -1355,6 +1458,13 @@ async fn csv_import_converts_local_time_filters_types_and_is_idempotent() {
     assert_eq!(records[0]["cache_read_tokens"], 124_079);
     assert_eq!(records[0]["output_tokens"], 2144);
     assert_eq!(records[0]["amount"], "0.022862");
+    assert_eq!(records[0]["tool_amount"], "0");
+    // 「详情」 carries the tool-call fee of the second request.
+    assert_eq!(
+        records[1]["request_id"],
+        "20261218023600003500000000sampleA02"
+    );
+    assert_eq!(records[1]["tool_amount"], "0.0015");
     let refund_at = time::parse("2026-12-17T09:51:37Z")
         .unwrap()
         .unix_timestamp();
@@ -1407,7 +1517,7 @@ async fn csv_import_converts_local_time_filters_types_and_is_idempotent() {
 async fn csv_import_rejects_whole_files_and_non_new_api_sources() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
-    import_only_source(&s, 900, &feed.base).await;
+    import_only_source(&s, 900, &feed.base, None).await;
     let broken = SAMPLE_CSV.replace("$0.020312", "$0.0203121");
     let error = import(&s, 900, &broken, None).await.unwrap_err();
     assert_eq!(error.message, "第 3 行字段「费用」无效");
@@ -1424,18 +1534,17 @@ async fn csv_import_rejects_whole_files_and_non_new_api_sources() {
     .await
     .unwrap_err();
     assert!(error.message.contains("请求 ID"));
+    let error = import(&s, 900, &SAMPLE_CSV.replace("＄0.001500", "＄1.2.3"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "第 3 行字段「详情」无效");
     assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
     assert!(s.rows("SELECT * FROM upstream_refunds").await.is_empty());
     assert!(s.rows("SELECT * FROM upstream_state").await.is_empty());
 
-    s.put_source(
-        800,
-        json!({
-            "version": null, "kind": "sub2api_rate", "base_url": feed.base,
-            "credential": RATE_KEY, "token_name": null, "user_id": null, "enabled": true,
-        }),
-    )
-    .await;
+    let rate = FakeUpstream::sub2api().await;
+    s.create_cycle(800, "1.00", 0).await;
+    rate_source(&s, 800, &rate).await;
     for account in [700, 800] {
         assert_eq!(
             import(&s, account, SAMPLE_CSV, None)
@@ -1462,8 +1571,8 @@ async fn api_and_csv_record_the_same_refund_and_consumption_once() {
         )];
         f.refunds = vec![refund("req-b", s.clock.unix(3000), 94)];
     });
-    s.new_api_source(600, &feed).await;
     s.create_cycle(600, "1.00", 0).await;
+    s.new_api_source(600, &feed).await;
     assert!(s.refresh(600).await);
     let csv = format!(
         "{}\n\"{}\",\"消耗\",\"1\",\"g\",\"fixture-model\",\"是\",\"10\",\"20\",\"0\",\"0\",\"$0.004086\",\"1s\",\"\",\"req-b\",\"\"\n\"{}\",\"退款\",\"1\",\"g\",\"fixture-model\",\"否\",\"0\",\"0\",\"0\",\"0\",\"$0.000188\",\"\",\"\",\"req-b\",\"\"\n",
@@ -1559,18 +1668,6 @@ async fn current_state(s: &Setup, account: i64) -> Value {
     .unwrap_or(Value::Null)
 }
 
-fn source_body(version: &Value, kind: &str, base: &str, token_name: Value) -> Value {
-    json!({
-        "version": version, "kind": kind, "base_url": base,
-        "token_name": token_name, "user_id": null, "enabled": true,
-    })
-}
-
-fn with_credential(mut body: Value, credential: &str) -> Value {
-    body["credential"] = json!(credential);
-    body
-}
-
 fn rate_body(observed_at: String) -> Value {
     json!({
         "object": "sub2api.key_billing", "effective_rate_multiplier": 0.06,
@@ -1578,143 +1675,101 @@ fn rate_body(observed_at: String) -> Value {
     })
 }
 
+/// A sub2api account found by discovery (create its cycle first). Identification
+/// needs a billing answer; afterwards the fake serves the test's own rate again.
 async fn rate_source(s: &Setup, account: i64, feed: &FakeUpstream) -> Value {
-    s.put_source(
-        account,
-        with_credential(
-            source_body(&Value::Null, "sub2api_rate", &feed.base, Value::Null),
-            RATE_KEY,
-        ),
-    )
-    .await
+    let rate = feed.with(|f| f.rate.replace(rate_body(s.clock.at(0))));
+    s.list(account, &feed.base, RATE_KEY, None);
+    s.discover().await;
+    feed.with(|f| f.rate = rate);
+    let source = s.source(account).await;
+    assert_eq!(source["kind"], "sub2api_rate", "{source}");
+    source
 }
 
 #[tokio::test]
-async fn re_pointing_a_source_needs_a_new_credential_and_starts_a_new_generation() {
+async fn key_changes_keep_the_generation_and_new_origins_start_one() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
     let other = FakeUpstream::start().await;
     feed.with(|f| account_600_feed(&s.clock, f));
-    let created = s.new_api_source(600, &feed).await;
     let cycle = s.create_cycle(600, "315.00", 0).await;
+    let created = s.new_api_source(600, &feed).await;
     let first = s.preview(&[cycle], 3600).await;
     assert_eq!(first["cycles"][0]["upstream"]["status"], "partial");
 
-    // Another site: the stored token must not follow the address.
-    let (status, value) = s
-        .write(
-            Method::PUT,
-            "upstream-sources/600",
-            source_body(&created["version"], "new_api", &other.base, json!("1")),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
-    assert_eq!(value["detail"], "更换上游地址需要重新填写令牌");
-    // Same site, another path: the credential stays, the feed starts over.
-    let moved = s
-        .put_source(
-            600,
-            source_body(
-                &created["version"],
-                "new_api",
-                &format!("{}/relay", feed.base),
-                json!("1"),
-            ),
-        )
-        .await;
-    assert_eq!(moved["has_credential"], true);
-    assert_ne!(moved["generation"], created["generation"]);
-    assert!(moved["covered_until"].is_null());
-    // Another token on the original address: again a new generation, used alone.
-    let renamed = s
-        .put_source(
-            600,
-            source_body(&moved["version"], "new_api", &feed.base, json!("2")),
-        )
-        .await;
-    assert!(renamed["generation"].as_i64() > moved["generation"].as_i64());
+    // A new key keeps the feed and its version; only the sealed key changes.
+    s.list(600, &feed.base, "sk-feed-key-0002", Some(TOKEN));
+    s.discover().await;
+    let rekeyed = s.source(600).await;
+    assert_eq!(rekeyed["generation"], created["generation"]);
+    assert_eq!(rekeyed["version"], created["version"]);
+    assert_ne!(rekeyed["credential"], created["credential"]);
+    assert_eq!(rekeyed["access_token"], created["access_token"]);
+    // Without a token the feed reads with the key: same generation, new version.
+    s.list(600, &feed.base, "sk-feed-key-0002", None);
+    s.discover().await;
+    let keyed = s.source(600).await;
+    assert_eq!(keyed["generation"], created["generation"]);
+    assert_eq!(keyed["auth"], "api_key");
+    assert!(keyed["access_token"].is_null());
+    assert!(keyed["version"].as_i64() > created["version"].as_i64());
+    let preview = s.preview(&[cycle], 3600).await;
+    let summary = &preview["cycles"][0]["upstream"];
+    assert_eq!(summary["auth"], "api_key");
+    assert_eq!(summary["refunds_available"], false);
+
+    // Another site starts a new generation with its own coverage; old rows stay.
+    s.list(600, &other.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let moved = s.source(600).await;
+    assert!(moved["generation"].as_i64() > created["generation"].as_i64());
+    assert_eq!(moved["auth"], "access_token");
+    assert!(current_state(&s, 600).await["covered_until"].is_null());
     let preview = s.preview(&[cycle], 3600).await;
     let summary = &preview["cycles"][0]["upstream"];
     assert_eq!(summary["status"], "no_match", "{summary}");
     assert_eq!(summary["matched_count"], 0);
-    assert_eq!(summary["upstream_only_count"], 1);
-    assert_eq!(summary["upstream_only_amount"], "1.8");
     assert_eq!(
         s.rows(
             "SELECT generation,COUNT(*) AS n FROM upstream_records WHERE account_id=600 GROUP BY generation ORDER BY generation"
         )
         .await,
-        vec![
-            json!({"generation": created["generation"], "n": 4}),
-            json!({"generation": renamed["generation"], "n": 1}),
-        ]
+        vec![json!({"generation": created["generation"], "n": 4})]
     );
-    assert!(other.requests().is_empty());
-    // Switching back to the first token is still a new generation with its own coverage.
-    let back = s
-        .put_source(
-            600,
-            source_body(&renamed["version"], "new_api", &feed.base, json!("1")),
-        )
-        .await;
-    assert!(back["generation"].as_i64() > renamed["generation"].as_i64());
-    assert!(back["covered_until"].is_null());
 
-    // Import-only sources hold no credential and may move freely.
-    let import_only = s
-        .put_source(
-            700,
-            source_body(&Value::Null, "new_api", &feed.base, Value::Null),
-        )
-        .await;
-    let relocated = s
-        .put_source(
-            700,
-            source_body(&import_only["version"], "new_api", &other.base, Value::Null),
-        )
-        .await;
-    assert_eq!(relocated["has_credential"], false);
-
-    // Versions and generations are never reused after a delete.
-    s.ok(
-        Method::DELETE,
-        "upstream-sources/700",
-        json!({"version": relocated["version"]}),
-    )
-    .await;
-    let recreated = s
-        .put_source(
-            700,
-            with_credential(
-                source_body(&Value::Null, "new_api", &feed.base, Value::Null),
-                TOKEN,
-            ),
-        )
-        .await;
-    assert!(recreated["version"].as_i64() > relocated["version"].as_i64());
-    assert!(recreated["generation"].as_i64() > relocated["generation"].as_i64());
-    for (method, body) in [
-        (Method::DELETE, json!({"version": relocated["version"]})),
-        (
-            Method::PUT,
-            source_body(&relocated["version"], "new_api", &feed.base, Value::Null),
-        ),
-    ] {
-        let (status, _) = s.write(method, "upstream-sources/700", body).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-    }
+    // Gone from the list: disabled with its rows kept; listed again: it resumes.
+    s.unlist(600);
+    s.discover().await;
+    let off = s.source(600).await;
+    assert_eq!(off["enabled"], 0);
+    s.list(600, &other.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let back = s.source(600).await;
+    assert_eq!(back["enabled"], 1);
+    assert_eq!(back["generation"], moved["generation"]);
+    assert!(back["version"].as_i64() > off["version"].as_i64());
+    // Re-identified (new key) as neither protocol: unsupported, source disabled.
+    other.with(|f| f.sub2api = true);
+    s.list(600, &other.base, "sk-feed-key-0003", Some(TOKEN));
+    s.discover().await;
+    assert_eq!(s.source(600).await["enabled"], 0);
+    let found = s.discovery(600).await;
+    assert_eq!(found["discovery"], "unsupported");
+    assert!(found["kind"].is_null());
 }
 
 #[tokio::test]
 async fn fetches_started_before_a_source_change_are_discarded() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
+    let other = FakeUpstream::start().await;
     feed.with(|f| {
         account_600_feed(&s.clock, f);
         f.delay_ms = 300;
     });
-    let created = s.new_api_source(600, &feed).await;
     s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
     let service = &s.harness.app.service;
     let (upstream, store) = (service.upstream.clone(), service.store.clone());
     let pending = tokio::spawn(async move { upstream.refresh(&store, 600).await });
@@ -1727,11 +1782,9 @@ async fn fetches_started_before_a_source_change_are_discarded() {
         assert!(std::time::Instant::now() < deadline, "fetch never started");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    s.put_source(
-        600,
-        source_body(&created["version"], "new_api", &feed.base, json!("2")),
-    )
-    .await;
+    // Moving to another site starts a new generation while the fetch is in flight.
+    s.list(600, &other.base, API_KEY, Some(TOKEN));
+    s.discover().await;
     assert!(pending.await.unwrap().is_ok());
     assert!(s.rows("SELECT * FROM upstream_records").await.is_empty());
     assert!(
@@ -1758,8 +1811,8 @@ async fn deductions_next_to_a_cycle_boundary_are_matched_once() {
             edge_upstream("up-u2", s.clock.unix(EDGE - 1), "edge-model-2"),
         ];
     });
-    s.new_api_source(1100, &feed).await;
     let cycle = s.create_cycle(1100, "10.00", 0).await;
+    s.new_api_source(1100, &feed).await;
     // Window before the boundary: `up-u` fits a record on each side, so it is
     // ambiguous; `up-u2` belongs to the record just after the boundary.
     let before = s.preview(&[cycle], EDGE).await;
@@ -1807,8 +1860,8 @@ async fn shifted_or_mislabelled_pages_never_advance_coverage() {
             ));
         }
     });
-    s.new_api_source(600, &feed).await;
     s.create_cycle(600, "1.00", 0).await;
+    s.new_api_source(600, &feed).await;
     for fault in ["shift", "label"] {
         feed.with(|f| {
             f.shift_pages = fault == "shift";
@@ -1858,10 +1911,10 @@ async fn oversized_windows_are_split_until_they_fit() {
         )];
         f.cap_window = Some(30);
     });
-    s.new_api_source(600, &feed).await;
-    s.new_api_source(900, &dense).await;
     s.create_cycle(600, "1.00", 0).await;
     s.create_cycle(900, "1.00", 0).await;
+    s.new_api_source(600, &feed).await;
+    s.new_api_source(900, &dense).await;
 
     assert!(s.refresh(600).await);
     assert_eq!(s.rows("SELECT * FROM upstream_records").await.len(), 4);
@@ -1908,10 +1961,10 @@ async fn api_precision_wins_over_csv_rounding_in_either_order() {
             local_time(s.clock.unix(3000)),
         )
     };
-    s.new_api_source(600, &first).await;
-    s.new_api_source(900, &second).await;
     s.create_cycle(600, "1.00", 0).await;
     s.create_cycle(900, "1.00", 0).await;
+    s.new_api_source(600, &first).await;
+    s.new_api_source(900, &second).await;
 
     // API first: the CSV import keeps the full-precision values.
     assert!(s.refresh(600).await);
@@ -1957,11 +2010,7 @@ async fn api_precision_wins_over_csv_rounding_in_either_order() {
 async fn csv_import_follows_the_source_token_filter() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
-    s.put_source(
-        600,
-        source_body(&Value::Null, "new_api", &feed.base, json!("1")),
-    )
-    .await;
+    import_only_source(&s, 600, &feed.base, Some("1")).await;
     let mixed = SAMPLE_CSV.replace(
         "\"2026-12-18 10:36:35\",\"消耗\",\"1\"",
         "\"2026-12-18 10:36:35\",\"消耗\",\"2\"",
@@ -1973,11 +2022,7 @@ async fn csv_import_follows_the_source_token_filter() {
     let error = import(&s, 600, without_token, None).await.unwrap_err();
     assert_eq!(error.message, "CSV 缺少必要字段：令牌");
     // Without a token filter the column is not needed.
-    s.put_source(
-        700,
-        source_body(&Value::Null, "new_api", &feed.base, Value::Null),
-    )
-    .await;
+    import_only_source(&s, 700, &feed.base, None).await;
     assert_eq!(
         import(&s, 700, without_token, None).await.unwrap()["consumption"]["inserted"],
         1
@@ -1987,7 +2032,8 @@ async fn csv_import_follows_the_source_token_filter() {
 #[tokio::test]
 async fn rate_span_gaps_use_sub_second_precision() {
     let s = setup().await;
-    let feed = FakeUpstream::start().await;
+    let feed = FakeUpstream::sub2api().await;
+    s.create_cycle(800, "1.00", 0).await;
     rate_source(&s, 800, &feed).await;
     // 300.8 seconds apart: whole seconds would say 300 and wrongly extend the span.
     for observed in [
@@ -2003,8 +2049,9 @@ async fn rate_span_gaps_use_sub_second_precision() {
 #[tokio::test]
 async fn settlement_version_checks_cover_only_cycles_that_can_use_a_feed() {
     let s = setup().await;
-    let feed = FakeUpstream::start().await;
+    let feed = FakeUpstream::sub2api().await;
     feed.with(|f| f.rate = Some(rate_body(s.clock.at(30))));
+    let local = s.create_cycle(800, "10.00", 0).await;
     rate_source(&s, 800, &feed).await;
     assert!(s.refresh(800).await);
     let service = &s.harness.app.service;
@@ -2025,7 +2072,6 @@ async fn settlement_version_checks_cover_only_cycles_that_can_use_a_feed() {
     };
 
     // A cycle split by local proportions ignores feed progress (e.g. an equal-rate span extension).
-    let local = s.create_cycle(800, "10.00", 0).await;
     let (status, _) = s.edit_basis(local, 800, "10.00", "manual").await;
     assert_eq!(status, StatusCode::OK);
     let preview = s.preview(&[local], 3600).await;
@@ -2098,9 +2144,11 @@ async fn clearing_a_bill_without_a_source_keeps_the_cycle_ready_for_a_later_feed
 #[tokio::test]
 async fn each_source_polls_on_its_own_schedule() {
     let s = setup().await;
-    let failing = FakeUpstream::start().await;
-    let healthy = FakeUpstream::start().await;
+    let failing = FakeUpstream::sub2api().await;
+    let healthy = FakeUpstream::sub2api().await;
     healthy.with(|f| f.rate = Some(rate_body(s.clock.at(30))));
+    s.create_cycle(800, "1.00", 0).await;
+    s.create_cycle(900, "1.00", 0).await;
     rate_source(&s, 800, &failing).await;
     rate_source(&s, 900, &healthy).await;
     let service = &s.harness.app.service;
@@ -2128,9 +2176,245 @@ async fn each_source_polls_on_its_own_schedule() {
 async fn oversized_bodies_without_length_are_cut_off() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;
-    feed.with(|f| f.huge_status = true);
-    s.new_api_source(600, &feed).await;
     s.create_cycle(600, "1.00", 0).await;
+    s.new_api_source(600, &feed).await;
+    feed.with(|f| f.huge_status = true);
     assert!(!s.refresh(600).await);
     assert_eq!(current_state(&s, 600).await["last_error_code"], "too_large");
+}
+
+#[tokio::test]
+async fn token_mode_falls_back_to_key_mode_when_the_token_is_rejected() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.list(600, &feed.base, API_KEY, Some("rejected-token-0001"));
+    s.discover().await;
+    let created = s.source(600).await;
+    assert_eq!(created["auth"], "access_token");
+
+    let preview = s.preview(&[cycle], 3600).await;
+    let calc = &preview["cycles"][0];
+    let summary = &calc["upstream"];
+    assert_eq!(summary["auth"], "api_key", "{summary}");
+    assert_eq!(summary["refunds_available"], false);
+    assert_eq!(summary["status"], "partial");
+    // The key sees no refunds: req-b counts at its full 3.
+    assert_eq!(summary["matched_upstream_amount"], "4.5");
+    assert_eq!(summary["refund_amount"], "0");
+    assert_eq!(calc["can_settle"], true);
+    let source = s.source(600).await;
+    assert_eq!(source["auth"], "api_key");
+    assert_eq!(source["generation"], created["generation"]);
+    let found = s.discovery(600).await;
+    assert_eq!(found["auth"], "api_key");
+    assert_eq!(found["discovery_error"], "token_rejected:http_401");
+    assert_eq!(found["refunds_available"], false);
+    // Fewer than 1000 rows is the key's whole history: no lower bound.
+    assert_eq!(found["covered_from"], "1970-01-01T00:00:00.000000+00:00");
+    assert!(feed.requests().iter().any(|r| r == "/api/log/token"));
+
+    // A new token in Sub2Ops is tried again and reads the cycle with its refunds.
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    let renewed = s.source(600).await;
+    assert_eq!(renewed["auth"], "access_token");
+    assert_eq!(renewed["generation"], created["generation"]);
+    let preview = s.preview(&[cycle], 3600).await;
+    let summary = &preview["cycles"][0]["upstream"];
+    assert_eq!(summary["auth"], "access_token");
+    assert_eq!(summary["refunds_available"], true);
+    assert_eq!(summary["refund_amount"], "1");
+    assert_eq!(summary["matched_upstream_amount"], "3.5");
+    assert!(s.discovery(600).await["discovery_error"].is_null());
+}
+
+#[tokio::test]
+async fn key_mode_covers_the_latest_rows_and_backs_off_when_rate_limited() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let limited = FakeUpstream::start().await;
+    feed.with(|f| {
+        account_600_feed(&s.clock, f);
+        for n in 0..997 {
+            f.consumption.push(consumption(
+                &format!("k-{n:04}"),
+                s.clock.unix(1000 + n),
+                1_000,
+                1,
+                1,
+                json!({}),
+            ));
+        }
+    });
+    limited.with(|f| f.limit_key = true);
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    let capped = s.create_cycle(900, "10.00", 0).await;
+    s.list(600, &feed.base, API_KEY, None);
+    s.list(900, &limited.base, API_KEY, None);
+    s.discover().await;
+    assert_eq!(s.source(600).await["auth"], "api_key");
+
+    let preview = s.preview(&[cycle, capped], 3600).await;
+    let by_id = |id: i64| {
+        preview["cycles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["cycle"]["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    // 1001 rows upstream: the oldest (req-a) falls outside the listing, so
+    // coverage starts the second after req-b and req-a is estimated, not awaited.
+    let calc = by_id(cycle);
+    let summary = &calc["upstream"];
+    assert_eq!(summary["status"], "partial", "{summary}");
+    assert_eq!(summary["matched_count"], 2);
+    assert_eq!(summary["unmatched_local_count"], 2);
+    assert_eq!(summary["unmatched_local_amount"], "3");
+    assert_eq!(summary["upstream_only_count"], 998);
+    assert_eq!(calc["can_settle"], true);
+    assert_eq!(
+        s.rows("SELECT COUNT(*) AS n FROM upstream_records WHERE account_id=600")
+            .await[0]["n"],
+        1000
+    );
+    assert_eq!(s.discovery(600).await["covered_from"], s.clock.at(120));
+
+    let limited_calc = by_id(capped);
+    assert_eq!(limited_calc["upstream"]["status"], "stale");
+    assert_eq!(limited_calc["can_settle"], false);
+    assert_eq!(
+        limited_calc["cost_warning"],
+        "上游接口限流，记录尚未覆盖到结束时间，请稍后重新预览"
+    );
+    assert_eq!(s.discovery(900).await["last_error_code"], "http_429");
+    // No request goes out while the Retry-After pause lasts.
+    let sent = limited.requests().len();
+    s.preview(&[capped], 3600).await;
+    assert_eq!(limited.requests().len(), sent);
+
+    // An uncovered tail blocks settlement until the next fetch.
+    s.execute(&format!(
+        "UPDATE upstream_state SET covered_until='{}' WHERE account_id=600",
+        s.clock.at(150)
+    ))
+    .await;
+    let stale = s.preview(&[cycle], 3600).await;
+    assert_eq!(stale["cycles"][0]["upstream"]["status"], "stale");
+    assert_eq!(stale["cycles"][0]["can_settle"], false);
+    assert_eq!(
+        stale["cycles"][0]["cost_warning"],
+        "上游实扣记录尚未覆盖到结束时间，请重新抓取并核算"
+    );
+}
+
+#[tokio::test]
+async fn sub2api_daily_rates_fill_gaps_between_rate_observations() {
+    let s = setup().await;
+    let feed = FakeUpstream::sub2api().await;
+    let cycle = s.create_cycle(800, "10.00", 0).await;
+    let day = |offset: i64| {
+        time::format_date(
+            time::OffsetDateTime::from_unix_timestamp(s.clock.unix(offset))
+                .unwrap()
+                .to_offset(time::LOCAL_OFFSET)
+                .date(),
+        )
+    };
+    let dates: std::collections::BTreeSet<String> = [60, 600].map(day).into_iter().collect();
+    feed.with(|f| {
+        // Observed after both records, so the rate span covers neither of them.
+        f.rate = Some(rate_body(s.clock.at(3000)));
+        f.daily = dates
+            .iter()
+            .map(|date| {
+                json!({
+                    "date": date, "requests": 1, "input_tokens": 1, "output_tokens": 1,
+                    "cache_read_tokens": 0, "cache_write_tokens": 0, "total_tokens": 2,
+                    "cost": 20, "actual_cost": 1,
+                })
+            })
+            .collect();
+    });
+    rate_source(&s, 800, &feed).await;
+    // An older day kept from earlier fetches, and figures the next fetch replaces.
+    let first = dates.iter().next().unwrap();
+    for (date, actual) in [("2026-01-01", "0.06"), (first.as_str(), "2")] {
+        s.execute(&format!(
+            "INSERT INTO upstream_daily_rates(generation,account_id,date,requests,cost,actual_cost,observed_at) \
+             SELECT generation,800,'{date}',1,'20','{actual}','2026-01-02T00:00:00.000000+00:00' FROM upstream_sources WHERE account_id=800"
+        ))
+        .await;
+    }
+
+    let preview = s.preview(&[cycle], 3600).await;
+    let calc = &preview["cycles"][0];
+    let summary = &calc["upstream"];
+    // No rate span covers either record: both use their day's rate.
+    assert_eq!(summary["status"], "ok", "{summary}");
+    assert_eq!(summary["daily_matched_count"], 2);
+    assert_eq!(summary["matched_upstream_amount"], "1");
+    assert_eq!(summary["ratio"], "0.05");
+    assert_eq!(calc["can_settle"], true);
+    let days = s
+        .rows(
+            "SELECT date,actual_cost FROM upstream_daily_rates WHERE account_id=800 ORDER BY date",
+        )
+        .await;
+    assert_eq!(days.len(), dates.len() + 1);
+    assert_eq!(
+        days[0],
+        json!({"date": "2026-01-01", "actual_cost": "0.06"})
+    );
+    assert!(
+        days[1..].iter().all(|d| d["actual_cost"] == "1"),
+        "{days:?}"
+    );
+    let found = s.discovery(800).await;
+    assert_eq!(found["daily_days"], dates.len() + 1);
+    assert_eq!(found["latest_rate"], "0.06");
+}
+
+#[tokio::test]
+async fn tool_fees_stay_with_the_requester_and_out_of_the_ratio() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| {
+        account_600_feed(&s.clock, f);
+        f.consumption[0] = consumption(
+            "req-a",
+            s.clock.unix(59),
+            500_000,
+            10,
+            20,
+            json!({
+                "claude": true, "cache_tokens": 5, "group_ratio": 0.15, "user_group_ratio": -1,
+                "tool_surcharges": [{"name": "web_search", "count": 5, "price": 10}],
+            }),
+        );
+    });
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.new_api_source(600, &feed).await;
+    let preview = s.preview(&[cycle], 3600).await;
+    let calc = &preview["cycles"][0];
+    let summary = &calc["upstream"];
+    assert_eq!(summary["tool_amount"], "0.0075");
+    assert_eq!(summary["tool_count"], 1);
+    assert_eq!(summary["matched_upstream_amount"], "3.5");
+    // (3.5 − 0.0075) / 8: tool fees are not spread over unmatched records.
+    assert_eq!(summary["ratio"], "0.4365625");
+    let requester = allocation(calc, 2);
+    assert_eq!(requester["upstream_amount"], "1");
+    assert_eq!(requester["tool_amount"], "0.0075");
+    let other = allocation(calc, 3);
+    assert_eq!(other["tool_amount"], "0");
+    assert_eq!(other["estimated_amount"], "0.4365625");
+    assert_eq!(
+        s.rows("SELECT tool_amount FROM upstream_records WHERE request_id='req-a'")
+            .await[0]["tool_amount"],
+        "0.0075"
+    );
 }

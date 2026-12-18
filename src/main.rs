@@ -209,8 +209,9 @@ async fn run() -> Result<()> {
                         "sync" | "reminders" => 60 + failures * 5,
                         // Sources keep their own schedules and backoff.
                         "upstream" => 10,
-                        // Companion credentials are read at start-up and every five minutes.
-                        "discovery" => 300 + failures * 60,
+                        // Companion credentials are read at start-up and every five minutes;
+                        // a failed read (e.g. Sub2Ops still starting) is retried sooner.
+                        "discovery" => if failures == 0 { 300 } else { 30 * failures },
                         _ => 5,
                     };
                     tokio::select! {

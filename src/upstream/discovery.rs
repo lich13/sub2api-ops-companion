@@ -632,56 +632,6 @@ impl Upstream {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn companion_addresses_allow_plain_http_only_inside_private_networks() {
-        for url in [
-            "https://example.invalid",
-            "https://example.invalid/ops/",
-            "http://sub2api-ops-companion:18081",
-            "http://127.0.0.1:18081/ops",
-            "http://10.0.0.5:18081",
-            "http://192.168.1.2",
-            "http://[::1]:18081",
-        ] {
-            assert!(Companion::new(url, "token-1").is_ok(), "{url}");
-        }
-        for url in [
-            "http://example.invalid",
-            "http://8.8.8.8",
-            "https://user:pass@example.invalid",
-            "https://example.invalid/?a=1",
-            "ftp://example.invalid",
-            "",
-        ] {
-            assert!(Companion::new(url, "token-1").is_err(), "{url}");
-        }
-        assert!(Companion::new("https://example.invalid", " ").is_err());
-        assert!(Companion::new("https://example.invalid", "a b").is_err());
-        let companion = Companion::new("https://example.invalid/ops/", "token-1").unwrap();
-        assert_eq!(companion.url, "https://example.invalid/ops");
-        assert!(!format!("{companion:?}").contains("token-1"));
-    }
-
-    #[test]
-    fn listings_skip_incomplete_accounts() {
-        let listed = parse_listing(&json!({"accounts": [
-            {"account_id": 1, "base_url": "https://example.invalid", "api_key": "sk-1", "access_token": null},
-            {"account_id": 2, "base_url": "", "api_key": "sk-2"},
-            {"account_id": 3, "base_url": "https://example.invalid", "api_key": "sk-3", "access_token": "nap-3"},
-            {"account_id": "x", "base_url": "https://example.invalid", "api_key": "sk-4"},
-        ]}))
-        .unwrap();
-        assert_eq!(listed.keys().copied().collect::<Vec<_>>(), [1, 3]);
-        assert!(listed[&1].access_token.is_none());
-        assert_eq!(listed[&3].access_token.as_deref(), Some("nap-3"));
-        assert_eq!(parse_listing(&json!({})).err(), Some("bad_json"));
-    }
-}
-
 type StatusValues = (
     i64,
     Option<String>,
@@ -809,4 +759,54 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
         }));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn companion_addresses_allow_plain_http_only_inside_private_networks() {
+        for url in [
+            "https://example.invalid",
+            "https://example.invalid/ops/",
+            "http://sub2api-ops-companion:18081",
+            "http://127.0.0.1:18081/ops",
+            "http://10.0.0.5:18081",
+            "http://192.168.1.2",
+            "http://[::1]:18081",
+        ] {
+            assert!(Companion::new(url, "token-1").is_ok(), "{url}");
+        }
+        for url in [
+            "http://example.invalid",
+            "http://8.8.8.8",
+            "https://user:pass@example.invalid",
+            "https://example.invalid/?a=1",
+            "ftp://example.invalid",
+            "",
+        ] {
+            assert!(Companion::new(url, "token-1").is_err(), "{url}");
+        }
+        assert!(Companion::new("https://example.invalid", " ").is_err());
+        assert!(Companion::new("https://example.invalid", "a b").is_err());
+        let companion = Companion::new("https://example.invalid/ops/", "token-1").unwrap();
+        assert_eq!(companion.url, "https://example.invalid/ops");
+        assert!(!format!("{companion:?}").contains("token-1"));
+    }
+
+    #[test]
+    fn listings_skip_incomplete_accounts() {
+        let listed = parse_listing(&json!({"accounts": [
+            {"account_id": 1, "base_url": "https://example.invalid", "api_key": "sk-1", "access_token": null},
+            {"account_id": 2, "base_url": "", "api_key": "sk-2"},
+            {"account_id": 3, "base_url": "https://example.invalid", "api_key": "sk-3", "access_token": "nap-3"},
+            {"account_id": "x", "base_url": "https://example.invalid", "api_key": "sk-4"},
+        ]}))
+        .unwrap();
+        assert_eq!(listed.keys().copied().collect::<Vec<_>>(), [1, 3]);
+        assert!(listed[&1].access_token.is_none());
+        assert_eq!(listed[&3].access_token.as_deref(), Some("nap-3"));
+        assert_eq!(parse_listing(&json!({})).err(), Some("bad_json"));
+    }
 }
