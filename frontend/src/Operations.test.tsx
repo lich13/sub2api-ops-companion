@@ -501,6 +501,59 @@ describe("Upstream source management", () => {
     expect(second).not.toHaveProperty("credential");
   });
 
+  it("renders a source reset to a new generation with empty coverage after saving", async () => {
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).endsWith("/operations/status")) {
+        return response(statusWith([source({
+          account_id: 468,
+          account_name: "Apizn",
+          kind: "new_api",
+          base_url: "https://ai.example.invalid",
+          generation: 1,
+          covered_from: "2026-12-16T03:07:50.000Z",
+          covered_until: "2026-12-18T00:00:00.000Z",
+          last_success_at: "2026-12-18T00:00:30.000Z",
+          latest_record_at: "2026-12-17T23:59:58.000Z",
+        })]));
+      }
+      if (init?.method === "PUT") {
+        return response(source({
+          account_id: 468,
+          account_name: "Apizn",
+          kind: "new_api",
+          base_url: "https://other.example.invalid",
+          generation: 2,
+          version: 4,
+          covered_from: null,
+          covered_until: null,
+          last_attempt_at: null,
+          last_success_at: null,
+          last_error_code: null,
+          latest_rate: null,
+          latest_record_at: null,
+        }));
+      }
+      return response({});
+    });
+    vi.stubGlobal("fetch", fetcher);
+
+    await mount(<OperationStatus accounts={sourceAccounts} />);
+    expect(sourceRows()[0].textContent).not.toContain("尚未覆盖");
+    await press(buttonIn(sourceRows()[0], "编辑"));
+    const dialog = openDialog();
+    setInputValue(fieldIn(dialog, "上游地址") as HTMLInputElement, "https://other.example.invalid");
+    setInputValue(fieldIn(dialog, "访问令牌") as HTMLInputElement, "tok-next");
+    await press(buttonIn(dialog, "保存"));
+
+    const row = sourceRows()[0].textContent ?? "";
+    expect(row).toContain("覆盖 尚未覆盖");
+    expect(row).toContain("最后成功 尚未成功");
+    expect(row).toContain("最新记录 —");
+    for (const broken of ["Invalid Date", "NaN", "undefined", "null", "进行中"]) {
+      expect(row).not.toContain(broken);
+    }
+  });
+
   it("requires https and an sk key for new sub2api sources before sending anything", async () => {
     const fetcher = vi.fn<typeof fetch>(async (input, init) => {
       if (String(input).endsWith("/operations/status")) return response(statusWith([]));
