@@ -21,7 +21,7 @@ docker compose run --rm --no-deps settlement /app/settlement migrate --check
 
 ## v0.16.0：schema 10 与上游实扣比例
 
-本版新增迁移 10：增加 `upstream_sources`、`upstream_state`、`upstream_records`、`upstream_refunds`、`upstream_rate_spans` 五张表及索引，并为 `cycles` 增加默认值为 `auto` 的兼容字段 `upstream_basis`。迁移 1–9 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。升级不会自动创建上游来源；未配置来源的账号按原规则计算，已出单周期保持冻结。
+本版新增迁移 10：增加 `upstream_sequence`、`upstream_sources`、`upstream_generations`、`upstream_state`、`upstream_records`、`upstream_refunds`、`upstream_rate_spans` 七张表及索引，并为 `cycles` 增加默认值为 `auto` 的兼容字段 `upstream_basis`。迁移 1–9 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。升级不会自动创建上游来源；未配置来源的账号按原规则计算，已出单周期保持冻结。
 
 - **v0.15.x 不能直接打开 schema 10。** 切换前用新镜像在受保护副本上执行 `migrate --check` 与迁移，并以 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false` 启动，核对概览、周期明细、历史快照与财务表内容和升级前一致。
 - 上游来源在切换后由管理员在页面配置；配置前确认容器可以出网访问上游 HTTPS 主机。来源凭据以当前会话密钥加密保存，备份与恢复时账本和密钥须配套。首次配置后，周期在回补完成前可能短暂显示“回补中”。
