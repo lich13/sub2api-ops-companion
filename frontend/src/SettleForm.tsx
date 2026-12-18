@@ -6,6 +6,7 @@ import {
   errorMessage,
   exportUnmatchedCsv,
   readCsvFile,
+  setCycleCostSource,
 } from "./api";
 import {
   amountPattern,
@@ -241,17 +242,7 @@ function BillImportPanel({
     setBusy(true);
     setError("");
     try {
-      await api(`/cycles/${effectiveCycle.id}`, "PATCH", {
-        account_id: effectiveCycle.account_id,
-        version: effectiveCycle.version,
-        name: effectiveCycle.name,
-        cost: costInput(effectiveCycle.cost_fen),
-        creditor_id: effectiveCycle.creditor_id,
-        start: effectiveCycle.start,
-        start_mode: effectiveCycle.start_mode || "exact",
-        cost_kind: "exact",
-        cost_source: "manual",
-      });
+      await setCycleCostSource(effectiveCycle, "manual");
       if (!mounted.current) return;
       setCsv("");
       setFileName("");

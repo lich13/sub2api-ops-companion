@@ -1,4 +1,5 @@
-import { errorMessage } from "./format";
+import { costInput, errorMessage } from "./format";
+import type { Cycle } from "./types";
 
 export {
   APP_VERSION,
@@ -86,6 +87,23 @@ export async function api<T = unknown>(
     throw new ApiError("服务器返回格式异常，请稍后重试", response.status);
   }
   return data as T;
+}
+
+/** "manual" drops a CSV bill or switches an upstream-feed cycle to local consumption; "upstream_feed" restores the upstream basis. */
+export type CycleCostSource = "manual" | "upstream_feed";
+
+export function setCycleCostSource(cycle: Cycle, costSource: CycleCostSource) {
+  return api(`/cycles/${cycle.id}`, "PATCH", {
+    account_id: cycle.account_id,
+    version: cycle.version,
+    name: cycle.name,
+    cost: costInput(cycle.cost_fen),
+    creditor_id: cycle.creditor_id,
+    start: cycle.start,
+    start_mode: cycle.start_mode || "exact",
+    cost_kind: "exact",
+    cost_source: costSource,
+  });
 }
 
 export async function downloadCsv(
