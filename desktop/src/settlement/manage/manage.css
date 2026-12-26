@@ -54,7 +54,7 @@ label.manage-title {
   cursor: pointer;
 }
 label.manage-title > input {
-  grid-row: 1 / span 2;
+  grid-row: 1 / span 3;
   width: 20px;
   height: 20px;
   min-height: 0;
@@ -148,6 +148,13 @@ label.manage-title > :not(input) {
 }
 .manage-list > button.manage-order:last-child {
   border-bottom: 0;
+}
+/* The tall fold line already keeps its distance from the row edge. */
+.manage-payload {
+  margin: -8px 0 -12px;
+}
+.manage-payload[open] {
+  margin-bottom: 0;
 }
 .manage-payload > summary {
   font-size: 12px;

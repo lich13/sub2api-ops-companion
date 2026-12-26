@@ -3,8 +3,8 @@ import { useSettlement } from "../context";
 import { date } from "../format";
 import { deletionStatusNames } from "../labels";
 import type { DeletionJob } from "../types";
-import { Empty, FormError, Loading, Status } from "../ui";
-import "./manage.css";
+import { Empty, FormError, Loading } from "../ui";
+import { StateBadge } from "./shared";
 
 /** 管理 › 账号删除：结算后待删除账号的任务，可重试或取消。 */
 export function DeletionsSection() {
@@ -34,7 +34,7 @@ export function DeletionsSection() {
                 账号 #{job.account_id} · <time>{date(job.updated_at)}</time>
               </small>
             </div>
-            <Status
+            <StateBadge
               value={job.status}
               label={deletionStatusNames[job.status]}
             />

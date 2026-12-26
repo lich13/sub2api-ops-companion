@@ -5,7 +5,6 @@ import { SettlementSheet } from "../SettlementSheet";
 import type { NetDetail } from "../types";
 import { FormError, Status } from "../ui";
 import { orderNumber, person } from "./shared";
-import "./manage.css";
 
 function detailTitle(detail: DetailState) {
   if ("netting" in detail) return "对冲明细";

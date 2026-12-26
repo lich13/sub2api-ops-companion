@@ -16,10 +16,8 @@ function CycleRow({ cycle: c }: { cycle: Cycle }) {
   const title = (
     <>
       <strong>{c.name}</strong>
-      <small>
-        {c.vendor_period_name ? `账号组「${c.vendor_period_name}」 · ` : ""}
-        垫付人 {c.creditor_name || "—"}
-      </small>
+      {c.vendor_period_name && <small>账号组「{c.vendor_period_name}」</small>}
+      <small>垫付人 {c.creditor_name || "—"}</small>
     </>
   );
   return (

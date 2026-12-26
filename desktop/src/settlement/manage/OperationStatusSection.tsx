@@ -10,7 +10,8 @@ import type {
   UpstreamCompanion,
   UpstreamSource,
 } from "../types";
-import { FormError, Loading, Status } from "../ui";
+import { FormError, Loading } from "../ui";
+import { StateBadge } from "./shared";
 import {
   discoveryRound,
   sourceAuth,
@@ -18,7 +19,6 @@ import {
   sourceInUse,
   upstreamError,
 } from "./upstream";
-import "./manage.css";
 
 const POLL_MS = 15_000;
 
@@ -184,7 +184,7 @@ function SourceRow({ source: s }: { source: UpstreamSource }) {
         <div className="manage-title">
           <strong>{sourceName(s)}</strong>
         </div>
-        <Status
+        <StateBadge
           value={s.discovery}
           label={upstreamDiscoveryNames[s.discovery]}
         />
