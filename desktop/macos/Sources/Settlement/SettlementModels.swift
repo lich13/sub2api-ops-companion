@@ -192,6 +192,8 @@ public struct SettlementAccount: Decodable, Sendable, Equatable, Identifiable {
     public var data_error: String?
     public var creditor_name: String?
     public var drift: Bool?
+    /// The signed-in administrator's own share of the cycle; null when none of the usage is theirs.
+    public var mine: SettlementShare?
 
     public var start_mode: String?
     public var start_lower: String?
