@@ -3,6 +3,8 @@ use std::{io::Write, path::Path, time::Duration};
 
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OPERATION_JSON_BYTES: usize = 128 * 1024 * 1024;
+// A bill preview of 50,000 rows is about 10 MB, and an exported CSV travels as JSON text.
+const MAX_SETTLEMENT_JSON_BYTES: usize = 64 * 1024 * 1024;
 
 fn response_kind(value: &str) -> &'static str {
     match value.split(';').next().unwrap_or("").trim() {
@@ -136,11 +138,13 @@ pub(crate) enum SnapshotFetch {
     },
 }
 
-struct RequestSpec<'a> {
-    method: &'a str,
-    path: &'a str,
-    body: Option<Value>,
-    if_none_match: Option<&'a str>,
+#[derive(Default)]
+pub(crate) struct RequestSpec<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub body: Option<Value>,
+    pub if_none_match: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
 }
 
 pub(crate) async fn http_snapshot(
@@ -157,8 +161,8 @@ pub(crate) async fn http_snapshot(
         RequestSpec {
             method: "GET",
             path: "/snapshot",
-            body: None,
             if_none_match,
+            ..Default::default()
         },
         log,
     )
@@ -178,7 +182,7 @@ pub(crate) async fn http_detailed(
         method,
         path,
         body,
-        if_none_match: None,
+        ..Default::default()
     };
     match http_detailed_inner(client, base, key, spec, log).await? {
         SnapshotFetch::Full { data, .. } => Ok(data),
@@ -190,17 +194,9 @@ pub(crate) async fn http_detailed_raw(
     client: &reqwest::Client,
     base: &str,
     key: &str,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
+    spec: RequestSpec<'_>,
     log: &Path,
 ) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
-    let spec = RequestSpec {
-        method,
-        path,
-        body,
-        if_none_match: None,
-    };
     match http_detailed_inner(client, base, key, spec, log).await? {
         SnapshotFetch::Full { data, raw_len, .. } => {
             let mut out = Vec::with_capacity(raw_len.max(64));
@@ -215,6 +211,33 @@ pub(crate) async fn http_detailed_raw(
     }
 }
 
+/// The part of a settlement route after `/settlement/`.
+fn settlement_route(path: &str) -> Option<&str> {
+    path.split('?').next()?.strip_prefix("/settlement/")
+}
+
+/// Settlement previews, settlements, bill imports and start confirmations first
+/// sync usage from the source database, which may wait behind a scheduled sync
+/// (one statement of up to 90 s); bill imports and exports also move whole files.
+fn settlement_slow(path: &str) -> bool {
+    settlement_route(path).is_some_and(|route| {
+        matches!(route, "previews" | "settlements")
+            || [
+                "/bill-previews",
+                "/bill-confirm",
+                "/start-confirm",
+                "-export",
+            ]
+            .iter()
+            .any(|suffix| route.ends_with(suffix))
+    })
+}
+
+fn settlement_large_reply(path: &str) -> bool {
+    settlement_route(path)
+        .is_some_and(|route| route.ends_with("/bill-previews") || route.ends_with("-export"))
+}
+
 fn request_timeout(method: &str, path: &str) -> Option<Duration> {
     let route = path.split('?').next().unwrap_or("");
     match route {
@@ -227,7 +250,8 @@ fn request_timeout(method: &str, path: &str) -> Option<Duration> {
         }
         r if r.starts_with("/proxies/")
             || r.starts_with("/proxy-management")
-            || r.ends_with("/usage") =>
+            || r.ends_with("/usage")
+            || settlement_slow(r) =>
         {
             Some(Duration::from_secs(105))
         }
@@ -251,6 +275,7 @@ async fn http_detailed_inner(
         path,
         body,
         if_none_match,
+        idempotency_key,
     } = spec;
     let parsed_method =
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "请求方式无效")?;
@@ -260,6 +285,9 @@ async fn http_detailed_inner(
         .header("Accept", "application/json");
     if let Some(tag) = if_none_match.filter(|t| !t.is_empty()) {
         req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+    }
+    if let Some(key) = idempotency_key {
+        req = req.header("Idempotency-Key", key);
     }
     if let Some(timeout) = request_timeout(method, path) {
         req = req.timeout(timeout);
@@ -325,6 +353,8 @@ async fn http_detailed_inner(
     };
     let limit = if path.starts_with("/account-operations/") {
         MAX_OPERATION_JSON_BYTES
+    } else if settlement_large_reply(path) {
+        MAX_SETTLEMENT_JSON_BYTES
     } else {
         MAX_JSON_BYTES
     };
@@ -428,6 +458,7 @@ mod tests {
         for (path, limit) in [
             ("/snapshot", MAX_JSON_BYTES),
             ("/account-operations/fixture", MAX_OPERATION_JSON_BYTES),
+            ("/settlement/audit-export", MAX_SETTLEMENT_JSON_BYTES),
         ] {
             for (extra, chunked) in [(0, false), (0, true), (1, false), (1, true)] {
                 let length = limit + extra;
@@ -925,5 +956,63 @@ mod tests {
             Some(Duration::from_secs(20))
         );
         assert_eq!(request_timeout("GET", "/snapshot"), None);
+    }
+
+    #[test]
+    fn settlement_sync_and_file_routes_get_the_long_timeout_and_reply_limit() {
+        let preview = "0123456789abcdef0123456789abcdef";
+        let cycle_export =
+            format!("/settlement/cycles/12/bill-previews/{preview}/unmatched-export");
+        let vendor_export =
+            format!("/settlement/vendor-periods/5/bill-previews/{preview}/unmatched-export");
+        // (method, path, long timeout, large reply)
+        for (method, path, slow, large) in [
+            ("POST", "/settlement/previews", true, false),
+            ("POST", "/settlement/settlements", true, false),
+            ("POST", "/settlement/cycles/12/bill-previews", true, true),
+            ("POST", "/settlement/cycles/12/bill-confirm", true, false),
+            ("POST", "/settlement/cycles/12/start-confirm", true, false),
+            (
+                "POST",
+                "/settlement/vendor-periods/5/bill-previews",
+                true,
+                true,
+            ),
+            (
+                "POST",
+                "/settlement/vendor-periods/5/bill-confirm",
+                true,
+                false,
+            ),
+            (
+                "POST",
+                "/settlement/vendor-periods/5/start-confirm",
+                true,
+                false,
+            ),
+            (
+                "GET",
+                "/settlement/audit-export?from=2026-01-01",
+                true,
+                true,
+            ),
+            ("GET", cycle_export.as_str(), true, true),
+            ("GET", vendor_export.as_str(), true, true),
+            ("GET", "/settlement/overview?scope=all", false, false),
+            ("GET", "/settlement/audit", false, false),
+            ("GET", "/settlement/cycles/12/start-candidate", false, false),
+            ("PATCH", "/settlement/cycles/12", false, false),
+            ("POST", "/settlement/expenses", false, false),
+            ("POST", "/settlement/settlements/4/void", false, false),
+            ("POST", "/previews", false, false),
+            ("GET", "/accounts/7/bill-previews", false, false),
+        ] {
+            assert_eq!(
+                request_timeout(method, path),
+                slow.then_some(Duration::from_secs(105)),
+                "{method} {path}"
+            );
+            assert_eq!(settlement_large_reply(path), large, "{method} {path}");
+        }
     }
 }

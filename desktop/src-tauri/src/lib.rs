@@ -20,7 +20,9 @@ mod api_http;
 mod credentials;
 #[cfg(any(mobile, test))]
 mod updater;
-use api_http::{http_detailed, http_detailed_raw, http_snapshot, HttpFailure, SnapshotFetch};
+use api_http::{
+    http_detailed, http_detailed_raw, http_snapshot, HttpFailure, RequestSpec, SnapshotFetch,
+};
 
 pub(crate) const RELEASES: &str = "https://github.com/lich13/sub2api-ops-companion/releases";
 
@@ -73,6 +75,7 @@ struct ViewState {
     online: bool,
     key_quota_fast_read: bool,
     operation_long_poll: bool,
+    settlement: bool,
     error: String,
     upstream_connection: Option<Value>,
     snapshot: Option<Arc<Box<serde_json::value::RawValue>>>,
@@ -436,6 +439,7 @@ struct BroadcastStamp {
     online: bool,
     key_quota_fast_read: bool,
     operation_long_poll: bool,
+    settlement: bool,
     error: String,
     upstream_connection: Option<Value>,
     preferences: Preferences,
@@ -453,6 +457,7 @@ impl BroadcastStamp {
             online: view.online,
             key_quota_fast_read: view.key_quota_fast_read,
             operation_long_poll: view.operation_long_poll,
+            settlement: view.settlement,
             error: view.error.clone(),
             upstream_connection: view.upstream_connection.clone(),
             preferences: view.preferences.clone(),
@@ -542,6 +547,10 @@ fn apply_capabilities(view: &mut ViewState, data: &Value) {
         .get("operation_long_poll")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    view.settlement = data
+        .get("settlement")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     view.capabilities_loaded = true;
 }
 
@@ -611,9 +620,16 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
     }
     let mut view = state.view.lock().await;
     let capabilities_changed = if let Some(Ok(cap_data)) = cap_result.as_ref() {
-        let prev = (view.key_quota_fast_read, view.operation_long_poll);
+        let flags = |view: &ViewState| {
+            (
+                view.key_quota_fast_read,
+                view.operation_long_poll,
+                view.settlement,
+            )
+        };
+        let prev = flags(&view);
         apply_capabilities(&mut view, cap_data);
-        prev != (view.key_quota_fast_read, view.operation_long_poll)
+        prev != flags(&view)
     } else {
         false
     };
@@ -940,6 +956,7 @@ async fn disconnect(
     view.online = false;
     view.key_quota_fast_read = false;
     view.operation_long_poll = false;
+    view.settlement = false;
     view.capabilities_loaded = false;
     view.snapshot = None;
     view.pending_observed_at = None;
@@ -968,9 +985,26 @@ async fn api_request(
     method: String,
     path: String,
     body: Option<Value>,
+    idempotency_key: Option<String>,
+) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
+    api_request_with(&state, method, path, body, idempotency_key).await
+}
+
+async fn api_request_with(
+    state: &Runtime,
+    method: String,
+    path: String,
+    body: Option<Value>,
+    idempotency_key: Option<String>,
 ) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
     if sub2ops_protocol::routes::client_endpoint(&method, &path).is_none() {
         return Err("客户端不允许此操作".into());
+    }
+    // Sent as the `Idempotency-Key` header; settlement accepts up to 128 characters.
+    if idempotency_key.as_deref().is_some_and(|key| {
+        key.is_empty() || key.len() > 128 || !key.bytes().all(|b| b.is_ascii_graphic())
+    }) {
+        return Err("操作编号无效".into());
     }
     #[cfg(target_os = "macos")]
     let record_read = method == "GET" && record_activity::record_path(&path);
@@ -998,7 +1032,14 @@ async fn api_request(
         )
     };
     let log = state.path.with_file_name("network-diagnostics.log");
-    let request = http_detailed_raw(&state.client, &base, &key, &method, &path, body, &log);
+    let spec = RequestSpec {
+        method: &method,
+        path: &path,
+        body,
+        idempotency_key: idempotency_key.as_deref(),
+        ..Default::default()
+    };
+    let request = http_detailed_raw(&state.client, &base, &key, spec, &log);
     #[cfg(target_os = "macos")]
     let result = if record_read {
         state.record_activity.read(request).await
@@ -1007,7 +1048,7 @@ async fn api_request(
     };
     #[cfg(not(target_os = "macos"))]
     let result = if method == "GET" {
-        active_read(&state, request).await
+        active_read(state, request).await
     } else {
         request.await
     };
@@ -1987,6 +2028,27 @@ mod tests {
             &mut view,
             Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:04Z","accounts":[{"id":2}]})),
         );
+        assert!(should_emit_webview_state(&mut last, &view));
+    }
+
+    #[test]
+    fn settlement_capability_reaches_the_view_state_and_its_broadcast() {
+        let mut view = ViewState::default();
+        let mut last = None;
+        assert!(should_emit_webview_state(&mut last, &view));
+        apply_capabilities(&mut view, &serde_json::json!({"settlement": true}));
+        assert!(view.settlement);
+        assert_eq!(serde_json::to_value(&view).unwrap()["settlement"], true);
+        assert!(should_emit_webview_state(&mut last, &view));
+        // A server without the flag, or one with settlement disabled, reports false.
+        for capabilities in [
+            serde_json::json!({"key_quota_fast_read": true}),
+            serde_json::json!({"settlement": false}),
+        ] {
+            view.settlement = true;
+            apply_capabilities(&mut view, &capabilities);
+            assert!(!view.settlement);
+        }
         assert!(should_emit_webview_state(&mut last, &view));
     }
 
