@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{
     postgres::{PgArguments, PgPoolOptions, PgRow, PgValueFormat},
     query::Query,
-    Column, PgPool, Postgres, Row, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, PgPool, Postgres, Row, TypeInfo, ValueRef,
 };
 use std::{
     borrow::Cow,
@@ -138,7 +138,8 @@ impl From<DateTime<Utc>> for Param {
 }
 
 pub fn bind<'q>(sql: &'q str, params: &[Param]) -> Query<'q, Postgres, PgArguments> {
-    let mut query = sqlx::query(sql);
+    // Callers assemble SQL from in-crate fragments only; request data goes through `params`.
+    let mut query = sqlx::query(AssertSqlSafe(sql));
     for param in params {
         query = match param {
             Param::Text(v) => query.bind(v.clone()),
