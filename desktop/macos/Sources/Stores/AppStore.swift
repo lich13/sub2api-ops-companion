@@ -10,9 +10,15 @@ public enum AppPage: String, CaseIterable, Sendable, Identifiable {
     case records
     case events
     case features
+    case settlement
     case settings
 
     public var id: String { rawValue }
+
+    /// Pages offered in the sidebar. The settlement center only exists on servers that embed it.
+    public static func visible(settlement: Bool) -> [AppPage] {
+        allCases.filter { $0 != .settlement || settlement }
+    }
 
     public var label: String {
         switch self {
@@ -22,6 +28,7 @@ public enum AppPage: String, CaseIterable, Sendable, Identifiable {
         case .records: return "记录"
         case .events: return "事件"
         case .features: return "功能"
+        case .settlement: return "结算"
         case .settings: return "设置"
         }
     }
@@ -34,6 +41,7 @@ public enum AppPage: String, CaseIterable, Sendable, Identifiable {
         case .records: return "list.bullet.rectangle"
         case .events: return "bell"
         case .features: return "slider.horizontal.3"
+        case .settlement: return "yensign.circle"
         case .settings: return "gearshape"
         }
     }
@@ -427,6 +435,10 @@ public final class AppStore {
         } else {
             state = next
             syncDerivedCollections(from: next.snapshot)
+        }
+
+        if page == .settlement && !state.settlement {
+            page = .accounts
         }
 
         let newKey = connectionKey

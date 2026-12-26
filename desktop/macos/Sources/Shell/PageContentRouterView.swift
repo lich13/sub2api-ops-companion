@@ -35,6 +35,8 @@ public struct PageContentRouterView: View {
         // Like the web client, features and settings stay alive once visited so unsaved drafts survive page switches.
         let retainFeatures = store.page == .features || visitedPages.contains(.features)
         let retainSettings = store.page == .settings || visitedPages.contains(.settings)
+        let retainSettlement = store.state.settlement
+            && (store.page == .settlement || visitedPages.contains(.settlement))
 
         ZStack(alignment: .topLeading) {
             switch store.page {
@@ -63,7 +65,7 @@ public struct PageContentRouterView: View {
                 .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            case .groups, .priorities, .features, .settings:
+            case .groups, .priorities, .features, .settlement, .settings:
                 EmptyView()
             }
 
@@ -78,6 +80,18 @@ public struct PageContentRouterView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .id("features:\(store.connectionKey)")
+            }
+
+            if retainSettlement {
+                LinearRetainedTabSlot(isActive: store.page == .settlement) {
+                    SettlementPageView(
+                        store: store,
+                        isActive: store.page == .settlement,
+                        horizontalPadding: hPad
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .id("settlement:\(store.connectionKey)")
             }
 
             if retainSettings {
