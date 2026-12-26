@@ -121,7 +121,7 @@ export type Settlement = {
   saved: (message?: string) => Promise<void>;
   /** Shows a toast. */
   notify: (message: string) => void;
-  /** Shows an error above the page content. */
+  /** Shows an error above the page content and as a toast. */
   fail: (error: unknown) => void;
 
   toggle: (cycleId: number) => void;

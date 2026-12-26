@@ -77,6 +77,7 @@ it("gives way to the confirmation of a void and shows a refused one on the page"
   expect(dom.host!.querySelector('[role="alert"]')?.textContent).toContain(
     "账号组结算已变化，请刷新",
   );
+  expect(notify).toHaveBeenCalledWith("账号组结算已变化，请刷新");
 });
 
 it("archives a settled group and frees its accounts", async () => {
