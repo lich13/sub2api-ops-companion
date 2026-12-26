@@ -13,7 +13,10 @@ use axum::{
 };
 use reqwest::{header, Method};
 use serde_json::{json, Value};
-use settlement::keys::LedgerLock;
+use settlement::{
+    keys::LedgerLock,
+    store::{self, Store},
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -51,6 +54,8 @@ INSERT INTO usage_logs (id,user_id,account_id,request_id,model,total_cost,create
     (99000,2,8901,'fixture-embedded-0','fixture-model',0.5,'2024-12-31T00:00:00Z'),
     (99001,2,8901,'fixture-embedded-1','fixture-model',1.5,'2025-01-10T00:00:00Z'),
     (99002,2,8902,'fixture-embedded-2','fixture-model',2.5,'2025-01-11T00:00:00Z');
+INSERT INTO ops_error_logs (id,user_id,created_at,upstream_errors) VALUES
+    (99901,2,'2025-01-12T00:00:00Z','[{"account_id":8901,"upstream_request_id":"fixture-failed-1"}]');
 "#;
 
 /// A Sub2API that signs the web administrator in and deletes accounts, unless
@@ -468,6 +473,18 @@ async fn an_enabled_server_serves_the_web_app_and_the_app_from_one_ledger() {
     }
     assert_eq!(companion["enabled"], true);
     assert_eq!(companion["accounts"], 2, "{companion}");
+
+    // Failed requests reach the ledger without anybody asking for a preview.
+    let ledger = Store::open(&fixture.ledger_directory().join("settlement.sqlite3"))
+        .await
+        .unwrap();
+    eventually("the failed requests", || async {
+        let mut db = ledger.read().await.unwrap();
+        let copied = "SELECT user_id FROM upstream_attempts WHERE account_id=8901 AND request_id='fixture-failed-1'";
+        store::optional(&mut db, copied, &[]).await.unwrap() == Some(json!({"user_id": 2}))
+    })
+    .await;
+    ledger.close().await;
 
     // The administrator is checked in the source database on every call.
     sqlx::query("UPDATE users SET role='user' WHERE id=1")

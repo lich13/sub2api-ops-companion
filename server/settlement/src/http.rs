@@ -92,11 +92,11 @@ impl App {
         let source = Source::new(&config).await?;
         // Discovery stays off in read-only and test instances.
         let discovery = hooks.clone().filter(|_| !config.test && !config.read_only);
-        let upstream = Arc::new(crate::upstream::Upstream::new(
-            cipher.clone(),
-            config.test,
-            discovery,
-        )?);
+        let attempts = hooks.clone().filter(|_| !config.read_only);
+        let upstream = Arc::new(
+            crate::upstream::Upstream::new(cipher.clone(), config.test, discovery)?
+                .with_attempts(attempts),
+        );
         let service = Service::new(store, source, upstream).await?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))

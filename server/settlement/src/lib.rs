@@ -21,7 +21,9 @@ pub mod time;
 pub mod upstream;
 
 pub use cli::cli;
-pub use embedded::{Call, Deletion, Embedded, Hooks, UpstreamAccount, start};
+pub use embedded::{
+    Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, UpstreamAccount, start,
+};
 pub use http::Reply;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

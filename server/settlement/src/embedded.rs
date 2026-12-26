@@ -17,6 +17,13 @@ pub trait Hooks: Send + Sync {
     fn upstream_accounts(
         &self,
     ) -> BoxFuture<'_, std::result::Result<Vec<UpstreamAccount>, &'static str>>;
+    /// One page of the upstream request IDs that failed requests recorded, from
+    /// the error-log rows after ID `after` in ID order; or a short error code
+    /// when the log cannot be read right now.
+    fn failed_attempts(
+        &self,
+        after: i64,
+    ) -> BoxFuture<'_, std::result::Result<FailedAttempts, &'static str>>;
     /// Delete a Sub2API account for the App's administrator.
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion>;
 }
@@ -29,6 +36,28 @@ pub struct UpstreamAccount {
     pub api_key: String,
     /// The saved new-api access token.
     pub access_token: Option<String>,
+}
+
+/// A request to an upstream account that failed locally, with the request ID the
+/// upstream gave it.
+#[derive(Clone)]
+pub struct FailedAttempt {
+    pub account_id: i64,
+    pub user_id: i64,
+    pub upstream_request_id: String,
+    pub created_at: String,
+}
+
+pub enum FailedAttempts {
+    /// The source has no error log, or one without the user or the upstream IDs.
+    Unsupported,
+    Page {
+        attempts: Vec<FailedAttempt>,
+        /// The last error-log row looked at, or `after` when there was none.
+        last_id: i64,
+        /// Whether further rows may follow.
+        more: bool,
+    },
 }
 
 /// Outcome of a deletion request. The source database decides either way; this
@@ -84,6 +113,7 @@ pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embe
         "reminders",
         "upstream",
         "discovery",
+        "attempts",
     ] {
         if kind == "reminders" && !app.reminders.enabled() {
             continue;
@@ -92,6 +122,9 @@ pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embe
             continue;
         }
         if kind == "discovery" && !app.service.upstream.discovers() {
+            continue;
+        }
+        if kind == "attempts" && !app.service.upstream.reads_attempts() {
             continue;
         }
         // Without background jobs the ledger still gets its first full sync.
@@ -145,6 +178,7 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
                 "reminders" => app.reminders.tick(&app).await,
                 "upstream" => app.service.upstream_tick().await,
                 "discovery" => app.service.upstream_discover().await,
+                "attempts" => app.service.sync_attempts().await,
                 _ => app.pending_deletions().await,
             }
         })
@@ -168,7 +202,7 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
         );
         if kind != "deletions" {
             let delay = match kind {
-                "sync" | "reminders" => 60 + failures * 5,
+                "sync" | "reminders" | "attempts" => 60 + failures * 5,
                 // Sources keep their own schedules and backoff.
                 "upstream" => 10,
                 // Upstream credentials are read at start-up and then every five

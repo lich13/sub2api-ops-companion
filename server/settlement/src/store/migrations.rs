@@ -262,7 +262,23 @@ CREATE TABLE upstream_discovery (
 /// Settlement inside Sub2Ops. Append further statements for 0.2.0 here; the
 /// checksum is only frozen (see the tests) once the version is released.
 /// `account_deletions.origin` is the entry point that queued or retried a task.
+/// `upstream_attempts` holds the upstream request IDs of failed requests, under
+/// the account that made them; its state row says how far the log was read.
 const EMBEDDED_SCHEMA: &str = r#"ALTER TABLE account_deletions ADD COLUMN origin TEXT NOT NULL DEFAULT 'web' CHECK(origin IN ('web','app'));
+CREATE TABLE upstream_attempts (
+    request_id TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(request_id,account_id,user_id)
+);
+CREATE INDEX upstream_attempt_time ON upstream_attempts(account_id,created_at);
+CREATE TABLE upstream_attempt_state (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    supported INTEGER NOT NULL,
+    watermark INTEGER NOT NULL DEFAULT 0,
+    covered_until TEXT
+);
 "#;
 
 const INDEX_CONVERGENCE: &str = r#"

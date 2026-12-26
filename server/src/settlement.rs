@@ -10,7 +10,10 @@ use crate::{
     runtime::Runtime,
     settlement_admin::{Admin, AdminCall, AdminReply},
 };
-use ::settlement::{config::Config, Call, Deletion, Embedded, Hooks, Reply, UpstreamAccount};
+use ::settlement::{
+    config::Config, Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, Reply,
+    UpstreamAccount,
+};
 use futures_util::future::BoxFuture;
 use serde_json::json;
 use std::{
@@ -171,6 +174,16 @@ impl Hooks for Host {
         })
     }
 
+    fn failed_attempts(
+        &self,
+        after: i64,
+    ) -> BoxFuture<'_, std::result::Result<FailedAttempts, &'static str>> {
+        Box::pin(async move {
+            let runtime = self.0.upgrade().ok_or("stopped")?;
+            runtime.failed_attempts(after).await.map_err(|_| "database")
+        })
+    }
+
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion> {
         Box::pin(async move {
             match self.0.upgrade() {
@@ -202,7 +215,61 @@ fn accounts_sql(cols: OptionalColumns) -> Cow<'static, str> {
     ))
 }
 
+/// Error-log rows looked at in one page of failed attempts.
+const ATTEMPT_PAGE: i64 = 2000;
+
+/// One page of the error log after row `$1`: only who made a failed request, when,
+/// through which account and under which upstream request ID. Always answers at
+/// least one row, which says how far the page reached.
+fn attempts_sql(cols: OptionalColumns) -> Cow<'static, str> {
+    if !(cols.error_user_id && cols.error_upstream_errors) {
+        return "SELECT FALSE AS supported WHERE $1::bigint IS NOT NULL".into();
+    }
+    format!(
+        "WITH page AS (SELECT id,created_at,user_id,to_jsonb(upstream_errors) AS events \
+           FROM ops_error_logs WHERE id>$1::bigint ORDER BY id LIMIT {ATTEMPT_PAGE}) \
+         SELECT TRUE AS supported,scan.count,scan.last_id,found.* \
+         FROM (SELECT count(*) AS count,max(id) AS last_id FROM page) scan \
+         LEFT JOIN (SELECT p.id,p.created_at,p.user_id,e.event->>'account_id' AS account_id, \
+             btrim(e.event->>'upstream_request_id') AS upstream_request_id \
+           FROM page p CROSS JOIN LATERAL jsonb_array_elements( \
+             CASE WHEN jsonb_typeof(p.events)='array' THEN p.events ELSE '[]'::jsonb END) AS e(event) \
+           WHERE p.user_id>0 AND btrim(e.event->>'upstream_request_id')<>'') found ON TRUE \
+         ORDER BY found.id"
+    )
+    .into()
+}
+
 impl Runtime {
+    /// The upstream request IDs that failed requests recorded, one page of the
+    /// error log at a time. Reads no message, body or response.
+    pub async fn failed_attempts(&self, after: i64) -> Result<FailedAttempts> {
+        let rows = self
+            .db
+            .all_with_columns(attempts_sql, &[after.into()])
+            .await?;
+        let scan = rows.first().ok_or_else(Error::internal)?;
+        if scan["supported"] != true {
+            return Ok(FailedAttempts::Unsupported);
+        }
+        let attempts = rows
+            .iter()
+            .filter_map(|row| {
+                Some(FailedAttempt {
+                    account_id: integer(&row["account_id"])?,
+                    user_id: integer(&row["user_id"])?,
+                    upstream_request_id: row["upstream_request_id"].as_str()?.to_owned(),
+                    created_at: row["created_at"].as_str()?.to_owned(),
+                })
+            })
+            .collect();
+        Ok(FailedAttempts::Page {
+            attempts,
+            last_id: integer(&scan["last_id"]).unwrap_or(after),
+            more: integer(&scan["count"]) == Some(ATTEMPT_PAGE),
+        })
+    }
+
     /// Each live API Key account's effective upstream (a child account inherits
     /// its parent's) with its saved new-api access token. Never logged or cached.
     pub async fn settlement_accounts(&self) -> Result<Vec<UpstreamAccount>> {

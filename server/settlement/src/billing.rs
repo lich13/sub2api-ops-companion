@@ -180,7 +180,7 @@ impl RequestDetail {
             self.cache_creation_tokens?,
         ])
     }
-    fn unique_request_ids(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn unique_request_ids(&self) -> impl Iterator<Item = &str> {
         let a = self.request_id.as_deref().unwrap_or("");
         let b = self.upstream_request_id.as_deref().unwrap_or("");
         [
