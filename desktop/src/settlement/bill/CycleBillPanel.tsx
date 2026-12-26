@@ -100,15 +100,17 @@ export function CycleBillPanel({
       },
     );
   }
+  function discard() {
+    bill.discard();
+    setMode(committedMode);
+  }
   function changeSource(source: CycleCostSource) {
-    invalidate();
     // Nothing is saved yet: only the draft goes.
     if (source === "manual" && !savedBill && !upstreamAuto) {
-      bill.setFile(null);
-      setMode(committedMode);
-      setError("");
+      discard();
       return;
     }
+    invalidate();
     void bill.write(
       () => setCycleCostSource(cycle, source),
       async () => {
@@ -257,6 +259,9 @@ export function CycleBillPanel({
           {!preview.can_confirm && (
             <FormError error="请确认起点、消费覆盖及正金额计费依据" />
           )}
+          <button type="button" disabled={busy} onClick={discard}>
+            放弃本次预览
+          </button>
           <button
             type="button"
             className="primary"

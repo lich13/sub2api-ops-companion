@@ -15,7 +15,8 @@ export function failureStatus(error: unknown) {
   return bridgeFailure(error)?.status;
 }
 
-function outcomeUnknown(error: unknown) {
+/** Whether a failed write may still have been applied; repeating it unchanged is then safe. */
+export function outcomeUnknown(error: unknown) {
   const failure = bridgeFailure(error);
   if (!failure) return true;
   if (failure.code === "body_timeout" || failure.code === "body_interrupted")

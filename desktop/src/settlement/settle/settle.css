@@ -115,3 +115,97 @@
   display: inline;
   margin-left: 6px;
 }
+.settle-items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settle-item {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.settle-item > button {
+  width: 100%;
+}
+.settle-item p {
+  margin: 0;
+  font-size: 12px;
+}
+.settle-start,
+.settle-member {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.settle-start {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.settle-member {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.settle-after {
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.settle-after > p {
+  padding-top: 8px;
+}
+.settle-renewal {
+  display: grid;
+  gap: 10px;
+  padding: 4px 0 10px;
+}
+.settle-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.settle-total strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+/* Stays in view while a long settlement scrolls; reaches over the padding of the sheet. */
+.settle-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: 8px;
+  margin: 0 -16px calc(-16px - env(safe-area-inset-bottom));
+  padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.settle-bar > p {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.settle-bar > footer {
+  padding-top: 0;
+  border-top: 0;
+}
+.settle-deletions {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bad-bg);
+  font-size: 13px;
+}
+.settle-deletions ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}

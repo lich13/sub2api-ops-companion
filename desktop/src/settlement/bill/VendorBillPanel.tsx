@@ -149,7 +149,7 @@ export function VendorBillPanel({
   const ready = online && startConfirmed && manual.valid && !!end;
 
   function clearDraft() {
-    bill.setFile(null);
+    bill.discard();
     manual.reset();
     setCommittedBasis("");
     setAmbiguous([]);
@@ -171,13 +171,12 @@ export function VendorBillPanel({
     );
   }
   function dropBasis() {
-    invalidate();
     // Nothing is saved yet: only the draft goes.
     if (!savedBasis) {
       clearDraft();
-      setError("");
       return;
     }
+    invalidate();
     void bill.write(
       () =>
         api(`/vendor-periods/${period.id}`, "PATCH", {
@@ -353,6 +352,16 @@ export function VendorBillPanel({
               }
             />
           )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              bill.discard();
+              setAmbiguous([]);
+            }}
+          >
+            放弃本次预览
+          </button>
           <button
             type="button"
             className="primary"

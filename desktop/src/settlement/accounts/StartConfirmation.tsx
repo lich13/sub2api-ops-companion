@@ -13,14 +13,12 @@ type Method = "provided_time" | "first_usage_after";
 export function StartConfirmation({
   cycle,
   startLower,
-  disabled = false,
   onConfirmed,
   onStateChange,
 }: {
   cycle: Cycle;
   /** The earliest the cycle can have started, when it is only estimated. */
   startLower?: string | null;
-  disabled?: boolean;
   onConfirmed: () => Promise<void>;
   onStateChange?: (state: { busy: boolean; dirty: boolean }) => void;
 }) {
@@ -98,14 +96,13 @@ export function StartConfirmation({
     }
   }
 
-  const locked = disabled || confirming;
   return (
     <div className="start-confirm">
       <label className="settlement-field">
         <span>确认方式</span>
         <select
           value={method}
-          disabled={locked}
+          disabled={confirming}
           onChange={(e) => {
             setMethod(e.target.value as Method);
             setError("");
@@ -120,7 +117,7 @@ export function StartConfirmation({
         <input
           type="datetime-local"
           step={1}
-          disabled={locked}
+          disabled={confirming}
           value={value}
           onChange={(e) => {
             setValue(e.target.value);
@@ -140,7 +137,7 @@ export function StartConfirmation({
         {byUsage && (
           <button
             type="button"
-            disabled={locked || !online || searching || !value}
+            disabled={confirming || !online || searching || !value}
             onClick={() => setAttempt((n) => n + 1)}
           >
             {searching ? "查询中…" : "查询首请求"}
@@ -150,7 +147,7 @@ export function StartConfirmation({
           type="button"
           className="primary"
           disabled={
-            locked || !online || !value || (byUsage && !candidate?.usage)
+            confirming || !online || !value || (byUsage && !candidate?.usage)
           }
           onClick={() => void confirm()}
         >

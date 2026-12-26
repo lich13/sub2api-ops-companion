@@ -52,6 +52,12 @@ export function useBillDraft<T>(
     },
     [],
   );
+  /** Gives up the chosen file and its preview. */
+  const discard = useCallback(() => {
+    invalidate();
+    setFile(null);
+    setError("");
+  }, [invalidate]);
 
   const inspect = useCallback(async (source: BillSource) => {
     if (writing.current) return;
@@ -126,6 +132,7 @@ export function useBillDraft<T>(
     error,
     setError,
     invalidate,
+    discard,
     inspect,
     /** Asks for a preview as soon as the page is on screen, with the state of the next render. */
     queue: setQueued,

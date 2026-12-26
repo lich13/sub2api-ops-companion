@@ -26,7 +26,10 @@ export function CostInput({
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
         onBlur={() => {
-          if (amountPattern.test(value)) onChange(Number(value).toFixed(2));
+          const fixed = amountPattern.test(value)
+            ? Number(value).toFixed(2)
+            : value;
+          if (fixed !== value) onChange(fixed);
         }}
       />
     </label>
