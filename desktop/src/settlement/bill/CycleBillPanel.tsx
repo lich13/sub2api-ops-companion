@@ -243,25 +243,27 @@ export function CycleBillPanel({
           </Facts>
           <FormError error={preview.coverage_warning || ""} />
           <AllocationRows allocations={preview.allocations} />
-          {(preview.unmatched_count > 0 || preview.outside_count > 0) && (
-            <button
-              type="button"
-              disabled={busy || !online}
-              onClick={() =>
-                void bill.exportRows(
-                  unmatchedExportPath("cycle", cycle.id, preview.id),
-                )
-              }
-            >
-              导出未匹配明细
-            </button>
-          )}
           {!preview.can_confirm && (
             <FormError error="请确认起点、消费覆盖及正金额计费依据" />
           )}
-          <button type="button" disabled={busy} onClick={discard}>
-            放弃本次预览
-          </button>
+          <div className="bill-actions">
+            {(preview.unmatched_count > 0 || preview.outside_count > 0) && (
+              <button
+                type="button"
+                disabled={busy || !online}
+                onClick={() =>
+                  void bill.exportRows(
+                    unmatchedExportPath("cycle", cycle.id, preview.id),
+                  )
+                }
+              >
+                导出未匹配明细
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={discard}>
+              放弃本次预览
+            </button>
+          </div>
           <button
             type="button"
             className="primary"

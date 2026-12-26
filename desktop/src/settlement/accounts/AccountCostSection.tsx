@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Pencil } from "lucide-react";
+import { ChevronRight, CircleAlert } from "lucide-react";
 import { useSettlement } from "../context";
 import {
   date,
@@ -18,15 +18,32 @@ const kindNames: Record<string, string> = {
   free: "免费",
 };
 
-function periodText(a: Account, cycle: Cycle) {
+function Period({ account: a, cycle }: { account: Account; cycle: Cycle }) {
   const estimated = !a.start_confirmed ? a.start_mode : undefined;
-  const start =
-    estimated === "date_estimate"
-      ? `约 ${date(a.start_lower)} — ${date(a.start_upper)}`
-      : estimated === "minute_estimate"
-        ? `约 ${date(a.start_lower, "minute")}`
-        : date(cycle.start);
-  return cycle.end ? `${start} — ${date(cycle.end)}` : `${start} 起`;
+  return (
+    <>
+      {estimated === "date_estimate" ? (
+        <>
+          约 <time>{date(a.start_lower)}</time> —{" "}
+          <time>{date(a.start_upper)}</time>
+        </>
+      ) : estimated === "minute_estimate" ? (
+        <>
+          约 <time>{date(a.start_lower, "minute")}</time>
+        </>
+      ) : (
+        <time>{date(cycle.start)}</time>
+      )}
+      {cycle.end ? (
+        <>
+          {" "}
+          — <time>{date(cycle.end)}</time>
+        </>
+      ) : (
+        " 起"
+      )}
+    </>
+  );
 }
 
 function AccountStatus({ account: a }: { account: Account }) {
@@ -157,6 +174,26 @@ export function AccountCostSection() {
         const open = cycle?.status === "open" ? cycle : undefined;
         const paid = a.kind === "paid" && cycle ? cycle : undefined;
         const payable = paid && open;
+        const name = (
+          <span>
+            <strong>{a.name}</strong>
+            <small>
+              {a.kind === "free" ? (
+                "免费资源"
+              ) : paid ? (
+                <Period account={a} cycle={paid} />
+              ) : (
+                a.platform || "—"
+              )}
+            </small>
+            {a.deleted && (
+              <small className="account-cost-note">
+                主站已删除 · 待结清本期
+              </small>
+            )}
+            <AccountStatus account={a} />
+          </span>
+        );
         return (
           <li key={a.id}>
             <div className="account-cost-head">
@@ -170,22 +207,19 @@ export function AccountCostSection() {
                   />
                 </label>
               )}
-              <div>
-                <strong>{a.name}</strong>
-                <small>
-                  {a.kind === "free"
-                    ? "免费资源"
-                    : paid
-                      ? periodText(a, paid)
-                      : a.platform || "—"}
-                </small>
-                {a.deleted && (
-                  <small className="account-cost-note">
-                    主站已删除 · 待结清本期
-                  </small>
-                )}
-              </div>
-              <AccountStatus account={a} />
+              {cycle ? (
+                <button
+                  type="button"
+                  className="account-cost-name"
+                  aria-label={`${a.name} 周期明细`}
+                  onClick={() => void showCycle(cycle.id)}
+                >
+                  {name}
+                  <ChevronRight size={16} />
+                </button>
+              ) : (
+                <div className="account-cost-name">{name}</div>
+              )}
             </div>
             {paid && (
               <Costs account={a} cycle={paid} syncError={overview.sync_error} />
@@ -214,16 +248,11 @@ export function AccountCostSection() {
                   disabled={!online}
                   onClick={() => editCycle(a, open)}
                 >
-                  {open ? (
-                    <>
-                      <Pencil size={14} />
-                      修改成本
-                    </>
-                  ) : a.kind === "unconfigured" ? (
-                    "配置"
-                  ) : (
-                    "新周期"
-                  )}
+                  {open
+                    ? "修改成本"
+                    : a.kind === "unconfigured"
+                      ? "配置"
+                      : "新周期"}
                 </button>
               ) : null}
               {payable && (
@@ -233,16 +262,6 @@ export function AccountCostSection() {
                   onClick={() => beginSettlement([payable.id])}
                 >
                   结算
-                </button>
-              )}
-              {cycle && (
-                <button
-                  type="button"
-                  aria-label={`${a.name} 周期明细`}
-                  onClick={() => void showCycle(cycle.id)}
-                >
-                  明细
-                  <ChevronRight size={16} />
                 </button>
               )}
             </div>

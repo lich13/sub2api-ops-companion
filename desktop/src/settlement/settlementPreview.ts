@@ -1558,7 +1558,12 @@ function write(method: string, parts: string[], body: Body): unknown {
       const preview: Preview = {
         id: `preview-${nextId()}`,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
-        cycles: ids.map((cycleId) => calculation(cycle(cycleId), end)),
+        cycles: ids.map((cycleId) => {
+          const calc = calculation(cycle(cycleId), end);
+          // A group member is charged its part of the group cost.
+          const cost_fen = cycleCost(cycle(cycleId));
+          return { ...calc, cycle: { ...calc.cycle, cost_fen } };
+        }),
         expenses: db.expenses
           .filter((e) => expenseIds.includes(e.id))
           .map(expenseCalculation),

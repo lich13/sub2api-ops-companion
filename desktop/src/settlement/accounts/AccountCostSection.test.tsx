@@ -92,17 +92,17 @@ describe("account costs", () => {
       "示例上游 · 部分按平均倍率估算 · 平均倍率 0.8×",
     );
     expect(buttons(paid)).toEqual([
+      "估算起点 周期明细",
       "确认起点",
       "修改成本",
       "结算",
-      "估算起点 周期明细",
     ]);
     expect(free.textContent).toContain("免费资源");
     expect(buttons(free)).toEqual(["升级付费"]);
     expect(fresh.textContent).toContain("待配置");
     expect(buttons(fresh)).toEqual(["配置"]);
     expect(done.textContent).toContain("已结算");
-    expect(buttons(done)).toEqual(["新周期", "已结算 周期明细"]);
+    expect(buttons(done)).toEqual(["已结算 周期明细", "新周期"]);
     expect(unknown.textContent).toContain("trial");
 
     const boxes = dom.host!.querySelectorAll<HTMLInputElement>("input");

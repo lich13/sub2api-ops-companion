@@ -170,9 +170,14 @@ export function Allocation({
         <div>
           <strong>{expense ? expense.name : cycle!.cycle.name}</strong>
           <small>
-            {expense
-              ? expense.incurred_on
-              : `${date(cycle!.cycle.start)} — ${date(cycle!.end)}`}
+            {expense ? (
+              expense.incurred_on
+            ) : (
+              <>
+                <time>{date(cycle!.cycle.start)}</time> —{" "}
+                <time>{date(cycle!.end)}</time>
+              </>
+            )}
           </small>
         </div>
         <strong className="allocation-amount">

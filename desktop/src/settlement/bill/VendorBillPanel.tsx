@@ -330,19 +330,6 @@ export function VendorBillPanel({
               </Fact>
             ))}
           </Facts>
-          {preview.exportable && (
-            <button
-              type="button"
-              disabled={busy || !online}
-              onClick={() =>
-                void bill.exportRows(
-                  unmatchedExportPath("vendor-period", period.id, preview.id),
-                )
-              }
-            >
-              导出未匹配明细
-            </button>
-          )}
           {!preview.can_confirm && (
             <FormError
               error={
@@ -352,16 +339,31 @@ export function VendorBillPanel({
               }
             />
           )}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              bill.discard();
-              setAmbiguous([]);
-            }}
-          >
-            放弃本次预览
-          </button>
+          <div className="bill-actions">
+            {preview.exportable && (
+              <button
+                type="button"
+                disabled={busy || !online}
+                onClick={() =>
+                  void bill.exportRows(
+                    unmatchedExportPath("vendor-period", period.id, preview.id),
+                  )
+                }
+              >
+                导出未匹配明细
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                bill.discard();
+                setAmbiguous([]);
+              }}
+            >
+              放弃本次预览
+            </button>
+          </div>
           <button
             type="button"
             className="primary"

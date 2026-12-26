@@ -20,29 +20,45 @@
 .account-cost-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
 }
-.account-cost-head > div {
-  display: grid;
+/* Opens the cycle details: the whole heading is the button. */
+.account-cost-name {
+  display: flex;
   flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+.account-cost-name > span {
+  display: grid;
+  justify-items: start;
   gap: 3px;
   min-width: 0;
 }
-.account-cost-head strong {
+.account-cost-name > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.account-cost-name strong {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.account-cost-head small {
+.account-cost-name small {
   font-size: 11px;
-  line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
-.account-cost-head > .settlement-status {
-  flex: 0 1 auto;
-  max-width: 45%;
+.account-cost-name .settlement-status {
+  margin-top: 3px;
   white-space: normal;
 }
-.account-cost-head .settlement-status svg {
+.account-cost-name .settlement-status svg {
   flex-shrink: 0;
 }
 /* The touch area reaches into the card padding, so the box lines up with the text. */
@@ -52,7 +68,7 @@
   place-items: center;
   width: var(--control-h-touch);
   height: var(--control-h-touch);
-  margin: -12px -8px -12px -12px;
+  margin: -12px 0 -12px -12px;
 }
 .account-cost-check input[type="checkbox"] {
   min-height: 0;

@@ -178,10 +178,10 @@
   font-size: 18px;
   font-variant-numeric: tabular-nums;
 }
-/* Stays in view while a long settlement scrolls; reaches over the padding of the sheet. */
+/* Stays in view while a long settlement scrolls; reaches over the padding of the sheet, which sticking leaves out. */
 .settle-bar {
   position: sticky;
-  bottom: 0;
+  bottom: calc(-16px - env(safe-area-inset-bottom));
   z-index: 1;
   display: grid;
   gap: 8px;
@@ -195,7 +195,7 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.settle-bar > footer {
+.settlement-sheet .settle-bar > footer {
   padding-top: 0;
   border-top: 0;
 }
