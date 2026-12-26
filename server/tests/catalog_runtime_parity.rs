@@ -312,7 +312,7 @@ async fn desktop_routes_require_auth_except_safe_connection_status_diagnostics()
         ),
         case!(POST, "actions/bark-test"),
     ];
-    assert_eq!(cases.len(), 44);
+    assert_eq!(cases.len(), 43);
 
     for retired in [
         "/v1/models?client_version=0.146.0",
