@@ -288,7 +288,18 @@ pub(crate) fn lm_contains(bank: &crate::lm_detector::Snapshot, value: &Value) ->
         .any(|model| matches(&model.id, target(value)) && !model.display_name.contains('/'))
 }
 
+/// Whether a job's bank was scored by the files upstream scored its data
+/// with. A job that says nothing of it is from before the two could differ.
+fn scored_as_upstream(job: &Value) -> bool {
+    job["bank_version"]["compat"]["exact"] != false
+}
+
 pub fn classify(job: &Value) -> Value {
+    // In either verdict mode a result scored by other files than upstream's is
+    // shown and decides nothing: it neither marks an account nor clears a mark.
+    if is_lm(job) && !scored_as_upstream(job) {
+        return json!({"outcome":"unavailable","reason":"检测库处于兼容模式，结果仅供参考，不自动处置","basis":null,"group_indexes":[]});
+    }
     if !relaxed(job) && is_lm(job) {
         return classify_lm(job);
     }
@@ -497,6 +508,42 @@ mod tests {
             normal["groups"][1]["status"] = "failed".into();
             assert!(!crate::degradation_rechecks::normal_result(&normal));
         }
+    }
+
+    #[test]
+    fn a_bank_in_compatible_mode_decides_nothing_in_either_verdict_mode() {
+        let compat = |exact: bool| json!({"revision":"1".repeat(40),"compat":{"exact":exact,"sdk":"0.4.0","upstream_sdk":"9.8.7"}});
+        let mut relaxed_degraded = relaxed_job(ENGINE);
+        relaxed_degraded["report"]["prediction"] = "gpt-5.6-luna".into();
+        let mut recheck = relaxed_job(ENGINE);
+        recheck["automatic"] = true.into();
+        recheck["degradation_recheck"] = true.into();
+        for (job, outcome) in [
+            (lm_job(&["grok-4"], "grok-4"), "degraded"),
+            (lm_job(&["gpt-6-sol"], "gpt-6-sol"), "normal"),
+            (relaxed_degraded, "degraded"),
+            (recheck, "normal"),
+        ] {
+            // A job from before the mark existed, and one scored as upstream scores.
+            let mut job = job;
+            assert_eq!(classify(&job)["outcome"], outcome);
+            job["bank_version"] = compat(true);
+            assert_eq!(classify(&job)["outcome"], outcome);
+            job["bank_version"] = compat(false);
+            let verdict = classify(&job);
+            assert_eq!(verdict["outcome"], "unavailable");
+            assert_eq!(
+                verdict["reason"],
+                "检测库处于兼容模式，结果仅供参考，不自动处置"
+            );
+            assert_eq!(verdict["group_indexes"], json!([]));
+            // Neither a mark is set nor one cleared.
+            assert!(!crate::degradation_rechecks::normal_result(&job));
+        }
+        // The mark is the LM Detector bank's: ModelTrace's has none to carry.
+        let mut modeltrace = relaxed_job("modeltrace");
+        modeltrace["bank_version"] = compat(false);
+        assert_eq!(classify(&modeltrace)["outcome"], "normal");
     }
 
     #[test]

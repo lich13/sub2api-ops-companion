@@ -184,6 +184,50 @@ fn platform(h: &RuntimeHarness, engine: &str, count: usize) {
         })
         .unwrap();
 }
+/// Makes a downloaded revision the active bank, as an update leaves one in
+/// the data directory: the bundled data, under a manifest that names other
+/// scoring files and another SDK version than the ones this build pins.
+fn activate_compatible_bank(h: &RuntimeHarness) -> String {
+    let revision = "1".repeat(40);
+    let manifest = sub2ops_server::lm_detector::manifest();
+    let root = h.runtime.settings.data_dir().join("lm-detector");
+    let directory = root.join(&revision);
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut files = json!({});
+    for name in [
+        "unified_bank.json",
+        "shared_detector.bin",
+        "tokenizer_bank.json",
+    ] {
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("resources/lm-detector")
+                .join(name),
+            directory.join(name),
+        )
+        .unwrap();
+        files[name] = manifest["files"][format!("data/{name}")].clone();
+    }
+    std::fs::write(
+        directory.join("manifest.json"),
+        serde_json::to_vec(
+            &json!({"revision":revision,"files":files,"algorithm":{},"sdk":"9.8.7"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    sub2ops_server::store::Store::new(
+        root.join("state.json"),
+        json!({}),
+        sub2ops_server::store::valid_object,
+    )
+    .transaction(|state| {
+        state["revision"] = revision.clone().into();
+        Ok(())
+    })
+    .unwrap();
+    revision
+}
 async fn wait<F: Fn(&Value) -> bool>(h: &RuntimeHarness, id: &str, ready: F) -> Value {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -580,6 +624,95 @@ async fn lm_definite_failures_retry_the_pinned_context_and_tokenizer_holds_accou
     let second = h.wait_for_terminal(second["id"].as_str().unwrap()).await;
     assert_eq!(second["status"], "completed");
     assert_eq!(probes.state.numeric.load(Ordering::SeqCst), 2);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn lm_bank_in_compatible_mode_reports_without_disposition_and_a_retry_keeps_its_bank() {
+    let h = RuntimeHarness::new().await;
+    let _failing = provider(&h, 8).await;
+    let id = h.seed_account("apikey", None, json!({})).await;
+    let job = start(&h, id, 1, false, 1).await;
+    let key = job["id"].as_str().unwrap();
+    let pinned = sub2ops_server::lm_detector::manifest();
+    assert_eq!(job["resource_revision"], pinned["revision"]);
+    assert_eq!(
+        job["bank_version"]["compat"],
+        json!({"exact":true,"sdk":pinned["sdk"],"upstream_sdk":pinned["sdk"]})
+    );
+    assert_eq!(h.wait_for_terminal(key).await["can_retry"], true);
+
+    // The active bank becomes one upstream scored with other files than the
+    // pinned ones. The job is retried on the bank it was created on.
+    let revision = activate_compatible_bank(&h);
+    let retried = h
+        .runtime
+        .tests
+        .retry_failed(key, &uuid::Uuid::new_v4().simple().to_string())
+        .await
+        .unwrap();
+    assert_eq!(retried["bank_version"], job["bank_version"]);
+    let completed = h.wait_for_terminal(key).await;
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(completed["bank_version"], job["bank_version"]);
+    assert_eq!(completed["classification"]["outcome"], "normal");
+
+    // A scheduled detection on the compatible bank is scored and reported
+    // as such, and marks nothing: on the bundled bank this account is marked
+    // (`api_key_platforms_use_their_protocol_auth_directory_and_scheduled_recheck`).
+    let _provider = provider(&h, 0).await;
+    let id = h.seed_account("apikey", None, json!({})).await;
+    sqlx::query("UPDATE accounts SET platform='anthropic' WHERE id=$1")
+        .bind(id)
+        .execute(&h.runtime.db.pool)
+        .await
+        .unwrap();
+    h.runtime
+        .config
+        .save(
+            "oauth",
+            &json!({"model_detection_platforms":{"anthropic":{"engine":"lm_detector","sample_count":1}}}),
+            "fixture",
+            None,
+        )
+        .await
+        .unwrap();
+    h.state
+        .directories
+        .lock()
+        .unwrap()
+        .insert(id, json!({"data":[{"id":"claude-opus-5"}]}));
+    h.runtime
+        .detection
+        .update(
+            id,
+            json!({"enabled":true,"schedule_mode":"fixed","model_override":"claude-opus-5"}),
+        )
+        .unwrap();
+    let job = h
+        .runtime
+        .detection
+        .trigger(id, &["scheduled".into()])
+        .await
+        .unwrap();
+    assert_eq!(job["resource_revision"], revision);
+    let compat = json!({"exact":false,"sdk":pinned["sdk"],"upstream_sdk":"9.8.7"});
+    assert_eq!(job["bank_version"]["compat"], compat);
+    let result = h.wait_for_terminal(job["id"].as_str().unwrap()).await;
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["bank_version"]["compat"], compat);
+    assert_eq!(result["report"]["prediction"], "claude-haiku-4.5");
+    assert_eq!(result["classification"]["outcome"], "unavailable");
+    assert!(result["classification"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("兼容模式"));
+    assert!(result["automatic_disposition"].is_null());
+    assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
+    assert_eq!(
+        h.runtime.actions.account(id, None).await.unwrap()["schedulable"],
+        true
+    );
     h.close().await;
 }
 
