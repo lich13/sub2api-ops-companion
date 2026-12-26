@@ -97,6 +97,48 @@ struct FeaturesAndSettingsTests {
         #expect(report.results?.first?.model == "gpt-5.4")
     }
 
+    @Test("A bank upstream scored with other files is marked compatible mode on the bank and on a task's version")
+    func fingerprintBankCompatibleModeIsDecodedAndLabelled() throws {
+        let info = try JSONDecoder().decode(FingerprintBankStatusInfo.self, from: Data("""
+        {
+          "version": {
+            "revision": "567fb2bf8c381a30",
+            "sha256": "0123456789abcdef",
+            "built_at": "2026-12-22T07:32:45.044Z",
+            "analyzer_version": "lmfpd-0.4.0",
+            "compat": { "exact": false, "sdk": "0.4.0", "upstream_sdk": null }
+          },
+          "source": "cache",
+          "status": "idle"
+        }
+        """.utf8))
+        let version = try #require(info.version)
+        #expect(version.isCompatible)
+        #expect(FingerprintBankStatusView.title(engine: .lm_detector, version: version) == "LM Detector 检测库 567fb2bf · 兼容模式")
+        #expect(FingerprintBankStatusView.scoringText(try #require(version.compat)) == "兼容模式 · 上游 SDK 未知，本版 SDK 0.4.0")
+        #expect(FingerprintBankStatusView.taskVersionText(version) == "567fb2bf · 分析器 lmfpd-0.4.0 · 兼容模式")
+
+        let report = try JSONDecoder().decode(ModelFingerprintReport.self, from: Data("""
+        { "bank_version": { "revision": "567fb2bf8c381a30", "analyzer_version": "lmfpd-0.4.0",
+                            "compat": { "exact": false, "sdk": "0.4.0", "upstream_sdk": "0.5.0" } } }
+        """.utf8))
+        #expect(FingerprintBankStatusView.scoringText(try #require(report.bank_version?.compat)) == "兼容模式 · 上游 SDK 0.5.0，本版 SDK 0.4.0")
+
+        let exact = FingerprintBankVersion(
+            revision: "567fb2bf8c381a30", analyzer_version: "lmfpd-0.4.0",
+            compat: BankCompat(exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0")
+        )
+        #expect(!exact.isCompatible)
+        #expect(FingerprintBankStatusView.title(engine: .lm_detector, version: exact) == "LM Detector 检测库 567fb2bf")
+        #expect(FingerprintBankStatusView.scoringText(try #require(exact.compat)) == "与上游一致")
+        #expect(FingerprintBankStatusView.taskVersionText(exact) == "567fb2bf · 分析器 lmfpd-0.4.0")
+
+        let unmarked = FingerprintBankVersion(revision: "", analyzer_version: nil)
+        #expect(!unmarked.isCompatible)
+        #expect(FingerprintBankStatusView.title(engine: .modeltrace, version: unmarked) == "ModelTrace 指纹库 —")
+        #expect(FingerprintBankStatusView.title(engine: .modeltrace, version: nil) == "ModelTrace 指纹库 —")
+    }
+
     @Test("Contract regressions: null remove_connection, float proxy metrics, model test classification/results, partial detection summary, and hex config revisions")
     @MainActor
     func fiveContractBugRegressions() async throws {

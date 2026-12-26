@@ -23,7 +23,7 @@ RecoveryKindWire = "String"
 [typescript.type_mappings]
 Json = "unknown"
 Integer = "number"
-FlexibleBankVersion = "{ revision: string; sha256?: string; built_at?: string; analyzer_version?: number | string }"
+FlexibleBankVersion = "{ revision: string; sha256?: string; built_at?: string; analyzer_version?: number | string; compat?: BankCompat }"
 DetectionBasis = "(\"first_group\" | \"aggregate\" | \"sample_family\")"
 DetectionEngineWire = "(\"modeltrace\" | \"lm_detector\")"
 VerdictModeWire = "(\"strict\" | \"relaxed\")"

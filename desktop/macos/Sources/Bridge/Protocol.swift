@@ -533,15 +533,34 @@ public struct AccountTokenReply: Codable, Sendable, Equatable {
 	}
 }
 
+/// How this build's scoring stands to the files upstream scored a bank's data
+/// with: `exact` when they are the pinned ones in the pinned SDK version
+/// (`sdk`). Otherwise the data is read and scored all the same, and decides
+/// nothing automatically. `upstream_sdk` is absent where upstream's version
+/// was not recorded.
+public struct BankCompat: Codable, Sendable, Equatable {
+	public let exact: Bool
+	public let sdk: String
+	public let upstream_sdk: String?
+
+	public init(exact: Bool, sdk: String, upstream_sdk: String?) {
+		self.exact = exact
+		self.sdk = sdk
+		self.upstream_sdk = upstream_sdk
+	}
+}
+
 public struct BankVersionReply<AnalyzerVersion: Codable & Equatable & Sendable>: Codable, Sendable, Equatable {
 	public let revision: String
 	public let sha256: String
 	public let analyzer_version: AnalyzerVersion
+	public let compat: BankCompat?
 
-	public init(revision: String, sha256: String, analyzer_version: AnalyzerVersion) {
+	public init(revision: String, sha256: String, analyzer_version: AnalyzerVersion, compat: BankCompat?) {
 		self.revision = revision
 		self.sha256 = sha256
 		self.analyzer_version = analyzer_version
+		self.compat = compat
 	}
 }
 

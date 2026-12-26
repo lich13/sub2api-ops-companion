@@ -272,10 +272,24 @@ export interface AccountTokenReply {
   access_token: string;
 }
 
+/**
+ * How this build's scoring stands to the files upstream scored a bank's data
+ * with: `exact` when they are the pinned ones in the pinned SDK version
+ * (`sdk`). Otherwise the data is read and scored all the same, and decides
+ * nothing automatically. `upstream_sdk` is absent where upstream's version
+ * was not recorded.
+ */
+export interface BankCompat {
+  exact: boolean;
+  sdk: string;
+  upstream_sdk?: string;
+}
+
 export interface BankVersionReply<AnalyzerVersion> {
   revision: string;
   sha256: string;
   analyzer_version: AnalyzerVersion;
+  compat?: BankCompat;
 }
 
 export interface BankStatusReply<AnalyzerVersion> {
@@ -575,6 +589,7 @@ export interface DetectionLogSummary {
     sha256?: string;
     built_at?: string;
     analyzer_version?: number | string;
+    compat?: BankCompat;
   };
   group_predictions?: DetectionGroupPredictionItem[];
   outcome: string;
@@ -823,6 +838,7 @@ export interface ModelFingerprintReport {
     sha256?: string;
     built_at?: string;
     analyzer_version?: number | string;
+    compat?: BankCompat;
   };
 }
 
@@ -941,6 +957,7 @@ export interface ModelTestJob {
     sha256?: string;
     built_at?: string;
     analyzer_version?: number | string;
+    compat?: BankCompat;
   };
 }
 

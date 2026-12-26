@@ -878,7 +878,10 @@ export default function ModelTestDialog({
           )}
           {job?.bank_version && (
             <details className="model-test-version">
-              <summary>本轮库版本 · {engineName(job.engine)}</summary>
+              <summary>
+                本轮库版本 · {engineName(job.engine)}
+                {job.bank_version.compat?.exact === false && " · 兼容模式"}
+              </summary>
               <p>
                 {job.bank_version.revision} ·{" "}
                 {job.bank_version.analyzer_version}

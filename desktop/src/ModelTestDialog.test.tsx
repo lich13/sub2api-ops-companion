@@ -1557,6 +1557,54 @@ describe("LM Detector manual preferences and reports", () => {
     expect(container.querySelector(".lm-expand")).toBeNull();
     expect(container.textContent).not.toContain("qwen-3");
   });
+
+  it("marks a task whose bank was in compatible mode and shows why nothing is decided", async () => {
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (method, path, body) =>
+      path === "/lm-detector/fingerprint-bank"
+        ? (fingerprintBank as never)
+        : path.endsWith("/latest")
+          ? ({
+              id: "fixture-lm",
+              status: "completed",
+              engine: "lm_detector",
+              requested_model: "gpt-6-sol",
+              returned_models: [],
+              planned_groups: 1,
+              completed_groups: 1,
+              valid_groups: 1,
+              attempts: 1,
+              duration_ms: 10,
+              classification: {
+                outcome: "unavailable",
+                reason: "检测库处于兼容模式，结果仅供参考，不自动处置",
+              },
+              bank_version: {
+                revision: "c".repeat(40),
+                analyzer_version: "lmfpd-0.4.0",
+                compat: { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" },
+              },
+            } as never)
+          : original(method, path, body),
+    );
+    await act(async () =>
+      root.render(
+        <ModelTestDialog
+          account={account}
+          online
+          close={vi.fn()}
+          report={vi.fn()}
+        />,
+      ),
+    );
+    await settle();
+    expect(
+      container.querySelector(".model-test-version summary")!.textContent,
+    ).toBe("本轮库版本 · LM Detector · 兼容模式");
+    expect(container.textContent).toContain(
+      "检测库处于兼容模式，结果仅供参考，不自动处置",
+    );
+  });
 });
 
 describe("additional API Key platforms", () => {

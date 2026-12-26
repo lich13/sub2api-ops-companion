@@ -21,16 +21,21 @@ public struct FingerprintBankVersion: Codable, Sendable, Equatable {
     public var sha256: String?
     public var built_at: String?
     public var analyzer_version: String?
+    public var compat: BankCompat?
+
+    /// The bank's data was scored upstream by other files than this build's.
+    public var isCompatible: Bool { compat?.exact == false }
 
     enum CodingKeys: String, CodingKey {
-        case revision, sha256, built_at, analyzer_version
+        case revision, sha256, built_at, analyzer_version, compat
     }
 
-    public init(revision: String = "", sha256: String? = nil, built_at: String? = nil, analyzer_version: String? = nil) {
+    public init(revision: String = "", sha256: String? = nil, built_at: String? = nil, analyzer_version: String? = nil, compat: BankCompat? = nil) {
         self.revision = revision
         self.sha256 = sha256
         self.built_at = built_at
         self.analyzer_version = analyzer_version
+        self.compat = compat
     }
 
     public init(from decoder: Decoder) throws {
@@ -45,6 +50,7 @@ public struct FingerprintBankVersion: Codable, Sendable, Equatable {
         } else {
             analyzer_version = String(try c.decode(Int.self, forKey: .analyzer_version))
         }
+        compat = try c.decodeIfPresent(BankCompat.self, forKey: .compat)
     }
 }
 

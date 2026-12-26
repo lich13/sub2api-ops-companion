@@ -37,6 +37,11 @@ export function modelTestCandidates(account: Account) {
         ]
   ).map((id) => ({ id, display_name: id, type: "model" }));
 }
+/** `?scenario=lm-compatible` previews a bank upstream scored with other files. */
+export const lmCompatPreview = () =>
+  new URLSearchParams(location.search).get("scenario") === "lm-compatible"
+    ? { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" }
+    : { exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0" };
 type Job = ModelTestResult & {
   request_id: string;
   started: number;
@@ -63,6 +68,7 @@ export function modelTestPreview(
           "lm-failed",
           "lm-tokenizer",
           "lm-offline",
+          "lm-compatible",
         ].includes(scenario)
       ) {
         const created = modelTestPreview(
@@ -102,6 +108,13 @@ export function modelTestPreview(
           saved.phase = "tokenizer";
           saved.tokenizer!.status = "running";
         }
+        if (scenario === "lm-compatible")
+          saved.classification = {
+            outcome: "unavailable",
+            reason: "检测库处于兼容模式，结果仅供参考，不自动处置",
+            basis: "",
+            group_indexes: [],
+          };
       }
       return structuredClone(jobs.get(aid) ?? null);
     }
@@ -130,7 +143,8 @@ export function modelTestPreview(
         revision: "a".repeat(40),
         sha256: "b".repeat(64),
         built_at: "2026-10-24T00:00:00Z",
-        analyzer_version: lm ? "lmfpd-0.2.0" : 1,
+        analyzer_version: lm ? "lmfpd-0.4.0" : 1,
+        ...(lm && { compat: lmCompatPreview() }),
       },
       concurrency: Number(body.concurrency) || 1,
       started: Date.now(),
