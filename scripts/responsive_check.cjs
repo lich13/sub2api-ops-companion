@@ -1485,6 +1485,52 @@ async function proxyBatchChecks(h, fixture, { navigate = false } = {}) {
   await h.state(isDeepStrictEqual((await fixtureData(page)).accounts, fixture.accounts), "batch-proxy-mutated-preview-accounts", surface);
 }
 
+async function settlementChecks(h) {
+  const { page } = h;
+  h.phase = "settlement/entry";
+  const entries = page.locator(".mobile-group-entry button");
+  await h.state(await entries.count() === 3, "account-entry-count-mismatch", page.locator(".mobile-group-entry"));
+  await h.allWithin(entries, "account-page-entries");
+  await h.click(page.getByRole("button", { name: "结算中心", exact: true }), "settlement-entry");
+  const surface = page.locator('.page-surface[data-page="settlement"]');
+  await h.visible(surface, "settlement-surface");
+  await h.state(await page.getByRole("navigation", { name: "主导航" }).getByRole("button").count() === 5, "bottom-navigation-count-mismatch");
+  const tabs = surface.getByRole("tablist", { name: "结算导航", exact: true });
+  await h.allWithin(tabs.getByRole("tab"), "settlement-tab");
+  await h.within(surface.getByRole("button", { name: "刷新结算数据", exact: true }), "settlement-refresh");
+
+  async function views(tab, group, labels) {
+    h.phase = `settlement/${tab}`;
+    await h.click(tabs.getByRole("tab", { name: tab, exact: true }), "settlement-tab");
+    const segments = surface.getByRole("group", { name: group, exact: true });
+    await h.visible(segments, "settlement-views");
+    await h.state(isDeepStrictEqual(await segments.getByRole("button").allTextContents(), labels), "settlement-view-set-mismatch", segments);
+    for (const label of labels) {
+      h.phase = `settlement/${tab}/${label}`;
+      const view = segments.getByRole("button", { name: label, exact: true });
+      await h.click(view, "settlement-view");
+      await h.state(await view.getAttribute("aria-pressed") === "true", "settlement-view-not-selected", view);
+      const toolbar = surface.locator(".settlement-toolbar");
+      if (await toolbar.count()) {
+        await h.allWithin(toolbar.locator("input, select, button"), "settlement-toolbar");
+      }
+      await h.layout();
+    }
+  }
+  await views("管理", "管理视图", ["周期", "全部订单", "操作记录", "账号删除", "运行状态"]);
+  await views("账号成本", "成本类型", ["账号费用", "固定费用"]);
+
+  h.phase = "settlement/sheet";
+  await h.click(surface.getByRole("button", { name: "新增固定费用", exact: true }), "settlement-new-expense");
+  const sheet = page.getByRole("dialog", { name: "新增固定费用", exact: true });
+  await h.within(sheet, "settlement-sheet", { touch: false, scroll: false });
+  await h.layout();
+  await h.click(sheet.getByRole("button", { name: "关闭新增固定费用", exact: true }), "settlement-sheet-close");
+  await sheet.waitFor({ state: "hidden" });
+  await h.click(surface.getByRole("button", { name: "返回账号", exact: true }), "settlement-back");
+  await h.visible(page.locator('.page-surface[data-page="accounts"]'), "account-surface-after-settlement");
+}
+
 async function runScenario(scenario) {
   const blocked = [];
   const pageErrors = [];
@@ -1569,6 +1615,7 @@ async function runScenario(scenario) {
     await h.visible(priority.locator('.priority-column:visible .priority-moves button').first(), "mobile-priority-controls-ready");
     await h.allWithin(priority.locator('.priority-column:visible .priority-moves button'), "mobile-priority-controls");
     await h.click(priority.getByRole('button', { name: '返回账号', exact: true }), "mobile-priority-return");
+    await settlementChecks(h);
     await connectionBatchChecks(h, fixture);
     await recordChecks(h);
     await eventChecks(h, fixture);
