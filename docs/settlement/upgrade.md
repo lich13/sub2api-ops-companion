@@ -1,8 +1,6 @@
 # 升级与回滚
 
-升级沿用现有 `data/settlement.sqlite3` 和 `session.key`，迁移只增加辅助表、索引或兼容字段，不重算已出单金额。先在受保护的账本副本上设置 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false`，验证迁移和查询结果；该模式拒绝业务写入并禁用外部删除。然后短暂停止服务并备份数据库、密钥和原镜像，切换后核对健康状态及财务记录。不要并行运行两个写入同一账本的服务。
-
-v0.9.0 是最后一个已验证可与 Python 版双向回滚的版本；新版本不再提供旧解释器运行环境。
+账本为 Sub2Ops 数据目录内的 `settlement/settlement.sqlite3`，与同目录的 `session.key`（及存在时的 `session.keys.json`、`session.keys.pending.json`）配套使用。迁移只增加辅助表、索引或兼容字段，不重算已出单金额。升级 Sub2Ops 时账本随服务启动自动迁移；从独立部署的 sub2api-settlement 迁入见[下文](#从独立部署迁入)。不要并行运行两个写入同一账本的服务。
 
 ## 备份与迁移检查
 
@@ -11,68 +9,29 @@ v0.9.0 是最后一个已验证可与 Python 版双向回滚的版本；新版�
 ```sh
 docker compose exec sub2api-ops-companion sub2ops-server settlement backup --output /data/manual-backup.sqlite3
 docker compose run --rm --no-deps sub2api-ops-companion settlement migrate --check
+docker compose exec sub2api-ops-companion sub2ops-server settlement verify-digests /data/manual-backup.sqlite3
 ```
 
-备份写入新的文件，完成完整性与外键检查后才原子发布，已有目标不会覆盖，文件权限为 0600。`migrate --check` 只读检查账本完整性、已应用版本及校验值，输出待执行迁移；不连接源库、不创建账本或会话密钥。实际迁移可通过 `migrate` 命令或服务启动执行。
+备份写入新的文件，完成完整性与外键检查后才原子发布，已有目标不会覆盖，文件权限为 0600。`migrate --check` 只读检查账本完整性、已应用版本及校验值，输出待执行迁移；不连接源库、不创建账本或会话密钥。实际迁移可通过 `migrate` 命令或服务启动执行。`verify-digests` 只读重算账本中能由账本自身重现的全部摘要，逐行输出结果，不取锁、不改文件；有不一致时最后一行的 `failed` 不为 0 且退出码为 1，两个版本对同一份账本的输出可以直接用 `diff` 比较。账本须与程序的 schema 版本一致。
 
 首次使用版本化迁移或有新迁移时，服务在任何 schema 写入前自动备份到 `data/settlement/backups/`。备份失败、账本完整性异常、未知迁移版本或校验值不符都会停止迁移。迁移及其版本记录在同一事务提交。服务不会自行删除自动备份，部署收尾必须按下述规则处理，不能无限累积。
 
 同一 schema 的兼容版本回滚时，先切回上一个 Rust 版本镜像，保留当前数据库和密钥。跨 schema 回滚须先核对版本兼容性；仅在确认切换后没有新的业务写入时，才能恢复升级前备份，避免丢失新订单或付款记录。同步中断会在下次完整核对时恢复；未完成的外部删除先核验账号状态，不直接重发删除请求。
 
-## v0.17.0：schema 11 与上游来源自动发现
+## 从独立部署迁入
 
-本版新增迁移 11：为 `upstream_sources` 增加 `access_token`、`auth`、`token_origin`、`token_fingerprint` 兼容字段，为 `upstream_records` 增加可为空的 `tool_amount`（已有记录为 `NULL`，表示工具费未知，计算按 0），为 `upstream_state` 增加 `refund_from`、`refund_until`（带退款的覆盖）与 `daily_error_code`，新增 `upstream_daily_rates`（sub2api 每日倍率）与 `upstream_discovery`（识别结果）两张表。迁移把 v0.16 已保存的 new-api 访问令牌移到 `access_token` 并标为令牌模式，sub2api 密钥保留原处；new-api 已有的覆盖范围同时记为带退款覆盖（v0.16 只有令牌抓取与 CSV 导入）。抓取代次、覆盖范围与已抓取记录不变，所以已有来源不需要重新回补；仅用 CSV 导入的 v0.16 来源首次识别出令牌后从已导入范围之后继续抓取。迁移 1–10 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。
+sub2api-settlement v0.17.0 是最后一个独立版本，Sub2Ops 0.2.0 起由 Sub2Ops 服务端直接运行结算中心。账本、密钥与页面地址 `/settlement/` 不变，成员无需重新配置。独立服务须先升级到 v0.17.0；更早版本的升级说明见 sub2api-settlement 仓库标签 `v0.17.0` 的 `docs/upgrade.md`。
 
-- **v0.16.x 不能直接打开 schema 11。** 切换前用新镜像在受保护副本上执行 `migrate --check` 与迁移，并以 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false` 启动，核对概览、周期明细、历史快照与财务表内容和升级前一致（只读实例不运行自动发现）。
-- 页面配置与 `PUT`／`DELETE /upstream-sources/{account_id}` 已移除。切换前先把 Sub2Ops 升级到 0.1.115 或更高版本并设置 `SUB2OPS_SETTLEMENT_TOKEN`，再在结算服务的 `.env` 中同时设置 `SETTLEMENT_COMPANION_URL`（如 `http://sub2api-ops-companion:18081`，不带 Nginx 的 `/sub2ops` 前缀）与相同的 `SETTLEMENT_COMPANION_TOKEN`，两者须在同一 Docker 网络。只设置其中一个时服务拒绝启动。
-- 切换后在运行状态核对 `upstream_companion.last_error_code` 为空，以及各账号的 `discovery`、`kind` 与 `auth`。v0.16 配置过、仍在 Sub2Ops 列表中的来源保持原代次；不在列表中的来源会被停用（记录保留），对应周期回到本地消费比例。有令牌的 new-api 来源首次识别后会重试令牌模式。v0.16 保存的令牌视为属于来源当时的站点；若 Sub2Ops 中的地址已换到另一个站点而令牌未换，该来源改用密钥模式并显示 `token_origin_changed`，需要在 Sub2Ops 中为新站点填写新的访问令牌。
-- 需要补齐密钥模式拿不到的历史时，等运行状态显示该账号为 `new_api` 后再停服务执行 `upstream-import`；CSV 的“详情”列会解析工具调用费，并补齐已有记录中未知的工具费（不覆盖已知值）。
-- 若切换后尚无新业务写入（包括 CSV 导入与出单；自动发现与后台抓取写入的来源、识别结果和上游记录可重新生成，不算业务写入），可停止服务并用配套的升级前账本、密钥与 v0.16.x 镜像回退；已有新写入时保留当前账本修复，不恢复旧备份覆盖数据。核对完成后按“升级完成后的清理”处理验证副本与恢复材料。
+以下以 Sub2Ops 部署在 `/srv/sub2api-ops-companion`、独立结算在 `/srv/sub2api-settlement` 为例，切换期间结算页面有数分钟不可用。
 
-## v0.16.0：schema 10 与上游实扣比例
+1. **演练**：用独立服务的 `backup` 命令取一份一致性备份，在隔离目录用新镜像依次执行 `settlement migrate --check`、`settlement migrate` 与 `settlement verify-digests <账本>`；最后一行应为 `summary all failed=0`。用完删除备份。
+2. **停止独立服务**：`docker compose stop settlement`，等它正常退出，此后不再接受结算写入。独立服务的容器与数据目录先保留。
+3. **复制账本与密钥**：把独立服务 `data/` 中的 `settlement.sqlite3`（及存在时的 `-wal`）、`session.key`、存在时的 `session.keys.json` 与 `session.keys.pending.json` 复制到 `/srv/sub2api-ops-companion/data/settlement/`。目录权限 0700、文件 0600，所有者为 Sub2Ops 容器用户（默认 10001:10001）；`settlement.lock` 与旧的 `backups/` 不必复制。
+4. **合并配置**：把独立服务 `.env` 中的 `SOURCE_DATABASE_URL`、`PUBLIC_ORIGIN`、`SUB2API_VERIFY_URL`、`SETTLEMENT_TRUSTED_PROXIES` 以及改过默认值的限流与提醒变量加入 Sub2Ops 的 `.env`，另设 `SETTLEMENT_APP_ADMIN_ID`；删除 `SUB2OPS_SETTLEMENT_TOKEN`。不再使用的变量见[部署](deploy.md#环境变量)。
+5. **部署 Sub2Ops** 并直连 `127.0.0.1:18081` 核对：`/settlement/healthz` 正常、页面与静态资源可读、日志没有 `resource=settlement` 的启动错误。首次启动会先备份账本再迁移到 schema 12。
+6. **切换 Nginx**：把结算 location 的上游由 `18082` 改为 `18081`（见 `deploy/nginx/settlement.location.conf`），`nginx -t` 后 reload；再核对登录、周期、订单与上游来源。
 
-本版新增迁移 10：增加 `upstream_sequence`、`upstream_sources`、`upstream_generations`、`upstream_state`、`upstream_records`、`upstream_refunds`、`upstream_rate_spans` 七张表及索引，并为 `cycles` 增加默认值为 `auto` 的兼容字段 `upstream_basis`。迁移 1–9 的 SQL 与校验值不变，不重写历史订单、分摊快照、账务摘要或对冲记录。升级不会自动创建上游来源；未配置来源的账号按原规则计算，已出单周期保持冻结。
-
-- **v0.15.x 不能直接打开 schema 10。** 切换前用新镜像在受保护副本上执行 `migrate --check` 与迁移，并以 `SETTLEMENT_READ_ONLY=true`、`SETTLEMENT_EXTERNAL_WRITES=false` 启动，核对概览、周期明细、历史快照与财务表内容和升级前一致。
-- 上游来源在切换后由管理员在页面配置；配置前确认容器可以出网访问上游 HTTPS 主机。来源凭据以当前会话密钥加密保存，备份与恢复时账本和密钥须配套。首次配置后，周期在回补完成前可能短暂显示“回补中”。
-- 若切换后尚无新业务写入（包括来源配置、CSV 导入与出单），可停止服务并用配套的升级前账本、密钥与 v0.15.x 镜像回退；已有新写入时保留当前账本修复，不恢复旧备份覆盖数据。核对完成后按“升级完成后的清理”处理验证副本与恢复材料。
-
-## v0.15.0：沿用 schema 9 与首屏加速、索引收敛
-
-本版继续沿用 SQLite schema 9（`LATEST = 9`），迁移 1–9 校验值与表结构零变更，无新增版本化数据库迁移，也不重写任何历史订单、分摊快照或对冲记录。首次启动 `v0.15.0` 时，服务会在绑定 HTTP 端口前于写事务内幂等补建 9 条热路径二级与部分索引（`cycle_settlement`、`deletion_status_id`、`notification_user_id`、`session_expires`、`session_user_expires`、`vendor_period_open`、`expense_open`、`order_payer_id`、`order_creditor_id`），并执行 `PRAGMA optimize`；后续重启通过核对 `sqlite_schema` 自动跳过冗余 DDL。
-
-- 新增聚合引导端点 `GET /settlement/api/v1/bootstrap`、预压缩静态资源（`.br` / `.gz`）与动态 JSON gzip 压缩，原有 `/me`、`/overview`、`/vendors`、`/catalog`、`/expenses`、`/accounts/state` 端点与接口契约完全兼容保留。
-- 账务精确算法与历史兼容桥（`delete_scopes`、历史补计、旧迁移与固定向量）保持零破坏；在无依赖新索引或修复的特殊故障时，可保留当前账本与密钥与 `v0.14.0` 镜像平滑切换。
-
-## v0.14.0：沿用 schema 9 与流程收敛
-
-本版继续沿用 SQLite schema 9（`LATEST = 9`），迁移 1–9 校验值与表结构零变更，无新增版本化数据库迁移，也不重写任何历史订单、分摊快照或对冲记录。首次启动 `v0.14.0` 时，服务会在绑定 HTTP 端口前于写事务内幂等删除 3 个冗余旧索引（`usage_account_time`、`rust_stage_root`、`usage_root_time`）并补建缺失的二级索引；大账本首次启动需预留短暂建索引时间与临时排序空间，后续重启自动跳过。
-
-- 账号组支持在已确认共同起点且无数据覆盖缺口时直接按本地消费比例（`local_consumption`）实时预览与出单；已有上游 CSV 或手动补计依据保持完全兼容。
-- 出单后删除收敛为一步提交 `delete_cycle_ids`，同时兼容旧请求体中的 `delete_scopes` 及已落盘的 `rust_deletion_scopes` 记录；空账号组自动归档与整组作废解归档均在现有表字段内完成。
-- 下线一次性迁移期维护子命令 `reset-estimated`；若仍存在历史未确认成本的开放周期，管理员直接在界面修改为准确成本即可。在尚无依赖新流程特征的业务故障时，可保留当前账本与密钥与 `v0.13.x` 镜像平滑切换。
-
-## v0.12.0：schema 9 与手动补计
-
-本版增加人工计费依据表及账号、账号组账期的关联字段，保留迁移 1–8 的校验值。升级只扩展数据结构，不为既有周期填写倍率、不生成账单，也不改变历史快照、原始消费或已结清金额。未启用补计的请求继续使用原计算和摘要。
-
-切换前使用新镜像在受保护副本上执行迁移和只读核对，关闭外部写入；核对财务表内容与会话密钥后再切换生产。**v0.11.x 不能直接打开 schema 9。** 若切换后尚无新业务写入，可停止服务并用配套的升级前账本和旧镜像回退；已有新写入时保留当前账本修复，不恢复旧备份覆盖数据。
-
-本次迁移只暂留一套必要的恢复材料，不额外长期保存可重新获取的旧镜像 tar。健康、版本、财务和密钥核对完成后，按“升级完成后的清理”处理验证副本、重复 schema 备份及已失效恢复材料。
-
-## v0.11.1：持久账号组
-
-本版沿用 schema 8，不执行费用重置，也不修改已发布迁移校验。新建组直接选择待配置账号；当前组只追加成员，结算后保留归属并整组续费。已有独立账号不会自动重新归入历史组，历史冻结成员和账目保持不变。升级期间无需运行 `reset-estimated`。
-
-数据库格式仍兼容 v0.11.0，但该版本会在结算时清除组归属。回退仅用于恢复服务，恢复旧版本后应先暂停组业务，避免用旧流程操作 v0.11.1 创建的组；已有业务写入时保留当前账本，不恢复旧备份。
-
-## v0.11.0：schema 8 与旧成本配置
-
-本版增加供应商周期及组账单表，保持迁移 1–7 的校验值和历史账目不变。schema 迁移不会重置配置。升级前在受保护副本上核对迁移、财务记录和费用重置范围；验证实例必须关闭外部写入。
-
-**v0.10.x 不能直接打开 schema 8。** 切换后尚未开放业务写入时，可停止新版本并恢复配套的升级前账本、密钥和旧镜像。已有新写入时保留当前账本并修复，不恢复旧备份覆盖数据。成功切换后按下节清理临时恢复材料。
-
-当时提供的过渡期离线重配子命令（已在 v0.14.0 退役；当前版本若仍有旧未确认成本的开放周期，直接在界面修改为准确成本即可）只撤销从未出过单、仍处于开放状态、未属于供应商且没有进行中删除任务的旧模糊成本周期，并使其普通预览和账单确认失效；准确成本、免费标记、消费副本、历史导入、固定费用、付款与对冲记录保留，免费升级产生的锁定边界仍约束重配起点。
+回退只适用于切换后没有新的结算业务写入（出单、付款、周期与费用修改、账单导入等）时：停止新版 Sub2Ops，还原其 `.env` 与上一版镜像并启动，启动独立服务，Nginx 改回 `18082`。schema 12 的账本不能由 v0.17.0 打开，回退使用独立服务原目录里的账本。切换后已有新写入时保留当前账本并向前修复。两套账本任何时候都不能同时写入。
 
 ## 升级完成后的清理
 
@@ -89,7 +48,7 @@ docker compose run --rm --no-deps sub2api-ops-companion settlement migrate --che
 
 ## 历史归档
 
-从 v0.10.0 开始使用全新的 Rust 仓库历史。旧历史由维护者在原仓库的本地归档中保存，最终标签为 `legacy-python-final`；该标签不属于新的公开 Git 历史。历史发布说明与固定测试向量继续保留。迁移及以后的 schema 调整只增加辅助表、索引或兼容字段，不能重写历史订单、金额或快照。
+独立仓库 sub2api-settlement 的提交历史已随代码并入 `server/settlement/`，其发布说明保存在 `server/settlement/CHANGELOG.md`，不再更新；0.2.0 起的变化记入 `desktop/CHANGELOG.md`。固定测试向量继续保留。以后的 schema 调整只增加辅助表、索引或兼容字段，不能重写历史订单、金额或快照。
 
 回滚前先停止新版本，保存当前账本和密钥，记录最后一次业务写入时间。读取失败或版本不兼容时保留现状排查，不以覆盖账本作为默认修复。
 
@@ -106,4 +65,4 @@ docker compose up -d
 
 中断时保留待完成文件；下次启动会根据其中的新旧密钥完成轮换。不要单独删除该文件或混用不同备份的数据库、密钥。若必须立即切回不支持密钥集的旧 Rust 镜像，应先让当前版本完成恢复，使所有会话均可由 `session.key` 解密。无法解密时启动会明确失败，账目不会被修改。
 
-返回 [项目首页](../README.zh-CN.md)。
+返回[项目首页](../../README.md)。

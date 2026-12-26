@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**ModelTrace / LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**以及 **Bark 实时事件推送**。
+**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**ModelTrace / LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**、**结算中心**以及 **Bark 实时事件推送**。
 
 > 客户端下载与使用说明见 [desktop/README.md](desktop/README.md)，版本演进记录见 [desktop/CHANGELOG.md](desktop/CHANGELOG.md)，升级与回退指南见 [UPGRADING.md](UPGRADING.md)。
 
@@ -32,6 +32,11 @@
 ### 5. 原生跨端体验与 Bark 实时推送
 - **macOS & Android 原生客户端**：共用 Rust 核心层；macOS 14+ 采用纯原生 Swift 6 + SwiftUI / AppKit（提供无抢焦点 `NSPanel` 常驻菜单栏快捷面板、置顶、分组概览、实例速切与全功能主窗口），Android 12+ 采用 Tauri v2 适配原生手势与安全存储。
 - **Bark 告警通知**：实时推送 OAuth 额度恢复、每日测活失败、自动恢复失败、保活频率达限暂停及 401/402 认证异常。
+
+### 6. 结算中心（可选）
+- **共享账号分摊与对账**：按上游实际扣费或本地消费比例分摊账号成本与固定费用，账号可组成账号组共用一份总成本，双方账单自动对冲为一次付款；金额以整数分保存，结算后冻结账目，不接入支付渠道。
+- **与服务端同进程**：账本是数据目录内的独立 SQLite，不在 Sub2API 数据库建表；设置只读数据库连接与主站地址后启用，未启用时不影响其他功能。
+- **网页与客户端各司其职**：成员在主站菜单内的网页查看账单、付款与通知；管理员在网页或 macOS／Android 客户端管理周期、账号组、固定费用、账单导入、出单、订单与上游来源。
 
 ---
 

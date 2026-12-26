@@ -1,5 +1,7 @@
 # 更新日志
 
+独立项目 sub2api-settlement 的发布记录，截至 v0.17.0，不再更新；并入 Sub2Ops 后的变化见 [desktop/CHANGELOG.md](../../desktop/CHANGELOG.md)。
+
 ## v0.17.0 · 2026-12-18
 
 ### 新增

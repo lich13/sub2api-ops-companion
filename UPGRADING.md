@@ -1,5 +1,17 @@
 # 升级与回退
 
+## 0.2.0 结算中心并入服务端、LM Detector 兼容模式（`567fb2bf` / `lmfpd-0.4.0`）
+
+从 0.1.115 升级时，先更新 Companion 和配置宿主，再更新 macOS 与 Android 客户端。Sub2Ops 自身的状态文件与业务数据库结构不变；结算中心的账本是独立文件，只在启用时使用。
+
+- **没有使用 sub2api-settlement 的部署**：直接升级即可，不设置新变量时没有结算入口，`/settlement/*` 返回 404，其他行为与 0.1.115 相同。以后启用见 [docs/settlement/deploy.md](docs/settlement/deploy.md#启用)。
+- **正在运行独立 sub2api-settlement 的部署**：0.2.0 直接接管账本，按[从独立部署迁入](docs/settlement/upgrade.md#从独立部署迁入)执行：停止独立服务、复制账本与密钥到 `data/settlement/`、合并 `.env`、部署、把 Nginx 的结算上游改为 `18081`。独立服务须先升级到 v0.17.0。两个服务不能同时写同一份账本。
+- **移除内部凭据接口**：`GET /api/internal/v1/settlement/upstream-credentials` 与 `SUB2OPS_SETTLEMENT_TOKEN` 已删除，改为进程内读取。升级后独立运行的 sub2api-settlement 无法再自动发现上游来源，已有来源停留在上次状态。
+- **新增环境变量**：`SOURCE_DATABASE_URL` 与 `PUBLIC_ORIGIN` 同时设置才启用结算中心，只设置一个时拒绝启动（`startup_diagnostic resource=settlement error_code=incomplete_config`）；`SETTLEMENT_APP_ADMIN_ID` 指定 App 结算操作记在哪位 Sub2API 管理员名下，不设置时只有网页可用。其余变量见 [docs/settlement/deploy.md](docs/settlement/deploy.md#环境变量)。只改 `.env` 时需 `docker compose up -d` 重建容器。
+- **账本自动迁移到 schema 12**：首次启动前先把账本备份到 `data/settlement/backups/`，只新增字段与表，不重算已出单金额。未结算周期会按新规则重新计算：本地失败但上游已计费、且能按上游请求 ID 精确对应到用户的扣费，会计入该用户的分摊，已生成的旧预览需重新预览。
+- **LM Detector 内置库与兼容模式**：内置参考库与离线 SDK 升级到 `567fb2bf`（`lmfpd-0.4.0`，83 → 89 个模型）。0.1.115 及更早版本在上游更换 SDK 后检查更新会停在“上游 SDK 已变化，请升级服务端”；0.2.0 起只要数据仍可读取就会更新，并标为“兼容模式”，此时检测结果只供参考，不触发自动停用或恢复。启动时自动切换到新内置库并清除旧报错，不再被任务引用的旧版本目录随之删除。
+- **回退 `rollback-0.1.115` 说明**：Sub2Ops 自身的状态文件格式未变。回退前先停止服务，把 `lm-detector/state.json` 的 `revision` 改回 `c111a9137e411293d4e1e34f75f2a73fb5c61896` 后再启动。启用过结算中心的，仅在切换后没有新的结算业务写入时可以按[迁入说明](docs/settlement/upgrade.md#从独立部署迁入)回退到独立服务；已有新写入时保留 0.2.0 并向前修复。
+
 ## 0.1.115 结算服务凭据接口
 
 从 0.1.114 升级时只需更新 Companion，macOS 与 Android 客户端没有变化。沿用现有桌面接口、业务数据库结构及服务端 JSON 状态文件格式，无需数据库迁移或调整 Nginx。

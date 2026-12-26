@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **ModelTrace / LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, and **real-time Bark push notifications**.
+**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **ModelTrace / LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, a **settlement center**, and **real-time Bark push notifications**.
 
 > See [desktop/README.md](desktop/README.md) for client downloads and usage, [desktop/CHANGELOG.md](desktop/CHANGELOG.md) for release notes, and [UPGRADING.md](UPGRADING.md) for upgrade and rollback procedures.
 
@@ -33,6 +33,11 @@
 - **macOS & Android Native Apps**: Powered by a shared Rust core; macOS 14+ uses pure native Swift 6 + SwiftUI / AppKit (non-activating `NSPanel` resident menu bar quick panel, pinning, group summaries, instant instance switching, and full main console), while Android 12+ ARM64 uses Tauri v2.
 - **Real-Time Bark Notifications**: Instant push alerts for OAuth recovery, daily health check failures, auto-recovery failures, keepalive rate-limit pauses, and HTTP 401/402 authentication errors.
 
+### 6. Settlement Center (Optional)
+- **Shared Account Costs**: Split account costs and fixed expenses by actual upstream charges or local consumption, let a group of accounts share one exact total, and net reciprocal debts into a single payment. Amounts are integer cents, settled records are frozen, and no payment channel is involved.
+- **Same Process as the Server**: The ledger is a separate SQLite file in the data directory; no tables are added to the Sub2API database. It starts once a read-only database connection and the main site origin are set, and leaves everything else untouched when off.
+- **Web for Members, Web or App for Administrators**: Members view bills, payments and notifications on a page inside the Sub2API menu; administrators manage cycles, account groups, fixed expenses, bill imports, settlements, orders and upstream sources there or in the macOS and Android clients.
+
 ---
 
 ## Documentation Index
@@ -46,6 +51,7 @@
 | Automatic Credit Reset | [docs/automatic-credit.md](docs/automatic-credit.md) |
 | Account Testing & Operations | [docs/account-operations.md](docs/account-operations.md) |
 | Sub2API Host Configuration | [docs/sub2api-config.md](docs/sub2api-config.md) |
+| Settlement Center | [docs/settlement/deploy.md](docs/settlement/deploy.md) |
 | Upgrade & Rollback Guide | [UPGRADING.md](UPGRADING.md) |
 
 ---
