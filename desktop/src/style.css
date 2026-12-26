@@ -2485,6 +2485,10 @@ td strong {
 .mobile-group-entry button svg:last-child {
   margin-left: auto;
 }
+/* An odd entry takes the whole last row. */
+.mobile-group-entry button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
 .records-content,
 .records-content .content-inner,
 .records-content .page-surface:not([hidden]),

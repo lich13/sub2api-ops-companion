@@ -241,6 +241,59 @@ describe("main page surface ownership", () => {
     expect(container.querySelector(".priority-manager")).not.toBeNull();
   });
 
+  it("enters the settlement page from the accounts page only while the server offers it", async () => {
+    let push!: (next: ViewState) => void;
+    vi.mocked(subscribe).mockImplementation(async (callback) => {
+      push = callback;
+      return () => {};
+    });
+    const entries = () =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          ".mobile-group-entry button",
+        ),
+      ].map((button) => button.textContent?.trim());
+    const surface = () =>
+      container.querySelector<HTMLElement>('[data-page="settlement"]');
+
+    await act(async () => root.render(<App />));
+    expect(entries()).toEqual(["分组管理", "优先级管理"]);
+
+    await act(async () => push({ ...state(), settlement: true }));
+    expect(entries()).toEqual(["分组管理", "优先级管理", "结算中心"]);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          ".mobile-group-entry button:last-child",
+        )!
+        .click(),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    expect(surface()?.hidden).toBe(false);
+    expect(surface()?.querySelector(".settlement-center")).not.toBeNull();
+    expect(container.querySelectorAll(".bottom-nav button").length).toBe(5);
+    expect(nav("账号").getAttribute("aria-current")).toBe("page");
+
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '.settlement-center [aria-label="返回账号"]',
+        )!
+        .click(),
+    );
+    expect(surface()?.hidden).toBe(true);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          ".mobile-group-entry button:last-child",
+        )!
+        .click(),
+    );
+    await act(async () => push(state()));
+    expect(surface()).toBeNull();
+    expect(entries()).toEqual(["分组管理", "优先级管理"]);
+  });
+
   it("unmounts records and events surfaces across repeated navigation", async () => {
     await act(async () => root.render(<App />));
 

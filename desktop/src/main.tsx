@@ -38,10 +38,11 @@ import {
   Ticket,
   Unplug,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { api, command, preview, subscribe } from "./bridge";
-import { bindServerCapabilities } from "./capabilities";
+import { bindServerCapabilities, serverCapabilities } from "./capabilities";
 import {
   getObservedSnapshot,
   mergeIncomingState,
@@ -158,6 +159,9 @@ const LazyResetCreditsDialog = lazyWithPreload(async () => ({
 }));
 const LazyGroupManager = lazyWithPreload(() => import("./GroupManager"));
 const LazyPriorityManager = lazyWithPreload(() => import("./PriorityManager"));
+const LazySettlementCenter = lazyWithPreload(
+  () => import("./settlement/SettlementCenter"),
+);
 const LazyUsageRecords = lazyWithPreload(() => import("./UsageRecords"));
 const LazyDetectionLogs = lazyWithPreload(() => import("./DetectionLogs"));
 const LazyRecoveryHistory = lazyWithPreload(() => import("./RecoveryHistory"));
@@ -166,6 +170,7 @@ const LazySettingsView = lazyWithPreload(() => import("./SettingsView"));
 const secondarySurfaces = [
   LazyGroupManager,
   LazyPriorityManager,
+  LazySettlementCenter,
   LazyUsageRecords,
   LazyDetectionLogs,
   LazyRecoveryHistory,
@@ -242,6 +247,7 @@ type Page =
   | "accounts"
   | "groups"
   | "priorities"
+  | "settlement"
   | "records"
   | "events"
   | "features"
@@ -250,11 +256,14 @@ const pages: { id: Page; label: string; icon: typeof Activity }[] = [
   { id: "accounts", label: "账号", icon: Users },
   { id: "groups", label: "分组", icon: Layers3 },
   { id: "priorities", label: "优先级", icon: ListOrdered },
+  { id: "settlement", label: "结算中心", icon: Wallet },
   { id: "records", label: "记录", icon: ReceiptText },
   { id: "events", label: "事件", icon: Bell },
   { id: "features", label: "功能", icon: SlidersHorizontal },
   { id: "settings", label: "设置", icon: Settings2 },
 ];
+/** Pages entered from the accounts page instead of the bottom navigation. */
+const accountPages: Page[] = ["groups", "priorities", "settlement"];
 function Time({ at }: { at: string | null | undefined }) {
   return <time>{fullTime(at)}</time>;
 }
@@ -372,7 +381,7 @@ function Workspace({
   connectionKey,
   state,
   ready,
-  page,
+  page: requestedPage,
   setPage,
   accountSort,
   setAccountSort,
@@ -401,6 +410,12 @@ function Workspace({
   setFeatureSubtab: (tab: string) => void;
   toast: ReactNode;
 }) {
+  const settlementEnabled = serverCapabilities().settlement;
+  // The instance switched to may not offer settlement.
+  const page =
+    requestedPage === "settlement" && !settlementEnabled
+      ? "accounts"
+      : requestedPage;
   const [pendingScheduleIds, setPendingScheduleIds] = useState<
       ReadonlySet<number>
     >(() => new Set()),
@@ -533,11 +548,13 @@ function Workspace({
   const retainedScrollRef = useRef<{
     groups: number;
     priorities: number;
+    settlement: number;
     features: number;
     settings: number;
   }>({
     groups: 0,
     priorities: 0,
+    settlement: 0,
     features: 0,
     settings: 0,
   });
@@ -569,6 +586,7 @@ function Workspace({
       previousPage.current !== page &&
       (page === "groups" ||
         page === "priorities" ||
+        page === "settlement" ||
         page === "features" ||
         page === "settings") &&
       contentRef.current
@@ -592,6 +610,7 @@ function Workspace({
   const [visitedRetained, setVisitedRetained] = useState({
     groups: false,
     priorities: false,
+    settlement: false,
     features: false,
     settings: false,
   });
@@ -601,6 +620,7 @@ function Workspace({
       if (
         next === "groups" ||
         next === "priorities" ||
+        next === "settlement" ||
         next === "features" ||
         next === "settings"
       ) {
@@ -1251,6 +1271,7 @@ function Workspace({
             if (
               page === "groups" ||
               page === "priorities" ||
+              page === "settlement" ||
               page === "features" ||
               page === "settings"
             ) {
@@ -1335,6 +1356,24 @@ function Workspace({
                     changed={setPriorityChanges}
                   />
                 )}
+                {settlementEnabled &&
+                  (page === "settlement" || visitedRetained.settlement) && (
+                    <div
+                      key={`surface:settlement:${connectionKey}`}
+                      className="page-surface"
+                      data-page="settlement"
+                      hidden={page !== "settlement"}
+                    >
+                      <LazySettlementCenter
+                        online={state.online}
+                        active={
+                          page === "settlement" && state.foreground !== false
+                        }
+                        back={() => setPage("accounts")}
+                        notify={setToast}
+                      />
+                    </div>
+                  )}
                 {(page === "features" || visitedRetained.features) && (
                   <div
                     key={`surface:features:${connectionKey}`}
@@ -1479,6 +1518,20 @@ function Workspace({
                             优先级管理
                             <ChevronRight size={16} />
                           </button>
+                          {settlementEnabled && (
+                            <button
+                              onPointerDown={() =>
+                                void LazySettlementCenter.preload().catch(
+                                  () => {},
+                                )
+                              }
+                              onClick={() => navigatePage("settlement")}
+                            >
+                              <Wallet size={18} />
+                              结算中心
+                              <ChevronRight size={16} />
+                            </button>
+                          )}
                         </div>
                         <div className="filters">
                           <label className="search">
@@ -1879,11 +1932,11 @@ function Workspace({
       </main>
       <nav className="bottom-nav" aria-label="主导航">
         {pages
-          .filter((p) => p.id !== "groups" && p.id !== "priorities")
+          .filter((p) => !accountPages.includes(p.id))
           .map((p) => {
             const selected =
               page === p.id ||
-              (["groups", "priorities"].includes(page) && p.id === "accounts");
+              (accountPages.includes(page) && p.id === "accounts");
             return (
               <button
                 key={p.id}
