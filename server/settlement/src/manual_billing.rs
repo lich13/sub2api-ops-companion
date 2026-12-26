@@ -2,7 +2,7 @@
 use crate::{
     billing::{self, BillRow, MatchedUsage, RequestDetail, UsageRow},
     error::{Error, Result},
-    json::{array, digest, int, text},
+    json::{Sorted, array, digest_typed, int, text},
     money::{
         Decimal, from_ratio_ints, integer_largest_remainder, round_cents_ratio, valid_decimal_ascii,
     },
@@ -29,10 +29,10 @@ struct LocalUnmatchedRef<'a> {
     user_id: i64,
 }
 
-// Field order matches serde_json::Value canonical alphabetical key order.
+// Field order matches the canonical alphabetical key order.
 #[derive(serde::Serialize)]
 struct ManualDigestRef<'a> {
-    basis: &'a Value,
+    basis: Sorted<'a>,
     end: &'a str,
     local: &'a [LocalUnmatchedRef<'a>],
     matching: &'a str,
@@ -265,8 +265,8 @@ fn reconcile_core(
         valid_upstream_basis && (matched_amt.positive() || has_manual)
     };
     let matching_digest = text(&result, "digest").to_owned();
-    let manual_digest = digest(&ManualDigestRef {
-        basis: &config,
+    let manual_digest = digest_typed(&ManualDigestRef {
+        basis: Sorted(&config),
         end,
         local: &local_rows,
         matching: &matching_digest,

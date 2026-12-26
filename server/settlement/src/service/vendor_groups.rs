@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag},
+    json::{array, dumps_typed, flag},
     money::cents,
     store::{all, exec, optional},
 };
@@ -226,7 +226,7 @@ impl Service {
             if optional(
                 db,
                 "SELECT 1 AS found FROM account_deletions WHERE account_id IN (SELECT value FROM json_each(?)) AND status IN ('queued','running','verify') LIMIT 1",
-                &[Value::String(dumps(&aids))],
+                &[Value::String(dumps_typed(&aids))],
             )
             .await?
             .is_some()

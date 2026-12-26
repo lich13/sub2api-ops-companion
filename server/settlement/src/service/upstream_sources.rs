@@ -1,5 +1,5 @@
 use super::*;
-use crate::upstream;
+use crate::{json::dumps_typed, upstream};
 
 impl Service {
     /// Refresh sources from the companion service (no-op when it is not configured).
@@ -25,7 +25,7 @@ impl Service {
             "SELECT c.account_id,coalesce(c.end,?) AS end FROM cycles c JOIN upstream_sources s ON s.account_id=c.account_id AND s.enabled=1 \
              WHERE c.id IN (SELECT value FROM json_each(?)) AND c.status='open' AND c.vendor_period_id IS NULL \
                AND c.cost_source='manual' AND c.manual_basis_id IS NULL AND c.upstream_basis='auto'",
-            &[json!(end), json!(dumps(cycle_ids))],
+            &[json!(end), json!(dumps_typed(cycle_ids))],
         )
         .await?;
         db.commit().await?;

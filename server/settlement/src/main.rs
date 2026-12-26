@@ -16,13 +16,17 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "settlement=info".into()),
-        )
-        .with_target(false)
-        .init();
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "settlement=info".into());
+    let log = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false);
+    // `verify-digests` prints a diffable report on stdout; its logs go to stderr.
+    if std::env::args().nth(1).as_deref() == Some("verify-digests") {
+        log.with_writer(std::io::stderr).init();
+    } else {
+        log.init();
+    }
     if let Err(e) = run().await {
         tracing::error!(status = e.status, reason = %e.message, "service stopped");
         std::process::exit(1);
@@ -134,9 +138,21 @@ async fn run() -> Result<()> {
     if arguments.get(1).map(String::as_str) == Some("healthcheck") {
         return tcp_healthcheck(config.bind);
     }
+    if arguments.get(1).map(String::as_str) == Some("verify-digests") {
+        if arguments.len() != 3 {
+            return Err(settlement::error::Error::invalid(
+                "用法：settlement verify-digests LEDGER",
+            ));
+        }
+        // The report on stdout is the result; a mismatch only sets the exit status.
+        if !settlement::service::verify::run(std::path::Path::new(&arguments[2])).await? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if arguments.len() != 1 {
         return Err(settlement::error::Error::invalid(
-            "命令无效，可用命令：healthcheck、backup、migrate、rotate-session-key、upstream-import",
+            "命令无效，可用命令：healthcheck、backup、migrate、rotate-session-key、upstream-import、verify-digests",
         ));
     }
     let app = App::new(config).await?;

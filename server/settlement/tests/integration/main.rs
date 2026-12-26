@@ -25,3 +25,4 @@ mod vendor_groups;
 mod vendor_migrations;
 mod vendor_safety;
 mod vendors;
+mod verify_digests;

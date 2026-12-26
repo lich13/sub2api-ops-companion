@@ -1,5 +1,7 @@
 mod calculation;
 mod cycles;
+#[cfg(test)]
+mod digest_vectors;
 mod ledger;
 pub mod operations;
 mod reads;
@@ -8,6 +10,7 @@ mod upstream_sources;
 pub mod vendor_billing;
 mod vendor_groups;
 mod vendors;
+pub mod verify;
 use crate::{
     error::{Error, Result},
     inventory::Inventory,

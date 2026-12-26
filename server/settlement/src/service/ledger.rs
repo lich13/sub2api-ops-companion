@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag, merge, without},
+    json::{array, dumps_typed, flag, merge, without},
     service::cycles::start_meta,
     store::{all, exec, optional},
 };
@@ -322,7 +322,7 @@ impl Service {
             all(
                 &mut db,
                 "SELECT * FROM cycles WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&cids))],
+                &[Value::String(dumps_typed(&cids))],
             )
             .await?
             .into_iter()
@@ -341,7 +341,7 @@ impl Service {
             all(
                 &mut db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&roots))],
+                &[Value::String(dumps_typed(&roots))],
             )
             .await?
             .into_iter()
@@ -397,7 +397,7 @@ impl Service {
             let expense_rows: BTreeMap<i64, Value> = all(
                 &mut db,
                 "SELECT * FROM expenses WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&eids))],
+                &[Value::String(dumps_typed(&eids))],
             )
             .await?
             .into_iter()
@@ -628,7 +628,7 @@ impl Service {
                 if optional(
                     db,
                     "SELECT 1 AS found FROM cycles WHERE account_id=? AND status='open' AND id NOT IN (SELECT value FROM json_each(?))",
-                    &[json!(aid), Value::String(dumps(&cycle_id_list))],
+                    &[json!(aid), Value::String(dumps_typed(&cycle_id_list))],
                 )
                 .await?
                 .is_some()

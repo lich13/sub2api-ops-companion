@@ -47,6 +47,16 @@ pub struct Keyring {
     keys: BTreeMap<String, fernet::Fernet>,
 }
 impl Keyring {
+    /// For offline ledger tools, which never decrypt stored secrets: a key
+    /// that exists only in memory, so no key file is read or created.
+    pub(crate) fn offline() -> Self {
+        let cipher =
+            fernet::Fernet::new(&fernet::Fernet::generate_key()).expect("generated key is valid");
+        Self {
+            active: "offline".into(),
+            keys: BTreeMap::from([("offline".to_owned(), cipher)]),
+        }
+    }
     pub async fn load(directory: &Path, store: &Store) -> Result<Self> {
         ensure_legacy_key(directory)?;
         let pending = directory.join(PENDING);

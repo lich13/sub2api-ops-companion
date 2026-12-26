@@ -1,7 +1,7 @@
 use crate::{
     error::{Error, Result},
     http::App,
-    json::{digest, dumps, flag, int, text, without},
+    json::{digest, dumps, dumps_typed, flag, int, text, without},
     service::{Db, admin, audit, one},
     store::{self, all, exec},
     time,
@@ -273,7 +273,7 @@ impl App {
                 json!(error),
                 json!(time::now()),
                 job["id"].clone(),
-                Value::String(dumps(&expected_statuses)),
+                Value::String(dumps_typed(&expected_statuses)),
             ],
         )
         .await?

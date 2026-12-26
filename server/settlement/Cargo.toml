@@ -12,7 +12,7 @@ tower-http = { version = "0.7", features = ["fs", "compression-gzip"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "sqlite-bundled", "postgres", "time", "json"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 serde_urlencoded = "0.7"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 num-bigint = "0.4"

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     billing::{self, BillRow, MatchedUsage, RequestDetail, UsageRow},
-    json::{BILL_DETAIL_KEYS, array, flag, merge, without},
+    json::{BILL_DETAIL_KEYS, Sorted, array, digest_typed, dumps_typed, flag, merge, without},
     manual_billing::ManualIncluded,
     money::{Decimal, allocate},
     store::exec,
@@ -299,7 +299,7 @@ impl Service {
             } else {
                 "vendor-r5-v1"
             };
-            let usage_version = digest(&usage);
+            let usage_version = digest_typed(&usage);
             drop(usage);
             Ok(digest(&json!({
                 "rules_version": rules,
@@ -368,7 +368,7 @@ impl Service {
             store::all(
                 db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&root_ids))],
+                &[Value::String(dumps_typed(&root_ids))],
             )
             .await?
             .into_iter()
@@ -440,7 +440,7 @@ impl Service {
                 )
                 .bind(end)
                 .bind(end)
-                .bind(dumps(&root_ids))
+                .bind(dumps_typed(&root_ids))
                 .fetch_one(&mut *db)
                 .await?
             };
@@ -519,7 +519,7 @@ impl Service {
             (members.len() > 1 && members.iter().all(|c| text(c, "start") == s)).then_some(s)
         });
         if let Some(shared_start) = uniform_start {
-            let roots_json = dumps(root_ids);
+            let roots_json = dumps_typed(root_ids);
             let mut stream = sqlx::query(
                 "SELECT root_id,user_id,amount FROM usage WHERE root_id IN (SELECT value FROM json_each(?)) AND created_at>=? AND created_at<?",
             )
@@ -673,7 +673,7 @@ impl Service {
         if let Some(shared_start) = uniform_start {
             use futures_util::TryStreamExt;
             use sqlx::Row;
-            let roots_json = dumps(&root_ids);
+            let roots_json = dumps_typed(&root_ids);
             {
                 let mut stream = sqlx::query(
                     "SELECT account_id,amount,created_at,id,root_id,user_id FROM usage WHERE root_id IN (SELECT value FROM json_each(?)) AND created_at>=? AND created_at<?",
@@ -767,7 +767,7 @@ impl Service {
             store::all(
                 db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&root_ids))],
+                &[Value::String(dumps_typed(&root_ids))],
             )
             .await?
             .into_iter()
@@ -948,7 +948,7 @@ impl Service {
             for u in &usage {
                 *own_counts.entry(u.root_id).or_default() += 1;
             }
-            let usage_version = digest(&usage);
+            let usage_version = digest_typed(&usage);
             drop(usage);
             drop(matched_usages);
             drop(manual_included);
@@ -1196,7 +1196,7 @@ impl Service {
             store::all(
                 db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&root_ids))],
+                &[Value::String(dumps_typed(&root_ids))],
             )
             .await?
             .into_iter()
@@ -1335,16 +1335,16 @@ impl Service {
         prepared["result"]["file_hash"] = file_hash;
         #[derive(serde::Serialize)]
         struct VendorPreviewPayload<'a> {
-            period: &'a Value,
-            result: &'a Value,
+            period: Sorted<'a>,
+            result: Sorted<'a>,
             rows: &'a [BillRow],
-            versions: &'a Value,
+            versions: Sorted<'a>,
         }
-        let payload = dumps(&VendorPreviewPayload {
-            period: &prepared["period"],
-            result: &prepared["result"],
+        let payload = dumps_typed(&VendorPreviewPayload {
+            period: Sorted(&prepared["period"]),
+            result: Sorted(&prepared["result"]),
             rows: &rows,
-            versions: &prepared["versions"],
+            versions: Sorted(&prepared["versions"]),
         });
         drop(rows);
         let id = uuid::Uuid::new_v4().simple().to_string();
