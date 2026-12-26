@@ -1321,9 +1321,10 @@ mod tests {
     }
     #[tokio::test]
     async fn a_cache_built_before_the_bundled_data_moves_to_bundled_and_keeps_pinned_revisions() {
-        // As an earlier build left its download: a manifest that names that
-        // build's analyzer and no scoring files, and a last check that failed
-        // on upstream's SDK having changed.
+        // As 0.1.x left its last download: a manifest that names that build's
+        // analyzer and no scoring files, and checks that have failed since on
+        // upstream's SDK having changed.
+        const LAST_DOWNLOAD: &str = "63661b98e1581599a4b3483aa328bba97e4483e9";
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
         bank.jobs
@@ -1334,9 +1335,9 @@ mod tests {
             })
             .unwrap();
         let older = data_built_at(OLDER);
-        for n in ['1', '2'] {
+        for revision in ["1".repeat(40), LAST_DOWNLOAD.into()] {
             let (stage, meta) = staged(&older);
-            let meta = json!({"revision":n.to_string().repeat(40),"files":meta["files"],
+            let meta = json!({"revision":revision,"files":meta["files"],
                 "analyzer_version":"lmfpd-0.2.2"});
             install_cache(&bank, stage, &meta);
         }
@@ -1349,7 +1350,7 @@ mod tests {
             })
             .unwrap();
         let status = bank.public().await.unwrap();
-        assert_eq!(status["version"]["revision"], "2".repeat(40));
+        assert_eq!(status["version"]["revision"], LAST_DOWNLOAD);
         assert_eq!(status["version"]["built_at"], OLDER);
         assert_eq!(status["result"], "failed");
         drop(bank);
@@ -1363,7 +1364,7 @@ mod tests {
         assert_eq!(status["error"], "");
         assert_eq!(status["result"], "updated");
         assert!(
-            !upgraded.root.join("2".repeat(40)).exists(),
+            !upgraded.root.join(LAST_DOWNLOAD).exists(),
             "the cache built before the bundled data is reclaimed"
         );
         // The retryable job still runs on the revision it was created on,
@@ -1849,7 +1850,7 @@ mod tests {
         )
     }
     /// A build of upstream's data from before the bundled one.
-    const OLDER: &str = "2026-12-08T16:48:54.050Z";
+    const OLDER: &str = "2026-12-14T11:57:33.071Z";
     /// The bundled detector with its header changed: the header's length,
     /// the header, padding to four bytes, then the planes as they are.
     fn detector_with(change: impl FnOnce(&mut Value)) -> Vec<u8> {
