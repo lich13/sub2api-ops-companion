@@ -1192,7 +1192,8 @@ struct AccountsAndActionsTests {
             )
             SnapshotRenderUtility.teardownWindow(runningWin)
         }
-        try await Task.sleep(for: .milliseconds(120))
+        // The dialog polls the running job once it has loaded it.
+        #expect(await DialogParityTests.waitUntil { pollGate.withLock { $0 != nil } })
         runningWin.contentView?.layoutSubtreeIfNeeded()
         await sendEscape(to: runningWin)
         #expect(!modelTestClosed)
