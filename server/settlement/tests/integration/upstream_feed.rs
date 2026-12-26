@@ -615,6 +615,18 @@ impl Setup {
     }
 }
 
+/// The listed row of an account without an enabled source: nothing but its state.
+fn unused(account: i64, discovery: &str) -> Value {
+    json!({
+        "account_id": account, "account_name": format!("Upstream fixture {account}"),
+        "kind": null, "auth": null, "discovery": discovery, "discovery_error": null,
+        "origin": null, "generation": null, "covered_from": null, "covered_until": null,
+        "covered_all": false, "last_success_at": null, "last_error_code": null,
+        "latest_rate": null, "latest_record_at": null, "refunds_available": false,
+        "daily_days": null, "checked_at": null,
+    })
+}
+
 fn allocation(calc: &Value, user: i64) -> Value {
     calc["allocations"]
         .as_array()
@@ -650,7 +662,15 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
         status_view["upstream_companion"]["last_error_code"],
         "db_query"
     );
-    assert_eq!(status_view["upstream_sources"], json!([]));
+    // Nothing is known about any account in scope yet.
+    for (row, account) in status_view["upstream_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([600, 700, 800, 900])
+    {
+        assert_eq!(*row, unused(account, "idle"));
+    }
 
     *s.host.listing_error.lock().unwrap() = None;
     let counts = s.discover().await;
@@ -667,7 +687,7 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
             .iter()
             .map(|r| r["account_id"].as_i64().unwrap())
             .collect::<Vec<_>>(),
-        [600, 800, 900]
+        [600, 700, 800, 900]
     );
     for row in sources {
         let mut keys: Vec<&str> = row
@@ -684,6 +704,7 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
                 "account_name",
                 "auth",
                 "checked_at",
+                "covered_all",
                 "covered_from",
                 "covered_until",
                 "daily_days",
@@ -704,18 +725,20 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     assert_eq!(found["account_name"], "Upstream fixture 600");
     assert_eq!(found["kind"], "new_api");
     assert_eq!(found["auth"], "access_token");
-    assert_eq!(found["discovery"], "ok");
+    // Identified and enabled, but nothing has been read yet.
+    assert_eq!(found["discovery"], "pending");
     assert_eq!(found["origin"], newapi.base);
     assert_eq!(found["refunds_available"], true);
     assert!(found["daily_days"].is_null());
     assert!(found["generation"].is_i64());
     assert!(!found["checked_at"].is_null());
-    let rated = &sources[1];
+    assert_eq!(sources[1], unused(700, "idle"));
+    let rated = &sources[2];
     assert_eq!(rated["kind"], "sub2api_rate");
     assert_eq!(rated["auth"], "api_key");
     assert_eq!(rated["refunds_available"], false);
     assert_eq!(rated["daily_days"], 0);
-    let unsupported = &sources[2];
+    let unsupported = &sources[3];
     assert_eq!(unsupported["discovery"], "unsupported");
     assert!(unsupported["kind"].is_null() && unsupported["auth"].is_null());
     assert!(unsupported["generation"].is_null());
@@ -759,6 +782,201 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     let payer = s.harness.login("fixture-payer-token", 3).await;
     let (status, _) = s.harness.get(&payer, "operations/status").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn accounts_out_of_scope_are_left_alone_and_resume_where_they_stopped() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let grouped = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    s.ok(
+        Method::POST,
+        "vendors",
+        json!({
+            "name": "Upstream group", "cost": "6.00", "creditor_id": 2,
+            "account_ids": [900], "start": s.clock.at(0), "start_mode": "exact",
+        }),
+    )
+    .await;
+    s.list(900, &grouped.base, API_KEY, Some(TOKEN));
+    s.new_api_source(600, &feed).await;
+    // Accounts without an open cycle, and members of an account group, are neither
+    // probed nor listed.
+    assert!(grouped.requests().is_empty());
+    assert!(s.source(900).await.is_null());
+    let listed = || async {
+        let (_, view) = s.harness.get(&s.admin, "operations/status").await;
+        view["upstream_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["account_id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, [600]);
+
+    // Settled without a renewal: off the list at once, no longer polled, and only
+    // the discovery outcome is dropped.
+    let preview = s.preview(&[cycle], 3600).await;
+    let settled = s
+        .ok(
+            Method::POST,
+            "settlements",
+            json!({"preview_id": preview["id"]}),
+        )
+        .await;
+    assert!(listed().await.is_empty());
+    let stored = || async {
+        let mut rows = Vec::new();
+        for table in [
+            "upstream_sources",
+            "upstream_generations",
+            "upstream_state",
+            "upstream_records",
+            "upstream_refunds",
+        ] {
+            rows.push(s.rows(&format!("SELECT * FROM {table}")).await);
+        }
+        rows
+    };
+    let before = stored().await;
+    let sent = feed.requests().len();
+    s.discover().await;
+    s.harness.app.service.upstream_tick().await.unwrap();
+    assert_eq!(feed.requests().len(), sent);
+    assert_eq!(stored().await, before);
+    assert_eq!(before[0][0]["enabled"], 1);
+    assert!(s.rows("SELECT * FROM upstream_discovery").await.is_empty());
+
+    // Reopened: the same source goes on from the coverage it had.
+    let settlement = &settled["settlements"][0]["settlement_id"];
+    s.ok(
+        Method::POST,
+        &format!("settlements/{settlement}/void"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(listed().await, [600]);
+    s.discover().await;
+    assert_eq!(stored().await, before);
+    let found = s.discovery(600).await;
+    assert_eq!(found["discovery"], "ok");
+    assert_eq!(found["covered_from"], s.clock.at(-10));
+    let service = &s.harness.app.service;
+    let polls = service.upstream.tick(&service.store).await.unwrap();
+    assert_eq!(polls.len(), 1);
+}
+
+#[tokio::test]
+async fn sources_not_in_use_show_nothing_of_what_they_read_before() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let other = FakeUpstream::sub2api().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+    let created = s.new_api_source(600, &feed).await;
+    s.preview(&[cycle], 3600).await;
+    let used = s.discovery(600).await;
+    assert_eq!(used["discovery"], "ok");
+    assert!(!used["latest_record_at"].is_null() && !used["last_success_at"].is_null());
+
+    // An address that cannot be used stops the source; the old one is not read on.
+    s.list(600, "http://ai.example.invalid", API_KEY, Some(TOKEN));
+    s.discover().await;
+    assert_eq!(s.source(600).await["enabled"], 0);
+    let mut expected = unused(600, "error");
+    expected["discovery_error"] = json!("invalid_base_url");
+    let mut found = s.discovery(600).await;
+    assert!(!found["checked_at"].take().is_null());
+    assert_eq!(found, expected);
+    let sent = feed.requests().len();
+    s.harness.app.service.upstream_tick().await.unwrap();
+    assert_eq!(feed.requests().len(), sent);
+
+    // No longer a known kind of upstream: only the address just tried is shown.
+    s.list(600, &other.base, "sk-unknown-0001", None);
+    s.discover().await;
+    let mut expected = unused(600, "unsupported");
+    expected["origin"] = json!(other.base);
+    let mut found = s.discovery(600).await;
+    assert!(!found["checked_at"].take().is_null());
+    assert_eq!(found, expected);
+
+    // The usable address again: the same feed with everything it had read.
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    s.discover().await;
+    assert_eq!(s.source(600).await["generation"], created["generation"]);
+    let back = s.discovery(600).await;
+    for key in [
+        "discovery",
+        "origin",
+        "covered_from",
+        "covered_until",
+        "last_success_at",
+        "latest_record_at",
+    ] {
+        assert_eq!(back[key], used[key], "{key}");
+    }
+
+    // Deleted upstream with its cycle still open: listed, stopped, and empty.
+    let mut source = local_source(&s.clock);
+    source["accounts"][0]["deleted"] = json!(true);
+    s.harness.write_source(&source);
+    s.harness.app.service.sync(true).await.unwrap();
+    s.unlist(600);
+    s.discover().await;
+    assert_eq!(s.source(600).await["enabled"], 0);
+    let mut expected = unused(600, "disabled");
+    expected["discovery_error"] = json!("not_listed");
+    assert_eq!(s.discovery(600).await, expected);
+}
+
+#[tokio::test]
+async fn opening_a_cycle_asks_for_discovery_at_once() {
+    use futures_util::FutureExt;
+    let s = setup().await;
+    let asked = || {
+        s.harness
+            .app
+            .discovery_wake
+            .notified()
+            .now_or_never()
+            .is_some()
+    };
+    let cycle = s.create_cycle(700, "10.00", -3600).await;
+    assert!(asked());
+    let preview = s.preview(&[cycle], 0).await;
+    let settled = s
+        .ok(
+            Method::POST,
+            "settlements",
+            json!({"preview_id": preview["id"]}),
+        )
+        .await;
+    s.ok(
+        Method::PUT,
+        "accounts/600/free",
+        json!({"name": "Upstream 600"}),
+    )
+    .await;
+    assert!(!asked());
+    s.ok(
+        Method::POST,
+        "accounts/600/upgrade-paid",
+        json!({"name": "Upstream 600", "cost": "1.00", "creditor_id": 2, "version": 1}),
+    )
+    .await;
+    assert!(asked());
+    let settlement = &settled["settlements"][0]["settlement_id"];
+    s.ok(
+        Method::POST,
+        &format!("settlements/{settlement}/void"),
+        json!({}),
+    )
+    .await;
+    assert!(asked());
 }
 
 #[tokio::test]
@@ -2238,7 +2456,10 @@ async fn token_mode_falls_back_to_key_mode_when_the_token_is_rejected() {
     assert_eq!(found["discovery_error"], "token_rejected:http_401");
     assert_eq!(found["refunds_available"], false);
     // Fewer than 1000 rows is the key's whole history: no lower bound.
-    assert_eq!(found["covered_from"], "1970-01-01T00:00:00.000000+00:00");
+    assert_eq!(found["discovery"], "ok");
+    assert_eq!(found["covered_all"], true);
+    assert!(found["covered_from"].is_null());
+    assert!(!found["covered_until"].is_null());
     assert!(feed.requests().iter().any(|r| r == "/api/log/token"));
     let keyed = current_state(&s, 600).await;
 
@@ -2375,7 +2596,9 @@ async fn key_mode_covers_the_latest_rows_and_backs_off_when_rate_limited() {
             .await[0]["n"],
         1000
     );
-    assert_eq!(s.discovery(600).await["covered_from"], s.clock.at(120));
+    let found = s.discovery(600).await;
+    assert_eq!(found["covered_from"], s.clock.at(120));
+    assert_eq!(found["covered_all"], false);
 
     let limited_calc = by_id(capped);
     assert_eq!(limited_calc["upstream"]["status"], "stale");

@@ -1,17 +1,17 @@
 //! Automatic upstream discovery.
 //!
 //! Sub2Ops, the host, lists every API-key account with its effective base URL,
-//! API key and, when stored there, the new-api access token. Accounts in
-//! scope (root accounts with an open cycle, and accounts that already have a source)
-//! are identified by probing the upstream: `/api/status` with a positive
+//! API key and, when stored there, the new-api access token. Accounts in scope
+//! (see `scope`) are identified by probing the upstream: `/api/status` with a positive
 //! `quota_per_unit` means new-api, a numeric `effective_rate_multiplier` from
 //! `/v1/sub2api/billing` means sub2api, anything else is unsupported. Results are
 //! cached per account, address and credential fingerprint for six hours.
 //!
 //! Only a different kind or origin starts a new generation; new keys or tokens and
 //! switching between token and key mode keep the feed. Accounts that leave the list
-//! have their source disabled; stored records stay. Credentials are sealed with the
-//! session keyring and never logged or returned.
+//! have their source disabled; stored records stay. An account that leaves the scope
+//! keeps its source and records untouched and resumes from them when it returns.
+//! Credentials are sealed with the session keyring and never logged or returned.
 //!
 //! Sub2Ops keeps an access token per account, not per site. A token is therefore
 //! bound to the origin it was first seen with (by fingerprint) and never sent to
@@ -57,6 +57,19 @@ fn token_print(token: &str) -> String {
     hasher.update(token.as_bytes());
     let bytes: [u8; 32] = hasher.finalize().into();
     hex::encode(bytes)
+}
+
+/// Accounts whose upstream is discovered, polled and listed: root accounts with an
+/// open cycle of their own. Cycles of an account group never use an upstream feed.
+pub(super) async fn scope(db: &mut Db) -> Result<BTreeSet<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT c.account_id FROM cycles c JOIN accounts a ON a.id=c.account_id AND a.root_id=a.id \
+         WHERE c.status='open' AND c.vendor_period_id IS NULL",
+    )
+    .fetch_all(&mut *db)
+    .await?
+    .into_iter()
+    .collect())
 }
 
 /// Transport failures leave an identification open; any definite answer that is
@@ -124,14 +137,7 @@ impl Upstream {
             }
         };
         let mut db = store.read().await?;
-        let in_scope: BTreeSet<i64> = sqlx::query_scalar(
-            "SELECT c.account_id FROM cycles c JOIN accounts a ON a.id=c.account_id AND a.root_id=a.id WHERE c.status='open' \
-             UNION SELECT account_id FROM upstream_sources",
-        )
-        .fetch_all(&mut *db)
-        .await?
-        .into_iter()
-        .collect();
+        let in_scope = scope(&mut db).await?;
         let known: BTreeSet<i64> = sqlx::query_scalar("SELECT account_id FROM upstream_discovery")
             .fetch_all(&mut *db)
             .await?
@@ -158,7 +164,7 @@ impl Upstream {
                 *counts.entry(status).or_default() += 1;
             }
         }
-        // Accounts that left the scope and never had a source drop off the list.
+        // Outcomes of accounts that left the scope say nothing any more.
         let stale: Vec<i64> = known.difference(&in_scope).copied().collect();
         if !stale.is_empty() {
             let mut db = store.write().await?;
@@ -217,6 +223,7 @@ impl Upstream {
         listed: &UpstreamAccount,
     ) -> Result<Option<&'static str>> {
         let Ok(base_url) = normalize_base_url(&listed.base_url, self.allow_loopback) else {
+            self.disable(store, account_id).await?;
             self.note(
                 store,
                 account_id,
@@ -303,7 +310,7 @@ impl Upstream {
         }
     }
 
-    /// Record a discovery outcome that leaves the source as it is.
+    /// Record a discovery outcome without touching the source.
     async fn note(
         &self,
         store: &Store,
@@ -317,7 +324,7 @@ impl Upstream {
         let mut db = store.write().await?;
         sqlx::query(
             "INSERT INTO upstream_discovery(account_id,origin,kind,auth,status,error,checked_at,updated_at) VALUES(?,?,?,NULL,?,?,?,?) \
-             ON CONFLICT(account_id) DO UPDATE SET origin=coalesce(excluded.origin,upstream_discovery.origin),kind=excluded.kind,auth=NULL,status=excluded.status,error=excluded.error,checked_at=excluded.checked_at,updated_at=excluded.updated_at",
+             ON CONFLICT(account_id) DO UPDATE SET origin=excluded.origin,kind=excluded.kind,auth=NULL,status=excluded.status,error=excluded.error,checked_at=excluded.checked_at,updated_at=excluded.updated_at",
         )
         .bind(account_id)
         .bind(origin)
@@ -593,12 +600,10 @@ type StatusValues = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<String>,
-    Option<i64>,
     Option<i64>,
     Option<String>,
-    Option<i64>,
-    Option<i64>,
+    i64,
+    i64,
     Option<String>,
 );
 
@@ -617,31 +622,31 @@ type CoverageValues = (
     i64,
 );
 
-/// Every account discovery knows about or that has a source, with its feed state.
+/// Every account in scope with the state of its source. Only an enabled source
+/// contributes: nothing a disabled one read or reported is returned.
 pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
     let rows = sqlx::query_as::<_, StatusValues>(
-        "SELECT ids.account_id,a.name,d.status,d.error,d.origin,d.kind,d.checked_at,s.kind,s.base_url,s.enabled,s.generation,s.auth, \
+        "SELECT ids.value,a.name,d.status,d.error,d.origin,d.checked_at,s.kind,s.base_url,s.generation,s.auth, \
                 s.access_token IS NOT NULL,s.credential IS NOT NULL,s.token_origin \
-         FROM (SELECT account_id FROM upstream_discovery UNION SELECT account_id FROM upstream_sources) ids \
-         LEFT JOIN accounts a ON a.id=ids.account_id \
-         LEFT JOIN upstream_discovery d ON d.account_id=ids.account_id \
-         LEFT JOIN upstream_sources s ON s.account_id=ids.account_id \
-         ORDER BY ids.account_id",
+         FROM json_each(?) ids \
+         LEFT JOIN accounts a ON a.id=ids.value \
+         LEFT JOIN upstream_discovery d ON d.account_id=ids.value \
+         LEFT JOIN upstream_sources s ON s.account_id=ids.value AND s.enabled=1 \
+         ORDER BY ids.value",
     )
+    .bind(serde_json::to_string(&scope(db).await?)?)
     .fetch_all(&mut *db)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for (
         account_id,
         account_name,
-        discovery,
-        discovery_error,
+        found,
+        found_error,
         found_origin,
-        found_kind,
         checked_at,
-        source_kind,
+        kind,
         base_url,
-        enabled,
         generation,
         auth,
         has_token,
@@ -649,29 +654,19 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
         token_origin,
     ) in rows
     {
-        let enabled = enabled == Some(1);
         // A token bound to another origin is never used (see `adopt`).
         let source_origin = base_url.as_deref().and_then(site);
         let has_token =
-            has_token == Some(1) && token_origin.or_else(|| source_origin.clone()) == source_origin;
-        let source_kind = source_kind.as_deref().and_then(Kind::parse);
-        let kind = if enabled {
-            source_kind
-        } else if discovery.as_deref() == Some("ok") {
-            found_kind.as_deref().and_then(Kind::parse)
-        } else {
-            None
-        };
-        let mode = source_kind.filter(|_| enabled).and_then(|k| {
+            has_token == 1 && token_origin.or_else(|| source_origin.clone()) == source_origin;
+        let kind = kind.as_deref().and_then(Kind::parse);
+        let mode = kind.and_then(|k| {
             mode_of(
                 k,
                 auth.as_deref().and_then(Auth::parse),
                 has_token,
-                has_key == Some(1),
+                has_key == 1,
             )
         });
-        let discovery =
-            discovery.unwrap_or_else(|| if enabled { "pending" } else { "disabled" }.to_owned());
         let coverage = match generation {
             Some(generation) => sqlx::query_as::<_, CoverageValues>(
                 "SELECT st.covered_from,st.covered_until,st.refund_from,st.refund_until,st.last_success_at,st.last_error_code,st.daily_error_code, \
@@ -704,10 +699,24 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
         // The coverage results rely on: with refunds outside new-api key mode.
         let key_mode = mode == Some(Auth::ApiKey)
             || (mode.is_none() && auth.as_deref() == Some(Auth::ApiKey.as_str()));
-        let (from, until) = if source_kind == Some(Kind::NewApi) && !key_mode {
+        let (from, until) = if kind == Some(Kind::NewApi) && !key_mode {
             (refund_from, refund_until)
         } else {
             (from, until)
+        };
+        let covered_all = from.as_deref() == Some(stamp(UNBOUNDED_FROM)?.as_str());
+        let state = match (generation.is_some(), found.as_deref()) {
+            (_, Some("error")) => "error",
+            (true, _) if until.is_some() => "ok",
+            (true, _) => "pending",
+            (false, Some("unsupported")) => "unsupported",
+            (false, Some("disabled")) => "disabled",
+            (false, _) => "idle",
+        };
+        // Address and time of the latest identification, where there is one.
+        let (origin, checked_at) = match state {
+            "disabled" | "idle" => (None, None),
+            _ => (found_origin.or(source_origin), checked_at),
         };
         // The rate request's error first; a failing daily summary shows otherwise.
         let error = error.or_else(|| daily_error.map(|code| format!("daily:{code}")));
@@ -720,24 +729,24 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             }
             _ => None,
         };
-        let sub2api = kind == Some(Kind::Sub2apiRate);
         out.push(json!({
             "account_id": account_id,
             "account_name": account_name,
             "kind": kind.map(Kind::as_str),
             "auth": mode.map(Auth::as_str),
-            "discovery": discovery,
-            "discovery_error": discovery_error,
-            "origin": found_origin.or(source_origin),
+            "discovery": state,
+            "discovery_error": found_error.filter(|_| state != "idle"),
+            "origin": origin,
             "generation": generation,
-            "covered_from": from,
+            "covered_from": from.filter(|_| !covered_all),
             "covered_until": until,
+            "covered_all": covered_all,
             "last_success_at": success,
             "last_error_code": error,
             "latest_rate": span.or(daily_rate),
             "latest_record_at": latest,
-            "refunds_available": enabled && source_kind == Some(Kind::NewApi) && mode == Some(Auth::AccessToken),
-            "daily_days": sub2api.then_some(days),
+            "refunds_available": kind == Some(Kind::NewApi) && mode == Some(Auth::AccessToken),
+            "daily_days": (kind == Some(Kind::Sub2apiRate)).then_some(days),
             "checked_at": checked_at,
         }));
     }
