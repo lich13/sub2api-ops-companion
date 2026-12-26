@@ -22,6 +22,7 @@ pub enum RequestBody {
     Config,
     HostConfig,
     Creation,
+    Settlement,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,8 @@ pub enum Reply {
     CreationCheck,
     CreationModels,
     CreationGroupPreview,
+    Settlement,
+    SettlementFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +212,51 @@ routes! {
     CreationCheck => ["account-creation", "check-mixed-channel"], Client, [POST Creation CreationCheck];
     CreationModels => ["account-creation", "models"], Client, [POST Creation CreationModels];
     CreationGroupPreview => ["account-creation", "upstream-group"], Client, [POST Creation CreationGroupPreview];
+    // The settlement admin API, one route each. Its three CSV downloads are declared
+    // without a dot: `audit.csv` as `audit-export`, `unmatched.csv` as `unmatched-export`.
+    SettlementMe => ["settlement", "me"], Client, [GET None Settlement];
+    SettlementBootstrap => ["settlement", "bootstrap"], Client, [GET None Settlement];
+    SettlementOverview => ["settlement", "overview"], Client, [GET None Settlement];
+    SettlementCatalog => ["settlement", "catalog"], Client, [GET None Settlement];
+    SettlementHistory => ["settlement", "history"], Client, [GET None Settlement];
+    SettlementAudit => ["settlement", "audit"], Client, [GET None Settlement];
+    SettlementAuditExport => ["settlement", "audit-export"], Client, [GET None SettlementFile];
+    SettlementOperationsStatus => ["settlement", "operations", "status"], Client, [GET None Settlement];
+    SettlementAccountsState => ["settlement", "accounts", "state"], Client, [GET None Settlement];
+    SettlementAccountFree(id:N) => ["settlement", "accounts", id, "free"], Client, [PUT Settlement Settlement];
+    SettlementAccountUpgradePaid(id:N) => ["settlement", "accounts", id, "upgrade-paid"], Client, [POST Settlement Settlement];
+    SettlementDeletions => ["settlement", "account-deletions"], Client, [GET None Settlement];
+    SettlementDeletionRetry(id:N) => ["settlement", "account-deletions", id, "retry"], Client, [POST Settlement Settlement];
+    SettlementDeletionCancel(id:N) => ["settlement", "account-deletions", id, "cancel"], Client, [POST Settlement Settlement];
+    SettlementVendors => ["settlement", "vendors"], Client, [GET None Settlement, POST Settlement Settlement];
+    SettlementVendorMembers(id:N) => ["settlement", "vendors", id, "members"], Client, [POST Settlement Settlement];
+    SettlementVendorRenew(id:N) => ["settlement", "vendors", id, "renew"], Client, [POST Settlement Settlement];
+    SettlementVendorArchive(id:N) => ["settlement", "vendors", id, "archive"], Client, [POST Settlement Settlement];
+    SettlementVendorPeriod(id:N) => ["settlement", "vendor-periods", id], Client, [PATCH Settlement Settlement];
+    SettlementVendorStartConfirm(id:N) => ["settlement", "vendor-periods", id, "start-confirm"], Client, [POST Settlement Settlement];
+    SettlementVendorBillPreviews(id:N) => ["settlement", "vendor-periods", id, "bill-previews"], Client, [POST Settlement Settlement];
+    SettlementVendorBillConfirm(id:N) => ["settlement", "vendor-periods", id, "bill-confirm"], Client, [POST Settlement Settlement];
+    SettlementVendorPeriodVoid(id:N) => ["settlement", "vendor-periods", id, "void"], Client, [POST Settlement Settlement];
+    SettlementVendorUnmatched(id:N, preview:W) => ["settlement", "vendor-periods", id, "bill-previews", preview, "unmatched-export"], Client, [GET None SettlementFile];
+    SettlementCycles => ["settlement", "cycles"], Client, [POST Settlement Settlement];
+    SettlementCycle(id:N) => ["settlement", "cycles", id], Client, [GET None Settlement, PATCH Settlement Settlement];
+    SettlementStartCandidate(id:N) => ["settlement", "cycles", id, "start-candidate"], Client, [GET None Settlement];
+    SettlementCycleStartConfirm(id:N) => ["settlement", "cycles", id, "start-confirm"], Client, [POST Settlement Settlement];
+    SettlementCycleBillPreviews(id:N) => ["settlement", "cycles", id, "bill-previews"], Client, [POST Settlement Settlement];
+    SettlementCycleBillConfirm(id:N) => ["settlement", "cycles", id, "bill-confirm"], Client, [POST Settlement Settlement];
+    SettlementCycleUnmatched(id:N, preview:W) => ["settlement", "cycles", id, "bill-previews", preview, "unmatched-export"], Client, [GET None SettlementFile];
+    SettlementPreviews => ["settlement", "previews"], Client, [POST Settlement Settlement];
+    SettlementExpenses => ["settlement", "expenses"], Client, [GET None Settlement, POST Settlement Settlement];
+    SettlementExpense(id:N) => ["settlement", "expenses", id], Client, [GET None Settlement, PATCH Settlement Settlement];
+    SettlementSettlements => ["settlement", "settlements"], Client, [POST Settlement Settlement];
+    SettlementVoid(id:N) => ["settlement", "settlements", id, "void"], Client, [POST Settlement Settlement];
+    SettlementNettingBalances => ["settlement", "netting", "balances"], Client, [GET None Settlement];
+    SettlementNettingPair(a:N, b:N) => ["settlement", "netting", "balances", a, b], Client, [GET None Settlement];
+    SettlementNettingPayments => ["settlement", "netting", "payments"], Client, [GET None Settlement, POST Settlement Settlement];
+    SettlementNettingPayment(id:N) => ["settlement", "netting", "payments", id], Client, [GET None Settlement];
+    SettlementOrders => ["settlement", "orders"], Client, [GET None Settlement];
+    SettlementOrder(id:N) => ["settlement", "orders", id], Client, [GET None Settlement];
+    SettlementOrderActions(id:N) => ["settlement", "orders", id, "actions"], Client, [POST Settlement Settlement];
 }
 
 pub fn auth_route(platform: &str, action: &str) -> Option<&'static str> {

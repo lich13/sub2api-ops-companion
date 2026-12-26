@@ -334,3 +334,111 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
         assert!(!allowed(method, path), "{method} {path}");
     }
 }
+
+#[test]
+fn settlement_admin_routes_mirror_the_settlement_api_without_member_inbox() {
+    let preview = "0123456789abcdef0123456789abcdef";
+    let routes = [
+        ("GET", "/settlement/me".to_owned()),
+        ("GET", "/settlement/bootstrap".to_owned()),
+        ("GET", "/settlement/overview?scope=all".to_owned()),
+        ("GET", "/settlement/catalog".to_owned()),
+        ("GET", "/settlement/history".to_owned()),
+        (
+            "GET",
+            "/settlement/audit?before=40&action=settle".to_owned(),
+        ),
+        ("GET", "/settlement/audit-export?from=2026-01-01".to_owned()),
+        ("GET", "/settlement/operations/status".to_owned()),
+        ("GET", "/settlement/accounts/state".to_owned()),
+        ("PUT", "/settlement/accounts/7/free".to_owned()),
+        ("POST", "/settlement/accounts/7/upgrade-paid".to_owned()),
+        ("GET", "/settlement/account-deletions".to_owned()),
+        ("POST", "/settlement/account-deletions/3/retry".to_owned()),
+        ("POST", "/settlement/account-deletions/3/cancel".to_owned()),
+        ("GET", "/settlement/vendors?view=summary".to_owned()),
+        ("POST", "/settlement/vendors".to_owned()),
+        ("POST", "/settlement/vendors/2/members".to_owned()),
+        ("POST", "/settlement/vendors/2/renew".to_owned()),
+        ("POST", "/settlement/vendors/2/archive".to_owned()),
+        ("PATCH", "/settlement/vendor-periods/5".to_owned()),
+        (
+            "POST",
+            "/settlement/vendor-periods/5/start-confirm".to_owned(),
+        ),
+        (
+            "POST",
+            "/settlement/vendor-periods/5/bill-previews".to_owned(),
+        ),
+        (
+            "POST",
+            "/settlement/vendor-periods/5/bill-confirm".to_owned(),
+        ),
+        ("POST", "/settlement/vendor-periods/5/void".to_owned()),
+        (
+            "GET",
+            format!("/settlement/vendor-periods/5/bill-previews/{preview}/unmatched-export"),
+        ),
+        ("POST", "/settlement/cycles".to_owned()),
+        ("GET", "/settlement/cycles/12".to_owned()),
+        ("PATCH", "/settlement/cycles/12".to_owned()),
+        (
+            "GET",
+            "/settlement/cycles/12/start-candidate?after=2026-01-01T00%3A00%3A00Z".to_owned(),
+        ),
+        ("POST", "/settlement/cycles/12/start-confirm".to_owned()),
+        ("POST", "/settlement/cycles/12/bill-previews".to_owned()),
+        ("POST", "/settlement/cycles/12/bill-confirm".to_owned()),
+        (
+            "GET",
+            format!("/settlement/cycles/12/bill-previews/{preview}/unmatched-export"),
+        ),
+        ("POST", "/settlement/previews".to_owned()),
+        ("GET", "/settlement/expenses".to_owned()),
+        ("POST", "/settlement/expenses".to_owned()),
+        ("GET", "/settlement/expenses/9".to_owned()),
+        ("PATCH", "/settlement/expenses/9".to_owned()),
+        ("POST", "/settlement/settlements".to_owned()),
+        ("POST", "/settlement/settlements/4/void".to_owned()),
+        ("GET", "/settlement/netting/balances?scope=all".to_owned()),
+        ("GET", "/settlement/netting/balances/1/2".to_owned()),
+        ("GET", "/settlement/netting/payments?scope=all".to_owned()),
+        ("POST", "/settlement/netting/payments".to_owned()),
+        ("GET", "/settlement/netting/payments/6".to_owned()),
+        ("GET", "/settlement/orders?scope=all&view=full".to_owned()),
+        ("GET", "/settlement/orders/8".to_owned()),
+        ("POST", "/settlement/orders/8/actions".to_owned()),
+    ];
+    assert_eq!(routes.len(), 48);
+    for (method, path) in &routes {
+        assert!(allowed(method, path), "{method} {path}");
+        // Every settlement route answers exactly its declared methods.
+        for other in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let plain = path.split('?').next().unwrap();
+            let declared = routes
+                .iter()
+                .any(|(m, p)| *m == other && p.split('?').next().unwrap() == plain);
+            assert_eq!(allowed(other, path), declared, "{other} {path}");
+        }
+    }
+    for (method, path) in [
+        ("GET", "/settlement"),
+        ("GET", "/settlement/inbox"),
+        ("POST", "/settlement/inbox/read"),
+        ("GET", "/settlement/audit.csv"),
+        (
+            "GET",
+            "/settlement/cycles/12/bill-previews/abc/unmatched.csv",
+        ),
+        ("GET", "/settlement/cycles/0"),
+        ("GET", "/settlement/cycles/-1"),
+        ("GET", "/settlement/cycles/12/"),
+        ("GET", "/settlement/netting/balances/1"),
+        ("GET", "/settlement/netting/balances/1/0"),
+        ("GET", "/settlement/healthz"),
+        ("GET", "/settlement/sso/start"),
+        ("GET", "/settlement/api/v1/overview"),
+    ] {
+        assert!(!allowed(method, path), "{method} {path}");
+    }
+}

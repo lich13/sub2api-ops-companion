@@ -451,6 +451,7 @@ export interface CapabilitiesReply {
   upstream_connection: ConnectionReply;
   key_quota_fast_read?: boolean;
   operation_long_poll?: boolean;
+  settlement?: boolean;
 }
 
 export interface ChoiceRecord {
@@ -1188,6 +1189,12 @@ export interface SessionImportReply {
   failed: number;
   errors: IndexedMessage[];
   warnings: IndexedMessage[];
+}
+
+/** A settlement CSV download, carried as JSON text. */
+export interface SettlementFileReply {
+  file_name: string;
+  content: string;
 }
 
 export interface SnapshotRecord {
