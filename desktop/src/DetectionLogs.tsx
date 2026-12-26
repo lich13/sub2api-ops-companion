@@ -2,8 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./bridge";
 import { errorMessage } from "./bridgeError";
-import { DefaultModelId } from "./protocol";
-import { engineName } from "./modelTestTypes";
+import {
+  basisName,
+  decisionNames,
+  inCompatibleMode,
+  plannedGroups,
+  shortRevision,
+  verdictModeName,
+  verdictName,
+} from "./modelTestTypes";
 import { fullTime } from "./types";
 import { Sheet } from "./Sheet";
 import { useDetectionLogFeed, type DetectionLog } from "./useDetectionLogFeed";
@@ -18,8 +25,6 @@ const statuses: Record<string, string> = {
   needs_confirmation: "待确认",
 };
 const outcomes: Record<string, string> = {
-  normal: "未确认降智",
-  degraded: "首组判定降智",
   aggregate_degraded: "汇总符合降智特征",
   unavailable: "历史详情不可用",
   failed: "失败",
@@ -43,30 +48,28 @@ const notices: Record<string, string> = {
   suppressed: "已取消",
   failed: "投递失败",
 };
-const basis = (summary: DetectionLog["summary"]) =>
-  summary.disposition?.basis ?? summary.recovery?.basis;
-const evidence = (row: DetectionLog) => {
-  const kind = basis(row.summary) ?? row.summary.classification?.basis;
-  return kind === "sample_family"
-    ? `第 ${(row.summary.disposition?.group_indexes ?? row.summary.classification?.group_indexes ?? []).join("、")} 组跨家族证据`
-    : kind === "aggregate"
-      ? "最终汇总"
-      : "单组预测";
+/** Records of earlier versions carry the basis on what was done about it. */
+const basis = ({
+  classification,
+  disposition,
+  recovery,
+}: DetectionLog["summary"]) => {
+  const evidence = [classification, disposition, recovery].find(
+    (item) => item?.basis,
+  );
+  return basisName(evidence?.basis, evidence?.group_indexes);
 };
-const result = (row: DetectionLog) =>
-  row.summary.engine === "lm_detector" || row.summary.verdict_mode === "relaxed"
-    ? (
-        {
-          degraded: "判定降智",
-          unavailable: "无法判断",
-          normal: "未确认降智",
-        } as Record<string, string>
-      )[row.summary.outcome] ||
-      outcomes[row.summary.outcome] ||
-      "待核对"
-    : basis(row.summary) === "aggregate"
-      ? "最终汇总判定降智"
-      : outcomes[row.summary.outcome] || "待核对";
+const marks = (summary: DetectionLog["summary"]) => [
+  ...(summary.sample_count === 1 && summary.analysis_available
+    ? ["初步判断"]
+    : []),
+  ...(inCompatibleMode(summary.bank_version) ? ["兼容模式"] : []),
+];
+const result = ({ summary }: DetectionLog) =>
+  ["degraded", "normal"].includes(summary.outcome) ||
+  (summary.outcome === "unavailable" && summary.classification)
+    ? verdictName(summary.outcome, summary)
+    : outcomes[summary.outcome] || "待核对";
 const executionTone: Record<string, string> = {
   completed: "neutral",
   failed: "bad",
@@ -206,67 +209,53 @@ function Facts({ row }: { row: DetectionLog }) {
         {row.triggers.map((t) => triggers[t] || "自动检测").join("、") ||
           "自动检测"}
       </dd>
-      <dt>检测源</dt>
+      <dt>采样</dt>
       <dd>
-        {engineName(summary.engine)} · {summary.sample_count ?? 3} 组
+        {summary.used_outputs == null
+          ? `${plannedGroups(summary.sample_count)} 组`
+          : `${summary.used_outputs} / ${plannedGroups(summary.sample_count)} 组有效`}
       </dd>
       <dt>判定模式</dt>
-      <dd>
-        {summary.verdict_mode === "relaxed"
-          ? `宽松模式 · ${summary.degraded_model_id ?? DefaultModelId.LegacyDegraded}`
-          : "严格模式"}
-      </dd>
+      <dd>{verdictModeName(summary)}</dd>
       <dt>执行状态</dt>
       <dd>{statuses[row.status] || "待核对"}</dd>
-      <dt>检测结论</dt>
-      <dd>{result(row)}</dd>
-      {(basis(summary) || summary.classification?.basis) && (
+      <dt>结论</dt>
+      <dd>{[result(row), ...marks(summary)].join(" · ")}</dd>
+      {summary.reason && (
         <>
-          <dt>处置依据</dt>
-          <dd>
-            {summary.engine === "lm_detector" ||
-            summary.verdict_mode === "relaxed"
-              ? evidence(row)
-              : basis(summary) === "aggregate"
-                ? "最终汇总"
-                : "首组指纹"}
-          </dd>
+          <dt>无法判定原因</dt>
+          <dd>{summary.reason}</dd>
         </>
       )}
-      {summary.engine === "lm_detector" && (
+      {basis(summary) && (
         <>
-          <dt>分析状态</dt>
-          <dd>
-            {(
-              {
-                partial: "初步结果",
-                scored: "汇总结果",
-                not_model: "序列异常",
-                unscorable: "样本不足",
-              } as Record<string, string>
-            )[summary.decision ?? ""] || "—"}
-          </dd>
-          {summary.reason && (
-            <>
-              <dt>无法判断原因</dt>
-              <dd>{summary.reason}</dd>
-            </>
-          )}
-          {summary.group_predictions?.map((g) => (
-            <div className="detection-meta-group" key={g.index}>
-              <dt>第 {g.index} 组</dt>
-              <dd>{g.prediction || "无排名"}</dd>
-            </div>
-          ))}
-          <dt>资源版本</dt>
-          <dd>{summary.bank_version?.revision || "—"}</dd>
+          <dt>判定依据</dt>
+          <dd>{basis(summary)}</dd>
+        </>
+      )}
+      {summary.decision && (
+        <>
+          <dt>评分状态</dt>
+          <dd>{decisionNames[summary.decision] ?? "—"}</dd>
+        </>
+      )}
+      {summary.group_predictions?.map((g) => (
+        <div className="detection-meta-group" key={g.index}>
+          <dt>第 {g.index} 组</dt>
+          <dd>{g.prediction || "无排名"}</dd>
+        </div>
+      ))}
+      {summary.bank_version?.revision && (
+        <>
+          <dt>指纹库版本</dt>
+          <dd>{shortRevision(summary.bank_version.revision)}</dd>
         </>
       )}
       <dt>首组预测</dt>
       <dd>{summary.first_prediction || "暂无记录"}</dd>
       <dt>汇总预测</dt>
       <dd>{summary.prediction_name || summary.prediction || "暂无记录"}</dd>
-      <dt>汇总匹配度</dt>
+      <dt>汇总置信度</dt>
       <dd>
         {summary.probability == null
           ? "—"
@@ -274,7 +263,7 @@ function Facts({ row }: { row: DetectionLog }) {
       </dd>
       {typeof summary.first_probability === "number" && (
         <>
-          <dt>首组匹配度</dt>
+          <dt>首组置信度</dt>
           <dd>{(summary.first_probability * 100).toFixed(1)}%</dd>
         </>
       )}
@@ -514,7 +503,7 @@ export default function DetectionLogs({
                 "执行",
                 "结论",
                 "预测",
-                "匹配度",
+                "置信度",
                 "处置／恢复",
                 "通知",
               ].map((label) => (
@@ -575,8 +564,7 @@ export default function DetectionLogs({
                       .join("、") || "自动检测"}
                   </span>
                   <small className="muted">
-                    {engineName(row.summary.engine)} ·{" "}
-                    {row.summary.sample_count ?? 3} 组
+                    {plannedGroups(row.summary.sample_count)} 组
                   </small>
                 </td>
                 <td>
@@ -590,6 +578,11 @@ export default function DetectionLogs({
                     text={result(row)}
                     tone={outcomeTone[row.summary.outcome]}
                   />
+                  {marks(row.summary).map((mark) => (
+                    <small className="muted" key={mark}>
+                      {mark}
+                    </small>
+                  ))}
                 </td>
                 <td>
                   <div className="detection-pair">

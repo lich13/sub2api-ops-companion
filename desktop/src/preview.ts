@@ -594,7 +594,7 @@ const config: Config = {
     oauth_recovery_test_model_id: "gpt-5.6-luna",
     model_detection_model_id: "gpt-6-luna",
     model_detection_platforms: {
-      openai: { engine: "modeltrace", sample_count: 1 },
+      openai: { sample_count: 1 },
     },
   },
   bark: { revision: "2".repeat(64), enabled: true, device_key_set: true },
@@ -604,10 +604,7 @@ const scenario = new URLSearchParams(location.search).get("scenario");
 if (state.snapshot && scenario?.startsWith("lm-")) {
   accounts[0].name = "模型检测与分词器验证 · 跨区域共享账号 · 长名称排版预览";
   state.preferences.model_test_preferences = {
-    [`${state.preferences.base_url}:101`]: {
-      engine: "lm_detector",
-      sample_count: 3,
-    },
+    [`${state.preferences.base_url}:101`]: { sample_count: 3 },
   };
 } else if (state.snapshot && scenario === "priority-platforms") {
   state.snapshot.accounts.push({
@@ -1042,7 +1039,6 @@ export async function run(
       );
     if (
       String(args.path).startsWith("/account-templates") ||
-      String(args.path).startsWith("/modeltrace/fingerprint-bank") ||
       String(args.path).startsWith("/lm-detector/fingerprint-bank") ||
       /^\/accounts\/\d+\/model-detection$/.test(String(args.path))
     )

@@ -27,7 +27,9 @@ export type DetectionLog = Omit<
     >,
     "bank_version" | "disposition" | "recovery" | "verification" | "restoration"
   > & {
-    bank_version?: { revision?: string };
+    bank_version?: Partial<
+      NonNullable<DetectionLogSummary["bank_version"]>
+    > | null;
     disposition: DetectionReceipt | null;
     recovery: DetectionReceipt | null;
     verification?: DetectionReceipt | null;

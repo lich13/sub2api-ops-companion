@@ -1,5 +1,5 @@
 import { useEffectEvent } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   LoaderCircle,
   Play,
@@ -14,6 +14,7 @@ import { nextAdaptiveDelay } from "./pollBackoff";
 import { useDocumentVisible } from "./useDocumentVisible";
 import {
   DefaultModelId,
+  type BankModel,
   type ModelDetectionReply,
   type ModelOption,
 } from "./protocol";
@@ -23,11 +24,12 @@ import FingerprintBankStatus from "./FingerprintBankStatus";
 import "./dialogs.css";
 import {
   ModelFingerprintResult,
+  ModelTestGroups,
   TokenizerResult,
 } from "./ModelFingerprintResult";
 import {
-  engineName,
-  type DetectionEngine,
+  plannedGroups,
+  sampleCounts,
   type ModelTestPreference,
   type ModelTestResult as Result,
   type VerdictMode,
@@ -68,11 +70,6 @@ export default function ModelTestDialog({
   preference?: ModelTestPreference;
   savePreference?: (value: ModelTestPreference) => void;
 }) {
-  const [engine, setEngine] = useState<DetectionEngine>(
-    account.platform !== "openai" || preference?.engine === "lm_detector"
-      ? "lm_detector"
-      : "modeltrace",
-  );
   const [samples, setSamples] = useState<1 | 3>(
     preference?.sample_count === 3 ? 3 : 1,
   );
@@ -92,7 +89,9 @@ export default function ModelTestDialog({
   const [defaultsLoading, setDefaultsLoading] = useState(true);
   const [policy, setPolicy] = useState<Policy | null>(null);
   const [mode, setMode] = useState<VerdictMode>("strict"),
-    [target, setTarget] = useState(defaultTarget);
+    [target, setTarget] = useState(defaultTarget),
+    [bankModels, setBankModels] = useState<BankModel[]>([]);
+  const targetList = useId();
   const [policySaving, setPolicySaving] = useState(false),
     policyPending = useRef(false);
   const [policyError, setPolicyError] = useState("");
@@ -123,11 +122,6 @@ export default function ModelTestDialog({
     else forceClose();
   };
   const initializeSelection = useEffectEvent(() => {
-    setEngine(
-      account.platform !== "openai" || preference?.engine === "lm_detector"
-        ? "lm_detector"
-        : "modeltrace",
-    );
     setSamples(preference?.sample_count === 3 ? 3 : 1);
   });
   useEffect(() => {
@@ -218,8 +212,7 @@ export default function ModelTestDialog({
         if (!selectionTouched.current) {
           if (value && !terminal.has(value.status)) {
             setModel(value.requested_model);
-            setEngine(value.engine ?? "modeltrace");
-            setSamples(value.planned_groups === 3 ? 3 : 1);
+            setSamples(plannedGroups(value.planned_groups) === 3 ? 3 : 1);
             setSlots(value.concurrency ?? 1);
           } else if (preferred) setModel(preferred);
           else if (value) setModel(value.requested_model);
@@ -334,17 +327,15 @@ export default function ModelTestDialog({
           model_id: model,
           expected_version: account.version,
           expected_operation_version: account.operation_versions.model_test,
-          concurrency: slots,
-          engine,
-          ...(engine === "lm_detector"
-            ? { sample_count: samples, tokenizer_probe: tokenizer }
-            : {}),
+          concurrency: Math.min(slots, samples),
+          sample_count: samples,
+          tokenizer_probe: tokenizer,
           request_id: `${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
         },
       );
       if (current === scope.current) {
         setJob(next);
-        savePreference?.({ engine, sample_count: samples });
+        savePreference?.({ sample_count: samples });
       }
     } catch (e) {
       if (current === scope.current) reportRef.current(e);
@@ -390,7 +381,6 @@ export default function ModelTestDialog({
     }
   }
   const running = !!job && !terminal.has(job.status);
-  const reportResult = job?.report;
   const modelIds = useMemo(
     () => new Set(models.map((item) => item.id)),
     [models],
@@ -503,38 +493,25 @@ export default function ModelTestDialog({
               )}
             </label>
             <label className="model-test-model">
-              检测源
-              <select
-                aria-label="检测源"
-                value={engine}
-                disabled={running || busy || !online}
-                onChange={(e) => setEngine(e.target.value as DetectionEngine)}
-              >
-                {account.platform === "openai" && (
-                  <option value="modeltrace">ModelTrace</option>
-                )}
-                <option value="lm_detector">LM Detector</option>
-              </select>
-            </label>
-            <label className="model-test-model">
-              组数
+              采样组数
               <select
                 aria-label="采样组数"
-                value={engine === "lm_detector" ? samples : 3}
-                disabled={
-                  engine !== "lm_detector" || running || busy || !online
-                }
+                value={samples}
+                disabled={running || busy || !online}
                 onChange={(e) => setSamples(Number(e.target.value) as 1 | 3)}
               >
-                {engine === "lm_detector" && <option value={1}>1 组</option>}
-                <option value={3}>3 组</option>
+                {sampleCounts.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
               </select>
             </label>
             <label className="model-test-model">
               并发
               <select
                 aria-label="测试并发"
-                value={slots}
+                value={Math.min(slots, samples)}
                 disabled={running || busy}
                 onChange={(e) => {
                   const value = Number(e.target.value);
@@ -542,11 +519,13 @@ export default function ModelTestDialog({
                   saveConcurrency?.(value);
                 }}
               >
-                {[1, 2, 3].map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
+                {Array.from({ length: samples }, (_, i) => i + 1).map(
+                  (value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ),
+                )}
               </select>
             </label>
           </div>
@@ -566,8 +545,8 @@ export default function ModelTestDialog({
                   void savePolicy(next, target);
                 }}
               >
-                <option value="strict">严格模式</option>
-                <option value="relaxed">宽松模式</option>
+                <option value="strict">严格模式 · 家族与版本层级</option>
+                <option value="relaxed">宽松模式 · 仅匹配指定降智模型</option>
               </select>
             </label>
             {mode === "relaxed" && (
@@ -575,7 +554,10 @@ export default function ModelTestDialog({
                 降智模型
                 <input
                   aria-label="降智模型"
+                  list={targetList}
                   value={target}
+                  placeholder={defaultTarget}
+                  autoComplete="off"
                   disabled={defaultsLoading || policySaving || busy || !online}
                   onChange={(e) => {
                     policyEdited.current = true;
@@ -591,6 +573,15 @@ export default function ModelTestDialog({
                     }
                   }}
                 />
+                <datalist id={targetList}>
+                  {bankModels
+                    .filter((item) => !item.name.includes("/"))
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name !== item.id ? item.name : undefined}
+                      </option>
+                    ))}
+                </datalist>
               </label>
             )}
           </div>
@@ -611,19 +602,17 @@ export default function ModelTestDialog({
               </button>
             </p>
           )}
-          {engine === "lm_detector" && (
-            <div className="lm-probe-option">
-              <label title="数字采样完成后执行，最多额外 22 次请求，每次最长 90 秒。">
-                <input
-                  type="checkbox"
-                  checked={tokenizer}
-                  disabled={running || busy || !online}
-                  onChange={(e) => setTokenizer(e.target.checked)}
-                />
-                分词器探测
-              </label>
-            </div>
-          )}
+          <div className="lm-probe-option">
+            <label title="数字采样完成后执行，最多额外 22 次请求，每次最长 90 秒。">
+              <input
+                type="checkbox"
+                checked={tokenizer}
+                disabled={running || busy || !online}
+                onChange={(e) => setTokenizer(e.target.checked)}
+              />
+              分词器探测
+            </label>
+          </div>
           {!online && (
             <p className="muted" role="status">
               连接离线，恢复连接后可继续操作。
@@ -641,14 +630,9 @@ export default function ModelTestDialog({
                     : job.status === "needs_confirmation"
                       ? "账号已变化，需重新确认"
                       : job.status === "completed"
-                        ? job.completion_reason === "automatic_degradation"
-                          ? job.engine === "lm_detector" ||
-                            job.verdict_mode === "relaxed"
-                            ? "检测完成 · 判定降智"
-                            : "首组命中降智模型"
-                          : job.completion_reason === "confidence_99"
-                            ? "已提前完成"
-                            : "已完成"
+                        ? job.completion_reason === "confidence_99"
+                          ? "已提前完成"
+                          : "已完成"
                         : job.status === "cancelled"
                           ? "已停止"
                           : job.status === "interrupted"
@@ -657,136 +641,14 @@ export default function ModelTestDialog({
                               ? "测试失败"
                               : job.phase === "tokenizer"
                                 ? "数字采样完成 · 分词器探测中"
-                                : `${job.completed_groups}/${job.planned_groups ?? 3} 组`}
+                                : `${job.completed_groups}/${plannedGroups(job.planned_groups)} 组`}
                 </span>
                 <span>{job.attempts} 次请求</span>
               </div>
-              <p className="model-test-source">
-                {engineName(job.engine)} · {job.planned_groups ?? 3} 组 ·{" "}
-                {job.verdict_mode === "relaxed"
-                  ? `宽松模式 · ${job.degraded_model_id ?? defaultTarget}`
-                  : "严格模式"}
-              </p>
-              {job.verdict_mode === "relaxed" &&
-                job.engine !== "lm_detector" &&
-                job.classification &&
-                terminal.has(job.status) && (
-                  <p role="status">
-                    {job.classification.outcome === "degraded"
-                      ? "判定降智"
-                      : job.classification.outcome === "normal"
-                        ? "未命中降智模型"
-                        : "无法判定"}
-                  </p>
-                )}
-              {job.engine === "lm_detector" && (
-                <ModelFingerprintResult key={job.id} job={job} />
+              <ModelFingerprintResult job={job} running={running} />
+              {!!job.groups?.length && (
+                <ModelTestGroups key={job.id} groups={job.groups} />
               )}
-              {job.groups && (
-                <details
-                  className="model-test-group-details"
-                  open={job.engine !== "lm_detector" || running}
-                >
-                  <summary>各组采样与预测</summary>
-                  <div className="model-test-groups">
-                    {job.groups.map((group) => (
-                      <div key={group.index}>
-                        <strong>第 {group.index} 组</strong>
-                        <span>
-                          {(
-                            {
-                              queued: "等待",
-                              running: "等待响应",
-                              receiving: "接收中",
-                              analyzing: "分析中",
-                              skipped: "提前结束",
-                              retrying: "等待重试",
-                              completed: "完成",
-                              failed: "失败",
-                              cancelled: "已停止",
-                            } as Record<string, string>
-                          )[group.status] ?? group.status}
-                        </span>
-                        <span>{group.attempts} 次</span>
-                        <span>
-                          首字{" "}
-                          {group.ttft_ms == null
-                            ? "—"
-                            : `${(group.ttft_ms / 1000).toFixed(1)}s`}
-                        </span>
-                        <span>
-                          耗时{" "}
-                          {group.duration_ms == null
-                            ? "—"
-                            : `${(group.duration_ms / 1000).toFixed(1)}s`}
-                        </span>
-                        {group.report && (
-                          <span className="model-test-group-prediction">
-                            {group.report.prediction_name || "无排名"}
-                            {group.report.merged_class
-                              ? " · 合并类别，无法区分"
-                              : ""}
-                          </span>
-                        )}
-                        {group.error && (
-                          <span className="bad-text">{group.error}</span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              )}
-              <details
-                className="model-test-request-details"
-                open={job.engine !== "lm_detector"}
-              >
-                <summary>请求模型与耗时</summary>
-                <dl>
-                  <div>
-                    <dt>请求模型</dt>
-                    <dd>{job.requested_model}</dd>
-                  </div>
-                  <div>
-                    <dt>转发模型</dt>
-                    <dd>{job.forwarded_model}</dd>
-                  </div>
-                  <div>
-                    <dt>返回模型</dt>
-                    <dd>
-                      {job.returned_models.length
-                        ? job.returned_models.join("、")
-                        : "—"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>指纹推测</dt>
-                    <dd>{reportResult?.prediction_name || "—"}</dd>
-                  </div>
-                  <div>
-                    <dt>匹配度</dt>
-                    <dd>
-                      {reportResult?.probability == null
-                        ? "—"
-                        : `${(reportResult.probability * 100).toFixed(job?.engine === "lm_detector" ? 2 : 1)}%`}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>有效组数</dt>
-                    <dd>
-                      {reportResult?.used_outputs ?? job.valid_groups}/
-                      {job.planned_groups ?? 3}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>耗时</dt>
-                    <dd>
-                      {job.duration_ms
-                        ? `${(job.duration_ms / 1000).toFixed(1)}s`
-                        : "—"}
-                    </dd>
-                  </div>
-                </dl>
-              </details>
               <TokenizerResult job={job} />
               {job.groups?.some((group) => group.diagnostics) && (
                 <details className="model-test-diagnostics">
@@ -850,12 +712,6 @@ export default function ModelTestDialog({
               )}
               {job.automatic_disposition && (
                 <p>
-                  {job.automatic_disposition.basis === "sample_family"
-                    ? `第 ${job.automatic_disposition.group_indexes?.join("、")} 组跨家族证据`
-                    : job.automatic_disposition.basis === "aggregate"
-                      ? "最终汇总"
-                      : "单组"}{" "}
-                  ·{" "}
                   {job.automatic_disposition.kind === "recheck" ? (
                     job.automatic_disposition.reason
                   ) : (
@@ -876,28 +732,10 @@ export default function ModelTestDialog({
               {job.error && <p className="bad-text">{job.error}</p>}
             </div>
           )}
-          {job?.bank_version && (
-            <details className="model-test-version">
-              <summary>
-                本轮库版本 · {engineName(job.engine)}
-                {job.bank_version.compat?.exact === false && " · 兼容模式"}
-              </summary>
-              <p>
-                {job.bank_version.revision} ·{" "}
-                {job.bank_version.analyzer_version}
-              </p>
-            </details>
-          )}
           <FingerprintBankStatus
-            key={engine}
-            engine={engine}
             online={online}
-            taskVersion={
-              job?.engine === engine ||
-              (!job?.engine && engine === "modeltrace")
-                ? job?.bank_version
-                : undefined
-            }
+            taskVersion={job?.bank_version}
+            onModels={setBankModels}
           />
         </div>
         <footer>

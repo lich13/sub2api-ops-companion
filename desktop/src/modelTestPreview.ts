@@ -1,4 +1,5 @@
 import type { ModelTestResult, FingerprintReport } from "./modelTestTypes";
+import type { BankModel, BankVersionReply } from "./protocol";
 import type { Account } from "./types";
 export function modelTestCandidates(account: Account) {
   if (account.platform === "anthropic")
@@ -38,10 +39,46 @@ export function modelTestCandidates(account: Account) {
   ).map((id) => ({ id, display_name: id, type: "model" }));
 }
 /** `?scenario=lm-compatible` previews a bank upstream scored with other files. */
-export const lmCompatPreview = () =>
-  new URLSearchParams(location.search).get("scenario") === "lm-compatible"
-    ? { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" }
-    : { exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0" };
+export const bankVersionPreview = (revision: string): BankVersionReply => {
+  const compatible =
+    new URLSearchParams(location.search).get("scenario") === "lm-compatible";
+  return {
+    revision,
+    sha256: "b".repeat(64),
+    built_at: "2026-10-24T00:00:00Z",
+    analyzer_version: "lmfpd-0.4.0",
+    compat: {
+      exact: !compatible,
+      sdk: "0.4.0",
+      upstream_sdk: compatible ? "0.5.0" : "0.4.0",
+    },
+  };
+};
+export const bankModelsPreview: BankModel[] = [
+  { id: "gpt-6-astra", name: "GPT-6 Astra / GPT-6.1 Sol" },
+  ...[
+    "GPT-6 Sol",
+    "GPT-6 Terra",
+    "GPT-6 Luna",
+    "GPT-5.6 Sol",
+    "GPT-5.6 Terra",
+    "GPT-5.6 Luna",
+    "Claude Opus 5",
+    "Claude Sonnet 5",
+    "Claude Haiku 4.5",
+    "Gemini 3 Pro",
+    "Gemini 3 Flash",
+    "Grok 4.5",
+    "DeepSeek V4 Pro",
+    "DeepSeek V4 Flash",
+    "Qwen3 Max",
+    "Kimi K3",
+    "openPangu 2.0 Flash",
+  ].map((name) => ({
+    id: name.toLowerCase().replaceAll(" ", "-"),
+    name,
+  })),
+];
 type Job = ModelTestResult & {
   request_id: string;
   started: number;
@@ -77,7 +114,6 @@ export function modelTestPreview(
           {
             model_id: "gpt-6-astra",
             request_id: "fixture-lm",
-            engine: "lm_detector",
             sample_count: 3,
             concurrency: 3,
             tokenizer_probe: true,
@@ -91,16 +127,36 @@ export function modelTestPreview(
         saved.request_id = "fixture-lm";
         if (scenario === "lm-failed") {
           saved.status = "failed";
+          saved.classification = {
+            outcome: "unavailable",
+            reason: "所选采样未完整有效完成",
+            basis: "",
+            group_indexes: [],
+          };
           saved.error =
             "上游连接失败，未取得完整样本。请检查账号连接与代理设置后重新测试。This is a synthetic long error body used to check wrapping and reachable actions.";
-          saved.groups[2].status = "failed";
+          saved.groups[2] = {
+            ...saved.groups[2],
+            status: "failed",
+            error: "上游连接中断",
+            uncertain: true,
+            report: undefined,
+          };
+          saved.report!.used_outputs = saved.valid_groups = 2;
           saved.tokenizer = undefined;
         }
         if (scenario === "lm-running") {
           saved.status = "running";
           saved.phase = "sampling";
           saved.completed_groups = 2;
-          saved.groups[2].status = "receiving";
+          saved.classification = undefined;
+          saved.groups[2] = {
+            ...saved.groups[2],
+            status: "receiving",
+            duration_ms: null,
+            report: undefined,
+          };
+          saved.report!.used_outputs = saved.valid_groups = 2;
           saved.tokenizer = undefined;
         }
         if (scenario === "lm-tokenizer") {
@@ -108,21 +164,13 @@ export function modelTestPreview(
           saved.phase = "tokenizer";
           saved.tokenizer!.status = "running";
         }
-        if (scenario === "lm-compatible")
-          saved.classification = {
-            outcome: "unavailable",
-            reason: "检测库处于兼容模式，结果仅供参考，不自动处置",
-            basis: "",
-            group_indexes: [],
-          };
       }
       return structuredClone(jobs.get(aid) ?? null);
     }
     const old = jobs.get(aid);
     if (old?.request_id === body.request_id) return structuredClone(old);
     if (old?.status === "running") throw new Error("此账号已有测试正在执行");
-    const lm = body.engine === "lm_detector",
-      count = lm ? Number(body.sample_count) || 1 : 3;
+    const count = Number(body.sample_count) || 1;
     const job: Job = {
       id: crypto.randomUUID().replaceAll("-", ""),
       request_id: String(body.request_id),
@@ -136,22 +184,16 @@ export function modelTestPreview(
       valid_groups: 0,
       attempts: 0,
       duration_ms: 0,
-      engine: lm ? "lm_detector" : "modeltrace",
       planned_groups: count,
-      tokenizer_probe: lm && body.tokenizer_probe === true,
-      bank_version: {
-        revision: "a".repeat(40),
-        sha256: "b".repeat(64),
-        built_at: "2026-10-24T00:00:00Z",
-        analyzer_version: lm ? "lmfpd-0.4.0" : 1,
-        ...(lm && { compat: lmCompatPreview() }),
-      },
+      tokenizer_probe: body.tokenizer_probe === true,
+      bank_version: bankVersionPreview("a".repeat(40)),
       concurrency: Number(body.concurrency) || 1,
       started: Date.now(),
       error: "",
       groups: Array.from({ length: count }, (_, i) => i + 1).map((index) => ({
         index,
         status: "queued",
+        expected: 320,
         attempts: 0,
         ttft_ms: null,
         duration_ms: null,
@@ -206,15 +248,11 @@ export function modelTestPreview(
     job.valid_groups = job.completed_groups;
     if (job.completed_groups) {
       job.returned_models = [job.requested_model];
-      job.report = {
-        prediction_name: "gpt-6-luna",
-        probability: 0.86,
-        used_outputs: job.completed_groups,
-      };
-    }
-    if (job.engine === "lm_detector" && job.completed_groups) {
+      const merged = ["lm-completed", "lm-tokenizer"].includes(
+        new URLSearchParams(location.search).get("scenario") ?? "",
+      );
       const names = [
-        "GPT-6 Astra / GPT-6.1 Sol",
+        merged ? "GPT-6 Astra / GPT-6.1 Sol" : "GPT-6 Luna",
         "Claude Opus 5",
         "GPT-6 Sol",
         "Grok 4",
@@ -233,10 +271,10 @@ export function modelTestPreview(
           ),
         );
       const report: FingerprintReport = {
-        prediction: "gpt-6-astra",
+        prediction: merged ? "gpt-6-astra" : "gpt-6-luna",
         prediction_name: names[0],
         decision: job.completed_groups < 3 ? "partial" : "scored",
-        merged_class: true,
+        merged_class: merged,
         probability: job.completed_groups < 3 ? null : 0.81,
         used_outputs: job.completed_groups,
         results: names.map((name, i) => ({
@@ -254,10 +292,25 @@ export function modelTestPreview(
             decision: "partial",
             probability: null,
             used_outputs: 1,
+            diagnostics: [{ parsed_numbers: 318, minimum_numbers: 150 }],
           };
     }
     if (job.completed_groups === job.planned_groups) {
       job.status = "completed";
+      const degraded = job.report?.prediction !== job.requested_model;
+      job.classification = job.report?.merged_class
+        ? {
+            outcome: "unavailable",
+            reason: "汇总结果无法明确判断，已保留原状态",
+            basis: "",
+            group_indexes: [],
+          }
+        : {
+            outcome: degraded ? "degraded" : "normal",
+            reason: "",
+            basis: "aggregate",
+            group_indexes: [],
+          };
       if (job.tokenizer_probe) {
         const done =
           job.duration_ms >=

@@ -245,15 +245,12 @@ export default function SettingsView({
                       value={draft.model_detection_platforms}
                       set={(v) => set("model_detection_platforms", v)}
                     />
-                    {active &&
-                      featureTab === "recovery" &&
-                      (["modeltrace", "lm_detector"] as const).map((engine) => (
-                        <FingerprintBankStatus
-                          key={connectionKey + engine}
-                          engine={engine}
-                          online={state.online}
-                        />
-                      ))}
+                    {active && featureTab === "recovery" && (
+                      <FingerprintBankStatus
+                        key={connectionKey}
+                        online={state.online}
+                      />
+                    )}
                     <RecoveryAccounts
                       accounts={accounts}
                       connection={

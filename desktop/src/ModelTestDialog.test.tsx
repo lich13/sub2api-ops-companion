@@ -48,7 +48,7 @@ beforeEach(() => {
         verdict_mode: "strict",
         degraded_model_id: "gpt-5.6-luna",
       } as never;
-    if (path === "/modeltrace/fingerprint-bank")
+    if (path === "/lm-detector/fingerprint-bank")
       return fingerprintBank as never;
     if (path === "/accounts/101/models?purpose=model_test") {
       return [
@@ -174,7 +174,7 @@ describe("ModelTestDialog candidates", () => {
           verdict_mode: "strict",
           degraded_model_id: "gpt-5.6-luna",
         } as never;
-      if (path === "/modeltrace/fingerprint-bank")
+      if (path === "/lm-detector/fingerprint-bank")
         return fingerprintBank as never;
       if (path === "/accounts/101/models?purpose=model_test")
         throw new Error("目录失败");
@@ -384,7 +384,7 @@ describe("ModelTestDialog candidates", () => {
           verdict_mode: "strict",
           degraded_model_id: "gpt-5.6-luna",
         } as never;
-      if (path === "/modeltrace/fingerprint-bank")
+      if (path === "/lm-detector/fingerprint-bank")
         return fingerprintBank as never;
       if (path === "/accounts/101/model-tests/latest") return latest as never;
       if (path === "/accounts/101/models?purpose=model_test") {
@@ -484,7 +484,7 @@ describe("ModelTestDialog candidates", () => {
           verdict_mode: "strict",
           degraded_model_id: "gpt-5.6-luna",
         } as never;
-      if (path === "/modeltrace/fingerprint-bank")
+      if (path === "/lm-detector/fingerprint-bank")
         return fingerprintBank as never;
       if (path === "/accounts/101/models?purpose=model_test")
         return oldModels as never;
@@ -809,7 +809,7 @@ describe("ModelTestDialog candidates", () => {
           verdict_mode: "strict",
           degraded_model_id: "gpt-5.6-luna",
         } as never;
-      if (path === "/modeltrace/fingerprint-bank")
+      if (path === "/lm-detector/fingerprint-bank")
         return fingerprintBank as never;
       if (path === "/accounts/101/models?purpose=model_test")
         return pendingModels as never;
@@ -851,6 +851,7 @@ describe("ModelTestDialog candidates", () => {
           online
           close={() => {}}
           report={() => {}}
+          preference={{ sample_count: 3 }}
           concurrency={2}
           saveConcurrency={save}
         />,
@@ -882,7 +883,51 @@ describe("ModelTestDialog candidates", () => {
     await act(async () => start.click());
     expect(
       vi.mocked(api).mock.calls.find(([method]) => method === "POST")?.[2],
-    ).toMatchObject({ model_id: "gpt-5.6-sol", concurrency: 3 });
+    ).toMatchObject({
+      model_id: "gpt-5.6-sol",
+      concurrency: 3,
+      sample_count: 3,
+    });
+  });
+
+  it("offers and submits no more concurrency than there are groups, keeping the saved choice", async () => {
+    const save = vi.fn();
+    await act(async () =>
+      root.render(
+        <ModelTestDialog
+          account={account}
+          online
+          close={() => {}}
+          report={() => {}}
+          concurrency={3}
+          saveConcurrency={save}
+        />,
+      ),
+    );
+    await settle();
+    const slots = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="测试并发"]',
+      )!,
+      samples = container.querySelector<HTMLSelectElement>(
+        'select[aria-label="采样组数"]',
+      )!;
+    expect(samples.value).toBe("1");
+    expect([...slots.options].map((o) => o.value)).toEqual(["1"]);
+    const start = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("开始测试"),
+    )!;
+    vi.mocked(api).mockRejectedValueOnce(new Error("fixture rejected"));
+    await act(async () => start.click());
+    expect(
+      vi.mocked(api).mock.calls.find(([method]) => method === "POST")?.[2],
+    ).toMatchObject({ concurrency: 1, sample_count: 1 });
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      samples.value = "3";
+      samples.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(slots.value).toBe("3");
+    expect(slots.options).toHaveLength(3);
   });
 
   it("allows a conflicted task to be cancelled", async () => {
@@ -1081,29 +1126,30 @@ describe("ModelTestDialog candidates", () => {
     );
     const validGroups = () =>
       [...container.querySelectorAll("dt")].find(
-        (node) => node.textContent === "有效组数",
+        (node) => node.textContent === "采样",
       )?.nextElementSibling?.textContent;
     expect(
       container.querySelector(".model-test-status")?.textContent,
     ).toContain("0/1 组");
-    expect(validGroups()).toBe("0/1");
+    expect(validGroups()).toBe("0 / 1 组有效");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(35);
     });
     expect(
       container.querySelector(".model-test-status")?.textContent,
     ).toContain("1/1 组");
-    expect(validGroups()).toBe("1/1");
+    expect(validGroups()).toBe("1 / 1 组有效");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(80);
     });
     expect(
       container.querySelector(".model-test-status")?.textContent,
-    ).toContain("首组命中降智模型");
-    expect(validGroups()).toBe("1/1");
-    expect(container.querySelectorAll(".model-test-groups > div")).toHaveLength(
-      1,
-    );
+    ).toContain("已完成");
+    expect(container.textContent).toContain("判定降智");
+    expect(validGroups()).toBe("1 / 1 组有效");
+    expect(
+      container.querySelectorAll(".model-test-groups > details"),
+    ).toHaveLength(1);
     expect(container.textContent).not.toContain("1/3");
     expect(
       vi.mocked(api).mock.calls.every(([method]) => method === "GET"),
@@ -1161,11 +1207,14 @@ const fingerprintBank = {
   version: {
     revision: "fixture-revision",
     sha256: "fixture-sha256",
-    built_at: "2026-10-06T00:00:00Z",
-    analyzer_version: 1,
+    analyzer_version: "lmfpd-0.4.0",
   },
   source: "bundled",
-  status: "ready",
+  status: "idle",
+  models: [
+    { id: "gpt-6-luna", name: "GPT-6 Luna" },
+    { id: "gpt-6-astra", name: "GPT-6 Astra / GPT-6.1 Sol" },
+  ],
 };
 
 async function settle() {
@@ -1230,6 +1279,9 @@ describe("account verdict policy", () => {
     );
     await changeMode("relaxed");
     expect(target().value).toBe("gpt-5.6-luna");
+    expect(
+      [...target().list!.options].map((o) => [o.value, o.textContent]),
+    ).toEqual([["gpt-6-luna", "GPT-6 Luna"]]);
     expect(start().disabled).toBe(true);
     expect(api).toHaveBeenCalledWith("PUT", "/accounts/101/model-detection", {
       expected_version: "d".repeat(64),
@@ -1401,7 +1453,7 @@ describe("Key model test preference", () => {
   });
 });
 
-describe("LM Detector manual preferences and reports", () => {
+describe("manual preferences and reports", () => {
   it("keeps manual preferences apart from automatic history and saves only accepted submissions", async () => {
     const savePreference = vi.fn();
     let reject = true;
@@ -1410,7 +1462,6 @@ describe("LM Detector manual preferences and reports", () => {
       id: "fixture-lm",
       status: "completed",
       requested_model: "gpt-6-sol",
-      engine: "lm_detector",
       returned_models: [],
       completed_groups: 1,
       valid_groups: 1,
@@ -1418,8 +1469,6 @@ describe("LM Detector manual preferences and reports", () => {
       duration_ms: 10,
     };
     vi.mocked(api).mockImplementation(async (method, path, body) => {
-      if (path.startsWith("/lm-detector/fingerprint-bank"))
-        return fingerprintBank as never;
       if (path.endsWith("/latest"))
         return { ...result, automatic: true, planned_groups: 3 } as never;
       if (method === "POST" && path.endsWith("/model-tests")) {
@@ -1433,23 +1482,16 @@ describe("LM Detector manual preferences and reports", () => {
       online: true,
       close: vi.fn(),
       report: vi.fn(),
-      preference: { engine: "modeltrace" as const, sample_count: 1 as const },
+      preference: { sample_count: 1 as const },
       savePreference,
     };
     await act(async () => root.render(<ModelTestDialog {...props} />));
     await settle();
-    const source = container.querySelector<HTMLSelectElement>(
-      'select[aria-label="检测源"]',
-    )!;
-    expect(source.value).toBe("modeltrace");
     expect(savePreference).not.toHaveBeenCalled();
-    await act(async () => {
-      source.value = "lm_detector";
-      source.dispatchEvent(new Event("change", { bubbles: true }));
-    });
     const count = container.querySelector<HTMLSelectElement>(
       'select[aria-label="采样组数"]',
     )!;
+    expect(count.value).toBe("1");
     await act(async () => {
       count.value = "3";
       count.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1464,29 +1506,25 @@ describe("LM Detector manual preferences and reports", () => {
     expect(savePreference).not.toHaveBeenCalled();
     reject = false;
     await act(async () => submit.click());
-    expect(savePreference).toHaveBeenCalledWith({
-      engine: "lm_detector",
-      sample_count: 3,
-    });
-    expect(
-      [...vi.mocked(api).mock.calls]
-        .reverse()
-        .find(
-          ([method, path]) =>
-            method === "POST" && path.endsWith("/model-tests"),
-        )?.[2],
-    ).toMatchObject({
-      engine: "lm_detector",
+    expect(savePreference).toHaveBeenCalledWith({ sample_count: 3 });
+    const sent = vi
+      .mocked(api)
+      .mock.calls.filter(
+        ([method, path]) => method === "POST" && path.endsWith("/model-tests"),
+      )
+      .at(-1)?.[2];
+    expect(sent).toMatchObject({
       sample_count: 3,
       tokenizer_probe: true,
       concurrency: 1,
     });
+    expect(sent).not.toHaveProperty("engine");
     await act(async () =>
       root.render(
         <ModelTestDialog
           key="reopen"
           {...props}
-          preference={{ engine: "lm_detector", sample_count: 3 }}
+          preference={{ sample_count: 3 }}
         />,
       ),
     );
@@ -1511,7 +1549,6 @@ describe("LM Detector manual preferences and reports", () => {
         ? ({
             id: "fixture-lm",
             status: "completed",
-            engine: "lm_detector",
             requested_model: "gpt-6-sol",
             returned_models: [],
             planned_groups: 1,
@@ -1549,7 +1586,7 @@ describe("LM Detector manual preferences and reports", () => {
     expect(
       container.querySelectorAll('.lm-candidates [role="row"]'),
     ).toHaveLength(6);
-    expect(container.textContent).toContain("初步结果");
+    expect(container.textContent).toContain("初步判断");
     expect(container.textContent).toContain("合并类别，无法区分");
     expect(container.textContent).toContain("2.835");
     expect(container.textContent).not.toContain("0.0%");
@@ -1558,34 +1595,18 @@ describe("LM Detector manual preferences and reports", () => {
     expect(container.textContent).not.toContain("qwen-3");
   });
 
-  it("marks a task whose bank was in compatible mode and shows why nothing is decided", async () => {
+  const facts = () =>
+    Object.fromEntries(
+      [...container.querySelectorAll(".lm-fingerprint-result dl > div")].map(
+        (row) => [...row.children].map((cell) => cell.textContent),
+      ),
+    );
+  async function openLatest(latest: object) {
     const original = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async (method, path, body) =>
-      path === "/lm-detector/fingerprint-bank"
-        ? (fingerprintBank as never)
-        : path.endsWith("/latest")
-          ? ({
-              id: "fixture-lm",
-              status: "completed",
-              engine: "lm_detector",
-              requested_model: "gpt-6-sol",
-              returned_models: [],
-              planned_groups: 1,
-              completed_groups: 1,
-              valid_groups: 1,
-              attempts: 1,
-              duration_ms: 10,
-              classification: {
-                outcome: "unavailable",
-                reason: "检测库处于兼容模式，结果仅供参考，不自动处置",
-              },
-              bank_version: {
-                revision: "c".repeat(40),
-                analyzer_version: "lmfpd-0.4.0",
-                compat: { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" },
-              },
-            } as never)
-          : original(method, path, body),
+      path.endsWith("/latest")
+        ? (latest as never)
+        : original(method, path, body),
     );
     await act(async () =>
       root.render(
@@ -1598,24 +1619,147 @@ describe("LM Detector manual preferences and reports", () => {
       ),
     );
     await settle();
-    expect(
-      container.querySelector(".model-test-version summary")!.textContent,
-    ).toBe("本轮库版本 · LM Detector · 兼容模式");
-    expect(container.textContent).toContain(
-      "检测库处于兼容模式，结果仅供参考，不自动处置",
+  }
+  const finished = {
+    id: "fixture-lm",
+    status: "completed",
+    requested_model: "gpt-6-sol",
+    forwarded_model: "gpt-6-sol",
+    returned_models: ["gpt-6-sol"],
+    planned_groups: 3,
+    completed_groups: 3,
+    valid_groups: 3,
+    attempts: 3,
+    duration_ms: 12300,
+  };
+
+  it("gives a compatible-mode bank's verdict and details like any other, marked", async () => {
+    await openLatest({
+      ...finished,
+      classification: {
+        outcome: "degraded",
+        basis: "sample_family",
+        group_indexes: [2],
+      },
+      report: {
+        decision: "scored",
+        prediction: "gpt-6-sol",
+        prediction_name: "GPT-6 Sol",
+        probability: 0.81,
+        used_outputs: 3,
+      },
+      bank_version: {
+        revision: "c".repeat(40),
+        compat: { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" },
+      },
+      groups: [
+        {
+          index: 1,
+          status: "completed",
+          expected: 320,
+          attempts: 2,
+          duration_ms: 7000,
+          report: {
+            decision: "partial",
+            prediction_name: "GPT-6 Sol",
+            probability: 0.5,
+            diagnostics: [{ parsed_numbers: 318, minimum_numbers: 150 }],
+          },
+        },
+        {
+          index: 2,
+          status: "failed",
+          attempts: 1,
+          error: "上游连接中断",
+          uncertain: true,
+        },
+      ],
+    });
+    expect(facts()).toMatchObject({
+      结论: "判定降智兼容模式",
+      采样: "3 / 3 组有效",
+      判定模式: "严格模式",
+      判定依据: "第 2 组跨家族",
+      预测模型: "GPT-6 Sol",
+      置信度: "81.00%",
+      耗时: "12.3s",
+    });
+    const [scored, failed] = container.querySelectorAll<HTMLDetailsElement>(
+      ".model-test-groups details",
     );
+    expect(scored.open).toBe(false);
+    for (const text of [
+      "评分状态初步排名",
+      "有效整数318 / 至少 150",
+      "目标整数320",
+      "已派发2 次",
+      "50.00%",
+      "7.0s",
+    ])
+      expect(scored.textContent).toContain(text);
+    expect(failed.open).toBe(true);
+    expect(failed.textContent).toContain("上游连接中断");
+    expect(failed.textContent).toContain("上游结果未知，未自动重放。");
+    expect(
+      container.querySelector(".fingerprint-status")!.textContent,
+    ).toContain("本轮使用ccccccc · 兼容模式");
+  });
+
+  it.each([
+    [true, "无法确定"],
+    [false, "无法判定"],
+  ])(
+    "tells a merged class (%s) from a result that decides nothing, with the reason",
+    async (merged_class, verdict) => {
+      await openLatest({
+        ...finished,
+        classification: { outcome: "unavailable", reason: "保留原状态" },
+        report: { decision: "scored", used_outputs: 3, merged_class },
+      });
+      expect(facts()).toMatchObject({ 结论: verdict, 原因: "保留原状态" });
+    },
+  );
+
+  it("opens a record of the removed engine without naming it", async () => {
+    await openLatest({
+      ...finished,
+      engine: "modeltrace",
+      planned_groups: undefined,
+      completed_groups: 1,
+      valid_groups: 1,
+      completion_reason: "automatic_degradation",
+      automatic_disposition: {
+        basis: "first_group",
+        marked: true,
+        schedule_verified: true,
+      },
+      report: {
+        prediction_name: "gpt-6-luna",
+        probability: 0.9,
+        used_outputs: 1,
+      },
+      bank_version: { revision: "d".repeat(40), analyzer_version: 1 },
+    });
+    expect(facts()).toMatchObject({
+      结论: "判定降智",
+      采样: "1 / 3 组有效样本不足，置信度低",
+      判定依据: "首组",
+      预测模型: "gpt-6-luna",
+      置信度: "90.00%",
+    });
+    expect(container.textContent).toContain("标记已保存 · 停调度已确认");
+    expect(container.textContent).not.toMatch(/model ?trace/i);
   });
 });
 
 describe("additional API Key platforms", () => {
   it.each(["anthropic", "grok", "deepseek"])(
-    "uses LM Detector and exposes safe retry for %s",
+    "offers no detection engine and exposes safe retry for %s",
     async (platform) => {
       const latest = {
         id: "fixture-retry",
         account_id: account.id,
         status: "completed",
-        engine: "lm_detector",
         requested_model: "gpt-6-sol",
         forwarded_model: "gpt-6-sol",
         returned_models: [],
@@ -1642,14 +1786,11 @@ describe("additional API Key platforms", () => {
             online
             close={vi.fn()}
             report={vi.fn()}
-            preference={{ engine: "modeltrace", sample_count: 1 }}
           />,
         ),
       );
       await settle();
-      const source =
-        container.querySelector<HTMLSelectElement>('[aria-label="检测源"]')!;
-      expect([...source.options].map((o) => o.value)).toEqual(["lm_detector"]);
+      expect(container.querySelector('[aria-label="检测源"]')).toBeNull();
       const retry = [
         ...container.querySelectorAll<HTMLButtonElement>("footer button"),
       ].find((b) => b.textContent?.includes("重试失败组"))!;
