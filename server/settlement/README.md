@@ -20,7 +20,7 @@ cargo run --locked -p settlement-tools -- demo --netting-fixtures
 
 Open the loopback URL printed by the command. The demo includes three fictional users and never connects to a production database. Stop it with Ctrl+C. Demo and load tools are excluded from the runtime image.
 
-For a deployment, copy `.env.example` to `.env`, provide a dedicated read-only Sub2API PostgreSQL role, prepare the persistent data directory, and configure the same-origin Nginx route. Follow the [deployment guide](docs/deploy.md) before starting `docker compose up -d --build`.
+In production the service runs inside the Sub2Ops server, which owns its configuration and image; see the [deployment guide](../../docs/settlement/deploy.md). This crate's own binary only serves the integration tests.
 
 Runtime variables, defaults and test-only settings are listed in the deployment guide. Keep credentials and ledger files outside Git.
 

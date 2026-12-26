@@ -9,13 +9,13 @@ v0.9.0 是最后一个已验证可与 Python 版双向回滚的版本；新版�
 在线备份使用 SQLite backup API，包含已提交的 WAL 内容；不会把数据库文件直接复制为不完整的快照。先创建权限受限的备份目录，再执行：
 
 ```sh
-docker compose exec settlement /app/settlement backup --output /data/manual-backup.sqlite3
-docker compose run --rm --no-deps settlement /app/settlement migrate --check
+docker compose exec sub2api-ops-companion sub2ops-server settlement backup --output /data/manual-backup.sqlite3
+docker compose run --rm --no-deps sub2api-ops-companion settlement migrate --check
 ```
 
 备份写入新的文件，完成完整性与外键检查后才原子发布，已有目标不会覆盖，文件权限为 0600。`migrate --check` 只读检查账本完整性、已应用版本及校验值，输出待执行迁移；不连接源库、不创建账本或会话密钥。实际迁移可通过 `migrate` 命令或服务启动执行。
 
-首次使用版本化迁移或有新迁移时，服务在任何 schema 写入前自动备份到 `data/backups/`。备份失败、账本完整性异常、未知迁移版本或校验值不符都会停止迁移。迁移及其版本记录在同一事务提交。服务不会自行删除自动备份，部署收尾必须按下述规则处理，不能无限累积。
+首次使用版本化迁移或有新迁移时，服务在任何 schema 写入前自动备份到 `data/settlement/backups/`。备份失败、账本完整性异常、未知迁移版本或校验值不符都会停止迁移。迁移及其版本记录在同一事务提交。服务不会自行删除自动备份，部署收尾必须按下述规则处理，不能无限累积。
 
 同一 schema 的兼容版本回滚时，先切回上一个 Rust 版本镜像，保留当前数据库和密钥。跨 schema 回滚须先核对版本兼容性；仅在确认切换后没有新的业务写入时，才能恢复升级前备份，避免丢失新订单或付款记录。同步中断会在下次完整核对时恢复；未完成的外部删除先核验账号状态，不直接重发删除请求。
 
@@ -98,7 +98,7 @@ docker compose run --rm --no-deps settlement /app/settlement migrate --check
 先停止服务并备份账本、`session.key`、存在时的 `session.keys.json` 与 `session.keys.pending.json`，再运行：
 
 ```sh
-docker compose run --rm --no-deps settlement /app/settlement rotate-session-key --id rotation-01
+docker compose run --rm --no-deps sub2api-ops-companion settlement rotate-session-key --id rotation-01
 docker compose up -d
 ```
 

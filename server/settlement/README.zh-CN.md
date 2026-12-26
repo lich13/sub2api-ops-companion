@@ -20,7 +20,7 @@ cargo run --locked -p settlement-tools -- demo --netting-fixtures
 
 打开命令输出的本机地址。演示提供三位虚构用户和测试用量，不连接生产数据库；按 Ctrl+C 退出。演示与负载工具不进入运行镜像。
 
-正式部署请复制 `.env.example` 为 `.env`，配置专用只读数据库角色、持久目录及主站同域 Nginx 路由。完成[部署指南](docs/deploy.md)后运行 `docker compose up -d --build`。
+正式运行时本服务编入 Sub2Ops 服务端，由其提供配置与镜像，见[部署指南](../../docs/settlement/deploy.md)；本 crate 自己的可执行文件只供集成测试使用。
 
 环境变量、默认值和测试专用配置均见部署指南。凭据和账本文件不要提交到 Git。
 
