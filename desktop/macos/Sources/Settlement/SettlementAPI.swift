@@ -140,13 +140,12 @@ public final class SettlementAPI {
     }
 
     /// True while the outcome of a write is unknown: the request may not have reached the server
-    /// (no HTTP status), the server failed (5xx), or the reply was lost while reading its body.
-    /// A definite answer below 500 settles the request and releases its key.
+    /// (no HTTP status), the server failed (5xx), or the reply to a write that succeeded was lost
+    /// or unreadable. 429 counts too: the limit is checked before an earlier attempt can be
+    /// replayed. Any other refusal settles the request and releases its key.
     public nonisolated static func keepsIdempotencyKey(after error: Error) -> Bool {
-        guard let failure = (error as? RustBridgeError)?.failure else { return true }
-        if failure.code == "body_timeout" || failure.code == "body_interrupted" { return true }
-        guard let status = failure.status else { return true }
-        return status >= 500
+        guard let status = (error as? RustBridgeError)?.failure.status else { return true }
+        return status < 400 || status == 429 || status >= 500
     }
 
     /// Turns a picked bill file into the `csv` field of a bill preview request.

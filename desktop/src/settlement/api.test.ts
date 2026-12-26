@@ -56,14 +56,17 @@ describe("settlement requests", () => {
     bridge
       .mockRejectedValueOnce(failure("http_error", 502))
       .mockRejectedValueOnce(failure("body_interrupted", 200))
+      .mockRejectedValueOnce(failure("http_error", 429))
       .mockRejectedValueOnce(new Error("bridge unavailable"))
       .mockRejectedValueOnce(failure("conflict", 409))
       .mockResolvedValue({ ok: true });
-    for (let attempt = 0; attempt < 4; attempt++)
+    for (let attempt = 0; attempt < 5; attempt++)
       await expect(write()).rejects.toThrow();
     await write();
-    const [gateway, interrupted, unknown, conflict, afterConflict] = keys();
+    const [gateway, interrupted, limited, unknown, conflict, afterConflict] =
+      keys();
     expect(interrupted).toBe(gateway);
+    expect(limited).toBe(gateway);
     expect(unknown).toBe(gateway);
     expect(conflict).toBe(gateway);
     expect(afterConflict).not.toBe(gateway);

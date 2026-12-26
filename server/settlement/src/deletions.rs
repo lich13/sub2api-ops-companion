@@ -564,6 +564,10 @@ impl App {
     }
 
     async fn delete_by_host(&self, job: &Value) -> Deletion {
+        // The administrator may have been disabled since the task was queued.
+        if let Err(error) = self.app_actor(int(job, "actor_id")).await {
+            return Deletion::Failed(error.message);
+        }
         match &self.hooks {
             Some(hooks) => hooks.delete_account(int(job, "account_id")).await,
             None => Deletion::Failed("此删除由 App 发起，请在 Sub2Ops 中重试".into()),

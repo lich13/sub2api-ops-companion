@@ -71,7 +71,12 @@ export async function api<T = unknown>(
     ...(serialized !== undefined ? { body: serialized } : {}),
   });
   const data = await response.json().catch(() => INVALID_JSON);
-  if (signature && response.status < 500) pending.delete(signature);
+  // Kept while the outcome is unknown, and on 429: the limit is checked before
+  // an earlier attempt can be replayed.
+  const settled = response.ok
+    ? data !== INVALID_JSON
+    : response.status < 500 && response.status !== 429;
+  if (signature && settled) pending.delete(signature);
   if (!response.ok) {
     if (response.status === 401)
       window.dispatchEvent(new Event("settlement:expired"));

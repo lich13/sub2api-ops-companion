@@ -92,12 +92,11 @@ impl App {
         let metrics = crate::metrics::Metrics::environment(config.test)?;
         let reminders = crate::reminders::Reminders::environment(config.test, config.read_only)?;
         let source = Source::new(&config).await?;
-        // Discovery stays off in read-only and test instances.
-        let discovery = hooks.clone().filter(|_| !config.test && !config.read_only);
-        let attempts = hooks.clone().filter(|_| !config.read_only);
+        // A read-only instance asks the host for nothing.
+        let host = hooks.clone().filter(|_| !config.read_only);
         let upstream = Arc::new(
-            crate::upstream::Upstream::new(cipher.clone(), config.test, discovery)?
-                .with_attempts(attempts),
+            crate::upstream::Upstream::new(cipher.clone(), config.test, host.clone())?
+                .with_attempts(host),
         );
         let service = Service::new(store, source, upstream).await?;
         let client = reqwest::Client::builder()
@@ -402,7 +401,7 @@ impl App {
     }
     /// The App's administrator, checked against the source database on every call
     /// and shaped like a signed-in web user. `via` marks what it changes.
-    async fn app_actor(&self, id: i64) -> Result<Value> {
+    pub(crate) async fn app_actor(&self, id: i64) -> Result<Value> {
         let user = self
             .service
             .source

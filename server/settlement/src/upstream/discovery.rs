@@ -103,6 +103,33 @@ impl Upstream {
         }
     }
 
+    /// Identify listed accounts that have never been looked at, before their
+    /// cycles are calculated: opening a cycle only asks the background for a round.
+    pub(crate) async fn discover_new(&self, store: &Store, accounts: &[i64]) -> Result<()> {
+        let Some(hooks) = &self.discovery else {
+            return Ok(());
+        };
+        let mut db = store.read().await?;
+        let new: Vec<i64> = sqlx::query_scalar(
+            "SELECT value FROM json_each(?) \
+             EXCEPT SELECT account_id FROM upstream_sources EXCEPT SELECT account_id FROM upstream_discovery",
+        )
+        .bind(serde_json::to_string(accounts)?)
+        .fetch_all(&mut *db)
+        .await?;
+        db.commit().await?;
+        // Accounts the host does not list have no upstream to ask.
+        let listed = !new.is_empty()
+            && hooks
+                .upstream_accounts()
+                .await
+                .is_ok_and(|all| all.iter().any(|a| new.contains(&a.account_id)));
+        if listed {
+            self.discover(store, hooks.as_ref()).await?;
+        }
+        Ok(())
+    }
+
     /// Read the host's credential list and bring every in-scope account's
     /// source up to date. Returns per-status counts.
     pub async fn discover(&self, store: &Store, hooks: &dyn Hooks) -> Result<Value> {

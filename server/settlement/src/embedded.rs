@@ -95,7 +95,8 @@ async fn wait_stop(mut rx: watch::Receiver<bool>) {
 
 /// Open the ledger, check the source database, recover interrupted work and
 /// start the background jobs. The first full sync runs in the background, so
-/// the host can listen at once; `/settlement/healthz` reports when it is done.
+/// the host can listen at once; a new ledger's `/settlement/healthz` is not ready
+/// before it is done.
 /// Without hooks there is no upstream discovery and no deletion for the App.
 pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embedded> {
     let app = App::with_hooks(config, hooks).await?;

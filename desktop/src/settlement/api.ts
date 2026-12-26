@@ -15,13 +15,16 @@ export function failureStatus(error: unknown) {
   return bridgeFailure(error)?.status;
 }
 
-/** Whether a failed write may still have been applied; repeating it unchanged is then safe. */
+/**
+ * Whether a failed write may still have been applied; repeating it unchanged is
+ * then safe. That includes a lost or unreadable reply to a write that succeeded,
+ * and 429: the limit is checked before an earlier attempt can be replayed.
+ */
 export function outcomeUnknown(error: unknown) {
-  const failure = bridgeFailure(error);
-  if (!failure) return true;
-  if (failure.code === "body_timeout" || failure.code === "body_interrupted")
-    return true;
-  return failure.status === undefined || failure.status >= 500;
+  const status = failureStatus(error);
+  return (
+    status === undefined || status < 400 || status === 429 || status >= 500
+  );
 }
 
 /**

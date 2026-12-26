@@ -297,6 +297,8 @@ struct SettlementTests {
         #expect(SettlementAPI.keepsIdempotencyKey(after: Self.failure("body_timeout", status: 200)))
         #expect(SettlementAPI.keepsIdempotencyKey(after: RustBridgeError.connectionChanged))
         #expect(SettlementAPI.keepsIdempotencyKey(after: CancellationError()))
+        #expect(SettlementAPI.keepsIdempotencyKey(after: Self.failure("invalid_response", status: 200)))
+        #expect(SettlementAPI.keepsIdempotencyKey(after: Self.failure("http_error", status: 429)))
         #expect(!SettlementAPI.keepsIdempotencyKey(after: Self.failure("http_error", status: 400)))
         #expect(!SettlementAPI.keepsIdempotencyKey(after: Self.failure("conflict", status: 409)))
         #expect(!SettlementAPI.keepsIdempotencyKey(after: Self.failure("auth_rejected", status: 401)))

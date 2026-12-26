@@ -378,6 +378,29 @@ async fn app_deletions_go_through_the_host_and_web_tasks_keep_their_own_path() {
     assert_eq!(present["status"], "failed");
     assert_eq!(present["error"], "账号仍存在，请重试删除");
 
+    // The administrator lost access while the task was waiting: the host is not asked.
+    let original = std::fs::read(&s.web.fixture_path).unwrap();
+    edit_source(&s.web.fixture_path, |source| {
+        source["users"][0]["status"] = json!("disabled");
+    });
+    let mut db = s.web.app.service.store.write().await.unwrap();
+    settlement::store::exec(
+        &mut db,
+        "UPDATE account_deletions SET status='queued' WHERE id=?",
+        &[json!(refused)],
+    )
+    .await
+    .unwrap();
+    db.commit().await.unwrap();
+    s.service.app.pending_deletions().await.unwrap();
+    let present = s.job(refused).await;
+    assert_eq!(present["status"], "failed");
+    assert_eq!(
+        present["error"],
+        "App 操作身份不可用：用户 #1 已停用，请检查 SETTLEMENT_APP_ADMIN_ID"
+    );
+    std::fs::write(&s.web.fixture_path, &original).unwrap();
+
     let remove = s.deletes_from_source();
     s.host.on_delete(move |id| {
         remove(id);

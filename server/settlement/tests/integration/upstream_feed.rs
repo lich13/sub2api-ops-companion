@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use settlement::{UpstreamAccount, store, time, upstream};
 use support::{
     host::FakeHost,
-    http::{HttpHarness, Session},
+    http::{HttpHarness, Session, default_fake_auth},
 };
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -456,7 +456,7 @@ struct Setup {
     clock: Clock,
     harness: HttpHarness,
     admin: Session,
-    host: FakeHost,
+    host: Arc<FakeHost>,
 }
 
 async fn setup() -> Setup {
@@ -467,7 +467,7 @@ async fn setup() -> Setup {
         clock,
         harness,
         admin,
-        host: FakeHost::default(),
+        host: Arc::default(),
     }
 }
 
@@ -516,7 +516,10 @@ impl Setup {
     }
     async fn try_discover(&self) -> settlement::error::Result<Value> {
         let service = &self.harness.app.service;
-        service.upstream.discover(&service.store, &self.host).await
+        service
+            .upstream
+            .discover(&service.store, self.host.as_ref())
+            .await
     }
     async fn discover(&self) -> Value {
         self.try_discover().await.unwrap()
@@ -970,6 +973,40 @@ async fn opening_a_cycle_asks_for_discovery_at_once() {
     )
     .await;
     assert!(asked());
+}
+
+/// Opening a cycle only asks the background for discovery; a preview right after
+/// it must not fall back to local consumption because that round has not run.
+#[tokio::test]
+async fn a_new_account_is_identified_before_its_first_preview() {
+    let clock = Clock::new();
+    let host = Arc::new(FakeHost::default());
+    let router = Router::new().route("/api/v1/auth/me", get(default_fake_auth));
+    let (harness, _service) =
+        HttpHarness::embedded(local_source(&clock), router, host.clone(), |_| {}).await;
+    harness.app.service.sync(true).await.expect("fixture sync");
+    let admin = harness.login("fixture-admin-token", 1).await;
+    let s = Setup {
+        clock,
+        harness,
+        admin,
+        host,
+    };
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "315.00", 0).await;
+
+    // Not listed: nothing to ask, the split follows local consumption.
+    let preview = s.preview(&[cycle], 3600).await;
+    assert!(preview["cycles"][0]["upstream"].is_null());
+    assert!(feed.requests().is_empty());
+
+    s.list(600, &feed.base, API_KEY, Some(TOKEN));
+    assert!(s.source(600).await.is_null());
+    let preview = s.preview(&[cycle], 3600).await;
+    let summary = &preview["cycles"][0]["upstream"];
+    assert_eq!(summary["status"], "partial", "{preview}");
+    assert_eq!(summary["matched_count"], 3);
 }
 
 #[tokio::test]

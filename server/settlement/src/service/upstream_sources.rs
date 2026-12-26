@@ -25,6 +25,17 @@ impl Service {
             return Ok(());
         }
         let mut db = self.store.read().await?;
+        let accounts: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT account_id FROM cycles WHERE id IN (SELECT value FROM json_each(?)) \
+               AND status='open' AND vendor_period_id IS NULL AND cost_source='manual' \
+               AND manual_basis_id IS NULL AND upstream_basis='auto'",
+        )
+        .bind(dumps_typed(cycle_ids))
+        .fetch_all(&mut *db)
+        .await?;
+        db.commit().await?;
+        let _ = self.upstream.discover_new(&self.store, &accounts).await;
+        let mut db = self.store.read().await?;
         let rows = store::all(
             &mut db,
             "SELECT c.account_id,s.kind,coalesce(c.end,?) AS end FROM cycles c JOIN upstream_sources s ON s.account_id=c.account_id AND s.enabled=1 \
