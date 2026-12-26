@@ -61,18 +61,22 @@ async fn prepare_schema() -> (PgPool, PgPool) {
         .connect(&raw)
         .await
         .expect("connect to owned temporary PostgreSQL");
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {USAGE_SCHEMA} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("remove the prior owned usage test schema");
-    sqlx::query(&format!("CREATE SCHEMA {USAGE_SCHEMA}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA IF EXISTS {USAGE_SCHEMA} CASCADE"
+    )))
+    .execute(&admin)
+    .await
+    .expect("remove the prior owned usage test schema");
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {USAGE_SCHEMA}")))
         .execute(&admin)
         .await
         .expect("create the isolated usage test schema");
-    sqlx::query(&format!("SET search_path TO {USAGE_SCHEMA}"))
-        .execute(&admin)
-        .await
-        .expect("scope synthetic usage tables to the isolated schema");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET search_path TO {USAGE_SCHEMA}"
+    )))
+    .execute(&admin)
+    .await
+    .expect("scope synthetic usage tables to the isolated schema");
     for statement in USAGE_SCHEMA_SQL
         .split(';')
         .map(str::trim)
@@ -97,10 +101,12 @@ async fn prepare_schema() -> (PgPool, PgPool) {
 }
 
 async fn remove_schema(admin: &PgPool) {
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {USAGE_SCHEMA} CASCADE"))
-        .execute(admin)
-        .await
-        .expect("remove the owned usage test schema");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP SCHEMA IF EXISTS {USAGE_SCHEMA} CASCADE"
+    )))
+    .execute(admin)
+    .await
+    .expect("remove the owned usage test schema");
 }
 
 async fn seed_snapshot(seed: &PgPool, fixture: &Value, snapshot_id: &str) {
@@ -119,7 +125,7 @@ async fn seed_snapshot(seed: &PgPool, fixture: &Value, snapshot_id: &str) {
             let statement = format!(
                 "INSERT INTO {table} SELECT * FROM jsonb_populate_record(NULL::{table}, $1::jsonb)"
             );
-            sqlx::query(&statement)
+            sqlx::query(sqlx::AssertSqlSafe(statement))
                 .bind(SqlJson(row.clone()))
                 .execute(seed)
                 .await
@@ -202,7 +208,7 @@ async fn sql_log_barrier(pool: &PgPool, application_name: &str) -> String {
     let sequence = SQL_LOG_BARRIER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let marker = format!("usage-parity-log-barrier-{sequence}");
     let statement = format!("SELECT '{marker}'");
-    sqlx::query(&statement)
+    sqlx::query(sqlx::AssertSqlSafe(statement))
         .execute(pool)
         .await
         .expect("execute a read-only SQL log barrier");

@@ -303,9 +303,9 @@ async fn event_pagination_matches_pinned_python_across_category_account_pages() 
         "ops_error_logs_account_id_fkey",
         "ops_error_logs_group_id_fkey",
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE ops_error_logs DROP CONSTRAINT {constraint}"
-        ))
+        )))
         .execute(&seed)
         .await
         .expect("allow orphan history only in the disposable fixture database");

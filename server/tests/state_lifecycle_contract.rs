@@ -333,7 +333,7 @@ async fn postgres_numeric_wire_scale_and_python_digest_match() {
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let row = sqlx::query(&format!("SELECT {expressions}"))
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {expressions}")))
         .fetch_one(&database.pool)
         .await
         .expect("fetch synthetic PostgreSQL NUMERIC values over SQLx wire protocol");
