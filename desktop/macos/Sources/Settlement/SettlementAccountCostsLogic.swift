@@ -75,8 +75,30 @@ enum SettlementAccountCosts {
         accounts.compactMap { isSettleable($0) ? $0.cycle?.id : nil }
     }
 
+    // MARK: - Page texts
+
+    /// Sync problems that make the figures below outdated.
+    nonisolated static func alerts(overview: SettlementOverview?, state: SettlementAccountState?) -> [String] {
+        let accountError = state?.error?.isEmpty == false ? state?.error : overview?.account_sync_error
+        return [overview?.sync_error, accountError].compactMap { $0 }.reduce(into: []) { alerts, message in
+            if !message.isEmpty, !alerts.contains(message) { alerts.append(message) }
+        }
+    }
+
+    nonisolated static func emptyMessage(filtered: Bool, hasGroups: Bool) -> String {
+        if filtered { return "没有符合条件的账号" }
+        return hasGroups ? "暂无独立账号" : "暂无账号成本"
+    }
+
+    /// Two text lines fit the base height; an interval and a deleted account take one more each.
+    nonisolated static func rowHeight(_ account: SettlementAccount) -> CGFloat {
+        let extra = (periodText(account).contains("\n") ? 1 : 0) + (account.deleted ? 1 : 0)
+        return 52 + CGFloat(extra) * 15
+    }
+
     // MARK: - Row texts
 
+    /// Period of a paid account, an interval on two lines; other accounts show what they are instead.
     nonisolated static func periodText(_ account: SettlementAccount) -> String {
         switch account.kind {
         case "free":
@@ -85,13 +107,13 @@ enum SettlementAccountCosts {
             guard let cycle = account.cycle else { break }
             let start: String
             if !account.isStartConfirmed, account.start_mode == "date_estimate" {
-                start = "约 \(SettlementFormat.time(account.start_lower)) — \(SettlementFormat.time(account.start_upper))"
+                start = "约 \(SettlementFormat.time(account.start_lower)) —\n\(SettlementFormat.time(account.start_upper))"
             } else if !account.isStartConfirmed, account.start_mode == "minute_estimate" {
                 start = "约 \(SettlementFormat.time(account.start_lower, precision: .minute))"
             } else {
                 start = SettlementFormat.time(cycle.start)
             }
-            return start + (cycle.end.map { " — \(SettlementFormat.time($0))" } ?? " 起")
+            return start + (cycle.end.map { " —\n\(SettlementFormat.time($0))" } ?? " 起")
         default:
             break
         }
@@ -119,11 +141,49 @@ enum SettlementAccountCosts {
         return account.mine.map(SettlementFormat.sharePercent) ?? "0.00%"
     }
 
+    /// Second line under the own amount: the percentage, and whether the creditor covers it themselves.
+    nonisolated static func ownDetail(_ account: SettlementAccount) -> String? {
+        let percent = ownPercent(account)
+        guard percent != SettlementFormat.placeholder else { return nil }
+        return account.mine?.self_covered == true ? "\(percent) · 自行承担" : percent
+    }
+
+    struct Upstream: Equatable, Sendable {
+        var title: String
+        var detail: String?
+        var warning = false
+    }
+
+    /// What the split of this account currently rests on; nil without a paid cycle or upstream records.
+    nonisolated static func upstream(_ account: SettlementAccount) -> Upstream? {
+        guard account.kind == "paid", let cycle = account.cycle else { return nil }
+        if cycle.cost_source == "upstream_bill" {
+            return Upstream(
+                title: "上游账单",
+                detail: cycle.bill_allocation_mode == "matched_only" ? "精准匹配" : "上游扣费分摊"
+            )
+        }
+        guard let upstream = account.upstream else { return nil }
+        if upstream.basis == "local" { return Upstream(title: "本地消费比例", detail: "已手动切换") }
+        let fallback = SettlementAllocationText.upstreamFallback(upstream) != nil
+        let ratio = upstream.ratio.map { " · \(SettlementFormat.ratio($0))" } ?? ""
+        return Upstream(
+            title: fallback ? "本地消费比例" : upstream.label + ratio,
+            detail: upstream.status.map(SettlementFormat.upstreamStatusLabel),
+            warning: upstream.status != "ok" && upstream.status != "partial"
+        )
+    }
+
     struct Status: Equatable, Sendable {
         var label: String
         /// Wire status of the cycle, or empty for a label that is not one.
         var status = ""
         var warning = false
+
+        var symbol: String {
+            if warning { return "exclamationmark.triangle" }
+            return status.isEmpty ? "circle.dashed" : SettlementFormat.statusSymbol(status)
+        }
     }
 
     /// The most pressing state of a row, in the order the web client ranks them.
