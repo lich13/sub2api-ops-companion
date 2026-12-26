@@ -477,6 +477,21 @@ async fn a_late_failure_expires_views_and_previews() {
     assert_eq!(error["detail"], CHANGED);
     let (id, calc) = s.preview(cycle).await;
     assert_eq!(attribution(&calc), json!(["ok", 1, "1", true]));
+
+    // Evidence arriving while a settlement is under way stops it too.
+    let service = &s.web.app.service;
+    let admin = support::legacy::admin();
+    let payload = json!({"preview_id": id});
+    let prepared = service.prepare_settlement(&admin, &payload).await.unwrap();
+    s.log(failed(10, 600, 4, "later", "2025-01-10T04:00:00+00:00"));
+    service.sync_attempts().await.unwrap();
+    let mut db = service.store.write().await.unwrap();
+    let settled = service
+        .settle(&mut db, &admin, &payload, prepared, None)
+        .await;
+    support::legacy::assert_error(settled, 409, CHANGED);
+    drop(db);
+
     assert_eq!(s.settle(&id).await.0, StatusCode::OK);
 }
 
