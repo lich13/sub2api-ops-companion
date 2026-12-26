@@ -53,6 +53,9 @@ def safe_environment(database_url: str, temporary: Path) -> dict[str, str]:
                 "OAUTH_",
                 "SUB2API_",
                 "SUB2OPS_",
+                "SETTLEMENT_",
+                "SOURCE_DATABASE_URL",
+                "PUBLIC_ORIGIN",
                 "PG",
             )
         ):
