@@ -196,45 +196,39 @@ struct RecordsAndEventsTests {
         }
     }
 
-    @Test("An open bank follows a slow update and stops following the previous source or connection")
+    @Test("An open bank follows an update until it ends, and stops when the connection goes offline")
     @MainActor
     func renderBankTracking() async throws {
         let interval = Duration.milliseconds(10)
-        // Long enough for a row that wrongly kept following to read several more times.
+        // Long enough for a panel that wrongly kept following to read several more times.
         let settle = interval * 15
-        let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let syncing = OSAllocatedUnfairLock(initialState: true)
         RustBridge.shared.setMockHandler { _, payload in
-            guard payload.contains("/fingerprint-bank") else { return "null" }
-            let lm = payload.contains("/lm-detector/")
-            let name = lm ? "lm" : "trace"
-            let count = counts.withLock { $0[name, default: 0] += 1; return $0[name]! }
-            let status = lm && count > 16 ? "idle" : "syncing"
-            return #"{"version":{"revision":"\#(lm ? "bbbbbbbb" : "aaaaaaaa")"},"status":"\#(status)","source":"remote","result":"updated"}"#
+            guard payload.contains("/lm-detector/fingerprint-bank") else { return "null" }
+            reads.withLock { $0 += 1 }
+            let status = syncing.withLock { $0 } ? "syncing" : "idle"
+            return #"{"version":{"revision":"567fb2bf8c381a30","sha256":"0","analyzer_version":"lmfpd-0.4.0","compat":{"exact":false,"sdk":"0.4.0","upstream_sdk":"0.5.0"}},"status":"\#(status)","source":"remote","result":"updated","error":"","models":[{"id":"gpt-6-luna","name":"GPT-6 Luna"},{"id":"gpt-6-sol","name":"GPT-6 Sol"}]}"#
         }
         defer { RustBridge.shared.setMockHandler(nil) }
-        func panel(_ engine: ModelTestEngine, _ connection: String, online: Bool = true) -> some View {
-            FingerprintBankStatusView(online: online, connectionKey: connection, engines: [engine], pollInterval: interval)
-                .padding(16).frame(width: 418, height: 120).background(DS.surface)
+        func panel(_ connection: String, online: Bool = true) -> some View {
+            FingerprintBankStatusView(online: online, connectionKey: connection, pollInterval: interval)
+                .padding(16).frame(width: 580, height: 320, alignment: .top).background(DS.surface)
         }
         SnapshotRenderUtility.ensureAppKit()
-        let view = NSHostingView(rootView: panel(.modeltrace, "first"))
-        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 418, height: 120),
+        let view = NSHostingView(rootView: panel("first"))
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 580, height: 320),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
         window.orderFrontRegardless()
         defer { SnapshotRenderUtility.teardownWindow(window) }
-        #expect(await waitFor { counts.withLock { $0["trace", default: 0] >= 1 } })
-        view.rootView = panel(.lm_detector, "first")
-        // The second read comes one interval after the switch, so a trace read that was
-        // already in flight has been counted by then.
-        #expect(await waitFor { counts.withLock { $0["lm", default: 0] >= 2 } })
-        let traceReads = counts.withLock { $0["trace"] }
-        #expect(await waitFor { counts.withLock { $0["lm", default: 0] >= 17 } })
+        #expect(await waitFor { reads.withLock { $0 >= 5 } })
+        syncing.withLock { $0 = false }
         try await Task.sleep(for: settle)
-        let finished = counts.withLock { $0 }
-        #expect(finished["lm"] == 17)
-        #expect(finished["trace"] == traceReads)
+        let finished = reads.withLock { $0 }
+        try await Task.sleep(for: settle)
+        #expect(reads.withLock { $0 } == finished)
         if let dir = ProcessInfo.processInfo.environment["SUB2OPS_SNAPSHOT_DIR"] {
             view.layoutSubtreeIfNeeded()
             let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -242,14 +236,40 @@ struct RecordsAndEventsTests {
             try #require(rep.representation(using: .png, properties: [:])).write(
                 to: URL(fileURLWithPath: dir).appendingPathComponent("m4_bank_updated.png"))
         }
-        view.rootView = panel(.modeltrace, "second")
-        #expect(await waitFor { counts.withLock { $0["trace"] != traceReads } })
-        view.rootView = panel(.modeltrace, "second", online: false)
-        // The offline row replaces the following one on the next update pass.
+        syncing.withLock { $0 = true }
+        view.rootView = panel("second")
+        #expect(await waitFor { reads.withLock { $0 >= finished + 3 } })
+        view.rootView = panel("second", online: false)
+        // The offline panel replaces the following one on the next update pass.
         try await Task.sleep(for: settle)
-        let afterClose = counts.withLock { $0 }
+        let afterClose = reads.withLock { $0 }
         try await Task.sleep(for: settle)
-        #expect(counts.withLock { $0 } == afterClose)
+        #expect(reads.withLock { $0 } == afterClose)
+    }
+
+    @Test("Detection logs word their conclusions as the test dialog does, older records included")
+    func detectionLogWording() throws {
+        func summary(_ fields: String, first: String = "") throws -> DetectionLogSummary {
+            try JSONDecoder().decode(DetectionLogSummary.self, from: Data(#"{"prediction":"gpt-5","first_prediction":"\#(first)",\#(fields)}"#.utf8))
+        }
+        let compatible = try summary(#""outcome":"degraded","analysis_available":true,"sample_count":1,"prediction_name":"GPT-5","classification":{"outcome":"degraded","basis":"aggregate"},"bank_version":{"revision":"567fb2bf8c381a30","compat":{"exact":false,"sdk":"0.4.0","upstream_sdk":null}}"#, first: "gpt-5")
+        #expect(DetectionLogLabels.verdict(compatible) == "判定降智")
+        #expect(DetectionLogLabels.marks(compatible) == ["初步判断", "兼容模式"])
+        #expect(DetectionLogLabels.basis(compatible) == "汇总")
+        #expect(DetectionLogLabels.prediction(compatible) == "GPT-5")
+        #expect(!DetectionLogLabels.showsFirstGroup(compatible))
+
+        let firstGroup = try summary(#""outcome":"degraded","analysis_available":true,"engine":"modeltrace","first_probability":0.94,"disposition":{"status":"completed","basis":"first_group","marked":true,"reason":""}"#, first: "gpt-5")
+        #expect(DetectionLogLabels.verdict(firstGroup) == "判定降智")
+        #expect(DetectionLogLabels.marks(firstGroup).isEmpty)
+        #expect(DetectionLogLabels.basis(firstGroup) == "首组")
+        #expect(DetectionLogLabels.showsFirstGroup(firstGroup))
+
+        #expect(DetectionLogLabels.verdict(try summary(#""outcome":"normal","analysis_available":true"#)) == "未命中降智规则")
+        #expect(DetectionLogLabels.verdict(try summary(#""outcome":"aggregate_degraded","analysis_available":true"#)) == "判定降智")
+        #expect(DetectionLogLabels.verdict(try summary(#""outcome":"unavailable","analysis_available":false"#)) == "历史详情不可用")
+        #expect(DetectionLogLabels.verdict(try summary(#""outcome":"unavailable","analysis_available":false,"classification":{"outcome":"unavailable"}"#)) == "无法判定")
+        #expect(DetectionLogLabels.verdict(try summary(#""outcome":"cancelled","analysis_available":false"#)) == "已停止")
     }
 
     @Test("RecordFeedStore resets on connectionKey switch and ignores stale loadMore failures after head revision advances")

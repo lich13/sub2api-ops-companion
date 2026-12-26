@@ -1,14 +1,8 @@
 import SwiftUI
 
-private enum DetectionLogLabels {
+enum DetectionLogLabels {
     static let statuses: [String: String] = [
-        "completed": "已完成", "failed": "失败", "cancelled": "已取消",
-        "interrupted": "已中断", "needs_confirmation": "待确认",
-    ]
-    static let outcomes: [String: String] = [
-        "normal": "未确认降智", "degraded": "首组判定降智",
-        "aggregate_degraded": "汇总符合降智特征", "unavailable": "历史详情不可用",
-        "failed": "失败", "cancelled": "已取消",
+        "completed": "已完成", "failed": "失败", "cancelled": "已停止",
         "interrupted": "已中断", "needs_confirmation": "待确认",
     ]
     static let triggers: [String: String] = [
@@ -20,18 +14,39 @@ private enum DetectionLogLabels {
         "delivered": "已推送", "suppressed": "已取消", "failed": "投递失败",
     ]
 
-    static func outcomeLabel(for row: DetectionLog) -> String {
-        if row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed" {
-            switch row.summary.outcome {
-            case "degraded": return "判定降智"
-            case "unavailable": return "无法判断"
-            case "normal": return "未确认降智"
-            default: break
-            }
+    static func verdict(_ summary: DetectionLogSummary) -> String {
+        switch summary.outcome {
+        case "unavailable" where summary.classification == nil && !summary.analysis_available:
+            return "历史详情不可用"
+        case "normal", "degraded", "aggregate_degraded", "unavailable":
+            return ModelTestWording.verdict(outcome: summary.outcome, predictionName: summary.prediction_name)
+        default:
+            return statuses[summary.outcome] ?? "待核对"
         }
-        let basis = row.summary.disposition?.basis ?? row.summary.recovery?.basis
-        if basis == "aggregate" { return "最终汇总判定降智" }
-        return outcomes[row.summary.outcome] ?? "待核对"
+    }
+
+    static func marks(_ summary: DetectionLogSummary) -> [String] {
+        ModelTestWording.marks(
+            sampleCount: summary.sample_count,
+            hasReport: summary.analysis_available,
+            bankVersion: summary.bank_version
+        )
+    }
+
+    /// The conclusion's own basis, or that of what was done about it.
+    static func basis(_ summary: DetectionLogSummary) -> String? {
+        ModelTestWording.basis(summary.classification?.basis, groups: summary.classification?.group_indexes)
+            ?? [summary.disposition, summary.recovery].lazy
+                .compactMap { ModelTestWording.basis($0?.basis, groups: $0?.group_indexes) }.first
+    }
+
+    static func prediction(_ summary: DetectionLogSummary) -> String {
+        [summary.prediction_name ?? "", summary.prediction].first { !$0.isEmpty } ?? "—"
+    }
+
+    /// Whether the first group is worth telling apart from all of them together.
+    static func showsFirstGroup(_ summary: DetectionLogSummary) -> Bool {
+        summary.sample_count != 1 && !summary.first_prediction.isEmpty
     }
 }
 
@@ -144,8 +159,8 @@ public struct DetectionLogsTableView: View {
             colHead("触发", width: 104)
             colHead("执行", width: 58)
             colHead("结论", width: 106)
-            colHead("预测", width: 116 + round(extraWidth * 0.30))
-            colHead("匹配度", width: 80)
+            colHead("预测模型", width: 116 + round(extraWidth * 0.30))
+            colHead("置信度", width: 80)
             colHead("处置／恢复", width: 106 + round(extraWidth * 0.25))
             colHead("通知", width: 76)
             Spacer(minLength: 0)
@@ -203,7 +218,7 @@ private struct DetectionLogRowView: View {
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.ink)
                         .lineLimit(1)
-                    Text("\(ModelTestEngine.name(for: row.summary.engine)) · \(row.summary.sample_count ?? 3) 组")
+                    Text("\(ModelTestWording.plannedGroups(row.summary.sample_count)) 组")
                         .font(DS.fontResetTime)
                         .monospacedDigit()
                         .foregroundStyle(DS.muted)
@@ -216,12 +231,25 @@ private struct DetectionLogRowView: View {
                 )
                     .frame(width: 58, alignment: .leading)
 
-                badge(DetectionLogLabels.outcomeLabel(for: row), tone: outcomeTone(row))
-                    .frame(width: 106, alignment: .leading)
-
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "首组 \(row.summary.first_prediction.isEmpty ? "—" : row.summary.first_prediction)")
-                    Text(verbatim: "汇总 \((row.summary.prediction_name ?? row.summary.prediction).isEmpty ? "—" : (row.summary.prediction_name ?? row.summary.prediction))")
+                    badge(DetectionLogLabels.verdict(row.summary), tone: outcomeTone(row))
+                    let marks = DetectionLogLabels.marks(row.summary)
+                    if !marks.isEmpty {
+                        Text(marks.joined(separator: " · "))
+                            .font(DS.fontUsageStat)
+                            .foregroundStyle(DS.muted)
+                    }
+                }
+                .frame(width: 106, alignment: .leading)
+
+                let showsFirstGroup = DetectionLogLabels.showsFirstGroup(row.summary)
+                let prediction = DetectionLogLabels.prediction(row.summary)
+                let confidence = ModelTestWording.percent(row.summary.probability)
+                VStack(alignment: .leading, spacing: 2) {
+                    if showsFirstGroup {
+                        Text(verbatim: "首组 \(row.summary.first_prediction)")
+                    }
+                    Text(verbatim: showsFirstGroup ? "汇总 \(prediction)" : prediction)
                 }
                 .font(DS.fontResetTime)
                 .foregroundStyle(DS.ink)
@@ -229,8 +257,10 @@ private struct DetectionLogRowView: View {
                 .frame(width: 116 + round(extraWidth * 0.30), alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("首组 \(probText(row.summary.first_probability))")
-                    Text("汇总 \(probText(row.summary.probability))")
+                    if showsFirstGroup {
+                        Text("首组 \(ModelTestWording.percent(row.summary.first_probability))")
+                    }
+                    Text(showsFirstGroup ? "汇总 \(confidence)" : confidence)
                 }
                 .font(DS.fontResetTime)
                 .monospacedDigit()
@@ -299,11 +329,6 @@ private struct DetectionLogRowView: View {
         case "cancelled": return .neutral
         default: return .warn
         }
-    }
-
-    private func probText(_ val: Double?) -> String {
-        guard let val else { return "—" }
-        return String(format: "%.1f%%", val * 100.0)
     }
 
     private func pendingTone(_ status: String?) -> BadgeTone {
@@ -399,25 +424,6 @@ public struct DetectionLogDetailModal: View {
         self.onClose = onClose
     }
 
-    private var summaryBasis: String? {
-        row.summary.disposition?.basis ?? row.summary.recovery?.basis
-    }
-
-    private var evidenceText: String {
-        let kind = summaryBasis ?? row.summary.classification?.basis
-        if kind == "sample_family" {
-            let idxs = (row.summary.disposition?.group_indexes ?? row.summary.classification?.group_indexes ?? [])
-                .map(String.init)
-                .joined(separator: "、")
-            return "第 \(idxs) 组跨家族证据"
-        }
-        return kind == "aggregate" ? "最终汇总" : "单组预测"
-    }
-
-    private var outcomeText: String {
-        DetectionLogLabels.outcomeLabel(for: row)
-    }
-
     public var body: some View {
         ZStack {
             DS.backdrop.ignoresSafeArea().onTapGesture(perform: onClose)
@@ -433,49 +439,33 @@ public struct DetectionLogDetailModal: View {
                             fact("请求模型", row.model_id, mono: true)
                             let triggerText = row.triggers.map { DetectionLogLabels.triggers[$0] ?? "自动检测" }.joined(separator: "、")
                             fact("触发", triggerText.isEmpty ? "自动检测" : triggerText)
-                            fact("检测源", "\(ModelTestEngine.name(for: row.summary.engine)) · \(row.summary.sample_count ?? 3) 组")
-                            fact(
-                                "判定模式",
-                                row.summary.verdict_mode == "relaxed"
-                                    ? "宽松模式 · \(row.summary.degraded_model_id ?? DefaultModelId.legacyDegraded.rawValue)"
-                                    : "严格模式"
-                            )
+                            let summary = row.summary
+                            fact("采样", summary.used_outputs == nil
+                                ? "\(ModelTestWording.plannedGroups(summary.sample_count)) 组"
+                                : ModelTestWording.samples(valid: summary.used_outputs, planned: summary.sample_count))
+                            fact("判定模式", ModelTestWording.verdictMode(summary.verdict_mode, degradedModel: summary.degraded_model_id))
                             fact("执行状态", DetectionLogLabels.statuses[row.status] ?? "待核对")
-                            fact("检测结论", outcomeText)
-                            if summaryBasis != nil || row.summary.classification?.basis != nil {
-                                let basisLabel = (row.summary.engine == "lm_detector" || row.summary.verdict_mode == "relaxed")
-                                    ? evidenceText
-                                    : (summaryBasis == "aggregate" ? "最终汇总" : "首组指纹")
-                                fact("处置依据", basisLabel)
+                            fact("结论", ([DetectionLogLabels.verdict(summary)] + DetectionLogLabels.marks(summary)).joined(separator: " · "))
+                            if let reason = summary.reason, !reason.isEmpty {
+                                fact("说明", reason)
                             }
-                            if row.summary.engine == "lm_detector" {
-                                let decisionText: String = switch row.summary.decision {
-                                case "partial": "初步结果"
-                                case "scored": "汇总结果"
-                                case "not_model": "序列异常"
-                                case "unscorable": "样本不足"
-                                default: "—"
-                                }
-                                fact("分析状态", decisionText)
-                                if let reason = row.summary.reason, !reason.isEmpty {
-                                    fact("无法判断原因", reason)
-                                }
-                                if let gps = row.summary.group_predictions {
-                                    ForEach(Array(gps.enumerated()), id: \.offset) { _, gp in
-                                        fact("第 \(gp.index) 组", (gp.prediction?.isEmpty == false) ? gp.prediction! : "无排名")
-                                    }
-                                }
-                                fact("资源版本", row.summary.bank_version?.revision ?? "—", mono: true)
+                            if let basis = DetectionLogLabels.basis(summary) {
+                                fact("判定依据", basis)
                             }
-                            fact("首组预测", row.summary.first_prediction.isEmpty ? "暂无记录" : row.summary.first_prediction)
-                            let aggPred = row.summary.prediction_name ?? row.summary.prediction
-                            fact("汇总预测", aggPred.isEmpty ? "暂无记录" : aggPred)
-                            fact(
-                                "汇总匹配度",
-                                row.summary.probability.map { String(format: "%.1f%%", $0 * 100.0) } ?? "—"
-                            )
-                            if let fp = row.summary.first_probability {
-                                fact("首组匹配度", String(format: "%.1f%%", fp * 100.0))
+                            if let decision = ModelTestWording.decision(summary.decision) {
+                                fact("评分状态", decision)
+                            }
+                            fact("预测模型", DetectionLogLabels.prediction(summary))
+                            fact("置信度", ModelTestWording.percent(summary.probability))
+                            if let groups = summary.group_predictions, !groups.isEmpty {
+                                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                                    fact("第 \(group.index) 组", (group.prediction?.isEmpty == false) ? group.prediction! : "—")
+                                }
+                            } else if DetectionLogLabels.showsFirstGroup(summary) {
+                                fact("首组预测", "\(summary.first_prediction) · \(ModelTestWording.percent(summary.first_probability))")
+                            }
+                            if let bank = summary.bank_version, !bank.revision.isEmpty {
+                                fact("本轮指纹库", ModelTestWording.bankVersion(bank))
                             }
                             if let disp = row.summary.disposition {
                                 let m = disp.marked == true ? "标记已保存" : "标记待核对"
@@ -525,9 +515,7 @@ public struct DetectionLogDetailModal: View {
                         } else if !groups.isEmpty {
                             HStack(spacing: 8) {
                                 ForEach(groups) { g in
-                                    let statusLabel = DetectionLogLabels.statuses[g.status]
-                                        ?? (["skipped": "已跳过", "queued": "排队中", "running": "运行中"][g.status] ?? "待核对")
-                                    Text("第 \(g.index) 组：\(statusLabel)\(g.duration_ms.map { String(format: " · %.1f 秒", $0 / 1000.0) } ?? "")")
+                                    Text("第 \(g.index) 组：\(ModelTestWording.groupStatus(g.status))\(g.duration_ms.map { String(format: " · %.1f 秒", $0 / 1000.0) } ?? "")")
                                         .font(DS.fontResetTime)
                                         .monospacedDigit()
                                         .foregroundStyle(DS.ink)
