@@ -216,20 +216,17 @@ fn settlement_route(path: &str) -> Option<&str> {
     path.split('?').next()?.strip_prefix("/settlement/")
 }
 
-/// Settlement previews, settlements, bill imports and start confirmations first
-/// sync usage from the source database, which may wait behind a scheduled sync
-/// (one statement of up to 90 s); bill imports and exports also move whole files.
+/// Settlement previews, settlements, bill imports and cycle start confirmations
+/// first sync usage from the source database, which may wait behind a scheduled
+/// sync (one statement of up to 90 s); bill imports and exports also move whole
+/// files. A vendor start confirmation only edits the ledger.
 fn settlement_slow(path: &str) -> bool {
     settlement_route(path).is_some_and(|route| {
         matches!(route, "previews" | "settlements")
-            || [
-                "/bill-previews",
-                "/bill-confirm",
-                "/start-confirm",
-                "-export",
-            ]
-            .iter()
-            .any(|suffix| route.ends_with(suffix))
+            || route.starts_with("cycles/") && route.ends_with("/start-confirm")
+            || ["/bill-previews", "/bill-confirm", "-export"]
+                .iter()
+                .any(|suffix| route.ends_with(suffix))
     })
 }
 
@@ -987,7 +984,7 @@ mod tests {
             (
                 "POST",
                 "/settlement/vendor-periods/5/start-confirm",
-                true,
+                false,
                 false,
             ),
             (
