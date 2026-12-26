@@ -43,7 +43,7 @@ COPY server/resources/lm-detector/LICENSE.txt /usr/share/doc/sub2ops/LM-Detector
 ARG BUILD_REVISION=development
 LABEL org.opencontainers.image.title="Sub2Ops Companion" \
       org.opencontainers.image.revision=$BUILD_REVISION \
-      org.opencontainers.image.version="0.1.115"
+      org.opencontainers.image.version="0.2.0"
 ENV APP_PORT=18081
 ENV SETTLEMENT_ASSETS=/usr/local/share/sub2ops/settlement
 ENV MALLOC_ARENA_MAX=2
