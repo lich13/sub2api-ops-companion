@@ -192,6 +192,16 @@ export function useSettlementCenter({
     [overview, history, vendors, view],
   );
 
+  // The page says it at the top, which a scrolled list hides, so a toast says it too.
+  const fail = useCallback(
+    (e: unknown) => {
+      if (ignoredFailure(e)) return;
+      setError(errorMessage(e));
+      notify(errorMessage(e));
+    },
+    [notify],
+  );
+
   const closeDetail = useCallback(() => {
     detailSequence.current += 1;
     setDetail(null);
@@ -241,9 +251,9 @@ export function useSettlementCenter({
       form?.upgrade?.id ?? (!form?.cycle ? form?.account?.id : undefined);
     if (editedNewAccount && !view.active.has(editedNewAccount)) {
       setForm(null);
-      setError("账号已删除，请选择其他账号");
+      fail("账号已删除，请选择其他账号");
     }
-  }, [view, form]);
+  }, [view, form, fail]);
 
   // One request for the first screen: the actor, the overview, the account groups and the live account list.
   const loaded = !!me;
@@ -397,12 +407,13 @@ export function useSettlementCenter({
       notify(message);
       await refresh(false);
     } catch (e) {
-      setError(errorMessage(e));
+      // A conflict closes the confirmation, which is where other failures are shown.
       if (failureStatus(e) === 409) {
+        fail(e);
         setConfirm(null);
         closeDetail();
         await refresh(false);
-      }
+      } else setError(errorMessage(e));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -496,6 +507,7 @@ export function useSettlementCenter({
     setCostView(next);
     setQuery("");
     setSelected([]);
+    setError("");
   }
   function selectManageTab(next: ManageTab) {
     closeDetail();
@@ -503,6 +515,7 @@ export function useSettlementCenter({
     setSelected([]);
     setFilter("all");
     setQuery("");
+    setError("");
   }
   function changeFilter(next: string) {
     setFilter(next);
@@ -626,16 +639,19 @@ export function useSettlementCenter({
     [ensureCatalog],
   );
 
-  const showDetail = useCallback(async (load: () => Promise<DetailState>) => {
-    detailSequence.current += 1;
-    const ticket = detailSequence.current;
-    try {
-      const value = await load();
-      if (ticket === detailSequence.current) setDetail(value);
-    } catch (e) {
-      if (ticket === detailSequence.current) setError(errorMessage(e));
-    }
-  }, []);
+  const showDetail = useCallback(
+    async (load: () => Promise<DetailState>) => {
+      detailSequence.current += 1;
+      const ticket = detailSequence.current;
+      try {
+        const value = await load();
+        if (ticket === detailSequence.current) setDetail(value);
+      } catch (e) {
+        if (ticket === detailSequence.current) fail(e);
+      }
+    },
+    [fail],
+  );
   const showCycle = useCallback(
     (id: number) =>
       showDetail(async () => ({
@@ -695,7 +711,6 @@ export function useSettlementCenter({
       }),
     [confirm],
   );
-  const fail = useCallback((e: unknown) => setError(errorMessage(e)), []);
 
   const settleSelection = useMemo(
     () => expandVendorSelection(settlement?.ids || [], openVendorPeriods),

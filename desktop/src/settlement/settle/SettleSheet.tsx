@@ -76,7 +76,7 @@ export function SettleSheet({
   done: (message?: string) => void;
   close: () => void;
 }) {
-  const { online, enabled } = useSettlement();
+  const { online, enabled, refresh: reload } = useSettlement();
   const [end, setEnd] = useState(() => initialEnd(ids, cycles, vendorPeriods));
   const [choices, setChoices] = useState<Choices>(noChoices);
   const [touched, setTouched] = useState(false);
@@ -157,6 +157,8 @@ export function SettleSheet({
     onConfirmed: async () => {
       setPending(null);
       setError("");
+      // Without the versions this write made, the next poll would bring them and close the review.
+      await reload();
       await recalculate();
     },
     onDraft,

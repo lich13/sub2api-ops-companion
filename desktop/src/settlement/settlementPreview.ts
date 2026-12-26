@@ -467,7 +467,10 @@ function seed() {
     payments,
     deletions,
     audits,
-    billPreviews: new Map<string, { cost_fen: number; file_name: string }>(),
+    billPreviews: new Map<
+      string,
+      { cost_fen: number; mode?: Cycle["bill_allocation_mode"] }
+    >(),
     previews: new Map<string, { ids: number[]; expenseIds: number[] }>(),
     revision: 1,
     nextId: 1000,
@@ -516,11 +519,13 @@ function periodOf(c: Cycle) {
   }
   return null;
 }
-/** A cycle as the API returns it: with its creditor and its account group. */
+/** A cycle as the API returns it: with its creditor, its account group and its part of the group cost. */
 function decorate(c: Cycle): Cycle {
   const group = periodOf(c);
   return {
     ...c,
+    cost_fen: cycleCost(c),
+    start_lower: c.start_lower ?? c.start,
     creditor_name: userName(c.creditor_id),
     account_deleted: account(c.account_id)?.deleted ?? false,
     ...(group
@@ -596,9 +601,10 @@ function calculation(c: Cycle, end = c.end ?? at(0)): Calculation {
       settled,
     },
     start_mode: c.start_mode,
-    start_lower: c.start_lower,
+    start_lower: c.start_lower ?? c.start,
     start_upper: c.start_upper,
     start_confirmed: c.start_confirmed !== false,
+    start_warning: c.start_confirmed === false ? "周期起点未确认" : null,
     can_settle: !settled && c.start_confirmed !== false,
     cost_kind: "exact",
     ...(group ? { vendor_period: period(group.period) } : {}),
@@ -656,11 +662,12 @@ function overview(): Overview {
   const accounts = db.accounts
     .filter((a) => !a.deleted)
     .map((a): Account => {
-      const open = db.cycles.find(
-        (c) => c.account_id === a.id && c.status === "open",
-      );
-      const calc = open && calculation(open);
-      const group = open && periodOf(open);
+      // The open cycle, or the last one settled.
+      const latest = db.cycles
+        .filter((c) => c.account_id === a.id && a.kind === "paid")
+        .sort((x, y) => y.start.localeCompare(x.start))[0];
+      const calc = latest && calculation(latest);
+      const group = latest && periodOf(latest);
       const pending = !!group && !group.period.start_confirmed;
       return {
         id: a.id,
@@ -669,7 +676,7 @@ function overview(): Overview {
         kind: a.kind,
         deleted: false,
         profile_version: a.profile_version,
-        cycle: calc ? { ...calc.cycle, cost_fen: cycleCost(open!) } : null,
+        cycle: calc?.cycle ?? null,
         mine: calc?.allocations.find((s) => s.user_id === me.id) ?? null,
         total_consumption: usageTotal(a.usage).toFixed(6),
         record_count: a.records,
@@ -690,10 +697,11 @@ function overview(): Overview {
             }
           : {}),
         display: calc?.display,
-        start_mode: open?.start_mode,
-        start_lower: open?.start_lower,
-        start_upper: open?.start_upper,
+        start_mode: calc?.start_mode,
+        start_lower: calc?.start_lower,
+        start_upper: calc?.start_upper,
         start_confirmed: calc?.start_confirmed,
+        start_warning: calc?.start_warning,
         can_settle: calc?.can_settle,
         cost_kind: "exact",
       };
@@ -711,7 +719,8 @@ function overview(): Overview {
     account_revision: revision(),
     account_sync_error: null,
     estimated_fen: accounts.reduce(
-      (sum, a) => sum + (a.mine?.amount_fen ?? 0),
+      (sum, a) =>
+        sum + (a.cycle?.status === "open" ? (a.mine?.amount_fen ?? 0) : 0),
       0,
     ),
     pending_fen: owed(true),
@@ -952,11 +961,12 @@ function billPreview(c: Cycle, body: Body): BillPreview {
   const matchedOnly = body.allocation_mode === "matched_only";
   const billable = matchedOnly ? Math.round(cost_fen * 0.94) : cost_fen;
   const id = `bill-${nextId()}`;
+  const mode = matchedOnly ? "matched_only" : "proportional";
   const file_name = String(body.file_name ?? "usage.csv");
-  db.billPreviews.set(id, { cost_fen: billable, file_name });
+  db.billPreviews.set(id, { cost_fen: billable, mode });
   return {
     id,
-    allocation_mode: matchedOnly ? "matched_only" : "proportional",
+    allocation_mode: mode,
     cost_fen,
     billable_cost_fen: billable,
     total: (cost_fen / 720).toFixed(6),
@@ -983,7 +993,7 @@ function vendorBillPreview(p: FakePeriod, body: Body): VendorBillPreview {
   const localOnly = manual?.source === "local_only";
   const id = `bill-${nextId()}`;
   const file_name = String(body.file_name ?? "group-usage.csv");
-  db.billPreviews.set(id, { cost_fen: p.cost_fen, file_name });
+  db.billPreviews.set(id, { cost_fen: p.cost_fen });
   const total = members.reduce(
     (sum, m) => sum + usageTotal(account(m.account_id)?.usage ?? {}),
     0,
@@ -1347,6 +1357,7 @@ function write(method: string, parts: string[], body: Body): unknown {
         Object.assign(c, {
           cost_fen: preview.cost_fen,
           cost_source: "upstream_bill",
+          bill_allocation_mode: preview.mode,
           bill_import_id: nextId(),
           bill_end: at(0),
         });
@@ -1354,12 +1365,20 @@ function write(method: string, parts: string[], body: Body): unknown {
       } else if (b === "start-confirm") {
         Object.assign(c, {
           start: String(body.start),
+          start_lower: null,
+          start_upper: null,
           start_mode: "exact",
           start_confirmed: true,
         });
         record("confirm_cycle_start", c.id);
       } else if (!b && method === "PATCH") {
         const before = c.cost_fen;
+        if (typeof body.start === "string" && body.start !== c.start)
+          Object.assign(c, {
+            start_lower: null,
+            start_upper: null,
+            start_confirmed: body.start_mode === "exact",
+          });
         Object.assign(c, {
           name: String(body.name ?? c.name),
           cost_fen: body.cost === undefined ? c.cost_fen : fen(body.cost),
@@ -1621,12 +1640,7 @@ function write(method: string, parts: string[], body: Body): unknown {
       const preview: Preview = {
         id: `preview-${nextId()}`,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
-        cycles: ids.map((cycleId) => {
-          const calc = calculation(cycle(cycleId), end);
-          // A group member is charged its part of the group cost.
-          const cost_fen = cycleCost(cycle(cycleId));
-          return { ...calc, cycle: { ...calc.cycle, cost_fen } };
-        }),
+        cycles: ids.map((cycleId) => calculation(cycle(cycleId), end)),
         expenses: db.expenses
           .filter((e) => expenseIds.includes(e.id))
           .map(expenseCalculation),

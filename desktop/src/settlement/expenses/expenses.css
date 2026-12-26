@@ -31,27 +31,6 @@
   font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
-.expense-card dl {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.expense-card dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-}
-.expense-card dt {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-.expense-card dd {
-  min-width: 0;
-  margin: 0;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
 .expense-columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -89,11 +68,6 @@
 .expense-member label span {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-.expense-member input[type="checkbox"] {
-  flex-shrink: 0;
-  min-height: 0;
-  margin: 0;
 }
 .expense-percent {
   display: flex;

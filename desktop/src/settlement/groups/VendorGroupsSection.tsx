@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useSettlement } from "../context";
 import { consumption, date, money, pendingShare } from "../format";
 import { labelOf } from "../labels";
+import { Fact, Facts } from "../settle/Facts";
 import type { Account, Overview } from "../types";
 import { Status } from "../ui";
 import type { VisibleVendorGroup } from "../vendors";
@@ -147,18 +148,12 @@ function GroupCard({
       {warning && <p className="group-warning">{warning}</p>}
       <div id={bodyId} hidden={!expanded} className="group-body">
         {basis && (
-          <dl className="group-facts">
-            <div>
-              <dt>分摊依据</dt>
-              <dd>{labelOf(basisNames, basis.basis)}</dd>
-            </div>
+          <Facts>
+            <Fact label="分摊依据">{labelOf(basisNames, basis.basis)}</Fact>
             {basis.bill_end && (
-              <div>
-                <dt>账单截止</dt>
-                <dd>{date(basis.bill_end)}</dd>
-              </div>
+              <Fact label="账单截止">{date(basis.bill_end)}</Fact>
             )}
-          </dl>
+          </Facts>
         )}
         {members.map((m) => {
           const account = accounts.get(m.account_id);

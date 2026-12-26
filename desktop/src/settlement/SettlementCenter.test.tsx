@@ -268,6 +268,29 @@ describe("shared entry points", () => {
     });
   });
 
+  it("says where it can be seen that details could not be read, until another view is opened", async () => {
+    await show();
+    await click(button("管理"));
+    const answer = bridge.getMockImplementation()!;
+    bridge.mockImplementation(async (method, path, body) => {
+      if (path.startsWith("/settlement/cycles/"))
+        throw new BridgeError({
+          code: "http_error",
+          status: 404,
+          message: "周期不存在",
+        });
+      return answer(method, path, body);
+    });
+    await run(() => void settlement().showCycle(201));
+    expect(openSheets()).toEqual([]);
+    expect(notify).toHaveBeenLastCalledWith("周期不存在");
+    expect(dom.host!.querySelector('[role="alert"]')?.textContent).toContain(
+      "周期不存在",
+    );
+    await click(button("全部订单"));
+    expect(dom.host!.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("asks before a void, then writes and reloads; a refused void stays in the sheet", async () => {
     await show();
     await click(button("管理"));

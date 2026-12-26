@@ -1,6 +1,7 @@
 import { useSettlement } from "../context";
 import { money, shareMoney, sharePercent } from "../format";
 import { labelOf } from "../labels";
+import { Fact, Facts } from "../settle/Facts";
 import type { ExpenseCalculation } from "../types";
 import { Empty, Loading, Status } from "../ui";
 import "./expenses.css";
@@ -20,24 +21,16 @@ function ExpenseCard({ item }: { item: ExpenseCalculation }) {
         <Status value={status} />
       </header>
       <b className="expense-amount">{money(expense.cost_fen)}</b>
-      <dl>
-        <div>
-          <dt>日期</dt>
-          <dd>{expense.incurred_on}</dd>
-        </div>
-        <div>
-          <dt>垫付人</dt>
-          <dd>{item.creditor_name || "—"}</dd>
-        </div>
-        <div>
-          <dt>{allocations.length} 人参与</dt>
-          <dd>{labelOf(modeNames, expense.allocation_mode)}</dd>
-        </div>
-        <div>
-          <dt>我的分摊</dt>
-          <dd>{mine ? `${sharePercent(mine)} · ${shareMoney(mine)}` : "—"}</dd>
-        </div>
-      </dl>
+      <Facts>
+        <Fact label="日期">{expense.incurred_on}</Fact>
+        <Fact label="垫付人">{item.creditor_name || "—"}</Fact>
+        <Fact label={`${allocations.length} 人参与`}>
+          {labelOf(modeNames, expense.allocation_mode)}
+        </Fact>
+        <Fact label="我的分摊">
+          {mine ? `${sharePercent(mine)} · ${shareMoney(mine)}` : "—"}
+        </Fact>
+      </Facts>
       <div className="settlement-actions">
         <button type="button" onClick={() => showExpense(item)}>
           明细

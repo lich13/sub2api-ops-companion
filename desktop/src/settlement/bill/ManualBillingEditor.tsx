@@ -146,7 +146,7 @@ function AmbiguousRequests({
         </span>
         <ChevronDown size={18} />
       </summary>
-      <div className="bill-actions">
+      <div className="settlement-actions">
         <button
           type="button"
           disabled={disabled || !selectable.length || allSelected}

@@ -70,9 +70,6 @@
   height: var(--control-h-touch);
   margin: -12px 0 -12px -12px;
 }
-.account-cost-check input[type="checkbox"] {
-  min-height: 0;
-}
 .account-cost-warning {
   background: var(--warn-bg);
   color: var(--warn);
@@ -125,30 +122,10 @@
   height: 100%;
   background: var(--accent);
 }
-.account-cost-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.account-cost-actions button {
-  flex: 1 1 auto;
-}
-.settlement-field select {
-  width: 100%;
-  font-size: 16px;
-}
 .start-confirm {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-.start-confirm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.start-confirm-actions button {
-  flex: 1 1 auto;
 }
 .start-confirm-result {
   margin: 0;

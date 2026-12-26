@@ -270,7 +270,7 @@ export function VendorBillPanel({
           }}
         />
       )}
-      <div className="bill-actions">
+      <div className="settlement-actions">
         <button
           type="button"
           disabled={busy || !ready || (!localOnly && !bill.file)}
@@ -339,7 +339,7 @@ export function VendorBillPanel({
               }
             />
           )}
-          <div className="bill-actions">
+          <div className="settlement-actions">
             {preview.exportable && (
               <button
                 type="button"
@@ -364,6 +364,11 @@ export function VendorBillPanel({
               放弃本次预览
             </button>
           </div>
+          {bill.exported && (
+            <p className="good-text" role="status">
+              已导出未匹配明细
+            </p>
+          )}
           <button
             type="button"
             className="primary"

@@ -111,7 +111,7 @@ export function UseLocalBasis({
     return (
       <div className="bill-ask" role="group" aria-label="确认放弃账单依据">
         <p>{warning}</p>
-        <div className="bill-actions">
+        <div className="settlement-actions">
           <button type="button" onClick={() => setAsking(false)}>
             保留
           </button>
