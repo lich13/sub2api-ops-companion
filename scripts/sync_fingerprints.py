@@ -269,4 +269,4 @@ if kept:
     print("kept, upstream's at neither revision:\n" + "\n".join(f"  {path.relative_to(ROOT)}" for path in kept))
 if new != old:
     print(f"next: add {old} to PREVIOUS_BUNDLED_REVISIONS in server/src/lm_detector.rs")
-print("next: cargo test --locked --manifest-path server/Cargo.toml lm_detector")
+print("next: python scripts/server_test.py --lib --filter lm_detector")
