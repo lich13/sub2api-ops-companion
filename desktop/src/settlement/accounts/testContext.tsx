@@ -20,6 +20,7 @@ export function settlement(overrides: Partial<Settlement> = {}): Settlement {
     beginSettlement: vi.fn(),
     showCycle: vi.fn(),
     notify: vi.fn(),
+    refresh: vi.fn(async () => {}),
     ...overrides,
   } as Settlement;
 }
