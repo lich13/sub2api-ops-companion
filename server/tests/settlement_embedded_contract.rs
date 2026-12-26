@@ -1,7 +1,5 @@
 //! The settlement service inside the server process: when it runs, its web
 //! routes, the App's calls and deletions, its commands, and its shutdown.
-#[path = "common/fingerprint_cache.rs"]
-mod fingerprint_cache;
 #[path = "common/harness.rs"]
 mod test_harness;
 
@@ -132,7 +130,6 @@ impl Fixture {
             serde_json::to_vec(&test_harness::idle_oauth_config()).unwrap(),
         )
         .unwrap();
-        fingerprint_cache::seed(dir.path(), chrono::Utc::now());
         let assets = dir.path().join("web/assets");
         fs::create_dir_all(&assets).unwrap();
         fs::write(

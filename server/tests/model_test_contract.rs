@@ -72,7 +72,7 @@ use sub2ops_server::{
 };
 use tokio::{sync::Mutex, task::JoinHandle};
 
-const FIXTURES: &str = include_str!("../../tests/contracts/modeltrace-fixtures.json");
+const FIXTURES: &str = include_str!("../../tests/contracts/model-test-fixtures.json");
 const BUNDLED_BANK: &str = include_str!("../resources/modeltrace/unified_bank.json");
 
 fn fixtures() -> Value {

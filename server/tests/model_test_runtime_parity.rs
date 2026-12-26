@@ -31,8 +31,8 @@ use test_harness::{
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
 
-const FIXTURES: &str = include_str!("../../tests/contracts/modeltrace-runtime/fixtures.json");
-const MODELTRACE_FIXTURES: &str = include_str!("../../tests/contracts/modeltrace-fixtures.json");
+const FIXTURES: &str = include_str!("../../tests/contracts/model-test-runtime/fixtures.json");
+const MODELTRACE_FIXTURES: &str = include_str!("../../tests/contracts/model-test-fixtures.json");
 static NEXT_ACCOUNT_ID: AtomicI64 = AtomicI64::new(9_500_000);
 
 fn runtime_fixtures() -> Value {

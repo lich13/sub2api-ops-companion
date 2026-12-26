@@ -39,7 +39,7 @@ const ADMIN_KEY: &str = "fixture-only";
 const DETECTION_FIXTURE: &str =
     include_str!("../../tests/contracts/detection-lifecycle/fixtures.json");
 const MODELTRACE_FIXTURE: &str =
-    include_str!("../../tests/contracts/modeltrace-runtime/fixtures.json");
+    include_str!("../../tests/contracts/model-test-runtime/fixtures.json");
 static NEXT_ACCOUNT_ID: AtomicI64 = AtomicI64::new(9_800_000);
 
 fn fixture() -> Value {

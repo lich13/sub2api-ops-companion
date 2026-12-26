@@ -1,8 +1,6 @@
 #[path = "common/harness.rs"]
 mod test_harness;
 use test_harness::{runtime_settings, spawn_loopback, write_loopback_config, OperationsSubmitExt};
-#[path = "common/fingerprint_cache.rs"]
-mod fingerprint_cache;
 
 use axum::{
     body::Body,
@@ -119,7 +117,6 @@ async fn runtime_fixture(
     let (upstream_url, upstream) = spawn_loopback(Router::new().fallback(fixture_upstream)).await;
     let directory_endpoint = format!("{upstream_url}/fixture-models");
     let settings = fixture_settings(directory, database_url, upstream_url, daily_enabled);
-    fingerprint_cache::seed(directory, clock());
     let runtime = Runtime::new_with_clock(settings, clock).await.unwrap();
     runtime
         .actions
@@ -507,12 +504,7 @@ async fn model_hook_panic_child(directory: &Path) -> ! {
         dispatched: Notify::new(),
     });
     let budget = Arc::new(Semaphore::new(1));
-    let tests = ModelTests::new(
-        runtime.actions.clone(),
-        runtime.tests.bank.clone(),
-        hooks.clone(),
-        budget.clone(),
-    );
+    let tests = ModelTests::new(runtime.actions.clone(), hooks.clone(), budget.clone());
     let row = runtime.actions.account(account, None).await.unwrap();
     let started = tests
         .start(

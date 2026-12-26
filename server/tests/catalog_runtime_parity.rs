@@ -285,10 +285,9 @@ async fn desktop_routes_require_auth_except_safe_connection_status_diagnostics()
             format!("account-templates/{custom_id}"),
             json!({"expected_version":version.clone()})
         ),
-        case!(GET, "modeltrace/fingerprint-bank"),
-        case!(POST, "modeltrace/fingerprint-bank/sync"),
         case!(GET, "lm-detector/fingerprint-bank"),
         case!(POST, "lm-detector/fingerprint-bank/sync"),
+        case!(POST, "lm-detector/fingerprint-bank/restore"),
         case!(GET, "model-tests/00000000-0000-0000-0000-000000000003"),
         case!(
             POST,
