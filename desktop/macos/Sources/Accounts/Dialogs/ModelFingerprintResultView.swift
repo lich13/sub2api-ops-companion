@@ -26,7 +26,7 @@ public struct ModelFingerprintResultView: View {
     nonisolated static func verdict(_ job: ModelTestJob) -> String {
         guard job.isTerminal else { return "检测中" }
         let outcome = outcome(job)
-        if outcome == nil, job.status == "completed" { return "未记录" }
+        if outcome == nil, job.status == "completed" { return "历史记录未保存结论" }
         return ModelTestWording.verdict(outcome: outcome, predictionName: job.report?.prediction_name)
     }
 

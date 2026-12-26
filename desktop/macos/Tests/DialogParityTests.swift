@@ -622,7 +622,7 @@ struct DialogParityTests {
     @MainActor
     func modelTestOlderRecords() throws {
         let plain = try Self.modelTestJob(#","engine":"modeltrace","report":{"prediction":"gpt-6-luna","probability":0.9,"used_outputs":3}"#)
-        #expect(ModelFingerprintResultView.verdict(plain) == "未记录")
+        #expect(ModelFingerprintResultView.verdict(plain) == "历史记录未保存结论")
         #expect(ModelFingerprintResultView.facts(plain).first == .init(label: "采样", value: "3 / 3 组有效"))
         let marked = try Self.modelTestJob(#","engine":"modeltrace","completion_reason":"automatic_degradation","automatic_disposition":{"basis":"first_group","marked":true},"groups":[{"index":1,"status":"completed"},{"index":2,"status":"skipped"}]"#)
         #expect(ModelFingerprintResultView.verdict(marked) == "判定降智")
