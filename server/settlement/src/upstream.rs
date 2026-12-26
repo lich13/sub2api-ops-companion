@@ -7,12 +7,13 @@
 //! reach logs, audit rows, snapshots or API responses.
 mod attempts;
 mod discovery;
+mod leftover;
 
 use crate::{
-    billing::{self, BillRow, RequestDetail, UsageRow},
+    billing::{self, BillRow, RequestDetail, Signature, UsageRow},
     embedded::{Hooks, UpstreamAccount},
     error::{Error, Result},
-    json::{array, digest, text},
+    json::{array, digest, int},
     keys::Keyring,
     money::{Decimal, from_ratio_ints, valid_decimal_ascii},
     store::Store,
@@ -20,6 +21,7 @@ use crate::{
 };
 pub(crate) use attempts::AttemptFeed;
 pub(crate) use discovery::status_list;
+pub(crate) use leftover::{CLUE_SPAN, PAIR_SLACK};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use serde_json::{Value, json};
@@ -37,8 +39,8 @@ type Code = &'static str;
 const OVERLAP: i64 = 120;
 /// Upstream writes the log when the request settles; leave a short delay.
 const SETTLE_DELAY: i64 = 5;
-/// Candidate upstream rows extend this far beyond both cycle boundaries.
-pub(crate) const WINDOW_SLACK: i64 = 10;
+/// A cycle needs the records from this long before its start: the clocks differ.
+const WINDOW_SLACK: i64 = 10;
 /// Read-only views tolerate this much lag before reporting a stale feed.
 pub(crate) const VIEW_GRACE: i64 = 180;
 const DAY: i64 = 86_400;
@@ -2095,8 +2097,8 @@ pub(crate) async fn load_context(
                  WHERE r.generation=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at,r.request_id",
             )
             .bind(generation)
-            .bind(shift(start, -WINDOW_SLACK)?)
-            .bind(shift(end, WINDOW_SLACK)?)
+            .bind(shift(start, -PAIR_SLACK)?)
+            .bind(shift(end, PAIR_SLACK)?)
             .fetch_all(&mut *db)
             .await?;
             let mut grouped: Vec<(BillRow, Decimal, Decimal)> = Vec::new();
@@ -2235,6 +2237,29 @@ pub(crate) struct Evaluation {
     pub blocked: bool,
 }
 
+/// Deductions that are only counted.
+struct Tally {
+    count: u64,
+    amount: Decimal,
+}
+
+impl Default for Tally {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            amount: Decimal::zero(),
+        }
+    }
+}
+
+impl Tally {
+    fn add(&mut self, amount: &str) -> Result<()> {
+        self.count += 1;
+        self.amount.add(&Decimal::parse(amount)?);
+        Ok(())
+    }
+}
+
 /// How a sub2api local record got its rate.
 enum Rate<'a> {
     Span(&'a Decimal),
@@ -2242,17 +2267,20 @@ enum Rate<'a> {
 }
 
 /// Match the cycle's local records to upstream deductions. `boundary` holds local
-/// records within `WINDOW_SLACK` outside the cycle: they compete for the widened
-/// upstream window so a deduction next to a boundary is matched once across
-/// adjacent cycles, but only matches of the cycle's own records count here.
+/// records just outside the cycle (`CLUE_SPAN` before, `PAIR_SLACK` after): they
+/// compete for the widened upstream window so a deduction next to a boundary is
+/// matched once across adjacent cycles, but only matches of the cycle's own
+/// records count here.
 ///
 /// Tool-call surcharges stay with the request that incurred them; unmatched local
 /// records are estimated with the token-only ratio `(M − T) / L`.
 ///
 /// A deduction that a failed local request explains (see `attempts`) goes to that
-/// user and takes no part in the matching. Such deductions `a` count when every
+/// user and takes no part in the matching; so does one that the conversation it
+/// belongs to explains (see `leftover`). Such deductions `a` count when every
 /// local record is matched, or when the unmatched ones have a usable ratio; they
-/// never enter the ratio. Otherwise they are only reported.
+/// never enter the ratio. Otherwise they are only reported. Deductions of the
+/// host's own requests are nobody's.
 ///
 /// Daily sub2api rates are exact fractions `actual / cost`: deductions and weights
 /// are kept multiplied by the product `D` of the costs of the days used, so the
@@ -2275,12 +2303,15 @@ pub(crate) fn evaluate(
     let one = Decimal::parse("1")?;
     let mut scale = one.clone();
     let mut exact = true;
-    let mut upstream_only_count = 0_u64;
-    let mut upstream_only_amount = Decimal::zero();
+    let mut upstream_only = Tally::default();
     let mut daily_matched = 0_u64;
     let mut attributed: Vec<(&str, i64, &str)> = Vec::new();
+    let mut by_context = Tally::default();
+    let mut own_requests = Tally::default();
     match kind {
         Kind::NewApi => {
+            let in_window = |at: &str| at >= start && at < end;
+            let mut conversations = leftover::Conversations::default();
             let mut records = Cow::Borrowed(context.records.as_slice());
             if !context.attempts.users.is_empty() {
                 let succeeded: HashSet<&str> = details
@@ -2290,16 +2321,23 @@ pub(crate) fn evaluate(
                     .collect();
                 let mut rest = Vec::new();
                 for r in &context.records {
-                    let user = context.attempts.users.get(&r.request_id);
-                    match user.filter(|_| !succeeded.contains(r.request_id.as_str())) {
-                        None => rest.push(r.clone()),
-                        // Beyond a boundary it belongs to the adjacent cycle.
-                        Some(user)
-                            if r.created_at.as_str() >= start && r.created_at.as_str() < end =>
-                        {
-                            attributed.push((&r.request_id, *user, &r.amount));
+                    let user = context.attempts.users.get(&r.request_id).copied();
+                    let Some(user) = user.filter(|_| !succeeded.contains(r.request_id.as_str()))
+                    else {
+                        rest.push(r.clone());
+                        continue;
+                    };
+                    // Beyond a boundary it belongs to the adjacent cycle.
+                    let counts = in_window(&r.created_at);
+                    if user == attempts::OWN_REQUESTS {
+                        if counts {
+                            own_requests.add(&r.amount)?;
                         }
-                        Some(_) => {}
+                        continue;
+                    }
+                    conversations.add_record(r, user)?;
+                    if counts {
+                        attributed.push((&r.request_id, user, &r.amount));
                     }
                 }
                 records = Cow::Owned(rest);
@@ -2310,8 +2348,8 @@ pub(crate) fn evaluate(
                 &records,
                 &candidates,
                 details,
-                &shift(start, -WINDOW_SLACK)?,
-                &shift(end, WINDOW_SLACK)?,
+                &shift(start, -PAIR_SLACK)?,
+                &shift(end, PAIR_SLACK)?,
                 "proportional",
                 false,
                 // Matched rows (with request IDs) are only needed to place tool fees.
@@ -2323,25 +2361,70 @@ pub(crate) fn evaluate(
                 .iter()
                 .filter_map(|m| Some((m["usage_id"].as_i64()?, m["request_id"].as_str()?)))
                 .collect();
-            for m in matched.into_iter().filter(|m| own.contains(&m.usage_id)) {
-                let tool = requests
-                    .get(&m.usage_id)
-                    .and_then(|request| context.tools.get(*request));
+            // A record's row is its place in the context, counted from 1.
+            let record = |row: i64| &context.records[row as usize - 1];
+            let mut left = Vec::new();
+            let mut missing = HashSet::new();
+            for row in array(&result["unmatched"]) {
+                let id = int(row, "row");
+                left.push(record(id));
+                if row["reason"] == "missing" {
+                    missing.insert(id);
+                }
+            }
+            let taken: HashSet<i64> = matched.iter().map(|m| m.usage_id).collect();
+            let free: Vec<&UsageRow> = candidates
+                .iter()
+                .filter(|u| !taken.contains(&u.id))
+                .collect();
+            let late = leftover::pair_late(&left, &missing, &free, details)?;
+            for u in &candidates {
+                // Later records would keep changing the result up to `end`.
+                if u.created_at.as_str() < end
+                    && let Some(detail) = details.get(&u.id)
+                {
+                    conversations.add_local(u, detail)?;
+                }
+            }
+            let unexplained: Vec<&BillRow> = left
+                .iter()
+                .filter(|r| missing.contains(&r.row) && !late.local.contains(&r.row))
+                .copied()
+                .collect();
+            let placed = conversations.place(&unexplained, end)?;
+            let exact = matched
+                .into_iter()
+                .map(|m| (m.usage_id, requests.get(&m.usage_id).copied(), Ok(m.amount)));
+            let paired = late.pairs.iter().map(|(row, id)| {
+                let r = record(*row);
+                let amount = Decimal::parse(&r.amount);
+                (*id, Some(r.request_id.as_str()), amount)
+            });
+            for (id, request, amount) in exact.chain(paired) {
+                if !own.contains(&id) {
+                    continue;
+                }
+                let amount = amount?;
+                let tool = request.and_then(|request| context.tools.get(request));
                 applied_digest.push((
-                    m.usage_id,
-                    plain(&m.amount),
+                    id,
+                    plain(&amount),
                     tool.map_or_else(|| "0".to_owned(), plain),
                 ));
                 if let Some(tool) = tool {
-                    applied_tools.insert(m.usage_id, tool.clone());
+                    applied_tools.insert(id, tool.clone());
                 }
-                applied.insert(m.usage_id, m.amount);
+                applied.insert(id, amount);
             }
-            for row in array(&result["unmatched"]) {
-                let at = text(row, "created_at");
-                if at >= start && at < end {
-                    upstream_only_count += 1;
-                    upstream_only_amount.add(&Decimal::parse(text(row, "amount"))?);
+            for r in left {
+                if !in_window(&r.created_at) || late.pairs.contains_key(&r.row) {
+                    continue;
+                }
+                if let Some(user) = placed.get(&r.row) {
+                    attributed.push((&r.request_id, *user, &r.amount));
+                    by_context.add(&r.amount)?;
+                } else {
+                    upstream_only.add(&r.amount)?;
                 }
             }
         }
@@ -2523,8 +2606,8 @@ pub(crate) fn evaluate(
         "matched_upstream_amount": plain(&unscale(&m_sum)),
         "unmatched_local_count": unmatched_count,
         "unmatched_local_amount": plain(&unmatched_sum),
-        "upstream_only_count": upstream_only_count,
-        "upstream_only_amount": plain(&upstream_only_amount),
+        "upstream_only_count": upstream_only.count,
+        "upstream_only_amount": plain(&upstream_only.amount),
         "refund_amount": plain(&context.refund_total),
         "over_refund_count": context.over_refunded,
         "tool_amount": plain(&t_sum),
@@ -2538,6 +2621,12 @@ pub(crate) fn evaluate(
         upstream["attributed_count"] = json!(attributed.len());
         upstream["attributed_amount"] = json!(plain(&a_sum));
         upstream["attributed_applied"] = json!(attributed_applied);
+    }
+    for (name, tally) in [("context", by_context), ("own_request", own_requests)] {
+        if tally.count > 0 {
+            upstream[format!("{name}_count")] = json!(tally.count);
+            upstream[format!("{name}_amount")] = json!(plain(&tally.amount));
+        }
     }
     Ok(Evaluation {
         upstream,

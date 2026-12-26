@@ -633,6 +633,8 @@ impl Target {
         }
     }
 }
+/// Told the request ID the upstream gave a request, which its charge is logged under.
+pub type RequestSeen<'a> = &'a (dyn Fn(&str) + Send + Sync);
 pub type Progress =
     Arc<dyn Fn(Value) -> BoxFuture<'static, crate::error::Result<()>> + Send + Sync>;
 async fn received(
@@ -734,6 +736,7 @@ pub async fn execute(
     target: &Target,
     prompt: &str,
     client: &reqwest::Client,
+    seen: RequestSeen<'_>,
     callback: Option<Progress>,
     diag: &mut Value,
 ) -> TransportResult<(String, Option<String>)> {
@@ -741,6 +744,7 @@ pub async fn execute(
         target,
         &target.payload(prompt),
         client,
+        seen,
         callback,
         diag,
         false,
@@ -753,13 +757,14 @@ pub async fn execute_probe(
     target: &Target,
     prompt: &str,
     client: &reqwest::Client,
+    seen: RequestSeen<'_>,
     diag: &mut Value,
 ) -> TransportResult<i64> {
     let mut payload = target.payload(prompt);
     if target.protocol == "messages" {
         payload["max_tokens"] = 16.into();
     }
-    execute_request(target, &payload, client, None, diag, true).await?;
+    execute_request(target, &payload, client, seen, None, diag, true).await?;
     integer(&diag["input_tokens"]).ok_or_else(|| Failure::new("no_usage", false))
 }
 
@@ -767,6 +772,7 @@ async fn execute_request(
     target: &Target,
     payload: &Value,
     client: &reqwest::Client,
+    seen: RequestSeen<'_>,
     callback: Option<Progress>,
     diag: &mut Value,
     wait_usage: bool,
@@ -788,6 +794,13 @@ async fn execute_request(
             .map_err(|_| Failure::new("network_error", true))?;
         let status = response.status().as_u16();
         diag["http_status"] = status.into();
+        if let Some(id) = ["x-oneapi-request-id", "x-request-id"]
+            .iter()
+            .filter_map(|name| response.headers().get(*name)?.to_str().ok())
+            .find(|id| (1..=128).contains(&id.trim().len()))
+        {
+            seen(id.trim());
+        }
         let content_type = response
             .headers()
             .get("content-type")

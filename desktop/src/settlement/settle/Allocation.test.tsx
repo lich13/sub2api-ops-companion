@@ -137,12 +137,16 @@ describe("allocation", () => {
     expect(rows()).toEqual(["Alice60.00%¥30.00"]);
   });
 
-  it("lists what failed requests cost upstream, and whether the split uses it", async () => {
+  it("lists what requests without a local record cost upstream, and whether the split uses it", async () => {
     const attributed = {
       ...upstream,
       attributed_count: 3,
       attributed_amount: "0.75",
       attributed_applied: true,
+      context_count: 1,
+      context_amount: "0.25",
+      own_request_count: 4,
+      own_request_amount: "0.05",
     };
     const allocations = [
       share({
@@ -172,7 +176,9 @@ describe("allocation", () => {
     await dom.render(
       <Allocation value={calculation({ upstream: attributed, allocations })} />,
     );
-    expect(text()).toContain("推定归属3 条 · $0.75仅在上游（不计入）");
+    expect(text()).toContain(
+      "推定归属3 条 · $0.75，其中按上下文 1 条 · $0.25仅在上游（不计入）2 条 · $0.40Sub2Ops 检测（不计入）4 条 · $0.05",
+    );
     expect(rows()).toEqual([
       "Alice60.00%¥30.00本地 $10.00 · 示例上游 $8.00 · 估算 $1.00 · 推定归属 $0.50 · 等效倍率 0.9×",
       "Bob0.00%¥0.00本地 $0.00 · 示例上游 $0.00 · 推定归属 $0.25",
@@ -190,7 +196,9 @@ describe("allocation", () => {
         })}
       />,
     );
-    expect(text()).toContain("推定归属3 条 · $0.75（未采用）");
+    expect(text()).toContain(
+      "推定归属3 条 · $0.75（未采用），其中按上下文 1 条 · $0.25",
+    );
     expect(rows()).toEqual([
       "Alice60.00%¥30.00推定归属 $0.50（未采用）",
       "Bob0.00%¥0.00推定归属 $0.25（未采用）",

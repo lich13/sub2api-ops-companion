@@ -762,16 +762,17 @@ impl Service {
         } else {
             BTreeMap::new()
         };
-        // Local records just outside the cycle compete for the widened upstream window.
+        // Local records just outside the cycle compete for the widened upstream
+        // window, and those before it tell whose conversations continue.
         let mut boundary = Vec::new();
         if new_api {
             let root = int(c, "account_id");
             for (from, to) in [
                 (
-                    shift_seconds(text(c, "start"), -upstream::WINDOW_SLACK)?,
+                    shift_seconds(text(c, "start"), -upstream::CLUE_SPAN)?,
                     text(c, "start").to_owned(),
                 ),
-                (end.to_owned(), shift_seconds(end, upstream::WINDOW_SLACK)?),
+                (end.to_owned(), shift_seconds(end, upstream::PAIR_SLACK)?),
             ] {
                 boundary.extend(Self::usage_between(db, root, &from, &to).await?);
                 Self::details_between(db, root, &from, &to, &mut details).await?;

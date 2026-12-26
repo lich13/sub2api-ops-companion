@@ -91,6 +91,11 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
               value.attributed_amount != null && usd(value.attributed_amount),
             )}
             {unapplied(value)}
+            {!!value.context_count &&
+              `，其中按上下文 ${parts(
+                `${value.context_count} 条`,
+                value.context_amount != null && usd(value.context_amount),
+              )}`}
           </Fact>
         )}
         {!!value.upstream_only_count && (
@@ -99,6 +104,14 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
               `${value.upstream_only_count} 条`,
               value.upstream_only_amount != null &&
                 usd(value.upstream_only_amount),
+            )}
+          </Fact>
+        )}
+        {!!value.own_request_count && (
+          <Fact label="Sub2Ops 检测（不计入）">
+            {parts(
+              `${value.own_request_count} 条`,
+              value.own_request_amount != null && usd(value.own_request_amount),
             )}
           </Fact>
         )}
@@ -217,7 +230,7 @@ export function Allocation({
   );
 }
 
-/** 本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者。 */
+/** 本地没有成功记录但上游已计费、推定由这位使用者发起的请求。 */
 const attributedDetail = (share: Share, upstream: UpstreamSummary) =>
   Number(share.attributed_amount ?? 0) > 0 &&
   `推定归属 ${usd(share.attributed_amount!)}${unapplied(upstream)}`;

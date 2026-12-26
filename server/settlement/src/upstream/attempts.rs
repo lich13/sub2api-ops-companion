@@ -5,12 +5,17 @@
 //! while. A deduction whose request ID belongs to exactly one user's failed
 //! request, and to no successful local request, is charged to that user before
 //! any other matching. Request IDs never reach the logs.
+//!
+//! The host's own requests to an account are kept with them, under no user.
 use super::*;
-use crate::embedded::{FailedAttempt, FailedAttempts};
+use crate::embedded::{FailedAttempt, FailedAttempts, OwnRequest};
 
 /// Error-log rows below the watermark that are read again each time: rows get
 /// their ID before their transaction commits.
 const REREAD_ROWS: i64 = 2000;
+
+/// Stands for the host among the users of `upstream_attempts`.
+pub(super) const OWN_REQUESTS: i64 = 0;
 
 /// How far the failed requests are known, for the settlement gate.
 pub(crate) enum AttemptFeed {
@@ -33,7 +38,8 @@ impl AttemptFeed {
 /// Failed requests that concern one cycle window.
 #[derive(Default)]
 pub(crate) struct Attempts {
-    /// The user of each deduction that one user's failed requests explain.
+    /// The user of each deduction that one user's failed requests explain, or
+    /// `OWN_REQUESTS`.
     pub(super) users: HashMap<String, i64>,
     /// Request IDs of successful requests up to an hour outside the cycle; the
     /// cycle's own come with its details.
@@ -53,11 +59,12 @@ pub(super) async fn load(
 ) -> Result<Attempts> {
     let last_at = sqlx::query_scalar::<_, Option<String>>(
         "SELECT MAX(t.created_at) FROM accounts a JOIN upstream_attempts t ON t.account_id=a.id \
-         WHERE a.root_id=? AND t.created_at>=? AND t.created_at<?",
+         WHERE a.root_id=? AND t.created_at>=? AND t.created_at<? AND t.user_id<>?",
     )
     .bind(root_id)
     .bind(start)
     .bind(end)
+    .bind(OWN_REQUESTS)
     .fetch_one(&mut *db)
     .await?;
     let users: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
@@ -69,8 +76,8 @@ pub(super) async fn load(
     )
     .bind(root_id)
     .bind(generation)
-    .bind(shift(start, -WINDOW_SLACK)?)
-    .bind(shift(end, WINDOW_SLACK)?)
+    .bind(shift(start, -PAIR_SLACK)?)
+    .bind(shift(end, PAIR_SLACK)?)
     .fetch_all(&mut *db)
     .await?
     .into_iter()
@@ -174,13 +181,25 @@ impl Upstream {
 
     /// Read the error log up to now. Calls run one at a time, and a later caller
     /// skips what an earlier one already covered. Coverage moves only once the
-    /// whole log was read; a failed read leaves it for the next call.
+    /// whole log was read; a failed read leaves it for the next call. The host's
+    /// own requests are taken over first.
     pub(crate) async fn sync_attempts(&self, store: &Store) -> Result<()> {
         let Some(hooks) = &self.attempts else {
             return Ok(());
         };
         let asked = time::now();
         let _guard = self.reading_attempts.lock().await;
+        let own: Vec<_> = hooks
+            .own_requests()
+            .into_iter()
+            .map(|request: OwnRequest| FailedAttempt {
+                account_id: request.account_id,
+                user_id: OWN_REQUESTS,
+                upstream_request_id: request.upstream_request_id,
+                created_at: request.created_at,
+            })
+            .collect();
+        save(store, &own).await?;
         let mut db = store.read().await?;
         let known = state(&mut db).await?;
         db.commit().await?;

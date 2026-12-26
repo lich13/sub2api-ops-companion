@@ -451,7 +451,7 @@ struct SettlementCycleTests {
         #expect(Texts.upstreamNotices(upstream).isEmpty)
     }
 
-    @Test("What failed requests cost upstream is listed apart, with whether the split uses it")
+    @Test("What requests without a local record cost upstream is listed apart, with whether the split uses it")
     func attributedAmounts() throws {
         var upstream: SettlementUpstreamSummary = try Kit.decode(SettlementFixtures.upstream)
         #expect(!lines(Texts.upstreamFacts(upstream)).contains { $0.hasPrefix("推定归属") })
@@ -461,6 +461,15 @@ struct SettlementCycleTests {
         let facts = lines(Texts.upstreamFacts(upstream))
         let index = try #require(facts.firstIndex(of: "推定归属 3 条 · $0.75"))
         #expect(facts[index + 1].hasPrefix("仅在上游"))
+        #expect(!facts.contains { $0.hasPrefix("Sub2Ops 检测") })
+
+        upstream.context_count = 1
+        upstream.context_amount = "0.25"
+        upstream.own_request_count = 4
+        upstream.own_request_amount = "0.05"
+        let detailed = lines(Texts.upstreamFacts(upstream))
+        #expect(detailed[index] == "推定归属 3 条 · $0.75，其中按上下文 1 条 · $0.25")
+        #expect(detailed[index + 2] == "Sub2Ops 检测（不计入） 4 条 · $0.05")
 
         var share: SettlementShare = try Kit.decode(SettlementFixtures.shareUpstream)
         share.attributed_amount = "0.50"
@@ -474,7 +483,8 @@ struct SettlementCycleTests {
 
         upstream.status = "no_match"
         upstream.attributed_applied = false
-        #expect(lines(Texts.upstreamFacts(upstream)).contains("推定归属 3 条 · $0.75（未采用）"))
+        #expect(lines(Texts.upstreamFacts(upstream))
+            .contains("推定归属 3 条 · $0.75（未采用），其中按上下文 1 条 · $0.25"))
         #expect(Texts.shareDetail(share, upstream: upstream) == "推定归属 $0.50（未采用）")
         share.attributed_amount = "0"
         #expect(Texts.shareDetail(share, upstream: upstream) == nil)

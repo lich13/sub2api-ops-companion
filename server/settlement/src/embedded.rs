@@ -24,6 +24,9 @@ pub trait Hooks: Send + Sync {
         &self,
         after: i64,
     ) -> BoxFuture<'_, std::result::Result<FailedAttempts, &'static str>>;
+    /// The requests this host itself made to upstream accounts since the last
+    /// call. Their deductions are no user's.
+    fn own_requests(&self) -> Vec<OwnRequest>;
     /// Delete a Sub2API account for the App's administrator.
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion>;
 }
@@ -44,6 +47,15 @@ pub struct UpstreamAccount {
 pub struct FailedAttempt {
     pub account_id: i64,
     pub user_id: i64,
+    pub upstream_request_id: String,
+    pub created_at: String,
+}
+
+/// A request of the host to an upstream account, with the request ID the upstream
+/// gave it.
+#[derive(Clone)]
+pub struct OwnRequest {
+    pub account_id: i64,
     pub upstream_request_id: String,
     pub created_at: String,
 }

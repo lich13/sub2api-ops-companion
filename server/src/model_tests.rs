@@ -83,6 +83,8 @@ pub struct ModelTests {
     jobs: Arc<Semaphore>,
     wake: Arc<Notify>,
     pub(crate) closing: Arc<AtomicBool>,
+    /// What the tests sent since settlement last asked, when there is settlement.
+    own_requests: Arc<Mutex<Vec<::settlement::OwnRequest>>>,
     #[cfg(any(test, feature = "test-fixtures"))]
     test_endpoint: Arc<Mutex<Option<String>>>,
 }
@@ -255,6 +257,7 @@ impl ModelTests {
             jobs: Arc::new(Semaphore::new(2)),
             wake: Arc::new(Notify::new()),
             closing: Arc::new(AtomicBool::new(false)),
+            own_requests: Default::default(),
             #[cfg(any(test, feature = "test-fixtures"))]
             test_endpoint: Arc::new(Mutex::new(None)),
         }
@@ -274,6 +277,22 @@ impl ModelTests {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(endpoint.into());
         Ok(())
+    }
+    /// Keeps a test request for settlement: its charge is no user's.
+    pub(crate) fn sent(&self, account_id: i64, request_id: &str) {
+        if self.actions.settings.settlement.is_some() {
+            self.own_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(::settlement::OwnRequest {
+                    account_id,
+                    upstream_request_id: request_id.to_owned(),
+                    created_at: crate::compat::datetime((self.clock)()),
+                });
+        }
+    }
+    pub fn take_own_requests(&self) -> Vec<::settlement::OwnRequest> {
+        std::mem::take(&mut *self.own_requests.lock().unwrap_or_else(|e| e.into_inner()))
     }
     pub fn data(&self) -> Result<Value> {
         Ok((*self.shared_data()?).clone())

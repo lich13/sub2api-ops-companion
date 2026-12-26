@@ -226,14 +226,16 @@ describe("Allocation with an upstream basis", () => {
         kind: "new_api", label: "上游实扣", status: "ok", basis: "auto", covered_until: null, available: true,
         matched_count: 1, upstream_only_count: 3, upstream_only_amount: "0.30",
         attributed_count: 2, attributed_amount: "0.20", attributed_applied: true,
+        context_count: 1, context_amount: "0.10", own_request_count: 4, own_request_amount: "0.05",
       },
     };
     const details = () => Array.from(dom.host!.querySelectorAll(".upstream-detail")).map(el => el.textContent);
 
     await dom.render(<Allocation value={applied} />);
     let text = dom.host!.textContent ?? "";
-    expect(text).toContain("推定归属 2 条 · $0.20");
+    expect(text).toContain("推定归属 2 条 · $0.20，其中按上下文 1 条 · $0.10");
     expect(text).toContain("仅在上游（不计入） 3 条 · $0.30");
+    expect(text).toContain("Sub2Ops 检测（不计入） 4 条 · $0.05");
     expect(text).not.toContain("未采用");
     expect(details()).toEqual([
       "本地 $4.00 · 上游实扣 $0.40 · 推定归属 $0.10 · 等效倍率 0.1×",
@@ -251,7 +253,7 @@ describe("Allocation with an upstream basis", () => {
       />,
     );
     text = dom.host!.textContent ?? "";
-    expect(text).toContain("推定归属 2 条 · $0.20（未采用）");
+    expect(text).toContain("推定归属 2 条 · $0.20（未采用），其中按上下文 1 条 · $0.10");
     expect(text).toContain("Failed user");
     expect(details()).toEqual(["推定归属 $0.20（未采用）"]);
   });

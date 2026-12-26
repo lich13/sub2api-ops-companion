@@ -22,7 +22,8 @@ pub mod upstream;
 
 pub use cli::cli;
 pub use embedded::{
-    Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, UpstreamAccount, start,
+    Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, OwnRequest, UpstreamAccount,
+    start,
 };
 pub use http::Reply;
 

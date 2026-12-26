@@ -11,8 +11,8 @@ use crate::{
     settlement_admin::{Admin, AdminCall, AdminReply},
 };
 use ::settlement::{
-    config::Config, Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, Reply,
-    UpstreamAccount,
+    config::Config, Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, OwnRequest,
+    Reply, UpstreamAccount,
 };
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -182,6 +182,12 @@ impl Hooks for Host {
             let runtime = self.0.upgrade().ok_or("stopped")?;
             runtime.failed_attempts(after).await.map_err(|_| "database")
         })
+    }
+
+    fn own_requests(&self) -> Vec<OwnRequest> {
+        self.0
+            .upgrade()
+            .map_or_else(Vec::new, |runtime| runtime.tests.take_own_requests())
     }
 
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion> {

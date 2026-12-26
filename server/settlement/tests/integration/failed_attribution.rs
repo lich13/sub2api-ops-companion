@@ -1,5 +1,6 @@
-//! Deductions of requests that failed locally: charged to the user whose failed
-//! request recorded the upstream request ID, and to nobody on any doubt.
+//! Deductions without a local record: charged to the user whose failed request
+//! recorded the upstream request ID or whose conversation they belong to, and to
+//! nobody on any doubt.
 use crate::support;
 
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 use axum::{Router, http::StatusCode, routing::get};
 use reqwest::Method;
 use serde_json::{Value, json};
-use settlement::{Embedded, FailedAttempt, store};
+use settlement::{Embedded, FailedAttempt, OwnRequest, store};
 use support::{
     host::FakeHost,
     http::{HttpHarness, Session, default_fake_auth},
@@ -109,13 +110,25 @@ impl Setup {
 
     /// An upstream deduction `(request ID, time within the period, amount)`.
     async fn charged(&self, account: i64, records: &[(&str, &str, &str)]) {
-        for (request_id, at, amount) in records {
-            self.execute(&format!(
-                "INSERT INTO upstream_records(account_id,generation,request_id,created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,origin) \
-                 VALUES({account},{account},'{request_id}','{at}.000000+00:00','fixture-model',10,20,0,0,'{amount}','api')"
-            ))
-            .await;
+        for record in records {
+            self.charged_for(account, *record, "fixture-model", [10, 20, 0])
+                .await;
         }
+    }
+
+    /// The tokens are input, output and cache read.
+    async fn charged_for(
+        &self,
+        account: i64,
+        (request_id, at, amount): (&str, &str, &str),
+        model: &str,
+        [input, output, read]: [i64; 3],
+    ) {
+        self.execute(&format!(
+            "INSERT INTO upstream_records(account_id,generation,request_id,created_at,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,amount,origin) \
+             VALUES({account},{account},'{request_id}','{at}.000000+00:00','{model}',{input},{output},{read},0,'{amount}','api')"
+        ))
+        .await;
     }
 
     async fn refunded(&self, account: i64, request_id: &str, amount: &str) {
@@ -143,12 +156,16 @@ impl Setup {
     }
 
     async fn cycle(&self, account: i64, cost: &str) -> i64 {
+        self.cycle_from(account, cost, START).await
+    }
+
+    async fn cycle_from(&self, account: i64, cost: &str, start: &str) -> i64 {
         let (status, cycle) = self
             .write(
                 "cycles",
                 json!({
                     "account_id": account, "name": format!("Fixture {account}"), "cost": cost,
-                    "creditor_id": 2, "start": START, "start_mode": "exact", "cost_kind": "exact",
+                    "creditor_id": 2, "start": start, "start_mode": "exact", "cost_kind": "exact",
                 }),
             )
             .await;
@@ -158,8 +175,12 @@ impl Setup {
 
     /// The preview ID and the cycle's calculation.
     async fn preview(&self, cycle: i64) -> (Value, Value) {
+        self.preview_until(cycle, END).await
+    }
+
+    async fn preview_until(&self, cycle: i64, end: &str) -> (Value, Value) {
         let (status, preview) = self
-            .write("previews", json!({"ids": [cycle], "end": END}))
+            .write("previews", json!({"ids": [cycle], "end": end}))
             .await;
         assert_eq!(status, StatusCode::OK, "{preview}");
         (preview["id"].clone(), preview["cycles"][0].clone())
@@ -300,8 +321,9 @@ async fn doubtful_ids_stay_unattributed_and_repeated_ones_count_once() {
     let (_, calc) = s.preview(cycle).await;
     assert_eq!(attribution(&calc), json!(["ok", 2, "1", true]));
     assert_eq!(calc["upstream"]["matched_count"], 1);
-    assert_eq!(calc["upstream"]["upstream_only_count"], 3);
-    assert_eq!(calc["upstream"]["upstream_only_amount"], "3");
+    // The one across the end is matched by its ID in the next cycle.
+    assert_eq!(calc["upstream"]["upstream_only_count"], 2);
+    assert_eq!(calc["upstream"]["upstream_only_amount"], "2");
     assert_eq!(
         split(&calc),
         [(2, Some(500), "2", "1", "0"), (4, Some(500), "0", "0", "1")]
@@ -543,4 +565,142 @@ async fn an_unread_log_blocks_settlement_but_a_missing_one_does_not() {
     assert_eq!(calc["allocations"], plain["allocations"]);
     assert_eq!(s.settle(&id).await.0, StatusCode::OK);
     assert_eq!(s.preview(empty).await.1["can_settle"], true);
+}
+
+#[tokio::test]
+async fn requests_of_the_host_are_nobodys_and_never_pass_for_a_similar_one() {
+    let s = Setup::new(
+        vec![
+            local(11, 600, 2, "10", "2025-01-10T01:00:00+00:00", "id-a"),
+            local(12, 600, 3, "5", "2025-01-10T02:00:00+00:00", "id-b"),
+        ],
+        Some(Vec::new()),
+    )
+    .await;
+    s.charged(
+        600,
+        &[
+            ("id-a", "2025-01-10T01:00:00", "1"),
+            ("up-own", "2025-01-10T02:00:03", "0.5"),
+        ],
+    )
+    .await;
+    let cycle = s.cycle(600, "15.00").await;
+    let (_, before) = s.preview(cycle).await;
+    assert_eq!(before["upstream"]["matched_count"], 2);
+    assert!(!before.to_string().contains("own_request"));
+
+    s.host.own_requests.lock().unwrap().push(OwnRequest {
+        account_id: 601,
+        upstream_request_id: "up-own".into(),
+        created_at: "2025-01-10T02:00:01Z".into(),
+    });
+    let (id, calc) = s.preview(cycle).await;
+    let summary = &calc["upstream"];
+    assert_eq!(summary["matched_count"], 1);
+    assert_eq!(summary["own_request_count"], 1);
+    assert_eq!(summary["own_request_amount"], "0.5");
+    assert_eq!(summary["upstream_only_count"], 0);
+    assert_eq!(attribution(&calc), json!(["partial", null, null, null]));
+    assert_eq!(
+        split(&calc),
+        [
+            (2, Some(1000), "10", "1", "none"),
+            (3, Some(500), "5", "0", "none")
+        ]
+    );
+    // It was handed over once and is kept.
+    assert_eq!(s.preview(cycle).await.1["upstream"], *summary);
+    assert_eq!(s.settle(&id).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_record_logged_late_is_matched_once_across_a_boundary() {
+    let usage = || {
+        vec![
+            local(11, 600, 2, "10", "2025-01-10T01:00:26+00:00", "id-a"),
+            local(12, 600, 3, "5", "2025-02-01T00:00:10+00:00", "id-b"),
+        ]
+    };
+    let records = [
+        ("up-late", "2025-01-10T01:00:00", "1"),
+        ("up-across", "2025-01-31T23:59:50", "2"),
+    ];
+    let s = Setup::new(usage(), Some(Vec::new())).await;
+    s.charged(600, &records).await;
+    let cycle = s.cycle(600, "10.00").await;
+    let (_, calc) = s.preview(cycle).await;
+    assert_eq!(attribution(&calc), json!(["ok", null, null, null]));
+    assert_eq!(calc["upstream"]["matched_count"], 1);
+    // The other belongs to a local record of the next cycle.
+    assert_eq!(calc["upstream"]["upstream_only_count"], 0);
+    assert_eq!(split(&calc), [(2, Some(1000), "10", "1", "none")]);
+
+    let s = Setup::new(usage(), Some(Vec::new())).await;
+    s.charged(600, &records).await;
+    let cycle = s.cycle_from(600, "10.00", END).await;
+    let (_, calc) = s.preview_until(cycle, "2025-02-01T12:00:00+00:00").await;
+    assert_eq!(attribution(&calc), json!(["ok", null, null, null]));
+    assert_eq!(calc["upstream"]["matched_upstream_amount"], "2");
+    assert_eq!(split(&calc), [(3, Some(1000), "5", "2", "none")]);
+}
+
+#[tokio::test]
+async fn a_deduction_goes_to_the_user_whose_conversation_it_continues() {
+    let model = "gpt-6.3-astra";
+    let asked = |id: i64, user: i64, at: &str, request_id: &str, input: i64| {
+        let mut row = local(id, 600, user, "1", at, request_id);
+        row["model"] = model.into();
+        row["input_tokens"] = input.into();
+        row
+    };
+    let s = Setup::new(
+        vec![
+            // Before the cycle, but its conversation goes on in it.
+            asked(11, 3, "2024-12-31T23:57:00+00:00", "id-a", 30_000),
+            asked(12, 2, "2025-01-10T01:00:00+00:00", "id-b", 50_000),
+            asked(13, 3, "2025-01-10T01:00:30+00:00", "id-c", 60_000),
+            asked(14, 2, "2025-01-10T05:00:00+00:00", "id-d", 70_000),
+            asked(15, 3, "2025-01-10T05:00:00+00:00", "id-e", 70_000),
+        ],
+        Some(vec![failed(
+            1,
+            600,
+            4,
+            "up-failed",
+            "2025-01-10T08:00:00+00:00",
+        )]),
+    )
+    .await;
+    for (record, tokens) in [
+        (("id-b", "2025-01-10T01:00:00", "1"), [50_000, 20, 0]),
+        (("id-c", "2025-01-10T01:00:30", "1"), [60_000, 20, 0]),
+        (("id-d", "2025-01-10T05:00:00", "1"), [70_000, 20, 0]),
+        (("id-e", "2025-01-10T05:00:00", "1"), [70_000, 20, 0]),
+        (("up-start", "2025-01-01T00:01:00", "0.5"), [900, 7, 29_997]),
+        (("up-next", "2025-01-10T01:02:00", "0.25"), [900, 7, 59_997]),
+        // Both users had this context.
+        (("up-both", "2025-01-10T05:01:00", "4"), [900, 7, 69_997]),
+        // The failed request itself, then a retry of it that nothing recorded.
+        (("up-failed", "2025-01-10T08:00:00", "1"), [80_000, 0, 0]),
+        (("up-retry", "2025-01-10T08:00:20", "1"), [80_000, 0, 0]),
+    ] {
+        s.charged_for(600, record, model, tokens).await;
+    }
+    let cycle = s.cycle(600, "67.50").await;
+    let (id, calc) = s.preview(cycle).await;
+    assert_eq!(attribution(&calc), json!(["ok", 4, "2.75", true]));
+    let summary = &calc["upstream"];
+    assert_eq!(summary["context_count"], 3);
+    assert_eq!(summary["context_amount"], "1.75");
+    assert_eq!(summary["upstream_only_count"], 1);
+    assert_eq!(summary["upstream_only_amount"], "4");
+    let expected = [
+        (2, Some(2000), "2", "2", "0"),
+        (3, Some(2750), "2", "2", "0.75"),
+        (4, Some(2000), "0", "0", "2"),
+    ];
+    assert_eq!(split(&calc), expected);
+    assert_eq!(s.preview(cycle).await.1["upstream"], *summary);
+    assert_eq!(s.settle(&id).await.0, StatusCode::OK);
 }

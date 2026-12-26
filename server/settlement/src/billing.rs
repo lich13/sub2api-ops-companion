@@ -135,7 +135,7 @@ pub struct BillRow {
     pub row: i64,
 }
 impl BillRow {
-    fn tokens(&self) -> [i64; 4] {
+    pub(crate) fn tokens(&self) -> [i64; 4] {
         [
             self.input_tokens,
             self.output_tokens,
@@ -172,7 +172,7 @@ impl RequestDetail {
             && self.upstream_request_id.is_none()
             && self.upstream_response_model.is_none()
     }
-    fn tokens(&self) -> Option<[i64; 4]> {
+    pub(crate) fn tokens(&self) -> Option<[i64; 4]> {
         Some([
             self.input_tokens?,
             self.output_tokens?,
@@ -190,7 +190,7 @@ impl RequestDetail {
         .into_iter()
         .flatten()
     }
-    fn unique_models(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn unique_models(&self) -> impl Iterator<Item = &str> {
         let raw = [
             self.model.as_deref().unwrap_or(""),
             self.requested_model.as_deref().unwrap_or(""),
@@ -209,9 +209,9 @@ impl RequestDetail {
     }
 }
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-struct Signature<'a> {
-    model: &'a str,
-    tokens: [i64; 4],
+pub(crate) struct Signature<'a> {
+    pub model: &'a str,
+    pub tokens: [i64; 4],
 }
 // Field order preserves canonical sorted-key serialization.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

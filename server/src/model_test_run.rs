@@ -427,6 +427,7 @@ impl ModelTests {
                     &context.target,
                     prompt,
                     client,
+                    &|request_id| self.sent(aid, request_id),
                     Some(callback),
                     &mut diagnostics,
                 ),

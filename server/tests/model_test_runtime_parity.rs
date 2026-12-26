@@ -1499,7 +1499,8 @@ async fn execute_target(
 ) {
     let client = target.client().expect("loopback transport client");
     let mut diagnostics = json!({});
-    let result = model_test_stream::execute(target, prompt, &client, None, &mut diagnostics).await;
+    let result =
+        model_test_stream::execute(target, prompt, &client, &|_| {}, None, &mut diagnostics).await;
     (result, diagnostics)
 }
 

@@ -396,6 +396,7 @@ async fn execute_matches_pinned_http_and_stream_fixtures_without_replaying() {
             &target,
             "synthetic prompt",
             &client,
+            &|_| {},
             None,
             &mut diagnostics,
         )
@@ -497,6 +498,7 @@ async fn cancelling_a_live_stream_does_not_resubmit_the_loopback_request() {
             &target,
             "synthetic prompt",
             &client,
+            &|_| {},
             Some(callback),
             &mut diagnostics,
         )
@@ -565,8 +567,15 @@ async fn messages_stream_requires_terminal_and_merges_cached_token_usage() {
         };
         let client = target.client().unwrap();
         let mut diag = json!({});
-        let result =
-            model_test_stream::execute(&target, "fixture prompt", &client, None, &mut diag).await;
+        let result = model_test_stream::execute(
+            &target,
+            "fixture prompt",
+            &client,
+            &|_| {},
+            None,
+            &mut diag,
+        )
+        .await;
         if terminal {
             let (text, model) = result.unwrap();
             assert_eq!(text, "1, 2, 3");
@@ -580,6 +589,7 @@ async fn messages_stream_requires_terminal_and_merges_cached_token_usage() {
                     &target,
                     "fixture probe",
                     &client,
+                    &|_| {},
                     &mut probe_diag
                 )
                 .await

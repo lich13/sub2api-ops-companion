@@ -121,18 +121,30 @@ enum SettlementAllocationText {
             ))
         }
         if let count = value.attributed_count, count > 0 {
+            var text = "\(count) 条"
+                + (value.attributed_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
+                + unapplied(value)
+            if let count = value.context_count, count > 0 {
+                text += "，其中按上下文 \(count) 条"
+                    + (value.context_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
+            }
             facts.append(SettlementFact(
                 label: "推定归属",
-                value: "\(count) 条"
-                    + (value.attributed_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
-                    + unapplied(value),
-                help: "本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者"
+                value: text,
+                help: "本地没有成功记录但上游已计费的请求：按上游请求 ID 对应失败请求的发起人，或按上下文长度接上同一位使用者的对话"
             ))
         }
         if let count = value.upstream_only_count, count > 0 {
             facts.append(SettlementFact(
                 label: "仅在上游（不计入）",
                 value: "\(count) 条" + (value.upstream_only_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
+            ))
+        }
+        if let count = value.own_request_count, count > 0 {
+            facts.append(SettlementFact(
+                label: "Sub2Ops 检测（不计入）",
+                value: "\(count) 条" + (value.own_request_amount.map { " · \(SettlementFormat.usd($0))" } ?? ""),
+                help: "Sub2Ops 模型测试自己发出的请求，不属于任何使用者"
             ))
         }
         if let count = value.daily_matched_count, count > 0 {

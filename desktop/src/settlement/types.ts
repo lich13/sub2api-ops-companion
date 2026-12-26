@@ -110,11 +110,17 @@ export type UpstreamSummary = {
   tool_count?: number | null;
   refunds_available?: boolean;
   daily_matched_count?: number | null;
-  // Upstream deductions of locally failed requests, only when there are any;
-  // attributed_applied tells whether the split uses them.
+  // Upstream deductions without a local record that a failed request or the
+  // conversation they continue (context_*, a part of them) assigns to a user, only
+  // when there are any; attributed_applied tells whether the split uses them.
   attributed_count?: number;
   attributed_amount?: string;
   attributed_applied?: boolean;
+  context_count?: number;
+  context_amount?: string;
+  // Upstream deductions of the model tests of Sub2Ops, only when there are any.
+  own_request_count?: number;
+  own_request_amount?: string;
 };
 /** Read-only admin view of an automatically discovered upstream source. */
 export type UpstreamSource = {

@@ -209,13 +209,18 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
           </span>
         )}
         {!!value.attributed_count && (
-          <span title="本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者">
+          <span title="本地没有成功记录但上游已计费的请求：按上游请求 ID 对应失败请求的发起人，或按上下文长度接上同一位使用者的对话">
             推定归属{" "}
             <b>
               {value.attributed_count} 条
               {value.attributed_amount != null &&
                 ` · ${usd(value.attributed_amount)}`}
               {value.attributed_applied === false && "（未采用）"}
+              {!!value.context_count &&
+                `，其中按上下文 ${value.context_count} 条`}
+              {!!value.context_count &&
+                value.context_amount != null &&
+                ` · ${usd(value.context_amount)}`}
             </b>
           </span>
         )}
@@ -226,6 +231,16 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
               {value.upstream_only_count} 条
               {value.upstream_only_amount != null &&
                 ` · ${usd(value.upstream_only_amount)}`}
+            </b>
+          </span>
+        )}
+        {!!value.own_request_count && (
+          <span title="Sub2Ops 模型测试自己发出的请求，不属于任何使用者">
+            Sub2Ops 检测（不计入）{" "}
+            <b>
+              {value.own_request_count} 条
+              {value.own_request_amount != null &&
+                ` · ${usd(value.own_request_amount)}`}
             </b>
           </span>
         )}

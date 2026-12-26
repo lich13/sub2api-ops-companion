@@ -549,6 +549,7 @@ impl crate::model_tests::ModelTests {
 
         let snapshot = context.lm.clone();
         let id = string(&job["id"]);
+        let aid = crate::compat::integer(&job["account_id"]).ok_or_else(Error::internal)?;
         let client = context
             .target
             .client()
@@ -583,6 +584,7 @@ impl crate::model_tests::ModelTests {
                             &context.target,
                             &prompt,
                             &client,
+                            &|request_id| self.sent(aid, request_id),
                             &mut diag,
                         ),
                     )

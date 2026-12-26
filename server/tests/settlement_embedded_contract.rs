@@ -6,7 +6,8 @@ mod test_harness;
 use axum::{
     extract::{Path as UrlPath, State},
     http::{HeaderMap, StatusCode},
-    routing::{any, delete, get},
+    response::IntoResponse,
+    routing::{any, delete, get, post},
     Json, Router,
 };
 use reqwest::{header, Method};
@@ -23,7 +24,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use sub2ops_server::{error::Result, runtime::Runtime, settings::Settings};
+use sub2ops_server::{
+    compat::account_version, error::Result, runtime::Runtime, settings::Settings,
+};
 use tokio::{sync::oneshot, task::JoinHandle};
 
 const ADMIN_KEY: &str = "fixture-admin-key-embedded";
@@ -65,6 +68,8 @@ struct Sub2Api {
     refuse: Arc<Mutex<Option<StatusCode>>>,
     /// Deleted account and whether the administrator key came with it.
     deletions: Arc<Mutex<Vec<(i64, bool)>>>,
+    /// Requests to the provider at this address.
+    refused: Arc<Mutex<usize>>,
 }
 
 async fn sign_in(headers: HeaderMap) -> (StatusCode, Json<Value>) {
@@ -95,6 +100,24 @@ async fn delete_account(
     (StatusCode::OK, Json(json!({"code": 0})))
 }
 
+/// A provider that refuses every request under an ID of its own, which not all
+/// of them give in the same header.
+async fn refuse_request(State(state): State<Sub2Api>) -> impl IntoResponse {
+    let mut refused = state.refused.lock().unwrap();
+    *refused += 1;
+    let mut headers = HeaderMap::new();
+    let id = |name: &str| format!("fixture-{name}-{refused}").parse().unwrap();
+    headers.insert("x-request-id", id("plain"));
+    if *refused == 1 {
+        headers.insert("x-oneapi-request-id", id("oneapi"));
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        headers,
+        Json(json!({"error": {"message": "fixture"}})),
+    )
+}
+
 struct Fixture {
     database: test_harness::IsolatedDatabase,
     pool: sqlx::PgPool,
@@ -117,10 +140,16 @@ impl Fixture {
             pool: pool.clone(),
             refuse: Arc::default(),
             deletions: Arc::default(),
+            refused: Arc::default(),
         };
         let router = Router::new()
             .route("/api/v1/auth/me", get(sign_in))
             .route("/api/v1/admin/accounts/{id}", delete(delete_account))
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "gpt-6-luna"}]})) }),
+            )
+            .route("/v1/responses", post(refuse_request))
             .fallback(any(|| async { Json(json!({"code": 0, "data": []})) }))
             .with_state(sub2api.clone());
         let (sub2api_url, upstream) = test_harness::spawn_loopback(router).await;
@@ -215,6 +244,7 @@ impl Fixture {
             }
         });
         let server = Server {
+            runtime,
             url,
             client: self.client.clone(),
             stop,
@@ -240,6 +270,7 @@ impl Fixture {
 }
 
 struct Server {
+    runtime: Arc<Runtime>,
     url: String,
     client: reqwest::Client,
     stop: oneshot::Sender<()>,
@@ -290,6 +321,27 @@ impl Server {
     async fn synced(&self) {
         eventually("the first sync", || async {
             self.status("/settlement/healthz").await == Some(StatusCode::OK)
+        })
+        .await;
+    }
+
+    /// Test an account's model in three groups, one after the other.
+    async fn test_model(&self, account: i64) {
+        let actions = &self.runtime.actions;
+        actions.queries.oauth.save_admin_token(ADMIN_KEY).unwrap();
+        let row = actions.account(account, None).await.unwrap();
+        let request = json!({
+            "model_id": "gpt-6-luna",
+            "expected_version": account_version(&row),
+            "request_id": uuid::Uuid::new_v4().simple().to_string(),
+            "sample_count": 3,
+            "concurrency": 1,
+        });
+        let tests = &self.runtime.tests;
+        let job = tests.start(account, &request, None).await.unwrap();
+        eventually("the model test", || async {
+            let job = tests.get(job["id"].as_str().unwrap()).unwrap();
+            !job["completed_at"].is_null()
         })
         .await;
     }
@@ -527,6 +579,43 @@ async fn an_enabled_server_serves_the_web_app_and_the_app_from_one_ledger() {
         8901
     );
     again.shut_down().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn model_tests_are_kept_for_settlement_by_the_id_the_provider_gave_them() {
+    let fixture = Fixture::new(Some(SEED)).await;
+    sqlx::query("UPDATE accounts SET credentials=credentials||jsonb_build_object('base_url',$1::text) WHERE id=8901")
+        .bind(&fixture.sub2api_url)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let kept = |server: &Server| -> Vec<(i64, String)> {
+        let requests = server.runtime.tests.take_own_requests();
+        let id = |r: settlement::OwnRequest| (r.account_id, r.upstream_request_id);
+        requests.into_iter().map(id).collect()
+    };
+
+    let server = fixture.serve(&fixture.env(Some("1"))).await;
+    server.synced().await;
+    server.test_model(8901).await;
+    assert_eq!(
+        kept(&server),
+        [
+            (8901, "fixture-oneapi-1".into()),
+            (8901, "fixture-plain-2".into()),
+            (8901, "fixture-plain-3".into())
+        ]
+    );
+    assert_eq!(kept(&server), [], "they are handed over once");
+    server.shut_down().await;
+
+    // Nobody would ever take them without settlement.
+    let server = fixture.serve(&fixture.base_env()).await;
+    server.test_model(8901).await;
+    assert!(*fixture.sub2api.refused.lock().unwrap() > 3);
+    assert_eq!(kept(&server), []);
+    server.shut_down().await;
     fixture.close().await;
 }
 

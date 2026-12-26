@@ -83,11 +83,17 @@ public struct SettlementUpstreamSummary: Decodable, Sendable, Equatable {
     public var tool_count: Int?
     public var daily_matched_count: Int?
     public var ratio: String?
-    /// Upstream deductions of locally failed requests, only when there are any.
+    /// Upstream deductions without a local record that a failed request or the conversation they
+    /// continue (`context_*`, a part of them) assigns to a user, only when there are any.
     public var attributed_count: Int?
     public var attributed_amount: String?
     /// Whether the split uses them.
     public var attributed_applied: Bool?
+    public var context_count: Int?
+    public var context_amount: String?
+    /// Upstream deductions of the model tests of Sub2Ops, only when there are any.
+    public var own_request_count: Int?
+    public var own_request_amount: String?
 }
 
 /// Read-only view of an automatically discovered upstream source.
