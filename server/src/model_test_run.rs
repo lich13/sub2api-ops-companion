@@ -402,6 +402,9 @@ impl ModelTests {
                 }),
             )
             .map_err(internal)?;
+            // A cancellation takes hold only where the job waits, and a connection
+            // that is ready at once would send before that.
+            tokio::task::yield_now().await;
 
             self.actions.audit("model_test_attempt",
                 json!({"account_id":aid,"job_id":id,"group":index+1,"attempt":attempt+1,"engine":job["engine"],"sample_count":job["planned_groups"],"resource_revision":job["resource_revision"]}),

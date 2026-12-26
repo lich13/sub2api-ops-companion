@@ -2684,6 +2684,13 @@ async fn cancellation_waits_for_pending_progress_write_before_terminal_state() {
 async fn cancellation_during_predispatch_write_sends_no_request_and_finishes_all_groups() {
     let harness = RuntimeHarness::new().await;
     let account_id = harness.seed_account("apikey", None, json!({})).await;
+    // A finished job leaves its connection open, so nothing about the next
+    // request makes the worker wait before it is sent.
+    let earlier = harness.start_manual(account_id, 1).await;
+    harness
+        .wait_for_terminal(earlier["id"].as_str().unwrap())
+        .await;
+    let sent = harness.state.count();
     let budget = harness
         .runtime
         .budget
@@ -2694,7 +2701,7 @@ async fn cancellation_during_predispatch_write_sends_no_request_and_finishes_all
     let started = harness.start_manual(account_id, 1).await;
     let job_id = started["id"].as_str().unwrap().to_owned();
     assert_eq!(started["status"], "queued");
-    assert_eq!(harness.state.count(), 0);
+    assert_eq!(harness.state.count(), sent);
 
     let lock_path = harness.runtime.tests.store.path().with_extension("lock");
     let (ready, held) = tokio::sync::oneshot::channel();
@@ -2719,10 +2726,10 @@ async fn cancellation_during_predispatch_write_sends_no_request_and_finishes_all
     // transition, while the independent process-style lock keeps it pending.
     tokio::time::sleep(Duration::from_millis(350)).await;
     let runtime = harness.runtime.clone();
-    let cancel_id = job_id.clone();
-    let cancellation = tokio::spawn(async move { runtime.tests.cancel(&cancel_id).await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    let pending = !cancellation.is_finished();
+    let mut cancellation = Box::pin(runtime.tests.cancel(&job_id));
+    // The first poll asks the worker to stop, so the write it is held in
+    // cannot finish before the cancellation has begun.
+    let pending = futures_util::poll!(&mut cancellation).is_pending();
     let _ = release.send(());
     let explicitly_released = locker.join().unwrap();
     let cancelled = tokio::time::timeout(Duration::from_secs(3), cancellation)
@@ -2743,7 +2750,7 @@ async fn cancellation_during_predispatch_write_sends_no_request_and_finishes_all
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         harness.state.count(),
-        0,
+        sent,
         "a cancelled dispatch cannot send any upstream request"
     );
     assert_eq!(
