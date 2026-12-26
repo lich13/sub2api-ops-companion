@@ -85,6 +85,7 @@ export const upstreamDiscoveryNames: Record<string, string> = {
   error: "错误",
   pending: "待识别",
   disabled: "已停用",
+  idle: "未启用",
 };
 
 /** The name for a value, the value itself when it has none, or a dash when absent. */

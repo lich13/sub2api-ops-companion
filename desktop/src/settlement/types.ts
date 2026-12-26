@@ -74,7 +74,7 @@ export type Share = {
 export type UpstreamKind = "new_api" | "sub2api_rate";
 export type UpstreamAuth = "access_token" | "api_key";
 export type UpstreamDiscovery =
-  "ok" | "unsupported" | "error" | "pending" | "disabled";
+  "ok" | "unsupported" | "error" | "pending" | "disabled" | "idle";
 export type UpstreamBasis = "auto" | "local";
 export type UpstreamStatus =
   | "ok"
@@ -121,6 +121,8 @@ export type UpstreamSource = {
   generation: number | null;
   covered_from: string | null;
   covered_until: string | null;
+  /** Coverage has no lower bound; covered_from is null then. */
+  covered_all?: boolean;
   last_success_at: string | null;
   last_error_code: string | null;
   latest_rate: string | null;
