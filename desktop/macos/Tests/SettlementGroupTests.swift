@@ -293,7 +293,7 @@ struct SettlementGroupTests {
         ])))
     }
 
-    @Test("Start confirmation, basis reset, void and archive carry the versions they were shown with")
+    @Test("Start confirmation, void and archive carry the versions they were shown with")
     func singleRequests() throws {
         let vendor = try vendor()
         let period = vendor.periods[0]
@@ -303,14 +303,6 @@ struct SettlementGroupTests {
             body: .object(["version": .int(2), "start": .string("2026-02-01T00:00:00.000000+00:00"), "members": member])
         ))
         #expect(throws: RustBridgeError("请填写有效的时间")) { try SettlementGroupDraft.confirmStart(period, start: "") }
-        #expect(SettlementGroupDraft.useLocalConsumption(period) == SettlementGroupRequest(
-            method: .patch, path: "/vendor-periods/70",
-            body: .object([
-                "version": .int(2), "cost": .string("300.00"), "creditor_id": .int(10),
-                "start": .string("2026-02-01T00:00:00.000000+00:00"), "start_mode": .string("exact"),
-                "cost_source": .string("manual"), "members": member,
-            ])
-        ))
         #expect(SettlementGroupDraft.void(periodId: 70, version: 5) == SettlementGroupRequest(
             method: .post, path: "/vendor-periods/70/void", body: .object(["version": .int(5)])
         ))

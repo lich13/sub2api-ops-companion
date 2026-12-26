@@ -177,23 +177,6 @@ struct SettlementGroupDraft: Equatable, Sendable {
         )
     }
 
-    /// Drops the imported bill and manual billing of a period, keeping its cost.
-    static func useLocalConsumption(_ period: SettlementVendorPeriod) -> SettlementGroupRequest {
-        SettlementGroupRequest(
-            method: .patch,
-            path: SettlementPath.vendorPeriod(period.id),
-            body: .object([
-                "version": .int(Int64(period.version)),
-                "cost": .string(SettlementFormat.costInput(period.cost_fen)),
-                "creditor_id": .int(Int64(period.creditor_id)),
-                "start": .string(period.start),
-                "start_mode": .string(period.start_mode ?? "exact"),
-                "cost_source": .string("manual"),
-                "members": memberField(versions(period)),
-            ])
-        )
-    }
-
     static func void(periodId: Int, version: Int) -> SettlementGroupRequest {
         SettlementGroupRequest(
             method: .post,

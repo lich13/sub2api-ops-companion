@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Account-group dialog: the group overview with every period, and one step per operation.
 /// The page only holds recent periods, so the dialog reads `GET /vendors` itself.
-/// Web reference: `VendorManager.tsx` and the start and basis parts of `VendorBillPanel.tsx`.
+/// Web reference: `VendorManager.tsx`; the bill itself (`VendorBillPanel.tsx`) is `SettlementBillImportView`.
 struct SettlementGroupManagerSheet: View {
     enum Step: Equatable, Sendable {
         case overview
@@ -399,8 +399,7 @@ struct SettlementGroupManagerSheet: View {
             guard store.connectionKey == connection else { return }
             store.showToast(successMessage)
             await load()
-            // The basis reset stays on the bill step; everything else is finished.
-            if !isBill { exit(closing: false) }
+            exit(closing: false)
         } catch {
             guard store.connectionKey == connection else { return }
             errorText = error.localizedDescription
@@ -418,7 +417,7 @@ struct SettlementGroupManagerSheet: View {
 
     private var successMessage: String {
         switch step {
-        case .overview: return ""
+        case .overview, .bill: return ""
         case .form(let action, _):
             switch action {
             case .create: return "账号组已新建"
@@ -428,7 +427,6 @@ struct SettlementGroupManagerSheet: View {
             case .manage: return ""
             }
         case .confirmStart: return "起点已确认"
-        case .bill: return "已改为按本地消费比例分摊"
         case .void: return "整组结算已作废，可重新结算"
         case .archive: return "账号组已归档"
         }
@@ -476,7 +474,8 @@ struct SettlementGroupManagerSheet: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
             .padding(.vertical, 8)
             hint("当前成员：\(memberNames(vendor))")
                 .padding(.horizontal, 12)
@@ -507,6 +506,8 @@ struct SettlementGroupManagerSheet: View {
                     .font(DS.fontCompactSemibold)
                     .monospacedDigit()
                     .foregroundStyle(DS.ink)
+                    // Lines up with the text of the borderless buttons below.
+                    .padding(.trailing, 8)
             }
             HStack(spacing: 2) {
                 hint(facts(item))
@@ -539,7 +540,8 @@ struct SettlementGroupManagerSheet: View {
     }
 
     private func range(_ item: SettlementVendorPeriod) -> String {
-        "\(SettlementFormat.time(item.start)) — \(SettlementFormat.time(item.end))"
+        let start = SettlementFormat.time(item.start)
+        return item.end == nil ? "\(start) 起" : "\(start) — \(SettlementFormat.time(item.end))"
     }
 
     private func facts(_ item: SettlementVendorPeriod) -> String {
@@ -595,7 +597,7 @@ struct SettlementGroupManagerSheet: View {
         if let editing = draft.periodId.flatMap({ id in vendor?.periods.first { $0.id == id } }) {
             if action == .edit {
                 hint(
-                    (editing.members ?? []).map {
+                    "组内账号：" + (editing.members ?? []).map {
                         ($0.current_name ?? $0.name) + ($0.isAccountDeleted ? "（已删除，保留本期账务）" : "")
                     }.joined(separator: "、")
                 )
@@ -718,24 +720,16 @@ struct SettlementGroupManagerSheet: View {
     private func billStep(_ target: SettlementVendorPeriod?) -> some View {
         if let target {
             hint("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))")
-            HStack(alignment: .bottom, spacing: 10) {
-                labeled("结束时间（北京时间）") {
-                    LinearTextField(
-                        text: $timeText,
-                        prompt: "YYYY-MM-DD HH:mm:ss",
-                        invalid: (try? SettlementFormat.isoFromInput(timeText)) == nil,
-                        disabled: target.end != nil
-                    )
-                }
-                .onChange(of: timeText) { _, next in
-                    if let end = try? SettlementGroupDraft.instant(next, saved: target.end ?? target.bill_end) { billEnd = end }
-                }
-                Button("按本地消费比例分摊") {
-                    Task { await send { SettlementGroupDraft.useLocalConsumption(target) } }
-                }
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(!online || !SettlementGroupRules.hasSavedBasis(target))
-                .help(SettlementGroupRules.hasSavedBasis(target) ? "清除账单依据，保留当前总成本" : "当前已按本地消费分摊")
+            labeled("结束时间（北京时间）") {
+                LinearTextField(
+                    text: $timeText,
+                    prompt: "YYYY-MM-DD HH:mm:ss",
+                    invalid: (try? SettlementFormat.isoFromInput(timeText)) == nil,
+                    disabled: target.end != nil
+                )
+            }
+            .onChange(of: timeText) { _, next in
+                if let end = try? SettlementGroupDraft.instant(next, saved: target.end ?? target.bill_end) { billEnd = end }
             }
             if SettlementGroupRules.billBlock(target) == nil {
                 // Not `LinearBoundedScrollView`: it rebuilds its content when the height changes, losing the bill draft.
