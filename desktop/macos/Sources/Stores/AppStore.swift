@@ -418,6 +418,7 @@ public final class AppStore {
                 || state.snapshot_revision != next.snapshot_revision
                 || state.key_quota_fast_read != next.key_quota_fast_read
                 || state.operation_long_poll != next.operation_long_poll
+                || state.settlement != next.settlement
             if headerChanged {
                 var merged = next
                 merged.snapshot = preserved
