@@ -1,7 +1,9 @@
 pub mod backup;
 pub mod billing;
+mod cli;
 pub mod config;
 pub mod deletions;
+mod embedded;
 pub mod error;
 pub mod http;
 pub mod inventory;
@@ -17,6 +19,10 @@ pub mod source;
 pub mod store;
 pub mod time;
 pub mod upstream;
+
+pub use cli::cli;
+pub use embedded::{Call, Embedded, start};
+pub use http::Reply;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

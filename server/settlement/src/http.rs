@@ -1,7 +1,8 @@
 use crate::{
     config::Config,
+    embedded::Call,
     error::{Error, Result},
-    json::{array, hash, int, text},
+    json::{array, flag, hash, int, text},
     service::{Prepared, Service, admin},
     source::Source,
     store::{self, Store},
@@ -26,7 +27,7 @@ use std::{
     time::Duration,
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{Mutex, Notify, Semaphore, watch};
+use tokio::sync::{Mutex, Notify, Semaphore, SemaphorePermit, watch};
 
 type AuthResult = std::result::Result<Value, (u16, String)>;
 type AuthInflightMap = HashMap<[u8; 32], watch::Receiver<Option<AuthResult>>>;
@@ -53,6 +54,9 @@ impl Drop for InflightGuard {
     }
 }
 
+/// API requests served at the same time, web and App together.
+const REQUESTS: u32 = 64;
+
 #[derive(Clone)]
 pub struct App {
     pub config: Config,
@@ -62,7 +66,7 @@ pub struct App {
     pub limiter: Arc<crate::rate::Limiter>,
     pub metrics: Arc<crate::metrics::Metrics>,
     pub reminders: Arc<crate::reminders::Reminders>,
-    _ledger_lock: Option<Arc<crate::keys::LedgerLock>>,
+    ledger_lock: Arc<std::sync::Mutex<Option<crate::keys::LedgerLock>>>,
     index_html: Option<Bytes>,
     auth_inflight: Arc<std::sync::Mutex<AuthInflightMap>>,
     pub deletion_lock: Arc<Mutex<()>>,
@@ -74,9 +78,7 @@ impl App {
         let ledger_lock = if config.test {
             None
         } else {
-            Some(Arc::new(crate::keys::LedgerLock::acquire(
-                &config.data_dir,
-            )?))
+            Some(crate::keys::LedgerLock::acquire(&config.data_dir)?)
         };
         let store = Store::open(&config.data_dir.join("settlement.sqlite3")).await?;
         let cipher = Arc::new(crate::keys::Keyring::load(&config.data_dir, &store).await?);
@@ -107,13 +109,28 @@ impl App {
             limiter: Arc::new(limiter),
             metrics: Arc::new(metrics),
             reminders: Arc::new(reminders),
-            _ledger_lock: ledger_lock,
+            ledger_lock: Arc::new(std::sync::Mutex::new(ledger_lock)),
             index_html,
             auth_inflight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             deletion_lock: Arc::new(Mutex::new(())),
             deletion_wake: Arc::new(Notify::new()),
-            requests: Arc::new(Semaphore::new(64)),
+            requests: Arc::new(Semaphore::new(REQUESTS as usize)),
         })
+    }
+    /// Let running API requests finish, save the sync state, close both databases
+    /// and release the ledger lock. A router may outlive this; its requests fail.
+    pub async fn close(&self) {
+        let _ = self.requests.acquire_many(REQUESTS).await;
+        self.requests.close();
+        if let Err(err) = self.service.flush_sync_state().await {
+            tracing::warn!(error = %err, "flush_sync_state during shutdown failed");
+        }
+        self.service.source.close().await;
+        self.service.store.close().await;
+        self.ledger_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
     pub fn decrypt(&self, encrypted: &str) -> Result<String> {
         String::from_utf8(self.cipher.decrypt(encrypted)?)
@@ -332,7 +349,14 @@ impl App {
         );
         Ok(response)
     }
+    /// Web routes plus `/metrics`, for a service listening on its own.
     pub fn router(&self) -> Router {
+        self.routes(Router::new().route("/metrics", get(crate::metrics::endpoint)))
+    }
+    pub(crate) fn web_router(&self) -> Router {
+        self.routes(Router::new())
+    }
+    fn routes(&self, router: Router<Self>) -> Router {
         use tower_http::compression::{
             CompressionLayer,
             predicate::{NotForContentType, Predicate, SizeAbove},
@@ -345,8 +369,7 @@ impl App {
                     .and(NotForContentType::IMAGES)
                     .and(NotForContentType::const_new("text/event-stream")),
             );
-        Router::new()
-            .route("/metrics", get(crate::metrics::endpoint))
+        router
             .route("/settlement/healthz", get(health))
             .route("/settlement/sso/start", get(sso))
             .route("/settlement/api/v1/{*path}", any(api))
@@ -361,16 +384,121 @@ impl App {
             .layer(middleware::from_fn(security))
             .with_state(self.clone())
     }
+    async fn permit(&self) -> Result<SemaphorePermit<'_>> {
+        tokio::time::timeout(Duration::from_secs(5), self.requests.acquire())
+            .await
+            .ok()
+            .and_then(std::result::Result::ok)
+            .ok_or_else(Error::unavailable)
+    }
+    /// The App's administrator, checked against the source database on every call
+    /// and shaped like a signed-in web user.
+    async fn app_actor(&self, id: i64) -> Result<Value> {
+        let user = self
+            .service
+            .source
+            .user(id)
+            .await
+            .map_err(|_| Error::new(503, "暂时无法核对 App 操作身份，请稍后重试"))?;
+        let problem = match &user {
+            None => "不存在",
+            Some(u) if flag(u, "deleted") => "已删除",
+            Some(u) if text(u, "status") != "active" => "已停用",
+            Some(u) if text(u, "role") != "admin" => "不是管理员",
+            Some(u) => return Ok(json!({"id":u["id"],"name":u["name"],"role":u["role"]})),
+        };
+        Err(Error::new(
+            403,
+            format!("App 操作身份不可用：用户 #{id} {problem}，请检查 SETTLEMENT_APP_ADMIN_ID"),
+        ))
+    }
+    /// An API request from the embedding server instead of a web session.
+    pub(crate) async fn call(&self, admin_id: i64, call: Call<'_>) -> Result<Reply> {
+        let _permit = self.permit().await?;
+        let route = Route::parse(call.path).ok_or_else(|| Error::new(404, "Not Found"))?;
+        if !route.methods().0.contains(&call.method) {
+            return Err(Error::new(405, "Method Not Allowed"));
+        }
+        let query = parse_query(call.query)?;
+        let actor = self.app_actor(admin_id).await?;
+        self.execute(
+            call.method,
+            route,
+            &query,
+            call.idempotency_key.unwrap_or(""),
+            (&actor, None),
+            async { Ok(call.body.unwrap_or_else(|| json!({}))) },
+        )
+        .await
+    }
+    /// Everything after authentication, shared by the web API and the App. A
+    /// write's body is only read once the write is allowed.
+    async fn execute(
+        &self,
+        method: &str,
+        route: Route<'_>,
+        query: &BTreeMap<String, String>,
+        key: &str,
+        identity: (&Value, Option<&str>),
+        body: impl Future<Output = Result<Value>>,
+    ) -> Result<Reply> {
+        let (actor, _) = identity;
+        let write = method != "GET";
+        if write {
+            self.limiter.write(int(actor, "id")).await?;
+            if self.config.read_only {
+                return Err(Error::new(403, "当前实例仅用于只读核验"));
+            }
+        }
+        if let Route::AuditCsv = route {
+            return Ok(Reply::File {
+                name: "settlement-audit.csv",
+                content: self.service.audit_csv(actor, query).await?,
+            });
+        }
+        if let Route::UnmatchedCsv {
+            vendor,
+            cycle_id,
+            preview_id,
+        } = route
+        {
+            let cycle_id = cycle_id
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Error::invalid("周期编号无效"))?;
+            return Ok(Reply::File {
+                name: "settlement-unmatched.csv",
+                content: if vendor {
+                    self.service
+                        .vendor_unmatched_csv(actor, cycle_id, preview_id)
+                        .await?
+                } else {
+                    self.service
+                        .unmatched_bill_csv(actor, cycle_id, preview_id)
+                        .await?
+                },
+            });
+        }
+        let body = if write { body.await? } else { json!({}) };
+        let result = self
+            .dispatch(method, route, query, key, body, identity)
+            .await;
+        if write && result.as_ref().is_err_and(|error| error.status == 409) {
+            self.metrics.conflict();
+        }
+        result.map(Reply::Json)
+    }
     async fn dispatch(
         &self,
         method: &str,
         route: Route<'_>,
         query: &BTreeMap<String, String>,
-        headers: &HeaderMap,
+        key: &str,
         body: Value,
-        identity: (&Value, &str),
+        identity: (&Value, Option<&str>),
     ) -> Result<Value> {
-        let (actor, sid) = identity;
+        let (actor, session) = identity;
         let s = &self.service;
         let scope = query.get("scope").map(String::as_str).unwrap_or("mine");
         let query_fields: &[(&str, &[&str])] = match route {
@@ -481,7 +609,6 @@ impl App {
         let action = entity
             .map(|id| format!("{kind}:{id}"))
             .unwrap_or_else(|| kind.to_owned());
-        let key = header(headers, "Idempotency-Key");
         let replay = s
             .replay_with_raw(actor, key, &action, &payload, raw_dates.as_ref())
             .await?;
@@ -536,7 +663,7 @@ impl App {
                 &payload,
                 raw_dates.as_ref(),
                 prepared,
-                Some(sid),
+                session,
             )
             .await?
         } else {
@@ -547,7 +674,7 @@ impl App {
                 &payload,
                 raw_dates.as_ref(),
                 prepared,
-                Some(sid),
+                session,
             )
             .await?
         };
@@ -555,6 +682,33 @@ impl App {
             self.deletion_wake.notify_one();
         }
         Ok(result)
+    }
+}
+/// One API answer.
+pub enum Reply {
+    Json(Value),
+    /// A CSV download.
+    File {
+        name: &'static str,
+        content: Vec<u8>,
+    },
+}
+impl IntoResponse for Reply {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Json(body) => Json(body).into_response(),
+            Self::File { name, content } => (
+                [
+                    ("Content-Type", "text/csv; charset=utf-8".to_owned()),
+                    (
+                        "Content-Disposition",
+                        format!("attachment; filename=\"{name}\""),
+                    ),
+                ],
+                content,
+            )
+                .into_response(),
+        }
     }
 }
 fn path_id(raw: &str) -> Result<i64> {
@@ -812,11 +966,7 @@ impl<'a> Route<'a> {
     }
 }
 async fn api(State(app): State<App>, request: Request) -> Result<Response> {
-    let _permit = tokio::time::timeout(Duration::from_secs(5), app.requests.acquire())
-        .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .ok_or_else(Error::unavailable)?;
+    let _permit = app.permit().await?;
     let (parts, raw_body) = request.into_parts();
     let method = parts.method.as_str();
     let raw_path = parts.uri.path();
@@ -847,61 +997,7 @@ async fn api(State(app): State<App>, request: Request) -> Result<Response> {
     let query = parse_query(parts.uri.query())?;
     let headers = &parts.headers;
     let (actor, sid) = app.authenticate(headers, method != "GET").await?;
-    if method != "GET" {
-        app.limiter.write(int(&actor, "id")).await?;
-    }
-    if app.config.read_only && method != "GET" {
-        return Err(Error::new(403, "当前实例仅用于只读核验"));
-    }
-    if let Route::AuditCsv = route {
-        let bytes = app.service.audit_csv(&actor, &query).await?;
-        return Ok((
-            [
-                ("Content-Type", "text/csv; charset=utf-8"),
-                (
-                    "Content-Disposition",
-                    "attachment; filename=\"settlement-audit.csv\"",
-                ),
-            ],
-            bytes,
-        )
-            .into_response());
-    }
-    if let Route::UnmatchedCsv {
-        vendor,
-        cycle_id,
-        preview_id,
-    } = route
-    {
-        let cycle_id = cycle_id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| Error::invalid("周期编号无效"))?;
-        let bytes = if vendor {
-            app.service
-                .vendor_unmatched_csv(&actor, cycle_id, preview_id)
-                .await?
-        } else {
-            app.service
-                .unmatched_bill_csv(&actor, cycle_id, preview_id)
-                .await?
-        };
-        return Ok((
-            [
-                ("Content-Type", "text/csv; charset=utf-8"),
-                (
-                    "Content-Disposition",
-                    "attachment; filename=\"settlement-unmatched.csv\"",
-                ),
-            ],
-            bytes,
-        )
-            .into_response());
-    }
-    let body = if method == "GET" {
-        json!({})
-    } else {
+    let body = async {
         let limit = match route {
             Route::CycleBillPreviews(_) | Route::VendorBillPreviews(_) => 20 * 1024 * 1024,
             _ => 1024 * 1024,
@@ -910,18 +1006,14 @@ async fn api(State(app): State<App>, request: Request) -> Result<Response> {
             .await
             .map_err(|_| Error::new(413, "请求内容过大"))?;
         if bytes.is_empty() {
-            json!({})
-        } else {
-            serde_json::from_slice(&bytes).map_err(|_| Error::invalid("请求 JSON 无效"))?
+            return Ok(json!({}));
         }
+        serde_json::from_slice(&bytes).map_err(|_| Error::invalid("请求 JSON 无效"))
     };
-    let result = app
-        .dispatch(method, route, &query, headers, body, (&actor, &sid))
-        .await;
-    if method != "GET" && result.as_ref().is_err_and(|error| error.status == 409) {
-        app.metrics.conflict();
-    }
-    Ok(Json(result?).into_response())
+    let key = header(headers, "Idempotency-Key");
+    app.execute(method, route, &query, key, (&actor, Some(&sid)), body)
+        .await
+        .map(IntoResponse::into_response)
 }
 async fn security(request: Request, next: Next) -> Response {
     let immutable_asset = request

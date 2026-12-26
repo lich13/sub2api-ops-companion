@@ -329,9 +329,7 @@ impl Running {
         for task in self.tasks {
             let _ = task.await;
         }
-        let _ = self.app.service.flush_sync_state().await;
-        self.app.service.source.close().await;
-        self.app.service.store.close().await;
+        self.app.close().await;
     }
 }
 
