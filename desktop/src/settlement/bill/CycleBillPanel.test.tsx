@@ -35,7 +35,6 @@ const CSV = { name: "usage.csv", content: "timestamp,cost\n" };
 const onConfirmed = vi.fn(async () => {});
 const onDraftChange = vi.fn();
 const onWriting = vi.fn();
-const notify = vi.fn();
 
 const billPreview = (overrides: Partial<BillPreview> = {}): BillPreview => ({
   id: "bill-1",
@@ -84,7 +83,7 @@ async function show({
   enabled?: boolean;
 } = {}) {
   await dom.render(
-    <InSettlement value={settlement({ online, enabled, notify })}>
+    <InSettlement value={settlement({ online, enabled })}>
       <CycleBillPanel
         cycle={cycle}
         calculation={detail && calculation(cycle, detail)}
@@ -126,8 +125,7 @@ beforeEach(() => {
   );
   pick.mockReset();
   pick.mockResolvedValue(CSV);
-  for (const mock of [onConfirmed, onDraftChange, onWriting, notify])
-    mock.mockClear();
+  for (const mock of [onConfirmed, onDraftChange, onWriting]) mock.mockClear();
 });
 
 describe("bill of a single cycle", () => {
@@ -337,7 +335,7 @@ describe("bill of a single cycle", () => {
       "/settlement/cycles/10/bill-previews/bill-1/unmatched-export",
     ]);
     expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith("已导出未匹配明细");
+    expect(dom.host!.textContent).toContain("已导出未匹配明细");
 
     bridge.mockRejectedValueOnce(
       new BridgeError({ code: "conflict", status: 409, message: "预览已过期" }),
@@ -345,6 +343,7 @@ describe("bill of a single cycle", () => {
     await click(buttonIn(dom.host!, "导出未匹配明细"));
     await flush();
     expect(alerts()).toEqual(["预览已过期"]);
+    expect(dom.host!.textContent).not.toContain("已导出未匹配明细");
     expect(createObjectURL).toHaveBeenCalledTimes(1);
   });
 

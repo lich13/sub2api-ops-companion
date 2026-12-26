@@ -28,16 +28,17 @@ export function useBillDraft<T>(
   /** Posts a preview of the chosen file, or of the bill already imported. */
   load: (source: BillSource, file: CsvFile | null) => Promise<T>,
 ) {
-  const { enabled, notify } = useSettlement();
+  const { enabled } = useSettlement();
   const [file, setFile] = useState<CsvFile | null>(null);
   const [preview, setPreview] = useState<T | null>(null);
   const [task, setTask] = useState<"" | "preview" | "export" | "write">("");
   const [error, setError] = useState("");
   const [queued, setQueued] = useState<"" | BillSource>("");
+  const [exportedOf, setExportedOf] = useState<T | null>(null);
   const sequence = useRef(0);
   const writing = useRef(false);
-  const latest = useRef({ load, file });
-  latest.current = { load, file };
+  const latest = useRef({ load, file, preview });
+  latest.current = { load, file, preview };
 
   const invalidate = useCallback(() => {
     if (writing.current) return;
@@ -105,22 +106,21 @@ export function useBillDraft<T>(
     [],
   );
 
-  const exportRows = useCallback(
-    async (path: string) => {
-      const token = sequence.current;
-      const current = () => token === sequence.current;
-      setTask("export");
-      setError("");
-      try {
-        if (await exportCsv(path, current)) notify("已导出未匹配明细");
-      } catch (e) {
-        if (current()) setError(errorMessage(e));
-      } finally {
-        if (current()) setTask("");
-      }
-    },
-    [notify],
-  );
+  const exportRows = useCallback(async (path: string) => {
+    const token = sequence.current;
+    const current = () => token === sequence.current;
+    const { preview } = latest.current;
+    setTask("export");
+    setError("");
+    setExportedOf(null);
+    try {
+      if (await exportCsv(path, current)) setExportedOf(preview);
+    } catch (e) {
+      if (current()) setError(errorMessage(e));
+    } finally {
+      if (current()) setTask("");
+    }
+  }, []);
 
   return {
     file,
@@ -138,5 +138,7 @@ export function useBillDraft<T>(
     queue: setQueued,
     write,
     exportRows,
+    /** The rows of this preview were saved. Said in the panel: a toast is hidden behind the sheet. */
+    exported: preview !== null && preview === exportedOf,
   };
 }

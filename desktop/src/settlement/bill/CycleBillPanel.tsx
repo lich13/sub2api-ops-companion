@@ -264,6 +264,11 @@ export function CycleBillPanel({
               放弃本次预览
             </button>
           </div>
+          {bill.exported && (
+            <p className="good-text" role="status">
+              已导出未匹配明细
+            </p>
+          )}
           <button
             type="button"
             className="primary"
