@@ -1,0 +1,117 @@
+.expense-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.expense-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.expense-card > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.expense-card > header strong {
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.expense-card .settlement-status {
+  flex-shrink: 0;
+}
+.expense-amount {
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.expense-card dl {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.expense-card dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.expense-card dt {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.expense-card dd {
+  min-width: 0;
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.expense-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+.expense-members {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.expense-members legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.expense-member {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.expense-member label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: var(--control-h-touch);
+}
+.expense-member label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.expense-member input[type="checkbox"] {
+  flex-shrink: 0;
+  min-height: 0;
+  margin: 0;
+}
+.expense-percent {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.expense-percent input {
+  width: 88px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.expense-total {
+  margin: 0;
+  color: var(--warn);
+  font-size: 12px;
+}
+.expense-total.good-text {
+  color: var(--good);
+}

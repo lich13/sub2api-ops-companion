@@ -638,9 +638,9 @@ function vendorsReply(summary: boolean) {
     vendors: db.vendors.map(({ account_ids, periods, ...vendor }): Vendor => ({
       ...vendor,
       creditor_name: userName(vendor.creditor_id),
-      // The summary carries only what the account view draws: the open period.
+      // The summary carries only what the account view draws: the open period and the latest one.
       periods: periods
-        .filter((p) => !summary || p.status === "open")
+        .filter((p, i) => !summary || p.status === "open" || i === 0)
         .map(period),
       current_members: account_ids.map((id) => ({
         account_id: id,
@@ -661,6 +661,7 @@ function overview(): Overview {
       );
       const calc = open && calculation(open);
       const group = open && periodOf(open);
+      const pending = !!group && !group.period.start_confirmed;
       return {
         id: a.id,
         name: a.name,
@@ -668,12 +669,26 @@ function overview(): Overview {
         kind: a.kind,
         deleted: false,
         profile_version: a.profile_version,
-        cycle: calc?.cycle ?? null,
+        cycle: calc ? { ...calc.cycle, cost_fen: cycleCost(open!) } : null,
         mine: calc?.allocations.find((s) => s.user_id === me.id) ?? null,
         total_consumption: usageTotal(a.usage).toFixed(6),
         record_count: a.records,
         creditor_name: calc?.creditor_name,
-        vendor_id: group ? group.vendor.id : null,
+        vendor_id:
+          db.vendors.find((v) => !v.archived_at && v.account_ids.includes(a.id))
+            ?.id ?? null,
+        ...(group
+          ? {
+              vendor_period: {
+                ...period(group.period),
+                basis: group.period.bill_import_id
+                  ? ("matched_upstream" as const)
+                  : ("local_consumption" as const),
+              },
+              allocation_pending: pending,
+              cost_warning: pending ? "请先确认账号组起点" : null,
+            }
+          : {}),
         display: calc?.display,
         start_mode: open?.start_mode,
         start_lower: open?.start_lower,
@@ -708,11 +723,15 @@ function overview(): Overview {
       v.periods
         .filter((p) => p.status === "open")
         .map((p) => ({
-          id: v.id,
+          id: p.id,
           members: p.member_ids.map((id) => ({
             cycle_id: id,
-            amount_fen: cycleCost(cycle(id)),
-            allocation_pending: false,
+            amount_fen: p.start_confirmed
+              ? (calculation(cycle(id)).allocations.find(
+                  (s) => s.user_id === me.id,
+                )?.amount_fen ?? 0)
+              : null,
+            allocation_pending: !p.start_confirmed,
           })),
         })),
     ),
@@ -1439,6 +1458,14 @@ function write(method: string, parts: string[], body: Body): unknown {
         vendor.account_ids.push(...accountIds);
         open.version += 1;
         record("add_vendor_members", id);
+      } else if (b === "members") {
+        // A settled group takes them in from its next period on.
+        for (const accountId of accountIds) {
+          const target = account(accountId);
+          if (target) target.kind = "paid";
+        }
+        vendor.account_ids.push(...accountIds);
+        record("add_vendor_members", id);
       } else if (b === "renew" && !open) {
         const previous = vendor.periods[0];
         const renewed: FakePeriod = {
@@ -1472,6 +1499,15 @@ function write(method: string, parts: string[], body: Body): unknown {
       } else if (b === "archive") {
         if (open) return reject(409, "账号组还有进行中的周期，不能归档");
         vendor.archived_at = at(0);
+        for (const accountId of vendor.account_ids) {
+          const target = account(accountId);
+          if (target)
+            Object.assign(target, {
+              kind: "unconfigured",
+              profile_version: null,
+            });
+        }
+        vendor.account_ids = [];
         record("archive_vendor", id);
       } else break;
       vendor.version += 1;
@@ -1509,6 +1545,10 @@ function write(method: string, parts: string[], body: Body): unknown {
           creditor_id: Number(body.creditor_id ?? target.creditor_id),
           start: typeof body.start === "string" ? body.start : target.start,
           start_mode: body.start_mode ?? target.start_mode,
+          start_confirmed:
+            body.start === target.start && body.start_mode === target.start_mode
+              ? target.start_confirmed
+              : body.start_mode === "exact",
           ...(body.cost_source === "manual"
             ? { bill_import_id: null, bill_end: null, manual_basis: undefined }
             : {}),
