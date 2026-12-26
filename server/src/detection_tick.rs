@@ -4,11 +4,13 @@ use crate::{
     error::{Error, Result},
     model_detection::Detection,
     model_tests::ACTIVE,
-    model_verdict::{is_downgrade, uses_unified_classify, valid_report},
+    model_verdict::{classify, scored_as_upstream},
     security::safe_error,
 };
 use chrono::Duration;
 use serde_json::{json, Value};
+
+const ADVISORY: &str = "指纹库处于兼容模式，结果仅供参考，未自动处置";
 
 impl Detection {
     pub fn idle_schedule_delay(
@@ -378,32 +380,9 @@ impl Detection {
                 Err(error) => return Err(error),
             };
             value = self.control(id)?;
-            let report = &job["report"];
-            let valid = if crate::model_verdict::relaxed(&job) {
-                matches!(
-                    string(&crate::model_verdict::classify(&job)["outcome"]),
-                    "normal" | "degraded"
-                )
-            } else {
-                job["status"] == "completed" && valid_report(report)
-            };
-            // Historical aggregate summaries alone must never initiate disposition.
-            let confirmed = if uses_unified_classify(&job) {
-                job["automatic_disposition"].is_object()
-                    && crate::model_verdict::classify(&job)["outcome"] == "degraded"
-            } else {
-                valid
-                    && (job["first_group_valid"] == true
-                        && is_downgrade(
-                            string(&job["requested_model"]),
-                            string(&job["first_group_prediction"]),
-                        )
-                        || job["automatic_disposition"]["basis"] == "aggregate"
-                            && is_downgrade(
-                                string(&job["requested_model"]),
-                                string(&report["prediction"]),
-                            ))
-            };
+            let known = classify(&job)["outcome"] != "unavailable";
+            let acts = scored_as_upstream(&job["bank_version"]);
+            let confirmed = job["automatic_disposition"].is_object();
             let triggers = job["triggers"]
                 .as_array()
                 .into_iter()
@@ -414,7 +393,7 @@ impl Detection {
                 &triggers,
                 if confirmed {
                     "confirmed"
-                } else if valid {
+                } else if known {
                     "ignored"
                 } else {
                     "failed"
@@ -422,13 +401,13 @@ impl Detection {
                 if confirmed {
                     if job["automatic_disposition"]["basis"] == "sample_family" {
                         "跨家族采样确认降智"
-                    } else if job["automatic_disposition"]["basis"] == "aggregate" {
-                        "最终汇总确认降智"
                     } else {
-                        "首组指纹确认降智"
+                        "最终汇总确认降智"
                     }
-                } else if valid {
+                } else if known && acts {
                     "未确认降智"
+                } else if known {
+                    ADVISORY
                 } else {
                     job["error"]
                         .as_str()
@@ -477,6 +456,8 @@ impl Detection {
                         recheck_reason
                     } else if confirmed {
                         "仍符合降智特征".into()
+                    } else if known && !acts {
+                        ADVISORY.into()
                     } else {
                         job["error"]
                             .as_str()
@@ -548,12 +529,7 @@ impl Detection {
                 .actions
                 .model_allowed(row, &self.effective_model(value, row)?)
                 .await?;
-            let platform = self.monitor.config.current()?["model_detection_platforms"]
-                [string(&row["platform"])]
-            .clone();
-            let ready = self
-                .bank_ready(platform["engine"] == crate::lm_detector::ENGINE, value)
-                .await?;
+            let ready = self.bank_ready(value).await;
             if !allowed || !ready {
                 self.candidate_rechecks
                     .lock()

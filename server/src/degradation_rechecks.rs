@@ -1,8 +1,8 @@
 use crate::{
-    compat::{datetime, integer, operation_versions, string, truthy},
+    compat::{datetime, integer, operation_versions, string},
     error::{Error, Result},
     model_detection::Detection,
-    model_verdict::{is_downgrade, valid_report},
+    model_verdict::{classify, scored_as_upstream},
     security::safe_error,
 };
 use serde_json::{json, Value};
@@ -12,38 +12,12 @@ pub fn owns_pause(value: &Value) -> bool {
         && value["disposition"]["status"] == "completed"
         && value["disposition"]["schedule_verified"] == true
 }
+/// Whether a recheck may clear the mark.
 pub fn normal_result(job: &Value) -> bool {
-    if crate::model_verdict::uses_unified_classify(job) {
-        return job["automatic"] == true
-            && job["degradation_recheck"] == true
-            && crate::model_verdict::classify(job)["outcome"] == "normal";
-    }
-    let report = &job["report"];
-    let first = string(&job["first_group_prediction"]);
-    let prediction = string(&report["prediction"]);
-    let requested = string(&job["requested_model"]);
-    // Clearing a mark requires both the original first group and the full
-    // report to be normal, plus the complete group/terminal checks below.
-    let groups = job["groups"].as_array();
-    let used = report["used_outputs"].as_i64();
     job["automatic"] == true
         && job["degradation_recheck"] == true
-        && job["status"] == "completed"
-        && job["first_group_valid"] == true
-        && !first.trim().is_empty()
-        && !is_downgrade(requested, first)
-        && valid_report(report)
-        && !is_downgrade(requested, prediction)
-        && used.is_some_and(|n| n >= 1)
-        && !truthy(&job["error_code"])
-        && !truthy(&job["can_retry"])
-        && groups.is_some_and(|groups| {
-            !groups.is_empty()
-                && used == Some(groups.iter().filter(|g| g["status"] == "completed").count() as i64)
-                && groups
-                    .iter()
-                    .all(|g| matches!(string(&g["status"]), "completed" | "skipped"))
-        })
+        && classify(job)["outcome"] == "normal"
+        && scored_as_upstream(&job["bank_version"])
 }
 impl Detection {
     pub fn recheck_target_changed(&self, row: &Value, value: &Value, context: &Value) -> bool {
@@ -79,7 +53,6 @@ impl Detection {
             "model_id": job["requested_model"],
             "engine":job["engine"],"sample_count":job["planned_groups"],"basis":job["classification"]["basis"],
             "prediction": report["prediction"],
-            "first_group_prediction": job["first_group_prediction"],
             "probability": report["probability"],
             "valid_groups": report["used_outputs"],
         });
@@ -148,7 +121,6 @@ impl Detection {
                         "mark_version": verified["version"],
                         "model_id": receipt["model_id"],
                         "prediction": receipt["prediction"],
-                        "first_group_prediction": receipt["first_group_prediction"],
                         "engine":receipt["engine"],"sample_count":receipt["sample_count"],"basis":receipt["basis"],
                         "probability": receipt["probability"],
                         "valid_groups": receipt["valid_groups"],

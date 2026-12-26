@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     model_target,
     model_tests::{ModelTests, ACTIVE},
-    model_verdict::{is_downgrade, valid_report},
+    model_verdict::{classify, scored_as_upstream},
     oauth_monitor::Monitor,
     store::Store,
 };
@@ -237,25 +237,11 @@ impl Detection {
             .copied()
             .or_else(|| parse_datetime(&value["candidate_recheck_at"]))
     }
-    pub(crate) async fn bank_ready(&self, use_lm: bool, control: &Value) -> Result<bool> {
-        if use_lm {
-            Ok(self
-                .tests
-                .lm_bank
-                .load(self.tests.lm_bank.revision()?)
-                .await
-                .is_ok_and(|bank| {
-                    !crate::model_verdict::relaxed(control)
-                        || crate::model_verdict::lm_contains(&bank, control)
-                }))
-        } else {
-            let compiled = self.tests.bank.compiled();
-            Ok(if crate::model_verdict::relaxed(control) {
-                compiled.contains_policy(control)
-            } else {
-                compiled.contains_exact(TARGET)
-            })
-        }
+    pub(crate) async fn bank_ready(&self, control: &Value) -> bool {
+        self.tests.lm_bank.active().await.is_ok_and(|bank| {
+            !crate::model_verdict::relaxed(control)
+                || crate::model_verdict::lm_contains(&bank, control)
+        })
     }
     pub fn audit(&self, event: &str, value: Value) {
         self.actions.audit(event, value);
@@ -319,11 +305,7 @@ impl Detection {
         value["account_id"] = id.into();
         let platform = &config["model_detection_platforms"][string(&row["platform"])];
         value["engine"] = platform["engine"].clone();
-        value["sample_count"] = if platform["engine"] == crate::lm_detector::ENGINE {
-            platform["sample_count"].clone()
-        } else {
-            json!(3)
-        };
+        value["sample_count"] = platform["sample_count"].clone();
         value["last_automatic_started_at"] =
             data["automatic_starts"][id.to_string()]["started_at"].clone();
         value["next_allowed_at"] = Self::next_allowed_in(data, id)?;
@@ -703,21 +685,10 @@ impl Detection {
             .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
         let model = self.effective_model(&value, &row)?;
         let allowed = self.actions.model_allowed(&row, &model).await?;
-        let platform = self.monitor.config.current()?["model_detection_platforms"]
-            [string(&row["platform"])]
-        .clone();
-        let lm = causes == ["scheduled"] && platform["engine"] == crate::lm_detector::ENGINE;
-        let engine = if lm {
-            crate::lm_detector::ENGINE
-        } else {
-            "modeltrace"
-        };
-        let count = if lm {
-            platform["sample_count"].clone()
-        } else {
-            json!(3)
-        };
-        let ready = self.bank_ready(lm, &value).await?;
+        let count = self.monitor.config.current()?["model_detection_platforms"]
+            [string(&row["platform"])]["sample_count"]
+            .clone();
+        let ready = self.bank_ready(&value).await;
         if !allowed || !ready {
             let reason = if !allowed {
                 "所选模型不在当前账号上游模型目录中"
@@ -755,7 +726,8 @@ impl Detection {
                     "model_id": model,
                     "expected_operation_version": operation_versions(&row)["model_test"],
                     "request_id": request,
-                    "concurrency": 1, "engine":engine, "sample_count":count,
+                    "concurrency": 1,
+                    "sample_count": count,
                 }),
                 Some(&json!({
                         "detection_generation": value["generation"],
@@ -788,17 +760,8 @@ impl Detection {
         Ok(job)
     }
     pub async fn verdict(&self, job: &Value, report: &Value) -> Result<Value> {
-        // The runner supplies either the independent first group or the final aggregate.
-        let degraded = if crate::model_verdict::uses_unified_classify(job) {
-            crate::model_verdict::classify(job)["outcome"] == "degraded"
-        } else {
-            valid_report(report)
-                && is_downgrade(
-                    string(&job["requested_model"]),
-                    string(&report["prediction"]),
-                )
-        };
-        if !degraded {
+        let verdict = classify(job);
+        if verdict["outcome"] != "degraded" || !scored_as_upstream(&job["bank_version"]) {
             return Ok(Value::Null);
         }
         let id = integer(&job["account_id"]).ok_or_else(Error::invalid)?;
@@ -806,18 +769,18 @@ impl Detection {
         let row = self.guard(job).await?;
         if job["degradation_recheck"] == true {
             return Ok(
-                json!({"kind":"recheck","status":"still_degraded","mark_cleared":false,"reason":"仍符合降智特征","basis":job["disposition_basis"].as_str().unwrap_or("first_group")}),
+                json!({"kind":"recheck","status":"still_degraded","mark_cleared":false,"reason":"仍符合降智特征","basis":verdict["basis"]}),
             );
         }
         let value = self.control(id)?;
         let mark = self.mark(id)?;
         let mut disposition = json!({
             "status": "pending",
-            "basis": job["disposition_basis"].as_str().unwrap_or("first_group"),
-            "group_indexes": job["classification"]["group_indexes"],
+            "basis": verdict["basis"],
+            "group_indexes": verdict["group_indexes"],
             "engine": job["engine"],
             "sample_count": job["planned_groups"],
-            "group_predictions": job["groups"].as_array().into_iter().flatten().filter(|g|job["classification"]["group_indexes"].as_array().is_some_and(|ids|ids.contains(&g["index"]))).map(|g|json!({"index":g["index"],"prediction":g["report"]["prediction_name"]})).collect::<Vec<_>>(),
+            "group_predictions": job["groups"].as_array().into_iter().flatten().filter(|g|verdict["group_indexes"].as_array().is_some_and(|ids|ids.contains(&g["index"]))).map(|g|json!({"index":g["index"],"prediction":g["report"]["prediction_name"]})).collect::<Vec<_>>(),
             "job_id": job["id"],
             "generation": value["generation"],
             "mark_version": mark["version"],

@@ -2,10 +2,9 @@ use crate::{
     actions::Actions,
     compat::{integer, operation_versions, parse_datetime, string, truthy},
     error::{Error, Result},
-    fingerprint_bank::FingerprintBank,
+    lm_detector::Snapshot,
     model_target,
     model_test_stream::Target,
-    modeltrace,
     store::Store,
 };
 use futures_util::future::BoxFuture;
@@ -23,6 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
 pub const ACTIVE: &[&str] = &["queued", "running", "retrying"];
 pub fn error_text(code: &str) -> &'static str {
     match code {
+        "client_restricted" => "上游限制客户端身份",
         "auth_or_quota" => "认证失败或额度不足",
         "rate_limited" => "账号受到限流",
         "invalid_model_or_request" => "模型不可用或请求不兼容",
@@ -54,29 +54,25 @@ pub(crate) struct Context {
     pub progress: Mutex<serde_json::Map<String, Value>>,
     pub samples: Mutex<BTreeMap<usize, String>>,
     pub challenges: Vec<(usize, String)>,
-    pub bank_version: Value,
-    pub compiled: Arc<modeltrace::CompiledBank>,
-    pub lm: Option<Arc<crate::lm_detector::Snapshot>>,
+    pub lm: Arc<Snapshot>,
     pub row: Value,
     pub owner: Value,
     pub target: Target,
 }
 impl Context {
+    /// Scores samples; what is kept and shown stops at the closest few models.
     pub fn analyze(&self, samples: &BTreeMap<usize, String>) -> Result<Value> {
-        match &self.lm {
-            Some(lm) => lm.analyze(samples, &self.challenges),
-            None => {
-                let outputs = samples.values().cloned().collect::<Vec<_>>();
-                self.compiled.analyze(&outputs, &self.bank_version)
-            }
+        let mut report = self.lm.analyze(samples, &self.challenges)?;
+        if let Some(results) = report["results"].as_array_mut() {
+            results.truncate(5);
         }
+        Ok(report)
     }
 }
 #[derive(Clone)]
 pub struct ModelTests {
     pub actions: Actions,
     pub store: Store,
-    pub bank: FingerprintBank,
     pub lm_bank: crate::lm_detector::Bank,
     pub hooks: Arc<dyn ModelHooks>,
     pub budget: Arc<Semaphore>,
@@ -230,27 +226,13 @@ fn interruption(job: &Value, error: &str, at: Value) -> Value {
     changes
 }
 impl ModelTests {
-    fn check_policy_bank(
-        policy: &Value,
-        bank: &modeltrace::CompiledBank,
-        lm: Option<&crate::lm_detector::Snapshot>,
-    ) -> Result<()> {
-        let present = if let Some(lm) = lm {
-            crate::model_verdict::lm_contains(lm, policy)
-        } else {
-            bank.contains_policy(policy)
-        };
-        if !present {
-            return Err(Error::new(422, "当前检测库无法识别指定的降智模型"));
+    fn check_policy_bank(policy: &Value, lm: &Snapshot) -> Result<()> {
+        if crate::model_verdict::relaxed(policy) && !crate::model_verdict::lm_contains(lm, policy) {
+            return Err(Error::new(422, "当前指纹库无法识别指定的降智模型"));
         }
         Ok(())
     }
-    pub fn new(
-        actions: Actions,
-        bank: FingerprintBank,
-        hooks: Arc<dyn ModelHooks>,
-        budget: Arc<Semaphore>,
-    ) -> Self {
+    pub fn new(actions: Actions, hooks: Arc<dyn ModelHooks>, budget: Arc<Semaphore>) -> Self {
         let store = Store::new(
             actions.settings.data_dir().join("model-test-results.json"),
             json!({"version":1,"accounts":{},"requests":{},"jobs":{}}),
@@ -264,7 +246,6 @@ impl ModelTests {
             ),
             actions,
             store,
-            bank,
             hooks,
             budget,
             clock: Arc::new(chrono::Utc::now),
@@ -552,16 +533,8 @@ impl ModelTests {
         let input = payload()?;
         let payload = input.as_ref();
         let _guard = self.start.lock().await;
-        if automatic.is_some_and(|auto| {
-            payload["tokenizer_probe"] == true
-                || payload["engine"] == crate::lm_detector::ENGINE
-                    && (auto["triggers"] != json!(["scheduled"])
-                        || auto["recovery_context"].is_object())
-        }) {
-            return Err(Error::new(
-                422,
-                "新检测源仅支持手动和定时检测，分词器仅支持手动检测",
-            ));
+        if automatic.is_some() && payload["tokenizer_probe"] == true {
+            return Err(Error::new(422, "分词器仅支持手动检测"));
         }
         let request = string(&payload["request_id"]);
         let model = string(&payload["model_id"]);
@@ -571,11 +544,9 @@ impl ModelTests {
             if old["account_id"] != id
                 || old["requested_model"] != model
                 || old.get("concurrency").unwrap_or(&json!(1)) != &payload["concurrency"]
-                || old.get("engine").unwrap_or(&json!("modeltrace")) != &payload["engine"]
                 || old.get("tokenizer_probe").unwrap_or(&json!(false))
                     != &payload["tokenizer_probe"]
-                || payload["engine"] == crate::lm_detector::ENGINE
-                    && old["planned_groups"] != payload["sample_count"]
+                || old["planned_groups"] != payload["sample_count"]
             {
                 return Err(Error::new(
                     409,
@@ -585,9 +556,6 @@ impl ModelTests {
             return Ok(old);
         }
         let row = model_target::account(&self.actions, id).await?;
-        if row["platform"] != "openai" && payload["engine"] != crate::lm_detector::ENGINE {
-            return Err(Error::new(422, "此平台仅支持 LM Detector"));
-        }
         let conflict = if truthy(&payload["expected_operation_version"]) {
             operation_versions(&row)["model_test"] != payload["expected_operation_version"]
         } else {
@@ -601,16 +569,9 @@ impl ModelTests {
         if automatic.is_some() && policy["generation"] != auto["detection_generation"] {
             return Err(Error::new(409, "检测设置已变化，请重新读取"));
         }
-        let groups = if payload["engine"] == crate::lm_detector::ENGINE {
-            integer(&payload["sample_count"]).unwrap_or(1)
-        } else {
-            integer(&auto["planned_groups"]).unwrap_or(3).clamp(1, 3)
-        } as usize;
-        let lm = if payload["engine"] == crate::lm_detector::ENGINE {
-            Some(self.lm_bank.load(self.lm_bank.revision()?).await?)
-        } else {
-            None
-        };
+        let groups = integer(&payload["sample_count"]).ok_or_else(Error::invalid)?;
+        let lm = self.lm_bank.active().await?;
+        Self::check_policy_bank(&policy, &lm)?;
         let mut job = json!({
             "id": job_id,
             "request_id": request,
@@ -629,31 +590,23 @@ impl ModelTests {
             "duration_ms": 0,
             "error": if conflict {"测试目标已变化，请重新确认"} else {""},
             "report": null,
-            "bank_version": null,
+            "engine": crate::lm_detector::ENGINE,
+            "resource_revision": lm.version["revision"],
+            "bank_version": lm.version,
             "concurrency": payload["concurrency"],
             "trigger_source": if automatic.is_some() {"automatic"} else {"manual"},
             "automatic": automatic.is_some(),
             "triggers": auto["triggers"].as_array().into_iter().flatten().filter_map(|v|v.as_str()).collect::<std::collections::BTreeSet<_>>(),
             "degradation_recheck": auto["degradation_recheck"]==true,
             "planned_groups": groups,
-            "first_group_prediction": null,
-            "first_group_valid": false,
+            "sample_count": groups,
+            "tokenizer_probe": payload["tokenizer_probe"],
             "automatic_disposition": null,
             "target_signature": model_target::signature(&row),
             "owner_signature": model_target::signature(&owner),
             "groups": (0..groups).map(|i|json!({"index":i+1,"status":"queued","attempts":0,"ttft_ms":null,"duration_ms":null,"error":""})).collect::<Vec<_>>()
         });
-        job["engine"] = payload["engine"].clone();
         crate::model_verdict::copy(&policy, &mut job);
-        if crate::model_verdict::relaxed(&policy) {
-            Self::check_policy_bank(&policy, &self.bank.compiled(), lm.as_deref())?;
-        }
-        job["sample_count"] = groups.into();
-        job["tokenizer_probe"] = payload["tokenizer_probe"].clone();
-        if let Some(lm) = lm {
-            job["resource_revision"] = lm.version["revision"].clone();
-            job["bank_version"] = lm.version.clone();
-        }
         for key in [
             "detection_generation",
             "detection_mark_version",
@@ -728,8 +681,7 @@ impl ModelTests {
                 .contains_key(&cleanup_id);
             if has_context
                 && !cleanup.get(&cleanup_id).is_ok_and(|job| {
-                    ACTIVE.contains(&string(&job["status"]))
-                        || job["can_retry"] == true && job["uncertain"] != true
+                    ACTIVE.contains(&string(&job["status"])) || job["can_retry"] == true
                 })
             {
                 cleanup
@@ -781,14 +733,13 @@ impl ModelTests {
         context: Option<Arc<Context>>,
         mut prepared: Option<(Value, Target, Value)>,
     ) -> Result<()> {
-        let prepared_lm = if context.is_none() && crate::model_verdict::is_lm(job) {
-            Some(
-                self.lm_bank
-                    .load(string(&job["resource_revision"]).into())
-                    .await?,
-            )
+        let lm = if let Some(context) = &context {
+            context.lm.clone()
+        } else if let Some(revision) = job["resource_revision"].as_str() {
+            self.lm_bank.load(revision.into()).await?
         } else {
-            None
+            // Queued by a version that ran another detector.
+            self.lm_bank.active().await?
         };
         let id = string(&job["id"]);
         let aid = integer(&job["account_id"]).ok_or_else(Error::internal)?;
@@ -914,24 +865,7 @@ impl ModelTests {
         let context = if let Some(context) = context {
             context
         } else {
-            let lm = prepared_lm;
-            let (bank_version, compiled) = self.bank.compiled_version();
-            if crate::model_verdict::relaxed(job) {
-                Self::check_policy_bank(job, &compiled, lm.as_deref())?;
-            }
-            if job["automatic"] == true
-                && !crate::model_verdict::relaxed(job)
-                && lm.is_none()
-                && !compiled.contains_exact(crate::model_verdict::LEGACY_TARGET)
-            {
-                return Err(Error::new(409, "当前指纹库缺少降智判定模型"));
-            }
-            if job["automatic"] == true
-                && lm.is_none()
-                && !compiled.contains_exact(string(&job["requested_model"]))
-            {
-                eprintln!("model_detection_diagnostic level=debug reason=requested_model_absent");
-            }
+            Self::check_policy_bank(job, &lm)?;
             #[cfg(any(test, feature = "test-fixtures"))]
             let target = {
                 let mut target = target;
@@ -948,15 +882,14 @@ impl ModelTests {
             Arc::new(Context {
                 progress: Mutex::new(Default::default()),
                 samples: Mutex::new(BTreeMap::new()),
-                challenges: if lm.is_some() {
-                    lmfpd::generate_challenges(integer(&job["planned_groups"]).unwrap_or(1) as usize)
-                        .map_err(|_| Error::new(503,"无法生成检测挑战"))?.into_iter().map(|c|(c.expected_count as usize,c.prompt)).collect()
-                } else {
-                    modeltrace::challenges()
-                },
+                challenges: lmfpd::generate_challenges(
+                    integer(&job["planned_groups"]).unwrap_or(1) as usize,
+                )
+                .map_err(|_| Error::new(503, "无法生成检测挑战"))?
+                .into_iter()
+                .map(|c| (c.expected_count as usize, c.prompt))
+                .collect(),
                 lm,
-                bank_version,
-                compiled,
                 row,
                 owner,
                 target,
@@ -980,7 +913,7 @@ impl ModelTests {
         if self.actions.supervisor.is_stopping() {
             return Ok(());
         }
-        let job=self.update(id,json!({"status":"running","started_at":crate::compat::datetime((self.clock)()),"error":"","completed_at":null,"waiting_until":null,"bank_version":context.lm.as_ref().map(|lm|&lm.version).unwrap_or(&context.bank_version),"can_retry":false}))?;
+        let job=self.update(id,json!({"status":"running","started_at":crate::compat::datetime((self.clock)()),"error":"","completed_at":null,"waiting_until":null,"engine":crate::lm_detector::ENGINE,"resource_revision":context.lm.version["revision"],"bank_version":context.lm.version,"can_retry":false}))?;
         self.run(job, context, prepared_row).await
     }
     pub async fn retry_failed(&self, id: &str, request: &str) -> Result<Value> {
@@ -1006,7 +939,7 @@ impl ModelTests {
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned();
-        if job["can_retry"] != true || job["uncertain"] == true || context.is_none() {
+        if job["can_retry"] != true || context.is_none() {
             return Err(Error::new(
                 409,
                 json!({"code":"retry_unavailable","message":"原测试上下文已失效，请重新测试"}),
@@ -1097,7 +1030,12 @@ impl ModelTests {
                 tokenizer = json!({});
             }
             tokenizer["status"] = "cancelled".into();
-            self.update(id,json!({"status":"completed","phase":"finished","tokenizer":tokenizer,"completed_at":crate::compat::datetime((self.clock)()),"can_retry":false}))?;
+            let status = if crate::model_verdict::valid_report(&current["report"]) {
+                "completed"
+            } else {
+                "failed"
+            };
+            self.update(id,json!({"status":status,"phase":"finished","tokenizer":tokenizer,"completed_at":crate::compat::datetime((self.clock)()),"can_retry":false}))?;
             self.contexts
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1105,15 +1043,7 @@ impl ModelTests {
             return Ok(());
         }
         let mut groups = current["groups"].clone();
-        for group in groups.as_array_mut().into_iter().flatten() {
-            if matches!(
-                string(&group["status"]),
-                "queued" | "running" | "receiving" | "retrying" | "analyzing"
-            ) {
-                group["status"] = "cancelled".into();
-                group["retryable"] = false.into();
-            }
-        }
+        crate::model_test_run::cancel_open_groups(&mut groups);
         self.update(id,json!({"status":"cancelled","groups":groups,"error":"测试已停止","completed_at":crate::compat::datetime((self.clock)()),"can_retry":false}))?;
         self.contexts
             .lock()
@@ -1195,20 +1125,17 @@ fn validate_request(payload: &Value, automatic: bool) -> Result<Value> {
         .filter(|n| (1..=3).contains(n))
         .ok_or_else(Error::invalid)?;
     let mut payload = payload.clone();
-    payload["concurrency"] = concurrency.into();
-    let engine = payload
+    // Older clients still name the detector that was removed.
+    if payload
         .get("engine")
-        .and_then(Value::as_str)
-        .unwrap_or("modeltrace");
-    if !matches!(engine, "modeltrace" | "lm_detector")
-        || payload.get("engine").is_some_and(|v| !v.is_string())
+        .is_some_and(|v| v != "modeltrace" && v != crate::lm_detector::ENGINE)
     {
         return Err(Error::invalid());
     }
     let count = payload
         .get("sample_count")
         .map(Value::as_i64)
-        .unwrap_or(Some(if engine == "lm_detector" { 1 } else { 3 }))
+        .unwrap_or(Some(1))
         .filter(|n| matches!(n, 1 | 3))
         .ok_or_else(Error::invalid)?;
     let tokenizer = payload
@@ -1216,11 +1143,9 @@ fn validate_request(payload: &Value, automatic: bool) -> Result<Value> {
         .map(Value::as_bool)
         .unwrap_or(Some(false))
         .ok_or_else(Error::invalid)?;
-    if engine == "modeltrace" && (count != 3 || tokenizer) {
-        return Err(Error::new(422, "此选项仅适用于 LM Detector"));
-    }
-    payload["engine"] = engine.to_owned().into();
+    payload["engine"] = crate::lm_detector::ENGINE.into();
     payload["sample_count"] = count.into();
+    payload["concurrency"] = concurrency.min(count).into();
     payload["tokenizer_probe"] = tokenizer.into();
     Ok(payload)
 }

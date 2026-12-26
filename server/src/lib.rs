@@ -19,7 +19,12 @@ pub(crate) mod detection_schedule;
 pub(crate) mod detection_tick;
 pub mod error;
 pub mod error_evidence;
-pub mod fingerprint_bank;
+// Only what lm_detector still reads by this path; to move there.
+pub(crate) mod fingerprint_bank {
+    use std::time::Duration;
+    pub(crate) const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+    pub(crate) const IDLE_MATRIX_TTL: Duration = Duration::from_secs(15 * 60);
+}
 pub mod keepalive;
 pub(crate) mod key_quota;
 pub mod lm_detector;
@@ -32,7 +37,6 @@ pub(crate) mod model_test_run;
 pub mod model_test_stream;
 pub mod model_tests;
 pub mod model_verdict;
-pub mod modeltrace;
 pub mod oauth_admission;
 pub mod oauth_daily;
 pub(crate) mod oauth_early_reset;

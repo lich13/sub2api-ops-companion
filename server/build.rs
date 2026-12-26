@@ -97,41 +97,6 @@ fn main() {
     )
     .expect("lm-detector-meta.rs output");
 
-    println!("cargo:rerun-if-changed=resources/modeltrace/manifest.json");
-    println!("cargo:rerun-if-changed=resources/modeltrace/unified_bank.json");
-    let mt_manifest: Value = serde_json::from_slice(
-        &fs::read("resources/modeltrace/manifest.json").expect("ModelTrace manifest"),
-    )
-    .expect("valid ModelTrace manifest");
-    let mt_raw =
-        fs::read("resources/modeltrace/unified_bank.json").expect("ModelTrace unified_bank.json");
-    let mt_sha256 = format!("{:x}", Sha256::digest(&mt_raw));
-    assert_eq!(
-        mt_manifest["files"]["bank"]["sha256"].as_str(),
-        Some(mt_sha256.as_str()),
-        "ModelTrace unified_bank.json checksum"
-    );
-    let mt_parsed: Value =
-        serde_json::from_slice(&mt_raw).expect("valid ModelTrace unified_bank.json");
-    assert_eq!(
-        mt_parsed["schema"].as_str(),
-        Some("robust-number-fingerprint-bank"),
-        "ModelTrace schema"
-    );
-    let mt_built_at = mt_parsed["built_at"].as_str().expect("ModelTrace built_at");
-    fs::write(
-        output.join("modeltrace-unified-bank.json.gz"),
-        gzip_bytes(&mt_raw),
-    )
-    .expect("modeltrace-unified-bank.json.gz output");
-    fs::write(
-        output.join("modeltrace-meta.rs"),
-        format!(
-            "const BUNDLED_MODELTRACE_SHA256: &str = {mt_sha256:?};\nconst BUNDLED_MODELTRACE_BUILT_AT: &str = {mt_built_at:?};\n"
-        ),
-    )
-    .expect("modeltrace-meta.rs output");
-
     println!("cargo:rerun-if-changed=resources/sub2api-config.json");
     let config_raw =
         fs::read("resources/sub2api-config.json").expect("sub2api-config.json resource");

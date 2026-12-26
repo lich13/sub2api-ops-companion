@@ -547,9 +547,7 @@ impl crate::model_tests::ModelTests {
         use futures_util::{stream::FuturesUnordered, StreamExt};
         use std::time::{Duration, Instant};
 
-        let Some(snapshot) = context.lm.clone() else {
-            return Ok(());
-        };
+        let snapshot = context.lm.clone();
         let id = string(&job["id"]);
         let client = context
             .target

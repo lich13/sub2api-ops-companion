@@ -72,15 +72,10 @@ impl From<&fs::Metadata> for FileStamp {
     }
 }
 
-enum Defaults {
-    Eager(Arc<Value>),
-    Lazy(fn() -> Value),
-}
-
 struct Inner {
     path: PathBuf,
     lock_path: PathBuf,
-    defaults: Defaults,
+    defaults: Arc<Value>,
     default_revision: u64,
     existed: AtomicBool,
     lock_persisted: AtomicBool,
@@ -118,29 +113,6 @@ impl Store {
         Self::with_lock(path, lock_path, defaults, validate)
     }
 
-    pub(crate) fn new_lazy(
-        path: impl Into<PathBuf>,
-        defaults: fn() -> Value,
-        validate: Validator,
-    ) -> Self {
-        let path = path.into();
-        let lock_path = path.with_extension("lock");
-        let existed = path.exists() || lock_indicates_persisted(&lock_path);
-        Self(Arc::new(Inner {
-            path,
-            lock_path,
-            defaults: Defaults::Lazy(defaults),
-            default_revision: next_cache_revision(),
-            existed: AtomicBool::new(existed),
-            lock_persisted: AtomicBool::new(false),
-            mutex: Mutex::new(()),
-            validate,
-            load: |_| Ok(false),
-            cache: Mutex::new(None),
-            wake: tokio::sync::Notify::new(),
-        }))
-    }
-
     pub fn with_lock(
         path: PathBuf,
         lock_path: PathBuf,
@@ -161,7 +133,7 @@ impl Store {
         Self(Arc::new(Inner {
             path,
             lock_path,
-            defaults: Defaults::Eager(Arc::new(defaults)),
+            defaults: Arc::new(defaults),
             default_revision: next_cache_revision(),
             existed: AtomicBool::new(existed),
             lock_persisted: AtomicBool::new(false),
@@ -178,24 +150,12 @@ impl Store {
         Self::new(path, defaults, valid_policy)
     }
 
-    fn default_value(&self) -> Arc<Value> {
-        match &self.0.defaults {
-            Defaults::Eager(doc) => doc.clone(),
-            Defaults::Lazy(build) => Arc::new(build()),
-        }
-    }
-
     pub fn path(&self) -> &Path {
         &self.0.path
     }
 
     pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.0.wake.notified()
-    }
-    pub(crate) fn evict_cache(&self) {
-        if let Ok(mut cache) = self.0.cache.lock() {
-            *cache = None;
-        }
     }
 
     /// Immutable snapshots outlive the cache lock and remain stable after a write.
@@ -233,7 +193,7 @@ impl Store {
                     && !self.0.existed.load(Ordering::Acquire)
                     && (under_lock || !self.0.lock_path.exists()) =>
             {
-                return Ok((self.0.default_revision, self.default_value(), false));
+                return Ok((self.0.default_revision, self.0.defaults.clone(), false));
             }
             Err(_) => {
                 *self.0.cache.lock().map_err(|_| Error::internal())? = None;
@@ -268,7 +228,7 @@ impl Store {
                         }
                     }
                 }
-                Ok((self.0.default_revision, self.default_value(), false))
+                Ok((self.0.default_revision, self.0.defaults.clone(), false))
             }
             Err(_) => Err(Error::new(503, "无法读取控制状态文件")),
         }

@@ -4,33 +4,63 @@ use crate::{
     model_target,
     model_test_stream::{self, Failure, Progress},
     model_tests::{error_text, Context, ModelTests},
-    model_verdict::{diagnose_prediction, is_downgrade, valid_report},
+    model_verdict::{classify, scored_as_upstream, valid_report},
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 
-struct CompletedSample {
-    index: usize,
-    started: Instant,
-    diagnostics: Value,
-}
 struct Run {
     groups: Mutex<Vec<Value>>,
     returned: Mutex<BTreeSet<String>>,
     attempts: AtomicUsize,
-    early: AtomicBool,
     fatal: Mutex<Option<Failure>>,
-    disposition: Mutex<Value>,
     analysis: tokio::sync::Mutex<()>,
     started: Instant,
+}
+impl Run {
+    fn stopped(&self) -> bool {
+        self.fatal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+}
+/// Closes what a stop leaves open. What became of a request in flight is not known.
+pub(crate) fn cancel_open_groups(groups: &mut Value) {
+    for group in groups.as_array_mut().into_iter().flatten() {
+        let status = string(&group["status"]);
+        if matches!(
+            status,
+            "queued" | "running" | "receiving" | "retrying" | "analyzing"
+        ) {
+            let uncertain = matches!(status, "running" | "receiving");
+            group["status"] = "cancelled".into();
+            group["retryable"] = false.into();
+            group["uncertain"] = uncertain.into();
+        }
+    }
+}
+async fn score(
+    context: &Arc<Context>,
+    samples: BTreeMap<usize, String>,
+) -> std::result::Result<Value, Failure> {
+    let context = context.clone();
+    match crate::supervision::join(tokio::task::spawn_blocking(move || {
+        context.analyze(&samples)
+    }))
+    .await
+    {
+        Ok(Ok(report)) => Ok(report),
+        _ => Err(Failure::new("internal_error", false)),
+    }
 }
 impl ModelTests {
     fn group(&self, id: &str, run: &Run, index: usize, changes: Value) -> Result<()> {
@@ -59,17 +89,29 @@ impl ModelTests {
         &self,
         job: Value,
         context: Arc<Context>,
-        mut prepared_row: Option<Value>,
+        prepared_row: Option<Value>,
     ) -> Result<()> {
         let id = string(&job["id"]);
         let aid = integer(&job["account_id"]).ok_or_else(Error::internal)?;
+        let mut groups = job["groups"]
+            .as_array()
+            .cloned()
+            .ok_or_else(Error::internal)?;
+        // A retry sends the groups put back in the queue, and one whose sample
+        // did not outlive a restart. The other failures are final.
+        let pending = {
+            let samples = context.samples.lock().unwrap_or_else(|e| e.into_inner());
+            (0..groups.len())
+                .filter(|index| {
+                    groups[*index]["status"] != "failed" && !samples.contains_key(index)
+                })
+                .collect::<Vec<_>>()
+        };
+        for index in &pending {
+            groups[*index]["expected"] = context.challenges[*index].0.into();
+        }
         let run = Arc::new(Run {
-            groups: Mutex::new(
-                job["groups"]
-                    .as_array()
-                    .cloned()
-                    .ok_or_else(Error::internal)?,
-            ),
+            groups: Mutex::new(groups),
             returned: Mutex::new(
                 job["returned_models"]
                     .as_array()
@@ -79,9 +121,7 @@ impl ModelTests {
                     .collect(),
             ),
             attempts: AtomicUsize::new(0),
-            early: AtomicBool::new(false),
             fatal: Mutex::new(None),
-            disposition: Mutex::new(Value::Null),
             analysis: tokio::sync::Mutex::new(()),
             started: Instant::now(),
         });
@@ -92,171 +132,103 @@ impl ModelTests {
         let group_slots = Arc::new(tokio::sync::Semaphore::new(
             integer(&job["concurrency"]).unwrap_or(1).clamp(1, 3) as usize,
         ));
-        let mut pending = (0..integer(&job["planned_groups"]).unwrap_or(3).clamp(1, 3) as usize)
-            .filter(|index| {
-                !context
-                    .samples
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains_key(index)
-            })
-            .collect::<Vec<_>>();
-        if job["automatic"] == true && !pending.is_empty() {
-            let index = pending.remove(0);
-            self.sample(
-                &job,
-                context.clone(),
-                run.clone(),
-                index,
-                &client,
-                group_slots.clone(),
-                prepared_row.take(),
-            )
-            .await?;
-        }
-        if !run.early.load(Ordering::Acquire)
-            && run
-                .fatal
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_none()
         {
-            let mut children = FuturesUnordered::new();
-            for index in pending {
-                children.push(self.sample(
-                    &job,
-                    context.clone(),
-                    run.clone(),
-                    index,
-                    &client,
-                    group_slots.clone(),
-                    prepared_row.clone(),
-                ));
-            }
+            let mut children = pending
+                .into_iter()
+                .map(|index| {
+                    self.sample(
+                        &job,
+                        context.clone(),
+                        run.clone(),
+                        index,
+                        &client,
+                        group_slots.clone(),
+                        prepared_row.clone(),
+                    )
+                })
+                .collect::<FuturesUnordered<_>>();
             while let Some(result) = children.next().await {
                 result?;
-                if run.early.load(Ordering::Acquire)
-                    || run
-                        .fatal
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                {
+                if run.stopped() {
                     break;
                 }
             }
         }
-        let early = run.early.load(Ordering::Acquire);
         let fatal = run.fatal.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut groups = run.groups.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for group in &mut groups {
-            if matches!(
-                string(&group["status"]),
-                "queued" | "running" | "receiving" | "retrying" | "analyzing"
-            ) {
-                group["status"] = if early { "skipped" } else { "cancelled" }.into();
-            }
-        }
+        let mut groups = json!(*run.groups.lock().unwrap_or_else(|e| e.into_inner()));
+        cancel_open_groups(&mut groups);
         let mut current = self.get(id)?;
-        let samples = context
-            .samples
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len();
-        let mut disposition = run
-            .disposition
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let any = |test: fn(&Value) -> bool| groups.as_array().into_iter().flatten().any(test);
         let retryable = fatal.is_none()
-            && !early
-            && groups.iter().any(|g| {
-                g["retryable"] == true && g["status"] == "failed" && g["uncertain"] != true
-            });
-        let status = if fatal.is_some() || samples == 0 && !early {
-            "failed"
-        } else {
+            && any(|g| g["status"] == "failed" && g["retryable"] == true && g["uncertain"] != true);
+        let uncertain = any(|g| g["uncertain"] == true);
+        let status = if fatal.is_none() && valid_report(&current["report"]) {
             "completed"
+        } else {
+            "failed"
         };
-        if crate::model_verdict::uses_unified_classify(&current) {
-            let mut finished = current.clone();
-            finished["status"] = status.into();
-            finished["groups"] = json!(groups);
-            finished["can_retry"] = retryable.into();
-            finished["uncertain"] = fatal.as_ref().is_some_and(|f| f.uncertain).into();
-            finished["error_code"] = json!(fatal.as_ref().map(|f| f.code));
-            let verdict = crate::model_verdict::classify(&finished);
-            current["classification"] = verdict.clone();
-            current["groups"] = json!(groups);
-            if current["automatic"] == true && verdict["outcome"] == "degraded" {
-                finished["classification"] = verdict.clone();
-                finished["disposition_basis"] = verdict["basis"].clone();
-                disposition = self.hooks.verdict(finished,current["report"].clone()).await
-                    .unwrap_or_else(|error|json!({"status":"overridden","reason":crate::security::safe_error(&error.detail,200)}));
-                if disposition.is_object() {
-                    disposition["basis"] = verdict["basis"].clone();
-                    disposition["group_indexes"] = verdict["group_indexes"].clone();
+        let (error, error_code) = if status == "completed" {
+            (json!(""), Value::Null)
+        } else if let Some(fatal) = &fatal {
+            (error_text(fatal.code).into(), fatal.code.into())
+        } else if let Some(group) = groups
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|g| g["status"] == "failed")
+        {
+            (group["error"].clone(), group["error_code"].clone())
+        } else {
+            (
+                "有效样本不足，无法识别".into(),
+                "model_analysis_insufficient".into(),
+            )
+        };
+        current["status"] = status.into();
+        current["groups"] = groups;
+        current["classification"] = classify(&current);
+        let mut disposition = Value::Null;
+        if current["automatic"] == true
+            && current["classification"]["outcome"] == "degraded"
+            && scored_as_upstream(&current["bank_version"])
+        {
+            disposition = self
+                .hooks
+                .verdict(current.clone(), current["report"].clone())
+                .await
+                .unwrap_or_else(|error| {
+                    json!({"status":"overridden","reason":crate::security::safe_error(&error.detail,200)})
+                });
+            if disposition.is_object() {
+                for key in ["basis", "group_indexes"] {
+                    disposition[key] = current["classification"][key].clone();
                 }
             }
         }
-        if !crate::model_verdict::uses_unified_classify(&current)
-            && status == "completed"
-            && current["automatic"] == true
-            && crate::model_tests::ACTIVE.contains(&string(&current["status"]))
-            && !truthy(&disposition)
-            && !truthy(&current["automatic_disposition"])
-            && valid_report(&current["report"])
-            && is_downgrade(
-                string(&current["requested_model"]),
-                string(&current["report"]["prediction"]),
-            )
-        {
-            let mut verdict_job = current.clone();
-            verdict_job["disposition_basis"] = "aggregate".into();
-            disposition = self.hooks.verdict(verdict_job, current["report"].clone()).await
-                .unwrap_or_else(|error| json!({"status":"overridden","reason":crate::security::safe_error(&error.detail,200)}));
-            if disposition.is_object() {
-                disposition["basis"] = "aggregate".into();
-            }
-        }
-        let error = if let Some(fatal) = &fatal {
-            error_text(fatal.code)
-        } else if truthy(&current["report"]) {
-            ""
-        } else {
-            "有效样本不足，无法识别"
-        };
         let reason = if truthy(&disposition) {
             "automatic_degradation"
-        } else if early {
-            "confidence_99"
         } else if fatal.is_some() {
             "fatal_error"
         } else {
             "samples_finished"
         };
-        let probe = current["tokenizer_probe"] == true
-            && fatal.is_none()
-            && groups
-                .iter()
-                .all(|g| g["status"] == "completed" && g["transport_complete"] == true);
-        let mut changes = json!({
+        let probe =
+            current["tokenizer_probe"] == true && fatal.is_none() && !truthy(&current["tokenizer"]);
+        let changes = json!({
             "status": if probe { "running" } else { status },
             "phase": if probe { "tokenizer" } else { "finished" },
             "error": error,
-            "error_code": fatal.as_ref().map(|f|f.code),
-            "uncertain": fatal.as_ref().is_some_and(|f|f.uncertain),
+            "error_code": error_code,
+            "uncertain": uncertain,
             "can_retry": retryable,
             "completion_reason": reason,
             "automatic_disposition": disposition,
-            "groups": groups,
+            "classification": current["classification"],
+            "groups": current["groups"],
             "completed_at": crate::compat::datetime((self.clock)()),
             "duration_ms": run.started.elapsed().as_millis(),
             "attempts": run.attempts.load(Ordering::Acquire),
         });
-        if let Some(classification) = current.get("classification") {
-            changes["classification"] = classification.clone();
-        }
         self.update(id, changes)?;
 
         if probe {
@@ -330,7 +302,7 @@ impl ModelTests {
                     &run,
                     index,
                     json!({
-                        "status":"failed", "error":error_text(failure.code), "retryable":false,
+                        "status":"failed", "error":error_text(failure.code), "error_code":failure.code, "retryable":false,
                         "uncertain":failure.uncertain, "duration_ms":started.elapsed().as_millis()
                     }),
                 )?;
@@ -358,9 +330,8 @@ impl ModelTests {
     ) -> std::result::Result<(), Failure> {
         let internal = |_: Error| Failure::new("internal_error", false);
         let id = string(&job["id"]);
-        let aid =
-            integer(&job["account_id"]).ok_or_else(|| Failure::new("invalid_account", false))?;
-        let (expected, prompt) = &context.challenges[index];
+        let aid = integer(&job["account_id"]).ok_or_else(|| internal(Error::internal()))?;
+        let prompt = &context.challenges[index].1;
         for attempt in 0..3 {
             let permit = match group_slots.clone().try_acquire_owned() {
                 Ok(permit) => permit,
@@ -373,18 +344,9 @@ impl ModelTests {
                         .map_err(|_| Failure::new("internal_error", false))?
                 }
             };
-            if run.early.load(Ordering::Acquire)
-                || run
-                    .fatal
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-            {
+            if run.stopped() {
                 return Ok(());
             }
-            // ModelTrace keeps the caller's 1–3 sample concurrency, within its
-            // two-job limit and the shared task budget. Native connection
-            // probes have a separate configurable recovery-test limit.
             let prepared = prepared_row.is_some();
             let latest = if job["automatic"] == true {
                 self.hooks
@@ -430,8 +392,11 @@ impl ModelTests {
                     "status": "running",
                     "attempts": attempt+1,
                     "error": "",
+                    "error_code": null,
                     "ttft_ms": null,
                     "retryable": false,
+                    "uncertain": false,
+                    "report": null,
                     "started_at": crate::compat::datetime((self.clock)()),
                     "diagnostics": {},
                 }),
@@ -458,7 +423,6 @@ impl ModelTests {
                 model_test_stream::execute(
                     &context.target,
                     prompt,
-                    *expected,
                     client,
                     Some(callback),
                     &mut diagnostics,
@@ -484,47 +448,35 @@ impl ModelTests {
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(model);
                     }
-                    context
-                        .samples
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(index, text);
                     return self
-                        .analyze_sample(
-                            job,
-                            context,
-                            run,
-                            CompletedSample {
-                                index,
-                                started,
-                                diagnostics,
-                            },
-                        )
+                        .analyze_sample(job, context, run, index, text, started, diagnostics)
                         .await;
                 }
                 Err(failure) => {
-                    let retryable = failure.retryable && !failure.uncertain;
-                    let mut changes = json!({
-                        "error": error_text(failure.code),
-                        "retryable": retryable,
-                        "uncertain": failure.uncertain,
-                        "diagnostics":diagnostics,
-                    });
-                    changes["status"] = if retryable && attempt < 2 {
-                        "retrying"
-                    } else {
-                        "failed"
-                    }
-                    .into();
-                    changes["duration_ms"] = json!(started.elapsed().as_millis());
-                    self.group(id, &run, index, changes).map_err(internal)?;
-
                     // A missing terminal can represent a billed request. Only a
-                    // definite upstream rejection is eligible for the old retry loop.
-                    if failure.uncertain || !failure.retryable {
+                    // definite upstream rejection is sent again.
+                    let retryable = failure.retryable && !failure.uncertain;
+                    let again = retryable && attempt < 2;
+                    self.group(
+                        id,
+                        &run,
+                        index,
+                        json!({
+                            "status": if again { "retrying" } else { "failed" },
+                            "error": error_text(failure.code),
+                            "error_code": failure.code,
+                            "retryable": retryable,
+                            "uncertain": failure.uncertain,
+                            "diagnostics": diagnostics,
+                            "duration_ms": started.elapsed().as_millis(),
+                        }),
+                    )
+                    .map_err(internal)?;
+                    // Other failures end this group alone.
+                    if matches!(failure.code, "client_restricted" | "internal_error") {
                         return Err(failure);
                     }
-                    if attempt == 2 {
+                    if !again {
                         return Ok(());
                     }
                 }
@@ -534,158 +486,72 @@ impl ModelTests {
         }
         Ok(())
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A received sample is recorded with its own timing and diagnostics"
+    )]
     async fn analyze_sample(
         &self,
         job: &Value,
         context: Arc<Context>,
         run: Arc<Run>,
-        sample: CompletedSample,
+        index: usize,
+        text: String,
+        started: Instant,
+        diagnostics: Value,
     ) -> std::result::Result<(), Failure> {
-        let CompletedSample {
-            index,
-            started,
-            diagnostics,
-        } = sample;
         let id = string(&job["id"]);
         let internal = |_: Error| Failure::new("internal_error", false);
-        let error = match string(&diagnostics["end_reason"]) {
-            "max_output_tokens" | "max_tokens" | "length" => "达到输出预算，已保留收到的样本",
-            "content_filter" => "上游内容过滤，已保留收到的样本",
-            _ => "",
-        };
         self.group(
             id,
             &run,
             index,
-            json!({
-                "status":"analyzing", "duration_ms":started.elapsed().as_millis(), "error":error,
-                "diagnostics":diagnostics
-            }),
+            json!({"status":"analyzing","duration_ms":started.elapsed().as_millis(),"diagnostics":diagnostics}),
         )
         .map_err(internal)?;
         let _analysis = run.analysis.lock().await;
         let analysis_started = Instant::now();
-        let samples = context
-            .samples
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let completed_groups = samples.len();
-        // With one sample the aggregate is already its independent report.
-        let independent_sample = (completed_groups > 1
-            && (context.lm.is_some() || index == 0 && job["automatic"] == true))
-            .then(|| BTreeMap::from([(index, samples[&index].clone())]));
-        let scorer = context.clone();
-        let report = crate::supervision::join(tokio::task::spawn_blocking(move || {
-            scorer.analyze(&samples)
-        }))
-        .await;
-        let report = match report {
-            Ok(Ok(report)) => report,
-            _ => {
-                self.group(
-                    id,
-                    &run,
-                    index,
-                    json!({"status":"completed","error":"样本已完成，本地分析失败","transport_complete":matches!(string(&diagnostics["end_reason"]),"completed"|"stop"|"done"|"end_turn"|"stop_sequence"|"message_stop")}),
-                )
-                .map_err(internal)?;
-                return Ok(());
-            }
-        };
-        if job["automatic"] == true {
-            diagnose_prediction(
-                string(&job["requested_model"]),
-                string(&report["prediction"]),
-            );
-        }
-        // Retried first groups must be scored independently even
-        // when later groups already contributed to the aggregate.
-        let independent = if let Some(one) = independent_sample {
-            let scorer = context.clone();
-            match crate::supervision::join(tokio::task::spawn_blocking(move || {
-                scorer.analyze(&one)
-            }))
-            .await
-            {
-                Ok(Ok(report)) => report,
-                _ if context.lm.is_some() => Value::Null,
-                Ok(Err(error)) => return Err(internal(error)),
-                Err(_) => return Err(Failure::new("internal_error", false)),
-            }
-        } else {
-            report.clone()
-        };
-        let first = independent.clone();
-        let group_result = json!({
-            "status":"completed", "duration_ms":started.elapsed().as_millis(), "analysis_ms":analysis_started.elapsed().as_millis(),
-            "error": if context.lm.is_some() && independent.is_null() { "样本已完成，本地分析失败" } else { error },
-            "report": if context.lm.is_some() { independent } else { Value::Null },
-            "transport_complete": matches!(string(&diagnostics["end_reason"]),"completed"|"stop"|"done"|"end_turn"|"stop_sequence"|"message_stop"),
-        });
-        let current = self.get(id).map_err(internal)?;
-        let first_group_valid = if index == 0 {
-            valid_report(&first)
-        } else {
-            truthy(&current["first_group_valid"])
-        };
-        let first_group_prediction = if index == 0 {
-            &first["prediction"]
-        } else {
-            &current["first_group_prediction"]
-        };
-        {
-            let mut groups = run.groups.lock().unwrap_or_else(|e| e.into_inner());
-            groups[index]
-                .as_object_mut()
-                .ok_or_else(|| internal(Error::internal()))?
-                .extend(group_result.as_object().unwrap().clone());
-            self.update(id, json!({
-            "groups": *groups,
-            "attempts": run.attempts.load(Ordering::Acquire),
-            "duration_ms": run.started.elapsed().as_millis(),
-            "completed_groups": completed_groups,
-            "valid_groups": integer(&report["used_outputs"]).unwrap_or(0),
-            "returned_models": run.returned.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        let report = score(&context, BTreeMap::from([(index, text.clone())])).await?;
+        let valid = valid_report(&report);
+        let mut group = json!({
+            "status": if valid { "completed" } else { "failed" },
+            "error": if valid { "" } else { "样本未通过 LM Detector 校验，请查看评分诊断" },
+            "error_code": (!valid).then_some("model_analysis_insufficient"),
+            "retryable": !valid,
+            "transport_complete": matches!(
+                string(&diagnostics["end_reason"]),
+                "completed" | "stop" | "done" | "end_turn" | "stop_sequence" | "message_stop"
+            ),
             "report": report,
-            "first_group_valid": first_group_valid,
-            "first_group_prediction": first_group_prediction,
-            "first_group_probability": if index == 0 { &first["probability"] } else { &current["first_group_probability"] },
-        })).map_err(internal)?;
+        });
+        let mut changes = json!({
+            "attempts": run.attempts.load(Ordering::Acquire),
+            "returned_models": *run.returned.lock().unwrap_or_else(|e| e.into_inner()),
+        });
+        // Only samples that passed on their own make up the aggregate.
+        if valid {
+            let samples = {
+                let mut samples = context.samples.lock().unwrap_or_else(|e| e.into_inner());
+                samples.insert(index, text);
+                samples.clone()
+            };
+            changes["completed_groups"] = samples.len().into();
+            changes["valid_groups"] = samples.len().into();
+            changes["report"] = if samples.len() > 1 {
+                score(&context, samples).await?
+            } else {
+                group["report"].clone()
+            };
         }
-        if context.lm.is_none()
-            && !crate::model_verdict::relaxed(job)
-            && index == 0
-            && job["automatic"] == true
-            && valid_report(&first)
-            && is_downgrade(
-                string(&job["requested_model"]),
-                string(&first["prediction"]),
-            )
-        {
-            run.early.store(true, Ordering::Release);
-            let disposition = self
-                .hooks
-                .verdict(self.get(id).map_err(internal)?, first)
-                .await
-                .unwrap_or_else(|error| {
-                    json!({
-                        "status": "overridden",
-                        "basis": "first_group",
-                        "reason": crate::security::safe_error(&error.detail, 200),
-                    })
-                });
-
-            *run.disposition.lock().unwrap_or_else(|e| e.into_inner()) = disposition.clone();
-        }
-        if context.lm.is_none()
-            && !crate::model_verdict::relaxed(job)
-            && report["probability"]
-                .as_f64()
-                .is_some_and(|value| value >= 0.99)
-        {
-            run.early.store(true, Ordering::Release);
-        }
-        Ok(())
+        group["analysis_ms"] = json!(analysis_started.elapsed().as_millis());
+        group["duration_ms"] = json!(started.elapsed().as_millis());
+        changes["duration_ms"] = json!(run.started.elapsed().as_millis());
+        let mut groups = run.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups[index]
+            .as_object_mut()
+            .ok_or_else(|| internal(Error::internal()))?
+            .extend(group.as_object().unwrap().clone());
+        changes["groups"] = json!(*groups);
+        self.update(id, changes).map(|_| ()).map_err(internal)
     }
 }
