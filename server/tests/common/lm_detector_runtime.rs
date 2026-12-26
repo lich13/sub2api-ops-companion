@@ -126,18 +126,11 @@ async fn lm_response(State(state): State<Arc<LmState>>, request: Request) -> Res
         if state.mode == 6 && n == 2 {
             state.release.acquire().await.unwrap().forget();
         }
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../tests/contracts/lm-detector/analyze.json"
-        ))
-        .unwrap();
         (
             if state.mode == 4 {
                 "1, 2, 3".to_owned()
             } else {
-                fixture["cases"][0]["outputs"][n % 3]["text"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
+                sample(n % 3)
             },
             200,
         )
@@ -172,13 +165,13 @@ async fn start(
     let row = h.runtime.actions.account(id, None).await.unwrap();
     h.runtime.tests.start(id,&json!({"model_id":"gpt-6-luna","expected_version":account_version(&row),"request_id":uuid::Uuid::new_v4().simple().to_string(),"engine":"lm_detector","sample_count":count,"tokenizer_probe":probe,"concurrency":concurrency}),None).await.unwrap()
 }
-fn platform(h: &RuntimeHarness, engine: &str, count: usize) {
+fn platform(h: &RuntimeHarness, count: usize) {
     h.runtime
         .config
         .oauth
         .transaction(|v| {
             v["model_detection_platforms"] =
-                json!({"openai":{"engine":engine,"sample_count":count}});
+                json!({"openai":{"engine":"lm_detector","sample_count":count}});
             v["model_detection_model_id"] = "gpt-6-luna".into();
             Ok(())
         })
@@ -258,8 +251,12 @@ async fn lm_manual_counts_tokenizer_missing_usage_drift_and_invalid_ranking() {
         let result = h.wait_for_terminal(job["id"].as_str().unwrap()).await;
         assert_eq!(result["engine"], "lm_detector");
         assert_eq!(result["planned_groups"], count);
+        assert_eq!(result["concurrency"], concurrency.min(count));
         assert_eq!(p.state.numeric.load(Ordering::SeqCst), count);
-        assert_eq!(result["status"], "completed");
+        assert_eq!(
+            result["status"],
+            if mode == 4 { "failed" } else { "completed" }
+        );
         assert!(result["automatic_disposition"].is_null());
         if count == 1 {
             assert!(result["report"]["probability"].is_null());
@@ -285,9 +282,16 @@ async fn lm_manual_counts_tokenizer_missing_usage_drift_and_invalid_ranking() {
         if mode == 2 {
             assert_eq!(result["tokenizer"]["baseline_drift"], true);
         }
+        // A sample that does not score fails its group, and no report is made of it.
         if mode == 4 {
-            assert_eq!(result["report"]["decision"], "unscorable");
+            let group = &result["groups"][0];
+            assert_eq!(group["status"], "failed");
+            assert_eq!(group["report"]["decision"], "unscorable");
+            assert_eq!(result["error_code"], "model_analysis_insufficient");
+            assert_eq!(result["valid_groups"], 0);
+            assert!(result["report"].is_null());
         }
+        assert_eq!(result["can_retry"], mode == 4);
         let state = fs::read_to_string(h._temp.path().join("model-test-results.json")).unwrap();
         assert!(!state.contains("47, 203, 12"));
         h.close().await;
@@ -316,9 +320,19 @@ async fn lm_cancellation_and_network_failures_never_replay_or_erase_numeric_resu
         } else {
             h.wait_for_terminal(key).await
         };
+        // The tokenizer is probed on its own, whatever became of the sample.
         if mode != 3 {
-            assert!(result["tokenizer"].is_null());
+            assert_eq!(result["tokenizer"]["status"], "completed");
             assert_eq!(result["status"], "failed");
+            assert_eq!(
+                result["error_code"],
+                if mode == 5 {
+                    "auth_or_quota"
+                } else {
+                    "network_error"
+                }
+            );
+            assert_eq!(result["uncertain"], mode == 7);
         }
         assert_eq!(p.state.numeric.load(Ordering::SeqCst), 1);
         assert_ne!(result["can_retry"], true);
@@ -336,7 +350,7 @@ async fn lm_three_scheduled_samples_wait_and_settings_only_affect_new_jobs() {
     let h = RuntimeHarness::new().await;
     let p = provider(&h, 6).await;
     let id = h.seed_account("apikey", None, json!({})).await;
-    platform(&h, "lm_detector", 3);
+    platform(&h, 3);
     h.runtime
         .detection
         .update(id, json!({"enabled":true,"schedule_mode":"fixed"}))
@@ -358,7 +372,7 @@ async fn lm_three_scheduled_samples_wait_and_settings_only_affect_new_jobs() {
     assert_eq!(job["engine"], "lm_detector");
     assert_eq!(job["planned_groups"], 3);
     assert!(job["resource_revision"].is_string());
-    platform(&h, "modeltrace", 1);
+    platform(&h, 1);
     drop(hold);
     let partial = wait(&h, key, |v| v["completed_groups"] == 2).await;
     assert_eq!(partial["status"], "running");
@@ -378,9 +392,9 @@ async fn lm_three_scheduled_samples_wait_and_settings_only_affect_new_jobs() {
 #[tokio::test]
 async fn relaxed_lm_requires_complete_sampling_and_exact_target_without_manual_disposition() {
     for (target, provider_mode, expected) in [
-        ("claude-haiku-4.5", 6, "degraded"),
+        (SAMPLED, 6, "degraded"),
         ("gpt-5.6-luna", 0, "normal"),
-        ("claude-haiku-4.5", 4, "unavailable"),
+        (SAMPLED, 4, "unavailable"),
     ] {
         let h = RuntimeHarness::new().await;
         let p = provider(&h, provider_mode).await;
@@ -420,7 +434,7 @@ async fn relaxed_lm_requires_complete_sampling_and_exact_target_without_manual_d
 }
 
 #[tokio::test]
-async fn relaxed_missing_target_is_rejected_before_any_request_for_both_engines() {
+async fn relaxed_missing_target_is_rejected_before_any_request_whichever_engine_is_named() {
     let h = RuntimeHarness::new().await;
     let p = provider(&h, 0).await;
     let id = h.seed_account("apikey", None, json!({})).await;
@@ -441,10 +455,9 @@ async fn relaxed_missing_target_is_rejected_before_any_request_for_both_engines(
     h.close().await;
 }
 #[tokio::test]
-async fn lm_only_scheduled_and_rechecks_use_platform_engine_and_normal_rechecks_clear_marks() {
+async fn every_trigger_uses_the_platform_sample_count_and_normal_rechecks_clear_marks() {
     let h = RuntimeHarness::new().await;
     let _p = provider(&h, 0).await;
-    platform(&h, "lm_detector", 1);
     let hold = h
         .runtime
         .budget
@@ -452,31 +465,28 @@ async fn lm_only_scheduled_and_rechecks_use_platform_engine_and_normal_rechecks_
         .acquire_many_owned(h.runtime.budget.available_permits() as u32)
         .await
         .unwrap();
-    for cause in ["slow:fixture", "error:fixture", "scheduled"] {
-        let id = h.seed_account("apikey", None, json!({})).await;
-        h.runtime
-            .detection
-            .update(id, json!({"enabled":true,"schedule_mode":"fixed"}))
-            .unwrap();
-        let job = h
-            .runtime
-            .detection
-            .trigger(id, &[cause.into()])
-            .await
-            .unwrap();
-        assert_eq!(
-            job["engine"],
-            if cause == "scheduled" {
-                "lm_detector"
-            } else {
-                "modeltrace"
-            }
-        );
-        h.runtime
-            .tests
-            .cancel(job["id"].as_str().unwrap())
-            .await
-            .unwrap();
+    for count in [3, 1] {
+        platform(&h, count);
+        for cause in ["slow:fixture", "error:fixture", "scheduled"] {
+            let id = h.seed_account("apikey", None, json!({})).await;
+            h.runtime
+                .detection
+                .update(id, json!({"enabled":true,"schedule_mode":"fixed"}))
+                .unwrap();
+            let job = h
+                .runtime
+                .detection
+                .trigger(id, &[cause.into()])
+                .await
+                .unwrap();
+            assert_eq!(job["engine"], "lm_detector", "{cause}");
+            assert_eq!(job["planned_groups"], count, "{cause}");
+            h.runtime
+                .tests
+                .cancel(job["id"].as_str().unwrap())
+                .await
+                .unwrap();
+        }
     }
     drop(hold);
     let id = h.seed_account("apikey", None, json!({})).await;
@@ -512,7 +522,7 @@ async fn lm_only_scheduled_and_rechecks_use_platform_engine_and_normal_rechecks_
         true
     );
     let _invalid = provider(&h, 4).await;
-    platform(&h, "lm_detector", 3);
+    platform(&h, 3);
     let id = h.seed_account("apikey", None, json!({})).await;
     h.runtime
         .detection
@@ -531,7 +541,7 @@ async fn lm_only_scheduled_and_rechecks_use_platform_engine_and_normal_rechecks_
             None,
         )
         .unwrap();
-    // An indeterminate completed recheck must retain the mark and scheduling.
+    // A recheck without a verdict must retain the mark and scheduling.
     let job = h
         .runtime
         .detection
@@ -565,7 +575,6 @@ async fn lm_restart_interrupts_tokenizer_without_losing_numeric_result_or_replay
     h.runtime.tests.close().await;
     let restarted = sub2ops_server::model_tests::ModelTests::new(
         h.runtime.actions.clone(),
-        h.runtime.tests.bank.clone(),
         h.runtime.tests.hooks.clone(),
         h.runtime.budget.clone(),
     );
@@ -591,7 +600,7 @@ async fn lm_definite_failures_retry_the_pinned_context_and_tokenizer_holds_accou
     let failed = h.wait_for_terminal(key).await;
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["can_retry"], true);
-    platform(&h, "modeltrace", 3);
+    platform(&h, 3);
     let retried = h
         .runtime
         .tests
@@ -657,8 +666,8 @@ async fn lm_bank_in_compatible_mode_reports_without_disposition_and_a_retry_keep
     assert_eq!(completed["bank_version"], job["bank_version"]);
     assert_eq!(completed["classification"]["outcome"], "normal");
 
-    // A scheduled detection on the compatible bank is scored and reported
-    // as such, and marks nothing: on the bundled bank this account is marked
+    // A scheduled detection on the compatible bank shows its verdict, and
+    // marks nothing: on the bundled bank this account is marked
     // (`api_key_platforms_use_their_protocol_auth_directory_and_scheduled_recheck`).
     let _provider = provider(&h, 0).await;
     let id = h.seed_account("apikey", None, json!({})).await;
@@ -701,12 +710,10 @@ async fn lm_bank_in_compatible_mode_reports_without_disposition_and_a_retry_keep
     let result = h.wait_for_terminal(job["id"].as_str().unwrap()).await;
     assert_eq!(result["status"], "completed");
     assert_eq!(result["bank_version"]["compat"], compat);
-    assert_eq!(result["report"]["prediction"], "claude-haiku-4.5");
-    assert_eq!(result["classification"]["outcome"], "unavailable");
-    assert!(result["classification"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("兼容模式"));
+    assert_eq!(result["report"]["prediction"], SAMPLED);
+    assert_eq!(result["classification"]["outcome"], "degraded");
+    assert_eq!(result["result_summary"]["outcome"], "degraded");
+    assert_eq!(result["completion_reason"], "samples_finished");
     assert!(result["automatic_disposition"].is_null());
     assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
     assert_eq!(
@@ -725,15 +732,20 @@ async fn lm_retry_preserves_successes_and_original_probes_and_rejects_changed_co
         .detection
         .update(
             id,
-            json!({"verdict_mode":"relaxed","degraded_model_id":"claude-haiku-4.5"}),
+            json!({"verdict_mode":"relaxed","degraded_model_id":SAMPLED}),
         )
         .unwrap();
     let job = start(&h, id, 3, true, 1).await;
     let key = job["id"].as_str().unwrap();
     let failed = h.wait_for_terminal(key).await;
+    assert_eq!(failed["status"], "completed");
     assert_eq!(failed["can_retry"], true);
     assert_eq!(failed["completed_groups"], 2);
-    assert_eq!(p.state.baselines.load(Ordering::SeqCst), 0);
+    assert_eq!(failed["report"]["used_outputs"], 2);
+    assert_eq!(failed["groups"][1]["status"], "failed");
+    assert_eq!(failed["groups"][1]["error_code"], "upstream_error");
+    assert_eq!(failed["tokenizer"]["status"], "completed");
+    assert_eq!(p.state.baselines.load(Ordering::SeqCst), 2);
     assert_eq!(failed["classification"]["outcome"], "unavailable");
     let current = h.runtime.detection.view(id).await.unwrap();
     h.runtime
@@ -753,14 +765,16 @@ async fn lm_retry_preserves_successes_and_original_probes_and_rejects_changed_co
     let completed = h.wait_for_terminal(key).await;
     assert_eq!(completed["status"], "completed");
     assert_eq!(completed["verdict_mode"], "relaxed");
-    assert_eq!(completed["degraded_model_id"], "claude-haiku-4.5");
+    assert_eq!(completed["degraded_model_id"], SAMPLED);
     assert_eq!(completed["classification"]["outcome"], "degraded");
     assert_eq!(completed["bank_version"], failed["bank_version"]);
     for i in [0, 2] {
         assert_eq!(completed["groups"][i], failed["groups"][i]);
     }
+    assert_eq!(completed["report"]["used_outputs"], 3);
     assert_eq!(p.state.numeric.load(Ordering::SeqCst), 6);
-    assert_eq!(completed["tokenizer"]["status"], "completed");
+    // The retry asks for the failed group alone, not for the probes again.
+    assert_eq!(completed["tokenizer"], failed["tokenizer"]);
     assert_eq!(p.state.baselines.load(Ordering::SeqCst), 2);
     assert_eq!(p.state.probes_peak.load(Ordering::SeqCst), 1);
     let _p = provider(&h, 8).await;
@@ -781,7 +795,6 @@ async fn lm_retry_preserves_successes_and_original_probes_and_rejects_changed_co
     h.runtime.tests.close().await;
     let restarted = sub2ops_server::model_tests::ModelTests::new(
         h.runtime.actions.clone(),
-        h.runtime.tests.bank.clone(),
         h.runtime.tests.hooks.clone(),
         h.runtime.budget.clone(),
     );
@@ -840,11 +853,17 @@ async fn api_key_platforms_use_their_protocol_auth_directory_and_scheduled_reche
             .bind(platform).bind(SqlJson(json!({"api_protocol":configured,"header_override_enabled":true,"header_overrides":{"X-Fixture":"preserved"}}))).bind(id).execute(&h.runtime.db.pool).await.unwrap();
         let target = h.target_for(id).await;
         assert_eq!(target.protocol, protocol);
+        let payload = target.payload("fixture");
         if protocol == "chat_completions" {
-            let payload = target.payload("fixture");
-            assert_eq!(payload["max_tokens"], 4096);
             assert_eq!(payload["stream_options"]["include_usage"], true);
-            assert!(payload.get("max_completion_tokens").is_none());
+        }
+        // Only the protocol that requires an output limit is sent one.
+        assert_eq!(
+            payload.get("max_tokens"),
+            (protocol == "messages").then_some(&json!(8192))
+        );
+        for field in ["max_completion_tokens", "max_output_tokens"] {
+            assert!(payload.get(field).is_none(), "{protocol} omits {field}");
         }
         assert!(target.url.ends_with(endpoint));
         assert!(model_directory::endpoint(&target)
@@ -892,9 +911,15 @@ async fn api_key_platforms_use_their_protocol_auth_directory_and_scheduled_reche
                 .await
                 .unwrap()
                 .is_null());
-            let row = h.runtime.actions.account(id, None).await.unwrap();
-            assert_eq!(h.runtime.tests.start(id,&json!({"model_id":"gpt-6-luna","engine":"modeltrace","expected_version":account_version(&row),"request_id":uuid::Uuid::new_v4().simple().to_string()}),None).await.unwrap_err().status.as_u16(),422);
         }
+        // An older client names the detector that was removed.
+        let row = h.runtime.actions.account(id, None).await.unwrap();
+        let old = h.runtime.tests.start(id, &json!({"model_id":"gpt-6-luna","engine":"modeltrace","expected_version":account_version(&row),"request_id":uuid::Uuid::new_v4().simple().to_string()}), None).await.unwrap();
+        assert_eq!(old["engine"], "lm_detector");
+        assert_eq!(old["planned_groups"], 1);
+        let old = h.wait_for_terminal(old["id"].as_str().unwrap()).await;
+        assert_eq!(old["status"], "completed");
+        assert_eq!(old["report"]["prediction"], SAMPLED);
         h.runtime.config.save("oauth", &json!({"model_detection_platforms":{platform:{"engine":"lm_detector","sample_count":1}}}), "fixture", None).await.unwrap();
         let current = h.runtime.detection.view(id).await.unwrap();
         let saved = h.runtime.detection.save_test(id, &json!({"expected_version":current["version"],"enabled":true,"schedule_mode":"fixed","min_interval_minutes":5,"interval_minutes":15,"model_override":"gpt-6-luna"})).await.unwrap();
