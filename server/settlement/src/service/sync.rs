@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag},
+    json::{array, dumps_typed, flag},
     source::{Scope, Snapshot},
     store::{all, exec, optional},
 };
@@ -520,7 +520,7 @@ impl Service {
                     .get(&r.account_id)
                     .or(known.get(&r.account_id))
                     .unwrap_or(&r.account_id);
-                let detail = (!r.detail.is_empty()).then(|| dumps(&r.detail));
+                let detail = (!r.detail.is_empty()).then(|| dumps_typed(&r.detail));
                 normalized.push((
                     r.id,
                     r.account_id,
@@ -533,7 +533,7 @@ impl Service {
             }
             if has_presence && !normalized.is_empty() {
                 use sqlx::Row;
-                let ids_json = dumps(&normalized.iter().map(|r| r.0).collect::<Vec<_>>());
+                let ids_json = dumps_typed(&normalized.iter().map(|r| r.0).collect::<Vec<_>>());
                 let mut db = self.store.conn().await?;
                 let existing_rows = sqlx::query(
                     "SELECT u.id,u.account_id,u.root_id,u.user_id,u.amount,u.created_at,d.payload \
@@ -650,7 +650,7 @@ impl Service {
                     .filter(|id| seen_ids.binary_search(id).is_err())
                     .collect();
                 for chunk in missing.chunks(2048) {
-                    let ids = dumps(&chunk);
+                    let ids = dumps_typed(&chunk);
                     let gone = sqlx::query_scalar::<_, i64>(
                         "SELECT p.id FROM rust_source_presence p JOIN json_each(?) j ON j.value=p.id",
                     )
@@ -662,7 +662,7 @@ impl Service {
                         exec(
                             db,
                             "DELETE FROM rust_source_presence WHERE id IN (SELECT value FROM json_each(?))",
-                            &[Value::String(dumps(&gone))],
+                            &[Value::String(dumps_typed(&gone))],
                         )
                         .await?;
                     }
@@ -694,7 +694,7 @@ impl Service {
                     exec(
                         db,
                         "DELETE FROM rust_source_presence WHERE id IN (SELECT value FROM json_each(?))",
-                        &[Value::String(dumps(&chunk))],
+                        &[Value::String(dumps_typed(&chunk))],
                     )
                     .await?;
                 }
@@ -712,7 +712,7 @@ impl Service {
             let present = sqlx::query_scalar::<_, i64>(
                 "SELECT value AS id FROM json_each(?) WHERE value IN (SELECT id FROM rust_source_presence)",
             )
-            .bind(dumps(&pending))
+            .bind(dumps_typed(&pending))
             .fetch_all(&mut *db)
             .await?;
             for id in present {

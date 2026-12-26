@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag, merge, without},
+    json::{array, dumps_typed, flag, merge, without},
     service::{cycles::start_meta, ledger::authorize},
     store::all,
 };
@@ -65,7 +65,7 @@ impl Service {
             all(
                 &mut db,
                 "SELECT value AS root_id, (SELECT created_at FROM usage WHERE root_id=j.value ORDER BY created_at LIMIT 1) AS created_at FROM json_each(?) j",
-                &[Value::String(dumps(&active_ids))],
+                &[Value::String(dumps_typed(&active_ids))],
             )
             .await?
             .into_iter()
@@ -159,7 +159,7 @@ impl Service {
                 all(
                     db,
                     "SELECT * FROM accounts WHERE id IN (SELECT value FROM json_each(?)) AND root_id=id ORDER BY id",
-                    &[Value::String(dumps(&db_missing))],
+                    &[Value::String(dumps_typed(&db_missing))],
                 )
                 .await?
                 .into_iter()
@@ -189,7 +189,7 @@ impl Service {
             for c in all(
                 db,
                 "SELECT c.* FROM json_each(?) j JOIN cycles c ON c.id=(SELECT id FROM cycles WHERE account_id=j.value AND status!='cancelled' ORDER BY start DESC,id DESC LIMIT 1)",
-                &[Value::String(dumps(&missing_ids))],
+                &[Value::String(dumps_typed(&missing_ids))],
             )
             .await?
             {
@@ -209,7 +209,7 @@ impl Service {
             all(
                 db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&open_independent_roots))],
+                &[Value::String(dumps_typed(&open_independent_roots))],
             )
             .await?
             .into_iter()
@@ -228,7 +228,7 @@ impl Service {
             all(
                 db,
                 "SELECT id,drift,snapshot FROM settlements WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&settled_ids))],
+                &[Value::String(dumps_typed(&settled_ids))],
             )
             .await?
             .into_iter()

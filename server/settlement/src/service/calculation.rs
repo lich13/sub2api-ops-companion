@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     billing::{self, BillRow, RequestDetail, UsageRow, bill_allocations},
-    json::{BILL_DETAIL_KEYS, array, flag, merge, without},
+    json::{BILL_DETAIL_KEYS, Sorted, array, digest_typed, dumps_typed, flag, merge, without},
     money::{Decimal, allocate},
     service::cycles::{estimate, start_meta},
     store::{all, exec},
@@ -607,7 +607,7 @@ impl Service {
         let end = end.to_owned();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let row_digest = digest(&rows);
+            let row_digest = digest_typed(&rows);
             if bill.is_some() || manual.is_some() {
                 let mut bill = bill.unwrap_or(json!({"rows":"[]"}));
                 let raw_rows = bill
@@ -769,7 +769,7 @@ impl Service {
                     &names,
                 )?
             };
-            let row_digest = digest(&rows);
+            let row_digest = digest_typed(&rows);
             let confirmed = c
                 .get("start_confirmed")
                 .map(|_| flag(&c, "start_confirmed"))
@@ -1022,7 +1022,7 @@ impl Service {
             all(
                 &mut db,
                 "SELECT c.*,a.deleted AS account_deleted FROM cycles c JOIN accounts a ON a.id=c.account_id WHERE c.id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(ids))],
+                &[Value::String(dumps(&data["ids"]))],
             )
             .await?
             .into_iter()
@@ -1036,7 +1036,7 @@ impl Service {
             all(
                 &mut db,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&root_ids))],
+                &[Value::String(dumps_typed(&root_ids))],
             )
             .await?
             .into_iter()
@@ -1106,7 +1106,7 @@ impl Service {
             let expense_rows: BTreeMap<i64, Value> = all(
                 &mut db,
                 "SELECT * FROM expenses WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(expense_ids))],
+                &[Value::String(dumps(&data["expense_ids"]))],
             )
             .await?
             .into_iter()
@@ -1131,7 +1131,13 @@ impl Service {
             .collect();
         let upstream_versions = upstream::versions(&mut db, &upstream_accounts).await?;
         db.commit().await?;
-        let payload = dumps(&cycles.iter().chain(expenses.iter()).collect::<Vec<_>>());
+        let payload = dumps_typed(
+            &cycles
+                .iter()
+                .chain(expenses.iter())
+                .map(Sorted)
+                .collect::<Vec<_>>(),
+        );
         let mut write = self.store.write().await?;
         if upstream::versions(&mut write, &upstream_accounts).await? != upstream_versions {
             return Err(Error::conflict("上游实扣记录已更新，请重新预览"));
@@ -1142,7 +1148,7 @@ impl Service {
             let current_cycles: BTreeMap<i64, i64> = all(
                 &mut write,
                 "SELECT id,version FROM cycles WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&check_cids))],
+                &[Value::String(dumps_typed(&check_cids))],
             )
             .await?
             .into_iter()
@@ -1151,7 +1157,7 @@ impl Service {
             let current_revs: BTreeMap<i64, i64> = all(
                 &mut write,
                 "SELECT root_id,version FROM rust_root_versions WHERE root_id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&check_roots))],
+                &[Value::String(dumps_typed(&check_roots))],
             )
             .await?
             .into_iter()
@@ -1171,7 +1177,7 @@ impl Service {
             let current_expenses: BTreeMap<i64, i64> = all(
                 &mut write,
                 "SELECT id,version FROM expenses WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&check_eids))],
+                &[Value::String(dumps_typed(&check_eids))],
             )
             .await?
             .into_iter()
@@ -1292,11 +1298,11 @@ impl Service {
         result = merge(result, metadata);
         #[derive(serde::Serialize)]
         struct Payload<'a> {
-            result: &'a Value,
+            result: Sorted<'a>,
             rows: &'a [BillRow],
         }
-        let payload = dumps(&Payload {
-            result: &result,
+        let payload = dumps_typed(&Payload {
+            result: Sorted(&result),
             rows: &rows,
         });
         drop(rows);

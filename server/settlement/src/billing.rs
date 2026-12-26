@@ -1,6 +1,6 @@
 use crate::{
     error::{Error, Result},
-    json::{digest, int, text},
+    json::{digest_typed, int, text},
     money::{Decimal, allocate, allocate_matched, valid_decimal_ascii},
     time,
 };
@@ -328,7 +328,7 @@ impl serde::Serialize for SortedWeights<'_> {
         map.end()
     }
 }
-// Exact BTreeMap alphabetical order matching serde_json::Value + json::billing_digest.
+// Exact alphabetical field order matching json::billing_digest.
 #[derive(serde::Serialize)]
 struct BillDigestRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -613,7 +613,7 @@ pub(crate) fn reconcile_core(
     let record_count = matched_count + unmatched_count;
     let local_unmatched_count = usage.len() - matched_count;
     let is_matched_only = mode == "matched_only";
-    let bill_digest = digest(&BillDigestRef {
+    let bill_digest = digest_typed(&BillDigestRef {
         allocation_mode: is_matched_only.then_some(mode),
         cost_fen: cost,
         local_unmatched_count,

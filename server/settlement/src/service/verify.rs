@@ -8,7 +8,7 @@
 use super::*;
 use crate::{
     billing::UsageRow,
-    json::{array, flag},
+    json::{array, digest_typed, flag},
     keys::Keyring,
     store::all,
     upstream::Upstream,
@@ -197,7 +197,7 @@ async fn frozen_cycle(db: &mut Db, sid: i64, snap: &Value) -> Result<String> {
         )
         .await?,
     )?;
-    let row_digest = digest(&rows);
+    let row_digest = digest_typed(&rows);
     Ok(if snap["bill"].is_object() {
         digest(&json!([
             row_digest,
@@ -240,7 +240,7 @@ async fn frozen_vendor(db: &mut Db, pid: i64, stored: &str, snap: &Value) -> Res
         "creditor_id": period["creditor_id"],
         "start": period["start"],
         "end": snap["end"],
-        "usage_version": digest(&usage),
+        "usage_version": digest_typed(&usage),
         "coverage": snap["coverage_warnings"],
         "bill": snap["bill"]["digest"],
     })))

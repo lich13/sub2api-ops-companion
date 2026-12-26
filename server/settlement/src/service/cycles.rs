@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag, merge},
+    json::{array, dumps_typed, flag, merge},
     money::cents,
     store::{exec, optional},
 };
@@ -512,7 +512,7 @@ impl Service {
             let active_count = sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM users WHERE id IN (SELECT value FROM json_each(?)) AND deleted=0 AND status='active'",
             )
-            .bind(dumps(&new_uids))
+            .bind(dumps_typed(&new_uids))
             .fetch_one(&mut *db)
             .await?;
             if active_count as usize != new_uids.len() {

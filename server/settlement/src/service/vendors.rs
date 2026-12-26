@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    json::{array, flag},
+    json::{array, dumps_typed, flag},
     money::cents,
     store::{all, exec, optional},
 };
@@ -25,7 +25,7 @@ impl Service {
             all(
                 db,
                 "SELECT * FROM vendor_periods WHERE id IN (SELECT value FROM json_each(?))",
-                &[Value::String(dumps(&pids))],
+                &[Value::String(dumps_typed(&pids))],
             )
             .await?
             .into_iter()
@@ -232,7 +232,7 @@ impl Service {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            let aids_json = dumps(&member_aids);
+            let aids_json = dumps_typed(&member_aids);
             let accounts_map: BTreeMap<i64, Value> = if member_aids.is_empty() {
                 BTreeMap::new()
             } else {
@@ -287,7 +287,7 @@ impl Service {
                 sqlx::query_as::<_, (i64, String, Option<String>)>(
                     "SELECT s.cycle_id,d.status,d.account_created_at FROM settlements s JOIN account_deletions d ON d.settlement_id=s.id WHERE s.cycle_id IN (SELECT value FROM json_each(?))",
                 )
-                .bind(dumps(&member_cids))
+                .bind(dumps_typed(&member_cids))
                 .fetch_all(&mut *db)
                 .await?
             };
@@ -399,7 +399,7 @@ impl Service {
                     all(
                         db,
                         "SELECT c.*,a.name AS current_name,a.deleted AS account_deleted FROM cycles c JOIN accounts a ON a.id=c.account_id WHERE c.vendor_period_id IN (SELECT value FROM json_each(?)) ORDER BY c.account_id",
-                        &[Value::String(dumps(&pids))],
+                        &[Value::String(dumps_typed(&pids))],
                     )
                     .await?
                 }
@@ -429,7 +429,7 @@ impl Service {
                 all(
                     db,
                     "SELECT id,config FROM manual_bill_bases WHERE id IN (SELECT value FROM json_each(?))",
-                    &[Value::String(dumps(&manual_ids))],
+                    &[Value::String(dumps_typed(&manual_ids))],
                 )
                 .await?
                 .into_iter()
@@ -739,7 +739,7 @@ impl Service {
         let cycles = all(
             db,
             "SELECT id,vendor_period_id FROM cycles WHERE id IN (SELECT value FROM json_each(?))",
-            &[Value::String(dumps(&id_vec))],
+            &[Value::String(dumps_typed(&id_vec))],
         )
         .await?;
         if cycles.len() != selected.len() {
@@ -757,7 +757,7 @@ impl Service {
         let member_ids = sqlx::query_scalar::<_, i64>(
             "SELECT id FROM cycles WHERE vendor_period_id IN (SELECT value FROM json_each(?))",
         )
-        .bind(dumps(&pids))
+        .bind(dumps_typed(&pids))
         .fetch_all(&mut *db)
         .await?;
         if member_ids.iter().any(|mid| !selected.contains(mid)) {
