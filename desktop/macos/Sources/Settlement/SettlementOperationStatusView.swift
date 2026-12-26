@@ -218,10 +218,9 @@ public struct SettlementOperationStatusView: View {
     }
 
     private nonisolated static func coverage(_ source: SettlementUpstreamSource) -> String {
-        let all = source.covered_all?.value == true
-        guard all || source.covered_from != nil else { return "尚未覆盖" }
-        let from = all ? "全部历史" : SettlementFormat.time(source.covered_from)
-        return "\(from) — \(SettlementFormat.time(source.covered_until, empty: SettlementFormat.placeholder))"
+        guard let until = source.covered_until else { return "尚未覆盖" }
+        let from = source.covered_all ? "全部历史" : SettlementFormat.time(source.covered_from)
+        return "\(from) — \(SettlementFormat.time(until))"
     }
 
     /// Only new-api sources read a consumption log, whose scope depends on the credential.
@@ -235,33 +234,32 @@ public struct SettlementOperationStatusView: View {
 
     /// Outcome of the last round that read the account credentials and identified the upstreams.
     nonisolated static func companionFact(_ value: SettlementUpstreamCompanion) -> SettlementFact {
-        let label = "自动识别"
-        guard value.enabled else { return SettlementFact(label: label, value: "未启用") }
+        let label = "最近一次自动识别"
+        guard value.enabled else { return SettlementFact(label: "自动识别", value: "未启用") }
         if let error = value.last_error_code, !error.isEmpty {
             let time = value.last_attempt_at.map { "（\(SettlementFormat.time($0))）" } ?? ""
-            return SettlementFact(label: label, value: "读取账号凭据失败：\(errorLabel(error))\(time)", warns: true)
+            return SettlementFact(label: label, value: "失败：\(errorLabel(error))\(time)", warns: true)
         }
-        guard let success = value.last_success_at else { return SettlementFact(label: label, value: "尚未读取") }
-        let accounts = value.accounts.map { "，\($0) 个 API Key 账号" } ?? ""
+        guard let success = value.last_success_at else { return SettlementFact(label: "自动识别", value: "尚未运行") }
+        let accounts = value.accounts.map { " · \($0) 个 API Key 账号" } ?? ""
         return SettlementFact(label: label, value: "\(SettlementFormat.time(success))\(accounts)")
     }
 
     /// Short error codes of `upstream.rs` and `upstream/discovery.rs`; an unknown code is shown as it is.
     nonisolated static func errorLabel(_ code: String) -> String {
-        if let inner = suffix(of: code, after: "daily:") { return "每日汇总\(errorLabel(inner))" }
+        if let inner = suffix(of: code, after: "daily:") { return "每日汇总：\(errorLabel(inner))" }
         if let inner = suffix(of: code, after: "token_rejected:") {
             return "访问令牌被拒绝（\(errorLabel(inner))），已改用 API Key"
         }
         switch code {
         case "timeout": return "请求超时"
         case "network": return "网络错误"
-        case "http_401", "token_http_401": return "凭据无效 401"
-        case "http_403", "token_http_403": return "无访问权限 403"
+        case "http_401": return "凭据无效 401"
+        case "http_403": return "无访问权限 403"
         case "http_404": return "接口不存在 404"
         case "http_429": return "请求过于频繁 429"
         case "http_4xx": return "请求被拒绝 4xx"
         case "http_5xx": return "上游服务错误 5xx"
-        case "denied", "token_denied": return "未登录或无权限"
         case "too_large": return "响应内容过大"
         case "bad_json": return "响应格式无效"
         case "success_false": return "上游返回失败"
@@ -270,9 +268,16 @@ public struct SettlementOperationStatusView: View {
         case "window_too_large": return "单个时间段的记录过多"
         case "incomplete_pages": return "分页记录不完整"
         case "credential_unreadable": return "凭据无法读取"
+        case "token_http_401": return "访问令牌无效 401"
+        case "token_http_403": return "访问令牌无权限 403"
+        case "token_denied": return "访问令牌无效或无权限"
+        case "denied": return "无效或无权限"
         case "invalid_base_url": return "上游地址无效"
         case "not_listed": return "账号已删除或缺少可用的地址与密钥"
         case "token_origin_changed": return "上游地址已更换，访问令牌需更新"
+        case "database": return "数据库不可用"
+        case "quota_config": return "已保存的访问令牌无法读取"
+        case "stopped": return "服务正在停止"
         default: return code
         }
     }

@@ -299,6 +299,9 @@ struct SettlementManageTests {
         #expect(SettlementAuditView.costChange(entry) == nil)
         #expect(SettlementAuditView.payloadText(.object(["path": .string("/a/b")])) == "{\n  \"path\" : \"/a/b\"\n}")
         #expect(SettlementAuditView.payloadText(nil) == "null")
+        #expect(SettlementAuditView.actor(entry) == entry.actor_name)
+        entry.payload = .object(["via": .string("app")])
+        #expect(SettlementAuditView.actor(entry) == "\(entry.actor_name) · 经 App")
     }
 
     @Test("The audit log pages with before and keeps its filter")
@@ -468,7 +471,7 @@ struct SettlementManageTests {
         #expect(SettlementOperationStatusView.sourceFacts(sources[1]) == [fact("类型", "—"), fact("凭据", "—")])
 
         let rates = try decode(SettlementUpstreamSource.self, """
-        {"account_id":103,"kind":"sub2api_rate","auth":"api_key","discovery":"ok","covered_from":null,"covered_all":1,"covered_until":"2026-03-01T00:00:00.000000+00:00","latest_rate":"0.5","daily_days":7,"refunds_available":false}
+        {"account_id":103,"kind":"sub2api_rate","auth":"api_key","discovery":"ok","covered_from":null,"covered_all":true,"covered_until":"2026-03-01T00:00:00.000000+00:00","latest_rate":"0.5","daily_days":7,"refunds_available":false}
         """)
         #expect(SettlementOperationStatusView.sourceFacts(rates) == [
             fact("类型", "倍率估算"),
@@ -479,7 +482,7 @@ struct SettlementManageTests {
             fact("每日倍率", "7 天"),
         ])
         var uncovered = rates
-        uncovered.covered_all = nil
+        uncovered.covered_until = nil
         #expect(SettlementOperationStatusView.sourceFacts(uncovered)[2] == fact("覆盖", "尚未覆盖"))
     }
 
@@ -487,15 +490,15 @@ struct SettlementManageTests {
     func upstreamErrors() throws {
         func label(_ code: String) -> String { SettlementOperationStatusView.errorLabel(code) }
         #expect(label("timeout") == "请求超时")
-        #expect(label("daily:http_5xx") == "每日汇总上游服务错误 5xx")
-        #expect(label("token_rejected:token_http_401") == "访问令牌被拒绝（凭据无效 401），已改用 API Key")
-        #expect(label("new_code") == "new_code" && label("daily:new_code") == "每日汇总new_code")
+        #expect(label("daily:http_5xx") == "每日汇总：上游服务错误 5xx")
+        #expect(label("token_rejected:token_http_401") == "访问令牌被拒绝（访问令牌无效 401），已改用 API Key")
+        #expect(label("new_code") == "new_code" && label("daily:new_code") == "每日汇总：new_code")
 
         var companion = try #require(decode(SettlementOperationStatus.self, SettlementFixtures.operationStatus).upstream_companion)
-        #expect(SettlementOperationStatusView.companionFact(companion) == fact("自动识别", "2026-03-01 15:55:00，4 个 API Key 账号"))
+        #expect(SettlementOperationStatusView.companionFact(companion) == fact("最近一次自动识别", "2026-03-01 15:55:00 · 4 个 API Key 账号"))
         companion.last_error_code = "http_403"
         #expect(SettlementOperationStatusView.companionFact(companion)
-            == fact("自动识别", "读取账号凭据失败：无访问权限 403（2026-03-01 15:55:00）", warns: true))
+            == fact("最近一次自动识别", "失败：无访问权限 403（2026-03-01 15:55:00）", warns: true))
         companion.enabled = false
         #expect(SettlementOperationStatusView.companionFact(companion) == fact("自动识别", "未启用"))
     }

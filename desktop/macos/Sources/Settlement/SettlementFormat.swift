@@ -198,9 +198,9 @@ public enum SettlementFormat {
     public static func upstreamDiscoveryLabel(_ discovery: String) -> String {
         switch discovery {
         case "ok": return "已识别"
+        case "pending": return "尚无数据"
+        case "error": return "识别失败"
         case "unsupported": return "不支持"
-        case "error": return "错误"
-        case "pending": return "待识别"
         case "disabled": return "已停用"
         default: return discovery
         }

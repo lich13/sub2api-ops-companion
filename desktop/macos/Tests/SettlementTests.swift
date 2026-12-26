@@ -231,7 +231,7 @@ struct SettlementTests {
             == ["等待删除", "删除中", "等待核验", "删除未完成", "done"])
         #expect(SettlementFormat.upstreamKindLabel("new_api") == "上游实扣" && SettlementFormat.upstreamKindLabel(nil) == "—")
         #expect(SettlementFormat.upstreamAuthLabel("api_key") == "API Key")
-        #expect(SettlementFormat.upstreamDiscoveryLabel("pending") == "待识别" && SettlementFormat.upstreamDiscoveryLabel("idle") == "idle")
+        #expect(SettlementFormat.upstreamDiscoveryLabel("pending") == "尚无数据" && SettlementFormat.upstreamDiscoveryLabel("later") == "later")
         #expect(SettlementFormat.upstreamStatusLabel("zero_upstream") == "上游扣费合计为 0")
         #expect(SettlementFormat.upstreamStatusLabel("covered_all") == "covered_all")
     }

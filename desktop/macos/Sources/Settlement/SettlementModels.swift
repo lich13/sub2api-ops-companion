@@ -95,7 +95,7 @@ public struct SettlementUpstreamSource: Decodable, Sendable, Equatable, Identifi
     public var generation: Int?
     public var covered_from: String?
     /// Coverage reaches back to the first upstream record; `covered_from` is null then.
-    public var covered_all: SettlementFlag?
+    public var covered_all: Bool
     public var covered_until: String?
     public var last_success_at: String?
     public var last_error_code: String?

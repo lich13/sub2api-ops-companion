@@ -64,6 +64,11 @@ public struct SettlementAuditView: View {
         return "\(SettlementFormat.money(Int(before))) → \(SettlementFormat.money(Int(after)))"
     }
 
+    /// Who made the change; the App acts for one administrator, so its changes say so.
+    nonisolated static func actor(_ entry: SettlementAuditEntry) -> String {
+        entry.payload?["via"]?.stringValue == "app" ? "\(entry.actor_name) · 经 App" : entry.actor_name
+    }
+
     nonisolated static func payloadText(_ payload: JSONValue?) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -167,7 +172,7 @@ public struct SettlementAuditView: View {
                 Text(verbatim: SettlementAuditLabels.label(entry.action))
                     .font(DS.fontBodySemibold)
                     .foregroundStyle(DS.ink)
-                Text(verbatim: entry.actor_name)
+                Text(verbatim: Self.actor(entry))
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
                 if let change = Self.costChange(entry) {
