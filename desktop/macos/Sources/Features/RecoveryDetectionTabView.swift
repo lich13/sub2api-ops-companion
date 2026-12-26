@@ -56,6 +56,9 @@ public struct RecoveryDetectionTabView: View {
     nonisolated static func isUnchanged(key: String, value: JSONValue, original: JSONValue?) -> Bool {
         if value == original { return true }
         if value == .string(""), original == nil || original == .null { return true }
+        if key == "model_detection_platforms" {
+            return DetectionPlatformSettingsView.sampleCounts(value) == DetectionPlatformSettingsView.sampleCounts(original)
+        }
         if key.hasSuffix("_account_ids"), let next = value.arrayValue, let prev = original?.arrayValue {
             let nextIds = next.compactMap(\.intValue)
             let prevIds = prev.compactMap(\.intValue)

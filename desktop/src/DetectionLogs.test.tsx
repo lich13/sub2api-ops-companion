@@ -213,7 +213,7 @@ describe("automatic detection log feed", () => {
       "执行",
       "结论",
       "预测",
-      "匹配度",
+      "置信度",
       "处置／恢复",
       "通知",
     ]);
@@ -228,7 +228,7 @@ describe("automatic detection log feed", () => {
     const status = cells[4].querySelector("span");
     expect(status?.textContent).toBe("已完成");
     expect(status?.className).toMatch(/status|badge/);
-    expect(cells[5].textContent).toContain("未确认降智");
+    expect(cells[5].textContent).toContain("未命中降智规则");
     expect(cells[6].textContent).toContain("汇总预测");
     expect(cells[7].textContent).toContain("84.0%");
 
@@ -300,7 +300,7 @@ describe("automatic detection log feed", () => {
         rowButton(`账号 ${status}`)
           .closest("tr")
           ?.querySelector("td:nth-child(6)")?.textContent,
-      ).toContain("未确认降智");
+      ).toContain("未命中降智规则");
       await act(async () => rowButton(`账号 ${status}`).click());
       await settle();
 
@@ -308,7 +308,7 @@ describe("automatic detection log feed", () => {
         '[role="dialog"][aria-label="自动检测日志详情"]',
       )!;
       expect(fact("执行状态", dialog)).toBe(statusLabel);
-      expect(fact("检测结论", dialog)).toBe("未确认降智");
+      expect(fact("结论", dialog)).toBe("未命中降智规则");
       expect(fact("复查恢复", dialog)).toBe("已取消降智标记");
       expect(fact("恢复验证", dialog)).toBe("模型验证通过");
       expect(fact("调度恢复", dialog)).toContain("已恢复调度");
@@ -318,16 +318,18 @@ describe("automatic detection log feed", () => {
     },
   );
 
-  it("shows LM source, null confidence and the exact lower-family group", async () => {
+  it("shows null confidence, compatible mode and the exact lower-family group", async () => {
     const row = log("lm-evidence", "LM 账号", {
       summary: {
-        engine: "lm_detector",
         sample_count: 3,
         probability: null,
         first_probability: null,
         decision: "scored",
         outcome: "degraded",
-        bank_version: { revision: "a".repeat(40) },
+        bank_version: {
+          revision: "a".repeat(40),
+          compat: { exact: false, sdk: "0.4.0" },
+        },
         classification: { basis: "sample_family", group_indexes: [2] },
         group_predictions: [
           { index: 1, prediction: "gpt-6-sol" },
@@ -346,11 +348,42 @@ describe("automatic detection log feed", () => {
     const dialog = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="自动检测日志详情"]',
     )!;
-    expect(fact("检测源", dialog)).toBe("LM Detector · 3 组");
-    expect(fact("处置依据", dialog)).toBe("第 2 组跨家族证据");
+    expect(fact("采样", dialog)).toBe("3 / 3 组有效");
+    expect(fact("结论", dialog)).toBe("判定降智 · 兼容模式");
+    expect(fact("判定依据", dialog)).toBe("第 2 组跨家族");
+    expect(fact("评分状态", dialog)).toBe("已评分");
     expect(fact("第 2 组", dialog)).toBe("grok-4.5");
-    expect(fact("汇总匹配度", dialog)).toBe("—");
-    expect(fact("资源版本", dialog)).toBe("a".repeat(40));
+    expect(fact("汇总置信度", dialog)).toBe("—");
+    expect(fact("指纹库版本", dialog)).toBe("a".repeat(7));
+  });
+
+  it("lists and opens a record of the removed engine without naming it", async () => {
+    const old = log("old-engine", "旧记录账号", {
+      summary: {
+        ...({ engine: "modeltrace" } as object),
+        outcome: "degraded",
+        first_downgrade: true,
+        disposition: receipt("completed", {
+          basis: "first_group",
+          marked: true,
+          schedule_verified: true,
+        }),
+      },
+    });
+    vi.mocked(api).mockImplementation(async (_method, path) => {
+      if (path === "/detection-logs?limit=50") return page([old]) as never;
+      return { id: old.job_id, groups: [] } as never;
+    });
+    await render();
+    expect(
+      row("旧记录账号").querySelector("td:nth-child(6)")!.textContent,
+    ).toBe("判定降智");
+    await act(async () => rowButton("旧记录账号").click());
+    await settle();
+    expect(fact("结论")).toBe("判定降智");
+    expect(fact("判定依据")).toBe("首组");
+    expect(fact("首组预测")).toBe("fixture-first-prediction");
+    expect(container.textContent).not.toMatch(/model ?trace/i);
   });
 
   it("does not infer verification or restored scheduling from a normal outcome", async () => {
@@ -376,7 +409,7 @@ describe("automatic detection log feed", () => {
     const dialog = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="自动检测日志详情"]',
     )!;
-    expect(fact("检测结论", dialog)).toBe("未确认降智");
+    expect(fact("结论", dialog)).toBe("未命中降智规则");
     expect(fact("复查恢复", dialog)).toBe("已取消降智标记");
     expect(fact("恢复验证", dialog)).toBe("验证回执不可用");
     expect(fact("调度恢复", dialog)).toContain("恢复待核对");
@@ -407,7 +440,7 @@ describe("automatic detection log feed", () => {
       '[role="dialog"][aria-label="自动检测日志详情"]',
     )!;
     expect(fact("汇总预测", dialog)).toBe("保留的汇总预测");
-    expect(fact("检测结论", dialog)).toBe("未确认降智");
+    expect(fact("结论", dialog)).toBe("未命中降智规则");
   });
 
   it("encodes cursors while deduplicating overlapping pagination rows by job ID", async () => {

@@ -1,3 +1,5 @@
+#[path = "common/lm_samples.rs"]
+mod lm_samples;
 #[path = "common/harness.rs"]
 mod test_harness;
 use axum::{
@@ -9,10 +11,11 @@ use axum::{
 };
 use fs2::FileExt;
 use futures_util::{stream, StreamExt};
+use lm_samples::{sample, SAMPLED};
 use serde_json::{json, Value};
 use sqlx::types::Json as SqlJson;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io,
     sync::{
@@ -22,48 +25,22 @@ use std::{
     time::{Duration, Instant},
 };
 use sub2ops_server::{
-    compat::account_version, fingerprint_bank::FingerprintBank, model_directory, model_target,
-    model_test_stream, modeltrace, runtime::Runtime, settings::Settings,
+    compat::account_version, model_directory, model_target, model_test_stream, runtime::Runtime,
+    settings::Settings,
 };
-use test_harness::{
-    offline_bank_settings, runtime_settings, spawn_loopback, write_loopback_config,
-    DetectionTestExt,
-};
+use test_harness::{runtime_settings, spawn_loopback, write_loopback_config, DetectionTestExt};
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
 
-const FIXTURES: &str = include_str!("../../tests/contracts/modeltrace-runtime/fixtures.json");
-const MODELTRACE_FIXTURES: &str = include_str!("../../tests/contracts/modeltrace-fixtures.json");
 static NEXT_ACCOUNT_ID: AtomicI64 = AtomicI64::new(9_500_000);
 
-fn runtime_fixtures() -> Value {
-    serde_json::from_str(FIXTURES).expect("pinned runtime fixture JSON")
-}
-
-fn bank_settings(directory: &std::path::Path) -> Arc<Settings> {
-    Arc::new(offline_bank_settings(directory))
-}
-
-fn valid_bank_cache_state() -> Value {
-    let (_, mut version) = modeltrace::bundled_compiled().expect("bundled ModelTrace snapshot");
-    let manifest = modeltrace::manifest();
-    version["core_blob"] = manifest["files"]["core"]["gitBlob"].clone();
-    version["challenge_blob"] = manifest["files"]["challenge"]["gitBlob"].clone();
-    let raw_bank = include_str!("../resources/modeltrace/unified_bank.json");
-    version["sha256"] = sub2ops_server::compat::sha256(raw_bank).into();
-    json!({
-        "version":1,
-        "active":{"raw_bank":raw_bank,"version":version},
-        "source":"bundled",
-        "checked_at":0,
-        "synced_at":0,
-        "cooldown_until":null,
-        "last_error":null,
-        "result":null
-    })
-}
-
-fn modeltrace_fixtures() -> Value {
-    serde_json::from_str(MODELTRACE_FIXTURES).expect("pinned ModelTrace fixture JSON")
+/// The first numbers of a sampled answer: found in a cut copy too, and free of
+/// the line breaks that stored JSON escapes.
+fn numbers_of(text: &str) -> &str {
+    let line = text
+        .lines()
+        .find(|line| line.starts_with('['))
+        .expect("a sampled answer lists its numbers on one line");
+    &line[1..40]
 }
 
 fn assert_probability_close(actual: f64, expected: f64, context: &str) {
@@ -74,15 +51,10 @@ fn assert_probability_close(actual: f64, expected: f64, context: &str) {
 }
 
 fn assert_report(actual: &Value, expected: &Value, context: &str) {
-    assert_eq!(actual["prediction"], expected["prediction"], "{context}");
-    assert_eq!(
-        actual["used_outputs"], expected["used_outputs"],
-        "{context}"
-    );
-    assert_eq!(
-        actual["bank_version"], expected["bank_version"],
-        "{context}"
-    );
+    for key in ["prediction", "decision", "used_outputs", "model_version"] {
+        assert!(!actual[key].is_null(), "{context}: {key}");
+        assert_eq!(actual[key], expected[key], "{context}: {key}");
+    }
     assert_probability_close(
         actual["probability"].as_f64().expect("actual probability"),
         expected["probability"]
@@ -465,19 +437,21 @@ impl MockState {
 }
 
 fn prompt_from_payload(payload: &Value) -> Option<&str> {
-    let prompt = payload["input"][0]["content"][0]["text"]
+    let content = &payload["input"][0]["content"];
+    content
         .as_str()
-        .or_else(|| payload["messages"][0]["content"].as_str())?;
-    Some(prompt)
+        .or_else(|| content[0]["text"].as_str())
+        .or_else(|| payload["messages"][0]["content"].as_str())
 }
 
+/// The count a challenge asks for: in any language, the one number that is not
+/// an end of the range.
 fn challenge_length(prompt: &str) -> Option<usize> {
-    let (_, rest) = prompt.split_once("输出第 ")?;
-    let (length, _) = rest.split_once(" 个整数后立即停止")?;
-    let length = length.parse::<usize>().ok()?;
-    prompt
-        .contains(&format!("输出第 {length} 个整数后立即停止"))
-        .then_some(length)
+    let mut lengths = prompt
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|digits| !matches!(*digits, "" | "1" | "355"));
+    let length = lengths.next()?.parse().ok()?;
+    lengths.next().is_none().then_some(length)
 }
 
 fn assert_challenge_prompt(prompt: &str) {
@@ -485,18 +459,11 @@ fn assert_challenge_prompt(prompt: &str) {
         challenge_length(prompt).expect("challenge contains one consistent requested count");
     assert!(
         (292..=332).contains(&length),
-        "challenge length is in the oracle range"
+        "challenge length is in the upstream range"
     );
-    assert!(prompt.contains(&format!(" {length} 个 1 到 355")));
-    assert!(prompt.contains("禁止调用或借助任何工具"));
-    for blocked_tool in [
-        "Python",
-        "代码执行器",
-        "计算器",
-        "搜索",
-        "API",
-        "外部随机数生成器",
-    ] {
+    assert!(prompt.contains("355"));
+    // Named alike in every language a challenge may be worded in.
+    for blocked_tool in ["Python", "API"] {
         assert!(
             prompt.contains(blocked_tool),
             "challenge prohibits {blocked_tool}"
@@ -1146,7 +1113,7 @@ impl RuntimeHarness {
     async fn new() -> Self {
         let database_url = std::env::var("DATABASE_URL")
             .expect("runtime parity runner must supply disposable PostgreSQL");
-        let temp = tempfile::tempdir().expect("synthetic ModelTrace state directory");
+        let temp = tempfile::tempdir().expect("synthetic model test state directory");
         let state = MockState::new();
         let router = Router::new()
             .fallback(mock_model_upstream)
@@ -1215,7 +1182,7 @@ impl RuntimeHarness {
         };
         sqlx::query("INSERT INTO accounts (id,name,platform,type,status,schedulable,credentials,extra,parent_account_id,updated_at) VALUES ($1,$2,'openai',$3,'active',true,$4,$5,$6,now())")
             .bind(id)
-            .bind(format!("fixture-modeltrace-account-{id}"))
+            .bind(format!("fixture-model-test-account-{id}"))
             .bind(kind)
             .bind(SqlJson(credentials))
             .bind(SqlJson(extra))
@@ -1254,7 +1221,7 @@ impl RuntimeHarness {
             "INSERT INTO groups (id,name,platform,model_allowlist) VALUES ($1,$2,'openai',$3)",
         )
         .bind(group_id)
-        .bind(format!("fixture-modeltrace-group-{group_id}"))
+        .bind(format!("fixture-model-test-group-{group_id}"))
         .bind(SqlJson(json!({"enabled":true,"models":["gpt-6-luna"]})))
         .execute(&self.runtime.db.pool)
         .await
@@ -1282,6 +1249,7 @@ impl RuntimeHarness {
                     "model_id":"gpt-6-luna",
                     "expected_version":account_version(&row),
                     "request_id":uuid::Uuid::new_v4().simple().to_string(),
+                    "sample_count":3,
                     "concurrency":concurrency
                 }),
                 None,
@@ -1300,7 +1268,6 @@ impl RuntimeHarness {
         let control = self.runtime.detection.control(account_id).unwrap();
         let mark = self.runtime.detection.mark(account_id).unwrap();
         let automatic = json!({
-            "planned_groups":3,
             "detection_generation":control["generation"],
             "detection_mark_version":mark["version"],
             "triggers":["fixture"],
@@ -1314,6 +1281,7 @@ impl RuntimeHarness {
                     "model_id":"gpt-6-luna",
                     "expected_version":account_version(&row),
                     "request_id":uuid::Uuid::new_v4().simple().to_string(),
+                    "sample_count":3,
                     "concurrency":3
                 }),
                 Some(&automatic),
@@ -1342,7 +1310,7 @@ impl RuntimeHarness {
                     .runtime
                     .tests
                     .get(id)
-                    .expect("ModelTrace progress is readable");
+                    .expect("model test progress is readable");
                 let observed = job["groups"]
                     .as_array()
                     .into_iter()
@@ -1359,27 +1327,28 @@ impl RuntimeHarness {
         .expect("loopback streams did not reach first-text progress");
     }
 
-    async fn wait_for_group_status(&self, id: &str, status: &str) -> Value {
+    async fn wait_for_group_status(&self, id: &str, status: &str, groups: usize) -> Value {
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
                 let job = self
                     .runtime
                     .tests
                     .get(id)
-                    .expect("ModelTrace job remains readable while polling group status");
-                if job["groups"]
+                    .expect("model test job remains readable while polling group status");
+                let observed = job["groups"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|group| group["status"] == status)
-                {
+                    .filter(|group| group["status"] == status)
+                    .count();
+                if observed >= groups {
                     return job;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("ModelTrace group did not reach the expected status")
+        .expect("model test groups did not reach the expected status")
     }
 
     async fn target_for(&self, account_id: i64) -> model_test_stream::Target {
@@ -1388,8 +1357,33 @@ impl RuntimeHarness {
             .expect("read account for real target construction");
         model_target::target(&self.runtime.actions, &row, "gpt-6-luna")
             .await
-            .expect("construct the real ModelTrace provider target")
+            .expect("construct the real provider target")
             .0
+    }
+
+    /// The active bank's own reading of the answers a finished job was given,
+    /// each scored against the count its group asked for.
+    async fn bank_report(&self, job: &Value, outputs: &[String]) -> Value {
+        let captured = self.state.captured();
+        let mut samples = BTreeMap::new();
+        let mut challenges = vec![];
+        for (index, group) in job["groups"].as_array().unwrap().iter().enumerate() {
+            let expected = group["expected"].as_u64().expect("requested count") as usize;
+            let request = captured
+                .iter()
+                .find(|request| request.challenge_length == expected)
+                .expect("each group sent the challenge it is scored against");
+            samples.insert(index, outputs[request.sample_index].clone());
+            challenges.push((expected, String::new()));
+        }
+        self.runtime
+            .tests
+            .lm_bank
+            .active()
+            .await
+            .expect("active fingerprint bank")
+            .analyze(&samples, &challenges)
+            .expect("score the answers directly")
     }
 
     async fn wait_for_terminal(&self, id: &str) -> Value {
@@ -1399,7 +1393,7 @@ impl RuntimeHarness {
                     .runtime
                     .tests
                     .get(id)
-                    .expect("ModelTrace job remains readable");
+                    .expect("model test job remains readable");
                 if matches!(
                     job["status"].as_str(),
                     Some(
@@ -1412,7 +1406,7 @@ impl RuntimeHarness {
             }
         })
         .await
-        .expect("ModelTrace job did not reach a terminal state")
+        .expect("model test job did not reach a terminal state")
     }
 
     async fn close(mut self) {
@@ -1455,15 +1449,12 @@ fn header_text_from_target(target: &model_test_stream::Target, name: &str) -> Op
         .map(str::to_owned)
 }
 
-fn group_prompt(index: usize) -> String {
-    modeltrace::challenges()[index].1.clone()
-}
-
-fn output_from_fixture(case: &Value, index: usize) -> String {
-    case["outputs"][index]
-        .as_str()
-        .expect("fixture output text")
-        .to_owned()
+/// A challenge worded as the server words it, for requests made without a job.
+fn challenge_prompt() -> String {
+    lmfpd::generate_challenges(1)
+        .expect("generate a challenge")
+        .remove(0)
+        .prompt
 }
 
 fn sse_event(event: &Value) -> Vec<u8> {
@@ -1508,108 +1499,8 @@ async fn execute_target(
 ) {
     let client = target.client().expect("loopback transport client");
     let mut diagnostics = json!({});
-    let result =
-        model_test_stream::execute(target, prompt, 80, &client, None, &mut diagnostics).await;
+    let result = model_test_stream::execute(target, prompt, &client, None, &mut diagnostics).await;
     (result, diagnostics)
-}
-
-#[test]
-fn runtime_fixture_is_pinned_and_synthetic() {
-    let fixture = runtime_fixtures();
-    let model = &fixture["modeltrace_runtime"];
-    let legacy_fixture = modeltrace_fixtures();
-    assert_eq!(fixture["schema_version"], 1);
-    assert_eq!(fixture["synthetic_only"], true);
-    assert_eq!(legacy_fixture["schema_version"], 1);
-    assert_eq!(legacy_fixture["synthetic_only"], true);
-    assert_eq!(
-        model["challenge_length_contract"],
-        json!({"count":3,"minimum":292,"maximum":332,"distinct":true})
-    );
-    let challenges = modeltrace::challenges();
-    let lengths = challenges
-        .iter()
-        .map(|(length, _)| *length)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(challenges.len(), 3);
-    assert_eq!(lengths.len(), 3);
-    assert!(lengths.iter().all(|length| (292..=332).contains(length)));
-    for (_, prompt) in &challenges {
-        assert_challenge_prompt(prompt);
-    }
-    assert_eq!(model["below_99"]["outputs"].as_array().unwrap().len(), 3);
-    assert_eq!(model["above_99"]["outputs"].as_array().unwrap().len(), 3);
-    assert!(
-        model["below_99"]["prefix_reports"][0]["probability"]
-            .as_f64()
-            .unwrap()
-            < 0.99
-    );
-    assert_eq!(model["below_99"]["display_probability_2dp"], 0.99);
-    assert!(
-        model["above_99"]["prefix_reports"][0]["probability"]
-            .as_f64()
-            .unwrap()
-            >= 0.99
-    );
-    assert_eq!(model["above_99"]["display_probability_2dp"], 0.99);
-}
-
-#[test]
-fn pinned_legacy_80_number_vectors_match_validation_and_analysis() {
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["legacy_80_number_vectors"].clone();
-    let (compiled, version) = modeltrace::bundled_compiled().expect("pinned bundled bank");
-    assert_eq!(fixture["bank_is_pinned"], true);
-    assert_eq!(fixture["bank_sha256"], version["sha256"]);
-
-    let output = fixture["valid_sequence"]["output"].as_str().unwrap();
-    let numbers = modeltrace::validate(output);
-    assert_eq!(numbers.len(), fixture["valid_sequence"]["validated_count"]);
-    assert_eq!(numbers.len(), 80);
-    let report = compiled
-        .analyze(&[output.to_owned()], &version)
-        .expect("analyze the exact pinned 80-number sequence");
-    assert_report(
-        &report,
-        &fixture["valid_sequence"]["report"],
-        "legacy fixed 80-number sequence vs pinned Python oracle",
-    );
-
-    let thought = &fixture["thought_fence"];
-    let plain = thought["plain_output"].as_str().unwrap();
-    let wrapped = thought["wrapped_output"].as_str().unwrap();
-    let plain_numbers = modeltrace::validate(plain);
-    let wrapped_numbers = modeltrace::validate(wrapped);
-    assert_eq!(plain_numbers.len(), thought["plain_validated_count"]);
-    assert_eq!(wrapped_numbers.len(), thought["wrapped_validated_count"]);
-    assert_eq!(plain_numbers.len(), 80);
-    assert_eq!(wrapped_numbers, plain_numbers);
-    assert_eq!(
-        modeltrace::validate(thought["invalid_mixed_text"].as_str().unwrap()).len(),
-        thought["invalid_mixed_count"]
-    );
-    assert!(modeltrace::validate(thought["invalid_mixed_text"].as_str().unwrap()).is_empty());
-    let plain_report = compiled
-        .analyze(&[plain.to_owned()], &version)
-        .expect("analyze the plain pinned sequence");
-    let wrapped_report = compiled
-        .analyze(&[wrapped.to_owned()], &version)
-        .expect("analyze the thought/fence wrapped pinned sequence");
-    assert_report(
-        &plain_report,
-        &thought["plain_report"],
-        "legacy plain thought/fence sequence vs pinned Python oracle",
-    );
-    assert_report(
-        &wrapped_report,
-        &thought["wrapped_report"],
-        "legacy wrapped thought/fence sequence vs pinned Python oracle",
-    );
-    assert_report(
-        &wrapped_report,
-        &plain_report,
-        "thought prose and fence do not change the scored values",
-    );
 }
 
 #[test]
@@ -1638,21 +1529,15 @@ fn legacy_hard_http_failures_are_not_retryable_but_503_is() {
         (StatusCode::SERVICE_UNAVAILABLE, true),
     ] {
         let failure = model_test_stream::failure(status.as_u16(), &json!({}));
-        assert_eq!(
-            failure.retryable, retryable,
-            "HTTP {status} retryability matches the pinned ModelTrace contract"
-        );
+        assert_eq!(failure.retryable, retryable, "HTTP {status} retryability");
     }
     assert!(!model_test_stream::failure(0, &json!({"error":{"message":"Concurrency limit exceeded for account, please retry later"}})).retryable);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_http_concurrency_one_two_three_matches_oracle_and_redacts_summary() {
+async fn real_http_concurrency_one_two_three_matches_direct_scoring_and_redacts_summary() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
 
     for concurrency in [1, 2, 3] {
         let gate = RequestGate::new(3);
@@ -1722,10 +1607,15 @@ async fn real_http_concurrency_one_two_three_matches_oracle_and_redacts_summary(
                 .all(|group| { group["ttft_ms"].as_u64().is_some() }),
             "each actual group records a first-text duration"
         );
+        assert_eq!(job["engine"], "lm_detector");
+        assert_eq!(job["completion_reason"], "samples_finished");
+        assert_eq!(job["report"]["prediction"], SAMPLED);
+        assert_eq!(job["report"]["used_outputs"], 3);
+        assert_eq!(job["report"]["results"].as_array().unwrap().len(), 5);
         assert_report(
             &job["report"],
-            &fixture["prefix_reports"][2],
-            "three-sample Runtime analysis vs pinned Python oracle",
+            &harness.bank_report(&job, &outputs).await,
+            "three-sample Runtime analysis vs the bank scoring the answers directly",
         );
         let request_indexes = captured
             .iter()
@@ -1739,7 +1629,9 @@ async fn real_http_concurrency_one_two_three_matches_oracle_and_redacts_summary(
 
         let persisted = fs::read_to_string(harness.runtime.tests.store.path())
             .expect("read the actual ModelTests result transaction");
-        assert!(!persisted.contains(&outputs[0]));
+        for output in &outputs {
+            assert!(!persisted.contains(numbers_of(output)));
+        }
         assert!(!persisted.contains("fixture-api-key-"));
         assert!(!persisted.contains("input_text"));
         for request in &captured {
@@ -1764,7 +1656,7 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
         )
         .await;
     let api_key = harness.target_for(api_key_id).await;
-    let api_prompt = group_prompt(0);
+    let api_prompt = challenge_prompt();
     assert_eq!(
         api_key.url,
         format!("{}/v1/responses", harness.upstream_url)
@@ -1776,15 +1668,16 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
         format!("Bearer fixture-api-key-{api_key_id}")
     );
     let api_payload = api_key.payload(&api_prompt);
-    assert_eq!(api_payload["model"], "gpt-6-luna");
-    assert_eq!(api_payload["max_output_tokens"], 4096);
-    assert_eq!(api_payload["stream"], true);
-    assert_eq!(api_payload["store"], false);
-    assert_eq!(api_payload["input"][0]["content"][0]["text"], api_prompt);
-    assert!(api_payload.get("tools").is_none());
-    assert!(api_payload.get("reasoning").is_none());
-    assert!(api_payload.get("reasoning_effort").is_none());
-    assert!(api_payload.get("thinking").is_none());
+    // The whole request: no output limit, tools or reasoning settings.
+    assert_eq!(
+        api_payload,
+        json!({
+            "model":"gpt-6-luna",
+            "input":[{"role":"user","content":api_prompt}],
+            "stream":true,
+            "store":false
+        })
+    );
 
     harness
         .state
@@ -1805,8 +1698,7 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
         auth_header(request),
         format!("Bearer fixture-api-key-{api_key_id}")
     );
-    assert_eq!(request.payload["model"], "gpt-6-luna");
-    assert_eq!(request.payload["max_output_tokens"], 4096);
+    assert_eq!(request.payload, api_payload);
     for name in ["originator", "version", "openai-beta", "chatgpt-account-id"] {
         assert!(
             request.headers.get(name).is_none(),
@@ -1842,10 +1734,18 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
     assert!(header_text_from_target(&oauth, "user-agent")
         .unwrap()
         .contains("codex_app/0.159.3"));
-    let oauth_prompt = group_prompt(0);
+    let oauth_prompt = challenge_prompt();
     let oauth_payload = oauth.payload(&oauth_prompt);
-    assert!(oauth_payload.get("max_output_tokens").is_none());
-    assert_eq!(oauth_payload["stream"], true);
+    assert_eq!(
+        oauth_payload,
+        json!({
+            "model":"gpt-6-luna",
+            "input":[{"role":"user","content":[{"type":"input_text","text":oauth_prompt}]}],
+            "instructions":"You are a helpful assistant.",
+            "stream":true,
+            "store":false
+        })
+    );
     oauth.url = format!("{}/backend-api/codex/responses", harness.upstream_url);
     harness
         .state
@@ -1859,7 +1759,7 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
         auth_header(request),
         format!("Bearer fixture-access-token-{oauth_id}")
     );
-    assert!(request.payload.get("max_output_tokens").is_none());
+    assert_eq!(request.payload, oauth_payload);
     assert_eq!(
         header_text(request, header::USER_AGENT),
         header_text_from_target(&oauth, "user-agent")
@@ -1922,19 +1822,22 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
         .seed_account("apikey", None, json!({"openai_responses_supported":false}))
         .await;
     let chat = harness.target_for(chat_id).await;
-    let chat_prompt = group_prompt(0);
+    let chat_prompt = challenge_prompt();
     assert_eq!(chat.protocol, "chat_completions");
     assert_eq!(
         chat.url,
         format!("{}/v1/chat/completions", harness.upstream_url)
     );
     let chat_payload = chat.payload(&chat_prompt);
-    assert_eq!(chat_payload["max_completion_tokens"], 4096);
-    assert!(chat_payload.get("max_output_tokens").is_none());
-    assert!(chat_payload.get("tools").is_none());
-    assert!(chat_payload.get("reasoning").is_none());
-    assert!(chat_payload.get("reasoning_effort").is_none());
-    assert!(chat_payload.get("thinking").is_none());
+    assert_eq!(
+        chat_payload,
+        json!({
+            "model":"gpt-6-luna",
+            "messages":[{"role":"user","content":chat_prompt}],
+            "stream":true,
+            "stream_options":{"include_usage":true}
+        })
+    );
     harness
         .state
         .set_scenario(Scenario::single(chat_json(text)));
@@ -1944,7 +1847,7 @@ async fn actual_api_key_oauth_and_chat_targets_send_expected_http_payloads() {
     assert_eq!(diagnostics["response_protocol"], "chat_completions");
     let request = &harness.state.captured()[0];
     assert_eq!(request.path, "/v1/chat/completions");
-    assert_eq!(request.payload["max_completion_tokens"], 4096);
+    assert_eq!(request.payload, chat_payload);
 
     harness
         .state
@@ -1972,7 +1875,7 @@ async fn transport_diagnostics_redact_untrusted_event_names_and_content_types() 
             &format!("application/{secret}"),
             format!("data: {event}\n\ndata: {terminal}\n\n").into_bytes(),
         )));
-    let (result, diagnostics) = execute_target(&target, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&target, &challenge_prompt()).await;
     assert_eq!(result.unwrap().0, "1,2,3");
     assert_eq!(harness.state.count(), 1);
     assert_eq!(diagnostics["first_event_type"], "[REDACTED]");
@@ -2004,7 +1907,7 @@ async fn responses_sse_event_names_multiline_crlf_eof_and_small_terminal_frames(
     harness
         .state
         .set_scenario(Scenario::single(responses_sse("1,2,3")));
-    let (result, diagnostics) = execute_target(&target, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&target, &challenge_prompt()).await;
     assert_eq!(result.unwrap().0, "1,2,3");
     assert_eq!(diagnostics["end_reason"], "completed");
     assert_eq!(diagnostics["response_protocol"], "responses");
@@ -2022,7 +1925,7 @@ async fn responses_sse_event_names_multiline_crlf_eof_and_small_terminal_frames(
     harness
         .state
         .set_scenario(Scenario::single(delta_then_completed));
-    let (result, diagnostics) = execute_target(&target, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&target, &challenge_prompt()).await;
     assert_eq!(result.unwrap(), ("1 1 ".into(), Some("actual".into())));
     assert_eq!(diagnostics["events"], 2);
     assert_eq!(
@@ -2049,7 +1952,7 @@ async fn responses_sse_event_names_multiline_crlf_eof_and_small_terminal_frames(
         .into_bytes(),
     );
     harness.state.set_scenario(Scenario::single(multiline_eof));
-    let (result, diagnostics) = execute_target(&target, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&target, &challenge_prompt()).await;
     assert_eq!(result.unwrap().0, "1,2,3");
     assert_eq!(diagnostics["end_reason"], "completed");
 
@@ -2061,7 +1964,7 @@ async fn responses_sse_event_names_multiline_crlf_eof_and_small_terminal_frames(
     let started = Instant::now();
     let (result, diagnostics) = tokio::time::timeout(
         Duration::from_millis(500),
-        execute_target(&oauth, &group_prompt(0)),
+        execute_target(&oauth, &challenge_prompt()),
     )
     .await
     .expect("a small completed frame returns within the legacy 500 ms bound");
@@ -2088,153 +1991,52 @@ async fn responses_sse_event_names_multiline_crlf_eof_and_small_terminal_frames(
     harness.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn raw_99_boundary_early_stream_cancellation_and_automatic_first_group_match_oracle() {
-    let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"].clone();
-
-    let below = fixture["below_99"].clone();
-    let below_outputs = (0..3)
-        .map(|index| output_from_fixture(&below, index))
-        .collect::<Vec<_>>();
-    assert!(below["prefix_reports"][0]["probability"].as_f64().unwrap() < 0.99);
-    assert_eq!(below["display_probability_2dp"], 0.99);
-    harness
-        .state
-        .set_scenario(Scenario::sampled(&below_outputs, responses_sse, None));
-    let account_id = harness.seed_account("apikey", None, json!({})).await;
-    let started = harness.start_manual(account_id, 3).await;
-    let below_job = harness
-        .wait_for_terminal(started["id"].as_str().unwrap())
-        .await;
-    assert_eq!(harness.state.count(), 3);
-    assert_eq!(below_job["completion_reason"], "samples_finished");
-    assert_report(
-        &below_job["report"],
-        &below["prefix_reports"][2],
-        "raw probability below 99 percent despite display rounding to 0.99",
-    );
-
-    let above = fixture["above_99"].clone();
-    let above_outputs = (0..3)
-        .map(|index| output_from_fixture(&above, index))
-        .collect::<Vec<_>>();
-    let gate = RequestGate::new(3);
-    harness.state.set_scenario(Scenario::sampled(
-        &above_outputs,
-        responses_sse,
-        Some(gate.clone()),
-    ));
-    let early_account = harness.seed_account("apikey", None, json!({})).await;
-    let started = harness.start_manual(early_account, 3).await;
-    let early_id = started["id"].as_str().unwrap().to_owned();
-    harness.wait_for_requests(3).await;
-    assert_eq!(harness.state.active(), 3);
-    assert_eq!(harness.state.peak(), 3);
-    let early_requests = harness.state.captured();
-    assert_three_distinct_challenges(&early_requests);
-    assert!(early_requests
-        .iter()
-        .any(|request| request.sample_index == 0));
-    assert!(above["prefix_reports"][0]["probability"].as_f64().unwrap() >= 0.99);
-    gate.release_group(0, 1);
-    let early_job = harness.wait_for_terminal(&early_id).await;
-    assert_eq!(early_job["completion_reason"], "confidence_99");
-    assert_eq!(early_job["completed_groups"], 1);
-    let early_groups = early_job["groups"].as_array().unwrap();
-    assert_eq!(
-        early_groups
-            .iter()
-            .filter(|group| group["status"] == "completed")
-            .count(),
-        1
-    );
-    assert!(early_groups.iter().all(|group| {
-        group["status"] == "completed"
-            || matches!(group["status"].as_str(), Some("skipped" | "cancelled"))
-    }));
-    assert_report(
-        &early_job["report"],
-        &above["prefix_reports"][0],
-        "raw probability at or above 99 percent triggers early finish",
-    );
-    assert_eq!(harness.state.count(), 3);
-    let terminal_snapshot = early_job.clone();
-    gate.release_all(2);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        harness.runtime.tests.get(&early_id).unwrap(),
-        terminal_snapshot
-    );
-    assert_eq!(
-        harness.state.count(),
-        3,
-        "early finish does not dispatch late groups"
-    );
-
-    let automatic = fixture["automatic_first_group"].clone();
-    let automatic_text = output_from_fixture(&automatic, 0);
-    harness
-        .state
-        .set_scenario(Scenario::sampled(&[automatic_text], responses_sse, None));
-    let automatic_account = harness.seed_account("apikey", None, json!({})).await;
-    harness.seed_model_allowlist(automatic_account).await;
-    let started = harness.start_automatic(automatic_account).await;
-    let automatic_job = harness
-        .wait_for_terminal(started["id"].as_str().unwrap())
-        .await;
-    assert_eq!(
-        harness.state.count(),
-        1,
-        "automatic target prediction ends after sample one"
-    );
-    assert_eq!(automatic_job["completion_reason"], "automatic_degradation");
-    assert_eq!(automatic_job["first_group_prediction"], "gpt-5.6-luna");
-    assert_eq!(
-        automatic_job["report"]["prediction"],
-        automatic["prefix_reports"][0]["prediction"]
-    );
-    assert_eq!(automatic_job["completed_groups"], 1);
-    assert!(automatic_job["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .skip(1)
-        .all(|group| group["status"] == "skipped"));
-    harness.close().await;
-}
-
 #[tokio::test]
 async fn new_task_clears_automatic_report_but_preserves_requested_model_summary() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["automatic_first_group"].clone();
-    let automatic_text = output_from_fixture(&fixture, 0);
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     harness
         .state
-        .set_scenario(Scenario::sampled(&[automatic_text], responses_sse, None));
+        .set_scenario(Scenario::sampled(&outputs, responses_sse, None));
     let account_id = harness.seed_account("apikey", None, json!({})).await;
+    harness.seed_model_allowlist(account_id).await;
+    harness
+        .runtime
+        .detection
+        .update(
+            account_id,
+            json!({"verdict_mode":"relaxed","degraded_model_id":SAMPLED}),
+        )
+        .unwrap();
     let automatic = harness.start_automatic(account_id).await;
     let automatic_id = automatic["id"].as_str().unwrap().to_owned();
     let completed = harness.wait_for_terminal(&automatic_id).await;
     assert_eq!(completed["status"], "completed");
     assert_eq!(completed["requested_model"], "gpt-6-luna");
-    assert!(completed["report"].is_object());
-    assert!(!completed["groups"].as_array().unwrap().is_empty());
+    assert_eq!(
+        harness.state.count(),
+        3,
+        "a degraded first answer does not end the sampling"
+    );
+    assert_eq!(completed["completed_groups"], 3);
+    assert_eq!(completed["completion_reason"], "automatic_degradation");
+    assert_eq!(completed["automatic_disposition"]["basis"], "aggregate");
+    assert!(completed.get("first_group_prediction").is_none());
+    assert_eq!(completed["report"]["used_outputs"], 3);
+    assert_eq!(completed["groups"].as_array().unwrap().len(), 3);
     let saved_summary = completed["result_summary"].clone();
-    assert_eq!(saved_summary["first_downgrade"], true);
-    assert_eq!(saved_summary["aggregate_downgrade"], true);
+    assert_eq!(saved_summary["outcome"], "degraded");
+    assert_eq!(saved_summary["classification"], completed["classification"]);
+    assert_eq!(saved_summary["prediction"], SAMPLED);
     assert_eq!(
-        saved_summary["first_prediction"],
-        completed["first_group_prediction"]
+        saved_summary["group_predictions"],
+        json!([
+            {"index":1,"prediction":SAMPLED},
+            {"index":2,"prediction":SAMPLED},
+            {"index":3,"prediction":SAMPLED}
+        ])
     );
-    assert_eq!(
-        saved_summary["prediction"],
-        completed["report"]["prediction"]
-    );
-    assert_eq!(
-        saved_summary["first_probability"],
-        completed["first_group_probability"]
-    );
+    assert!(saved_summary["probability"].is_number());
     assert_eq!(
         saved_summary["probability"],
         completed["report"]["probability"]
@@ -2261,10 +2063,7 @@ async fn new_task_clears_automatic_report_but_preserves_requested_model_summary(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_success() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     let account_id = harness.seed_account("apikey", None, json!({})).await;
     let target = harness.target_for(account_id).await;
 
@@ -2281,7 +2080,7 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
                 incomplete_json(reason, text)
             };
             harness.state.set_scenario(Scenario::single(plan));
-            let prompt = group_prompt(0);
+            let prompt = challenge_prompt();
             let (result, diagnostics) = execute_target(&target, &prompt).await;
             assert_eq!(result.unwrap().0, text, "{reason} sse={sse}");
             assert_eq!(harness.state.count(), 1, "{reason} sse={sse}");
@@ -2291,7 +2090,7 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
             assert_eq!(diagnostics["input_tokens"], 120);
             assert_eq!(diagnostics["output_tokens"], 4096);
             assert_eq!(diagnostics["reasoning_tokens"], 3890);
-            assert_eq!(diagnostics["max_output_tokens"], 4096);
+            assert!(diagnostics.get("max_output_tokens").is_none());
             assert_eq!(
                 diagnostics["last_event_type"],
                 if sse {
@@ -2302,7 +2101,10 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
             );
             let serialized = diagnostics.to_string();
             if !text.is_empty() {
-                assert!(!serialized.contains(text), "diagnostics omit the sample");
+                assert!(
+                    !serialized.contains(numbers_of(text)),
+                    "diagnostics omit the sample"
+                );
             }
             assert!(
                 !serialized.contains(&prompt),
@@ -2339,15 +2141,22 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
             3,
             "a provider token terminal uses three requests, not nine"
         );
-        assert_eq!(job["status"], "completed");
         assert_eq!(job["attempts"], 3);
-        assert_eq!(job["completed_groups"], 3);
+        assert_eq!(job["completed_groups"], expected_valid);
         assert_eq!(job["valid_groups"], expected_valid);
-        assert_eq!(job["can_retry"], false);
         assert!(job["groups"].as_array().unwrap().iter().all(|group| {
-            group["attempts"] == 1 && group["diagnostics"]["end_reason"] == "max_output_tokens"
+            group["attempts"] == 1
+                && group["diagnostics"]["end_reason"] == "max_output_tokens"
+                && group["transport_complete"] == false
         }));
-        if expected_valid == 3 {
+        if expected_valid == 0 {
+            assert_eq!(job["status"], "failed");
+            assert_eq!(job["error_code"], "model_analysis_insufficient");
+            assert_eq!(job["can_retry"], true);
+            assert_eq!(job["uncertain"], false);
+        } else {
+            assert_eq!(job["status"], "completed");
+            assert_eq!(job["can_retry"], false);
             assert!(job["groups"]
                 .as_array()
                 .unwrap()
@@ -2365,11 +2174,19 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
     let unknown = harness
         .wait_for_terminal(started["id"].as_str().unwrap())
         .await;
-    assert_eq!(harness.state.count(), 1);
+    assert_eq!(harness.state.count(), 3, "each group is asked for once");
     assert_eq!(unknown["status"], "failed");
     assert_eq!(unknown["error_code"], "incomplete_response");
-    assert_eq!(unknown["attempts"], 1);
+    assert_eq!(unknown["attempts"], 3);
+    assert_eq!(unknown["valid_groups"], 0);
     assert_eq!(unknown["can_retry"], false);
+    assert!(unknown["groups"].as_array().unwrap().iter().all(|group| {
+        group["status"] == "failed"
+            && group["error_code"] == "incomplete_response"
+            && group["attempts"] == 1
+            && group["retryable"] == false
+            && group["uncertain"] == false
+    }));
 
     let no_terminal = ResponsePlan::bytes(
         StatusCode::OK,
@@ -2378,7 +2195,7 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
             .to_vec(),
     );
     harness.state.set_scenario(Scenario::single(no_terminal));
-    let (result, _) = execute_target(&target, &group_prompt(0)).await;
+    let (result, _) = execute_target(&target, &challenge_prompt()).await;
     let failure = result.expect_err("EOF without a terminal is retryable incomplete stream");
     assert_eq!(failure.code, "incomplete_stream");
     assert!(failure.retryable);
@@ -2398,7 +2215,7 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
                 "application/json",
                 payload.to_string().into_bytes(),
             )));
-        let (result, _) = execute_target(&target, &group_prompt(0)).await;
+        let (result, _) = execute_target(&target, &challenge_prompt()).await;
         let failure = result.expect_err("200 JSON protocol errors remain fatal");
         assert_eq!(failure.code, expected_code);
         assert!(!failure.retryable);
@@ -2408,7 +2225,7 @@ async fn provider_token_and_filter_terminals_keep_samples_but_unknown_is_not_suc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
+async fn payloads_set_no_output_limit_and_terminal_diagnostics_match_both_protocols() {
     let harness = RuntimeHarness::new().await;
     let text = "1,2,3";
     let responses_id = harness.seed_account("apikey", None, json!({})).await;
@@ -2429,7 +2246,7 @@ async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
             "text/event-stream",
             body,
         )));
-    let (result, diagnostics) = execute_target(&responses, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&responses, &challenge_prompt()).await;
     assert_eq!(result.unwrap().0, text);
     assert_eq!(diagnostics["end_reason"], "max_output_tokens");
     assert_eq!(diagnostics["first_event_type"], "response.created");
@@ -2437,8 +2254,13 @@ async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
     assert_eq!(diagnostics["reasoning_tokens"], 3890);
     assert_eq!(diagnostics["events"], 2);
     let request = &harness.state.captured()[0];
-    assert_eq!(request.payload["max_output_tokens"], 4096);
-    for field in ["tools", "reasoning", "reasoning_effort", "thinking"] {
+    for field in [
+        "max_output_tokens",
+        "tools",
+        "reasoning",
+        "reasoning_effort",
+        "thinking",
+    ] {
         assert!(
             request.payload.get(field).is_none(),
             "Responses omits {field}"
@@ -2454,7 +2276,7 @@ async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
     harness
         .state
         .set_scenario(Scenario::single(chat_length_sse(text)));
-    let (result, diagnostics) = execute_target(&chat, &group_prompt(0)).await;
+    let (result, diagnostics) = execute_target(&chat, &challenge_prompt()).await;
     assert_eq!(result.unwrap().0, text);
     assert_eq!(diagnostics["end_reason"], "length");
     assert_eq!(diagnostics["first_event_type"], "chat.completion");
@@ -2462,8 +2284,14 @@ async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
     assert_eq!(diagnostics["reasoning_tokens"], 3890);
     assert_eq!(diagnostics["events"], 1);
     let request = &harness.state.captured()[0];
-    assert_eq!(request.payload["max_completion_tokens"], 4096);
-    for field in ["tools", "reasoning", "reasoning_effort", "thinking"] {
+    for field in [
+        "max_completion_tokens",
+        "max_tokens",
+        "tools",
+        "reasoning",
+        "reasoning_effort",
+        "thinking",
+    ] {
         assert!(request.payload.get(field).is_none(), "Chat omits {field}");
     }
     assert_eq!(harness.state.count(), 1);
@@ -2473,47 +2301,72 @@ async fn actual_payload_budget_and_terminal_diagnostics_match_both_protocols() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn uncertain_body_disconnect_is_not_replayed_and_cannot_be_manually_retried() {
     let harness = RuntimeHarness::new().await;
-    harness
-        .state
-        .set_scenario(Scenario::single(ResponsePlan::broken_sse(partial_delta(
-            "1,2,3",
-        ))));
-    let account_id = harness.seed_account("apikey", None, json!({})).await;
-    let started = harness.start_manual(account_id, 1).await;
-    let job_id = started["id"].as_str().unwrap().to_owned();
-    let request_id = uuid::Uuid::new_v4().simple().to_string();
-    let failed = harness.wait_for_terminal(&job_id).await;
-    assert_eq!(harness.state.count(), 1);
-    assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["error_code"], "network_error");
-    assert_eq!(failed["uncertain"], true);
-    assert_eq!(failed["can_retry"], false);
-    assert_eq!(failed["attempts"], 1);
-    assert_eq!(failed["groups"][0]["uncertain"], true);
+    // Every group is cut off, then the first one alone.
+    for cut_off in [3, 1] {
+        let replies = (0..3)
+            .map(|index| {
+                vec![if index < cut_off {
+                    ResponsePlan::broken_sse(partial_delta("1,2,3"))
+                } else {
+                    responses_sse(&sample(index))
+                }]
+            })
+            .collect();
+        harness
+            .state
+            .set_scenario(Scenario::with_replies(replies, None));
+        let account_id = harness.seed_account("apikey", None, json!({})).await;
+        let started = harness.start_manual(account_id, 1).await;
+        let job_id = started["id"].as_str().unwrap().to_owned();
+        let request_id = uuid::Uuid::new_v4().simple().to_string();
+        let job = harness.wait_for_terminal(&job_id).await;
+        assert_eq!(harness.state.count(), 3);
+        assert_eq!(job["uncertain"], true);
+        assert_eq!(job["can_retry"], false);
+        assert_eq!(job["attempts"], 3);
+        assert_eq!(job["valid_groups"], 3 - cut_off);
+        for (index, group) in job["groups"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(group["attempts"], 1);
+            assert_eq!(group["uncertain"], index < cut_off);
+            if index < cut_off {
+                assert_eq!(group["status"], "failed");
+                assert_eq!(group["error_code"], "network_error");
+                assert_eq!(group["retryable"], false);
+            } else {
+                assert_eq!(group["status"], "completed");
+            }
+        }
+        if cut_off == 3 {
+            assert_eq!(job["status"], "failed");
+            assert_eq!(job["error_code"], "network_error");
+        } else {
+            assert_eq!(job["status"], "completed");
+            assert!(job["error_code"].is_null());
+            assert_eq!(job["report"]["used_outputs"], 2);
+            assert_eq!(job["classification"]["outcome"], "unavailable");
+        }
 
-    let retry = harness
-        .runtime
-        .tests
-        .retry_failed(&job_id, &request_id)
-        .await
-        .expect_err("uncertain dispatch must not be manually replayed");
-    assert_eq!(retry.status.as_u16(), 409);
-    tokio::time::sleep(Duration::from_millis(1_100)).await;
-    assert_eq!(
-        harness.state.count(),
-        1,
-        "no delayed automatic replay after uncertain failure"
-    );
+        let retry = harness
+            .runtime
+            .tests
+            .retry_failed(&job_id, &request_id)
+            .await
+            .expect_err("uncertain dispatch must not be manually replayed");
+        assert_eq!(retry.status.as_u16(), 409);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(
+            harness.state.count(),
+            3,
+            "no delayed automatic replay after uncertain failure"
+        );
+    }
     harness.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn definite_upstream_rejection_retries_only_failed_group_and_releases_slot() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     let unavailable = status_error(
         StatusCode::SERVICE_UNAVAILABLE,
         json!({"error":{"message":"fixture upstream unavailable"}}),
@@ -2560,13 +2413,14 @@ async fn definite_upstream_rejection_retries_only_failed_group_and_releases_slot
     assert_eq!(job["groups"][2]["attempts"], 1);
     assert_eq!(job["completed_groups"], 3);
     assert_eq!(job["can_retry"], false);
+    assert_eq!(job["uncertain"], false);
+    assert_eq!(job["report"]["used_outputs"], 3);
     harness.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fatal_401_and_429_cancel_dispatched_peers_without_retry() {
+async fn rejected_401_and_429_groups_fail_alone_without_retry_while_peers_finish() {
     let harness = RuntimeHarness::new().await;
-    let outputs = ["1,2,3".to_owned(), "4,5,6".to_owned(), "7,8,9".to_owned()];
 
     for (status, expected_error) in [
         (StatusCode::UNAUTHORIZED, "auth_or_quota"),
@@ -2576,10 +2430,10 @@ async fn fatal_401_and_429_cancel_dispatched_peers_without_retry() {
         let replies = vec![
             vec![status_error(
                 status,
-                json!({"error":{"message":"fixture fatal response"}}),
+                json!({"error":{"message":"fixture rejection"}}),
             )],
-            vec![responses_sse(&outputs[1])],
-            vec![responses_sse(&outputs[2])],
+            vec![responses_sse(&sample(1))],
+            vec![responses_sse(&sample(2))],
         ];
         harness
             .state
@@ -2589,41 +2443,113 @@ async fn fatal_401_and_429_cancel_dispatched_peers_without_retry() {
         let job_id = started["id"].as_str().unwrap().to_owned();
         harness.wait_for_requests(3).await;
         assert_eq!(harness.state.active(), 3);
-        let fatal_index = harness.state.captured()[0].sample_index;
-        gate.release_group(fatal_index, 1);
-
-        let job = harness.wait_for_terminal(&job_id).await;
-        assert_eq!(job["status"], "failed");
-        assert_eq!(job["error_code"], expected_error);
-        assert_eq!(job["attempts"], 3);
-        assert_eq!(harness.state.count(), 3);
+        gate.release_group(0, 1);
+        let waiting = harness.wait_for_group_status(&job_id, "failed", 1).await;
+        assert_eq!(waiting["status"], "running");
         assert_eq!(
-            job["groups"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|group| group["status"] == "failed")
-                .count(),
-            1
+            harness.state.active(),
+            2,
+            "the peers of a rejected group stay in flight"
         );
+
+        gate.release_all(1);
+        let job = harness.wait_for_terminal(&job_id).await;
+        assert_eq!(job["status"], "completed");
+        assert_eq!(job["error"], "");
+        assert!(job["error_code"].is_null());
+        assert_eq!(job["completion_reason"], "samples_finished");
+        assert_eq!(job["attempts"], 3);
+        assert_eq!(job["valid_groups"], 2);
+        assert_eq!(job["report"]["used_outputs"], 2);
+        assert_eq!(job["classification"]["outcome"], "unavailable");
+        assert_eq!(job["can_retry"], false);
+        assert_eq!(job["uncertain"], false);
+        let groups = job["groups"].as_array().unwrap();
+        let failed = groups
+            .iter()
+            .filter(|group| group["status"] == "failed")
+            .collect::<Vec<_>>();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["error_code"], expected_error);
+        assert_eq!(failed[0]["retryable"], false);
+        assert_eq!(failed[0]["uncertain"], false);
         assert_eq!(
-            job["groups"]
-                .as_array()
-                .unwrap()
+            groups
                 .iter()
-                .filter(|group| group["status"] == "cancelled")
+                .filter(|group| group["status"] == "completed")
                 .count(),
             2
         );
 
-        gate.release_all(1);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(harness.state.count(), 3, "fatal peers are never retried");
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(
+            harness.state.count(),
+            3,
+            "a rejected group is never retried"
+        );
         assert_eq!(
             harness.runtime.tests.get(&job_id).unwrap()["status"],
-            "failed"
+            "completed"
         );
     }
+    harness.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fatal_client_restriction_cancels_dispatched_peers_without_retry() {
+    let harness = RuntimeHarness::new().await;
+    let gate = RequestGate::new(3);
+    let replies = vec![
+        vec![status_error(
+            StatusCode::FORBIDDEN,
+            json!({"error":{"message":"This account only allows Codex official clients"}}),
+        )],
+        vec![responses_sse(&sample(1))],
+        vec![responses_sse(&sample(2))],
+    ];
+    harness
+        .state
+        .set_scenario(Scenario::with_replies(replies, Some(gate.clone())));
+    let account_id = harness.seed_account("apikey", None, json!({})).await;
+    let started = harness.start_manual(account_id, 3).await;
+    let job_id = started["id"].as_str().unwrap().to_owned();
+    harness.wait_for_requests(3).await;
+    assert_eq!(harness.state.active(), 3);
+    gate.release_group(0, 1);
+
+    let job = harness.wait_for_terminal(&job_id).await;
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error_code"], "client_restricted");
+    assert_eq!(job["completion_reason"], "fatal_error");
+    assert_eq!(job["can_retry"], false);
+    assert_eq!(job["attempts"], 3);
+    assert_eq!(harness.state.count(), 3);
+    let groups = job["groups"].as_array().unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .filter(|group| group["status"] == "failed" && group["uncertain"] == false)
+            .count(),
+        1
+    );
+    assert_eq!(
+        groups
+            .iter()
+            .filter(|group| group["status"] == "cancelled" && group["uncertain"] == true)
+            .count(),
+        2,
+        "what became of the requests in flight is not known"
+    );
+    assert_eq!(job["uncertain"], true);
+
+    gate.release_all(1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(harness.state.count(), 3, "fatal peers are never retried");
+    assert_eq!(
+        harness.runtime.tests.get(&job_id).unwrap(),
+        job,
+        "late answers do not reach a finished job"
+    );
     harness.close().await;
 }
 
@@ -2652,12 +2578,20 @@ async fn cancellation_aborts_a_pending_retry_timer_without_late_dispatch() {
         "all first attempts are held at the gate"
     );
     gate.release_all(1);
-    let waiting = harness.wait_for_group_status(&job_id, "retrying").await;
+    let waiting = harness.wait_for_group_status(&job_id, "retrying", 3).await;
     assert_eq!(waiting["attempts"], 3);
     assert_eq!(harness.state.count(), 3);
 
     let cancelled = harness.runtime.tests.cancel(&job_id).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
+    assert!(
+        cancelled["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| group["status"] == "cancelled" && group["uncertain"] == false),
+        "the rejected requests are settled, not in flight"
+    );
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert_eq!(
         harness.state.count(),
@@ -2695,7 +2629,7 @@ async fn cancellation_waits_for_pending_progress_write_before_terminal_state() {
             .read(true)
             .write(true)
             .open(lock_path)
-            .expect("open the synthetic ModelTrace result lock");
+            .expect("open the synthetic model test result lock");
         FileExt::lock_exclusive(&lock_file).expect("hold the synthetic progress-write lock");
         let _ = ready.send(());
         // The independent thread always drops the injected lock, even when a
@@ -2887,10 +2821,7 @@ async fn first_text_progress_diagnostics_are_frozen_before_later_stream_events()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancellation_drains_streams_releases_shared_credential_lock_and_prevents_late_writes() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     let parent = harness.seed_account("apikey", None, json!({})).await;
     let first_child = harness
         .seed_account("apikey", Some(parent), json!({}))
@@ -2923,14 +2854,13 @@ async fn cancellation_drains_streams_releases_shared_credential_lock_and_prevent
 
     let cancelled = harness.runtime.tests.cancel(&first_id).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
-    assert!(
-        cancelled["groups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|group| group["status"] == "cancelled"
-                && group["diagnostics"]["ttft_ms"].is_number())
-    );
+    assert!(cancelled["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|group| group["status"] == "cancelled"
+            && group["uncertain"] == true
+            && group["diagnostics"]["ttft_ms"].is_number()));
     assert_eq!(
         harness.runtime.tests.store.read_shared().unwrap()["jobs"][&first_id]["groups"],
         cancelled["groups"]
@@ -2953,10 +2883,7 @@ async fn cancellation_drains_streams_releases_shared_credential_lock_and_prevent
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_tests_allow_two_global_jobs_and_queue_the_third_independent_account() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     let release = Arc::new(Semaphore::new(0));
     harness.state.set_scenario(Scenario::with_replies(
         gated_replies(&outputs, release.clone()),
@@ -3006,10 +2933,7 @@ async fn model_tests_allow_two_global_jobs_and_queue_the_third_independent_accou
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn manual_schedulability_and_passive_quota_changes_do_not_change_the_live_target() {
     let harness = RuntimeHarness::new().await;
-    let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-    let outputs = (0..3)
-        .map(|index| output_from_fixture(&fixture, index))
-        .collect::<Vec<_>>();
+    let outputs = (0..3).map(sample).collect::<Vec<_>>();
     let release = Arc::new(Semaphore::new(0));
     harness.state.set_scenario(Scenario::with_replies(
         gated_replies(&outputs, release.clone()),
@@ -3035,9 +2959,10 @@ async fn manual_schedulability_and_passive_quota_changes_do_not_change_the_live_
     assert_eq!(job["status"], "completed");
     assert_eq!(job["attempts"], 3);
     assert_eq!(job["completed_groups"], 3);
+    assert_eq!(job["report"]["prediction"], SAMPLED);
     assert_report(
         &job["report"],
-        &fixture["prefix_reports"][2],
+        &harness.bank_report(&job, &outputs).await,
         "manual target signature ignores schedulable and passive quota changes",
     );
     harness.close().await;
@@ -3059,10 +2984,20 @@ async fn invalid_completed_outputs_are_not_retried_and_idempotency_binds_concurr
         "invalid completed output is not re-dispatched"
     );
     assert_eq!(job["attempts"], 3);
-    assert_eq!(job["completed_groups"], 3);
+    assert_eq!(job["completed_groups"], 0);
     assert_eq!(job["valid_groups"], 0);
     assert!(job["report"].is_null());
-    assert_eq!(job["status"], "completed");
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error_code"], "model_analysis_insufficient");
+    assert_eq!(job["uncertain"], false);
+    // The answers were complete, so asking again is left to the user.
+    assert_eq!(job["can_retry"], true);
+    assert!(job["groups"].as_array().unwrap().iter().all(|group| {
+        group["status"] == "failed"
+            && group["error_code"] == "model_analysis_insufficient"
+            && group["retryable"] == true
+            && group["report"]["decision"] == "unscorable"
+    }));
 
     let row = harness
         .runtime
@@ -3079,6 +3014,7 @@ async fn invalid_completed_outputs_are_not_retried_and_idempotency_binds_concurr
                 "model_id":"gpt-6-luna",
                 "expected_version":account_version(&row),
                 "request_id":started["request_id"],
+                "sample_count":3,
                 "concurrency":1
             }),
             None,
@@ -3121,78 +3057,6 @@ async fn stale_conflicted_job_can_be_cancelled_without_a_provider_request() {
     harness.close().await;
 }
 
-#[test]
-fn offline_fingerprint_bank_cache_preserves_hash_schema_rate_state_and_snapshot() {
-    let cached = tempfile::tempdir().unwrap();
-    let path = cached.path().join("modeltrace-bank-state.json");
-    let state = valid_bank_cache_state();
-    fs::write(&path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
-    let before = fs::read(&path).unwrap();
-    let bank = FingerprintBank::new(bank_settings(cached.path()))
-        .expect("load a pinned cache without network access");
-    let public = bank.public();
-    assert_eq!(public["source"], "cache");
-    assert_eq!(public["status"], "idle");
-    assert_eq!(
-        public["version"]["revision"],
-        runtime_fixtures()["modeltrace_runtime"]["bank_version"]["revision"]
-    );
-    assert_eq!(
-        public["version"]["sha256"],
-        sub2ops_server::compat::sha256(state["active"]["raw_bank"].as_str().unwrap())
-    );
-    let (bundled, _) = modeltrace::bundled_compiled().unwrap();
-    assert_eq!(*bank.compiled(), bundled);
-    assert!(Arc::ptr_eq(&bank.compiled(), &bank.compiled()));
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        before,
-        "startup leaves cache bytes untouched"
-    );
-    assert!(!cached.path().join("modeltrace-bank-state.lock").exists());
-
-    let limited = tempfile::tempdir().unwrap();
-    let limited_path = limited.path().join("modeltrace-bank-state.json");
-    let mut limited_state = valid_bank_cache_state();
-    limited_state["checked_at"] = 1000.0.into();
-    limited_state["cooldown_until"] = 1600.0.into();
-    limited_state["last_error"] = json!({"code":"rate-limit"});
-    fs::write(&limited_path, serde_json::to_vec(&limited_state).unwrap()).unwrap();
-    let limited_bank = FingerprintBank::new(bank_settings(limited.path()))
-        .expect("load the persisted rate-limited cache without network access");
-    let public = limited_bank.public();
-    assert_eq!(public["error"], "rate-limit");
-    assert_eq!(public["status"], "error");
-    assert_eq!(public["cooldown_until"], 1600.0);
-
-    let bad_hash = tempfile::tempdir().unwrap();
-    let bad_hash_path = bad_hash.path().join("modeltrace-bank-state.json");
-    let mut corrupt = valid_bank_cache_state();
-    corrupt["active"]["version"]["sha256"] = "0".repeat(64).into();
-    fs::write(&bad_hash_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
-    let error = FingerprintBank::new(bank_settings(bad_hash.path()))
-        .err()
-        .expect("cache hash mismatch must be rejected");
-    assert_eq!(error.status.as_u16(), 503);
-    assert_eq!(error.detail, "指纹库缓存损坏");
-
-    let bad_schema = tempfile::tempdir().unwrap();
-    let bad_schema_path = bad_schema.path().join("modeltrace-bank-state.json");
-    let mut corrupt = valid_bank_cache_state();
-    let mut raw: Value =
-        serde_json::from_str(corrupt["active"]["raw_bank"].as_str().unwrap()).unwrap();
-    raw["schema"] = "untrusted-fixture-schema".into();
-    let raw = serde_json::to_string(&raw).unwrap();
-    corrupt["active"]["raw_bank"] = raw.clone().into();
-    corrupt["active"]["version"]["sha256"] = sub2ops_server::compat::sha256(&raw).into();
-    fs::write(&bad_schema_path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
-    let error = FingerprintBank::new(bank_settings(bad_schema.path()))
-        .err()
-        .expect("well-hashed but schema-invalid cache must be rejected");
-    assert_eq!(error.status.as_u16(), 503);
-    assert_eq!(error.detail, "指纹库数据无效");
-}
-
 #[path = "common/lm_detector_runtime.rs"]
 mod lm_detector_runtime;
 
@@ -3200,10 +3064,7 @@ mod lm_detector_runtime;
 async fn parent_changes_after_queueing_or_first_sample_stop_later_requests() {
     for queued in [true, false] {
         let h = RuntimeHarness::new().await;
-        let fixture = runtime_fixtures()["modeltrace_runtime"]["below_99"].clone();
-        let outputs = (0..3)
-            .map(|i| output_from_fixture(&fixture, i))
-            .collect::<Vec<_>>();
+        let outputs = (0..3).map(sample).collect::<Vec<_>>();
         let release = Arc::new(Semaphore::new(0));
         h.state.set_scenario(Scenario::with_replies(
             gated_replies(&outputs, release.clone()),
@@ -3266,7 +3127,6 @@ async fn shutdown_persists_visible_progress_and_restart_keeps_it_interrupted() {
     h.runtime.tests.close().await;
     let restarted = sub2ops_server::model_tests::ModelTests::new(
         h.runtime.actions.clone(),
-        h.runtime.tests.bank.clone(),
         h.runtime.tests.hooks.clone(),
         h.runtime.tests.budget.clone(),
     );

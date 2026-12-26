@@ -3,7 +3,7 @@ use crate::{
     compat::{account_version, datetime, integer},
     credit,
     db::Database,
-    model_target, modeltrace, oauth_admission, quota, recovery_events, recovery_rules,
+    model_target, oauth_admission, quota, recovery_events, recovery_rules,
     runtime::Runtime,
     settings::Settings,
 };
@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlJson, PgPool};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     sync::{
         atomic::{AtomicI64, AtomicUsize, Ordering},
@@ -40,12 +40,15 @@ fn reference_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2031, 4, 5, 6, 7, 8).unwrap()
 }
 
-fn sample(name: &str) -> String {
+/// What the bank names the reply the mock gives unless told otherwise.
+const SAMPLED: &str = "claude-haiku-4.5";
+fn sample() -> String {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../tests/contracts/modeltrace-runtime/fixtures.json"
+        "../../tests/contracts/lm-detector/analyze.json"
     ))
     .unwrap();
-    fixture["modeltrace_runtime"][name]["outputs"][0]
+    assert_eq!(fixture["cases"][0]["expected"]["prediction"], SAMPLED);
+    fixture["cases"][0]["outputs"][0]["text"]
         .as_str()
         .unwrap()
         .into()
@@ -143,6 +146,8 @@ struct MockUpstream {
     usage_cards: Arc<StdMutex<Option<Value>>>,
     model_status: Arc<StdMutex<u16>>,
     model_output: Arc<StdMutex<String>>,
+    /// Answers given before the standing status and output apply.
+    model_answers: Arc<StdMutex<VecDeque<(u16, Value)>>>,
     expected_responses_model: Arc<StdMutex<String>>,
     reset_uncertain: Arc<StdMutex<bool>>,
     temp_delete: Arc<StdMutex<TempDelete>>,
@@ -171,7 +176,8 @@ impl MockUpstream {
             usage_gate: Arc::new(StdMutex::new(None)),
             usage_cards: Arc::new(StdMutex::new(None)),
             model_status: Arc::new(StdMutex::new(200)),
-            model_output: Arc::new(StdMutex::new(sample("above_99"))),
+            model_output: Arc::new(StdMutex::new(sample())),
+            model_answers: Default::default(),
             expected_responses_model: Arc::new(StdMutex::new("gpt-6-luna".into())),
             reset_uncertain: Arc::new(StdMutex::new(false)),
             temp_delete: Arc::new(StdMutex::new(TempDelete {
@@ -465,7 +471,13 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         let expected_model = state.expected_responses_model.lock().unwrap().clone();
         assert_eq!(payload["model"].as_str(), Some(expected_model.as_str()));
         assert_eq!(payload["stream"], true);
-        let status = *state.model_status.lock().unwrap();
+        let answer = state.model_answers.lock().unwrap().pop_front();
+        let (status, body) = answer.unwrap_or_else(|| {
+            (
+                *state.model_status.lock().unwrap(),
+                json!({"error":{"message":"fixture failure"}}),
+            )
+        });
         if status == 0 {
             return Response::builder().status(StatusCode::OK)
                 .header(header::CONTENT_TYPE,"text/event-stream")
@@ -473,13 +485,12 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
                 .unwrap();
         }
         if status != 200 {
-            return (
-                StatusCode::from_u16(status).unwrap(),
-                Json(json!({"error":{"message":"fixture failure"}})),
-            )
-                .into_response();
+            return (StatusCode::from_u16(status).unwrap(), Json(body)).into_response();
         }
-        let text = state.model_output.lock().unwrap().clone();
+        let text = body
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| state.model_output.lock().unwrap().clone());
         let completed = json!({"type":"response.completed","response":{
             "status":"completed","model":"fixture-returned-model","object":"response",
             "output_text":text,"output":[{"type":"message","phase":"final","content":[{"type":"output_text","text":text}]}],
@@ -928,14 +939,15 @@ async fn prepare_loopback_worker(h: &Harness, job: &Value) -> Arc<super::Context
     .await
     .unwrap();
     target.url = format!("{}/v1/responses", h.base_url);
-    let (bank_version, compiled) = h.runtime.tests.bank.compiled_version();
     Arc::new(super::Context {
         progress: StdMutex::new(Default::default()),
-        lm: None,
+        lm: h.runtime.tests.lm_bank.active().await.unwrap(),
         samples: StdMutex::new(Default::default()),
-        challenges: modeltrace::challenges(),
-        bank_version,
-        compiled,
+        challenges: lmfpd::generate_challenges(integer(&job["planned_groups"]).unwrap() as usize)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.expected_count as usize, c.prompt))
+            .collect(),
         row,
         owner,
         target,
@@ -1025,7 +1037,7 @@ async fn recovery_model_one_valid_group_really_recovers_with_durable_history() {
     let id = integer(&row["id"]).unwrap();
     let job = run_natural_model(&h, id, &intent, &usage).await;
     assert_eq!(job["status"], "completed");
-    assert_eq!(job["engine"], "modeltrace");
+    assert_eq!(job["engine"], "lm_detector");
     assert_eq!(job["completed_groups"], 1);
     assert_eq!(job["valid_groups"], 1);
     assert_eq!(job["attempts"], 1);
@@ -1182,9 +1194,9 @@ async fn early_quota_model_recovery_survives_queueing_before_fractional_429_dead
 #[tokio::test]
 async fn relaxed_recovery_requires_complete_aggregate_and_uses_the_account_target() {
     for (target, output, outcome) in [
-        ("gpt-6-luna", sample("automatic_first_group"), "normal"),
-        ("gpt-5.6-luna", sample("automatic_first_group"), "degraded"),
-        ("gpt-5.6-luna", "1, 2, 3".into(), "unavailable"),
+        ("gpt-6-luna", sample(), "normal"),
+        (SAMPLED, sample(), "degraded"),
+        (SAMPLED, "1, 2, 3".into(), "unavailable"),
     ] {
         let h = Harness::new().await;
         let (row, usage, intent) = seed_recovery_with_model(&h, false, "gpt-6-astra").await;
@@ -1203,7 +1215,7 @@ async fn relaxed_recovery_requires_complete_aggregate_and_uses_the_account_targe
         assert_eq!(job["planned_groups"], 1);
         assert_eq!(job["classification"]["outcome"], outcome, "{job}");
         if outcome == "normal" {
-            assert_eq!(job["report"]["prediction"], "gpt-5.6-luna");
+            assert_eq!(job["report"]["prediction"], SAMPLED);
         }
         let result = natural_cycle(&h, id, &intent, &usage).await;
         assert_eq!(result["recovered"] == true, outcome == "normal", "{result}");
@@ -1316,8 +1328,8 @@ async fn model_rejected_before_test_execution_does_not_increment_recovery_count(
 #[tokio::test]
 async fn recovery_model_invalid_auth_or_empty_sample_never_authorizes_recovery() {
     for (status, output, expected) in [
-        (400, sample("above_99"), "invalid_model_or_request"),
-        (401, sample("above_99"), "http_401"),
+        (400, sample(), "invalid_model_or_request"),
+        (401, sample(), "http_401"),
         (200, "1, 2, 3".into(), "model_analysis_insufficient"),
     ] {
         let h = Harness::new().await;
@@ -1364,9 +1376,16 @@ async fn recovery_model_degradation_stops_scheduling_without_recovery_write() {
     let h = Harness::new().await;
     let (row, usage, intent) = seed_recovery(&h, false).await;
     let id = integer(&row["id"]).unwrap();
-    *h.mock.model_output.lock().unwrap() = sample("automatic_first_group");
+    h.runtime
+        .detection
+        .update(
+            id,
+            json!({"verdict_mode":"relaxed","degraded_model_id":SAMPLED}),
+        )
+        .unwrap();
     let job = run_natural_model(&h, id, &intent, &usage).await;
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(job["automatic_disposition"]["basis"], "aggregate");
+    assert_eq!(job["completion_reason"], "automatic_degradation");
     assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], true);
     assert_eq!(
         h.runtime.monitor.row(id).await.unwrap()["schedulable"],
@@ -1424,8 +1443,18 @@ async fn lm_uncertain_group_blocks_disposition_then_lower_family_records_exact_e
     assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
     assert_eq!(h.mock.count("POST", "/schedulable"), 0);
     job["groups"][2]["report"] = report("gpt-6-luna", 1);
-    job["classification"] = crate::model_verdict::classify(&job);
-    job["disposition_basis"] = job["classification"]["basis"].clone();
+    // The verdict of a compatible bank is shown and marks nothing.
+    job["bank_version"]["compat"]["exact"] = false.into();
+    assert_eq!(crate::model_verdict::classify(&job)["outcome"], "degraded");
+    assert!(h
+        .runtime
+        .detection
+        .verdict(&job, &job["report"])
+        .await
+        .unwrap()
+        .is_null());
+    assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
+    job["bank_version"]["compat"]["exact"] = true.into();
     let result = h
         .runtime
         .detection
@@ -1446,7 +1475,7 @@ async fn lm_uncertain_group_blocks_disposition_then_lower_family_records_exact_e
     .clone();
     let (_, message) = crate::detection_dispatch::notification_message(&notice);
     assert!(message.contains("第 2 组跨家族证据：grok-4.5"));
-    assert!(message.contains("LM Detector · 3 组"));
+    assert!(message.contains("采样组数：3"));
     assert!(notice["probability"].is_null());
     h.runtime
         .tests
@@ -1458,7 +1487,7 @@ async fn lm_uncertain_group_blocks_disposition_then_lower_family_records_exact_e
 }
 
 #[tokio::test]
-async fn recovery_model_completed_report_compares_requested_model_before_recovery_write() {
+async fn recovery_model_completed_report_compares_forwarded_model_before_recovery_write() {
     let h = Harness::new().await;
     let (row, usage, intent) = seed_recovery_with_model(&h, false, "gpt-6-astra").await;
     let id = integer(&row["id"]).unwrap();
@@ -1466,20 +1495,17 @@ async fn recovery_model_completed_report_compares_requested_model_before_recover
     assert_eq!(job["status"], "completed");
     assert_eq!(job["requested_model"], "gpt-6-astra");
     assert_eq!(job["forwarded_model"], "gpt-6-astra");
-    assert_eq!(job["first_group_valid"], true);
-    assert_ne!(job["first_group_prediction"], "gpt-6-sol");
+    assert_eq!(job["report"]["prediction"], SAMPLED);
     assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
 
+    let report = json!({"prediction":"gpt-6-sol","prediction_name":"gpt-6-sol","used_outputs":1,"probability":0.97});
+    let mut groups = job["groups"].clone();
+    groups[0]["report"] = report.clone();
     h.runtime
         .tests
         .update(
             job["id"].as_str().unwrap(),
-            json!({
-                "forwarded_model":"gpt-6-sol",
-                "first_group_valid":true,
-                "first_group_prediction":"gpt-6-sol",
-                "report":{"prediction":"gpt-6-sol","used_outputs":1,"probability":0.97}
-            }),
+            json!({"report":report,"groups":groups}),
         )
         .unwrap();
     let result = natural_cycle(&h, id, &intent, &usage).await;
@@ -1495,6 +1521,252 @@ async fn recovery_model_completed_report_compares_requested_model_before_recover
         "detection_held"
     );
     assert!(h.mock.unexpected().is_empty());
+    h.close().await;
+}
+
+/// Stages the bundled data as a download its upstream scored with another SDK.
+fn use_compatible_bank(h: &Harness) {
+    let revision = "c".repeat(40);
+    let source = std::path::Path::new("resources/lm-detector");
+    let root = h.runtime.settings.data_dir().join("lm-detector");
+    fs::create_dir_all(root.join(&revision)).unwrap();
+    let bundled = crate::lm_detector::manifest();
+    let mut files = json!({});
+    for name in [
+        "unified_bank.json",
+        "shared_detector.bin",
+        "tokenizer_bank.json",
+    ] {
+        fs::copy(source.join(name), root.join(&revision).join(name)).unwrap();
+        files[name] = bundled["files"][format!("data/{name}")].clone();
+    }
+    let manifest =
+        json!({"revision":revision,"files":files,"algorithm":bundled["algorithm"],"sdk":"9.8.7"});
+    fs::write(
+        root.join(&revision).join("manifest.json"),
+        manifest.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("state.json"),
+        json!({"revision":revision,"checked_at":null,"synced_at":null,"error":""}).to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_compatible_bank_holds_recovery_before_a_test_or_a_card_is_spent() {
+    let h = Harness::new().await;
+    use_compatible_bank(&h);
+    let (row, usage, intent) = seed_recovery(&h, false).await;
+    let id = integer(&row["id"]).unwrap();
+    natural_cycle(&h, id, &intent, &usage).await;
+    let state = h.runtime.monitor.shared_state().unwrap();
+    let saved = &state["scheduler"][id.to_string()]["recovery_intent"];
+    // Tried again later, and no verdict on the account.
+    assert_eq!(saved["last_error_code"], "bank_unavailable", "{saved}");
+    assert_eq!(saved["status"], "retry");
+    assert!(saved["next_retry_at"].is_string());
+    let (card, _) = seed_credit(&h).await;
+    credit_cycle(&h, card).await;
+    let task = h.runtime.monitor.credits.state(card).unwrap();
+    assert_eq!(task["stage"], "finished", "{task}");
+    assert_eq!(task["result_reason"], "bank_unavailable");
+    assert_eq!(task["outcome"], "not_executed");
+    for id in [id, card] {
+        assert!(h.runtime.tests.latest(id).unwrap().is_null());
+        assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
+    }
+    for path in [
+        "/v1/responses",
+        "/recover-state",
+        "/reset-quota",
+        "/schedulable",
+    ] {
+        assert_eq!(h.mock.count("POST", path), 0, "{path}");
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_queued_recovery_is_held_when_a_compatible_bank_comes_into_use() {
+    for consume in [false, true] {
+        let h = Harness::new().await;
+        let slots = h
+            .runtime
+            .tests
+            .jobs
+            .clone()
+            .acquire_many_owned(2)
+            .await
+            .unwrap();
+        let (id, natural, mut job) = if consume {
+            let (id, _) = seed_credit(&h).await;
+            (id, None, queue_credit(&h, id).await.0)
+        } else {
+            let (row, usage, intent) = seed_recovery(&h, false).await;
+            let id = integer(&row["id"]).unwrap();
+            assert_eq!(
+                natural_cycle(&h, id, &intent, &usage).await["deferred"],
+                true
+            );
+            let job = h.runtime.tests.latest(id).unwrap();
+            prepare_loopback_worker(&h, &job).await;
+            let job = h.runtime.tests.data().unwrap()["jobs"][job["id"].as_str().unwrap()].clone();
+            (id, Some((intent, usage)), job)
+        };
+        assert_eq!(job["recovery_context"]["consume"], consume);
+        // As a version that ran another detector left it, before the update.
+        job["resource_revision"] = Value::Null;
+        use_compatible_bank(&h);
+        drop(slots);
+        h.runtime
+            .tests
+            .wait_and_run(&job, None, None)
+            .await
+            .unwrap();
+        let held = h.runtime.tests.get(job["id"].as_str().unwrap()).unwrap();
+        assert_eq!(held["status"], "failed", "{held}");
+        assert_eq!(held["preflight_result"]["error_code"], "bank_unavailable");
+        if let Some((intent, usage)) = natural {
+            let result = natural_cycle(&h, id, &intent, &usage).await;
+            assert_eq!(result["error_code"], "bank_unavailable", "{result}");
+        } else {
+            h.set_now(h.now() + Duration::seconds(30));
+            credit_cycle(&h, id).await;
+            let task = h.runtime.monitor.credits.state(id).unwrap();
+            assert_eq!(task["result_reason"], "bank_unavailable", "{task}");
+            assert_eq!(task["outcome"], "not_executed");
+        }
+        assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
+        for path in [
+            "/v1/responses",
+            "/recover-state",
+            "/reset-quota",
+            "/schedulable",
+        ] {
+            assert_eq!(h.mock.count("POST", path), 0, "{path}");
+        }
+        h.close().await;
+    }
+}
+
+async fn manual_test(h: &Harness, id: i64, samples: usize) -> Value {
+    let row = h.runtime.actions.account(id, None).await.unwrap();
+    let job = h
+        .runtime
+        .tests
+        .start(
+            id,
+            &json!({"model_id":"gpt-6-luna","expected_version":account_version(&row),"request_id":uuid::Uuid::new_v4().simple().to_string(),"sample_count":samples,"concurrency":1}),
+            None,
+        )
+        .await
+        .unwrap();
+    finished(h, job["id"].as_str().unwrap()).await
+}
+
+async fn finished(h: &Harness, id: &str) -> Value {
+    tokio::time::timeout(StdDuration::from_secs(30), async {
+        loop {
+            let job = h.runtime.tests.get(id).unwrap();
+            if !super::ACTIVE.contains(&job["status"].as_str().unwrap())
+                && !h.runtime.tests.tasks.lock().unwrap().contains_key(id)
+            {
+                return job;
+            }
+            tokio::time::sleep(StdDuration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the fixture test ends")
+}
+
+#[tokio::test]
+async fn one_group_fails_alone_and_only_scored_samples_are_aggregated() {
+    let h = Harness::new().await;
+    let id = integer(&h.seed_account("oauth", true, false).await["id"]).unwrap();
+    *h.mock.model_answers.lock().unwrap() = VecDeque::from([
+        (429, json!({"error":{"message":"fixture limit"}})),
+        (200, json!("1, 2, 3")),
+    ]);
+    let job = manual_test(&h, id, 3).await;
+    assert_eq!(job["status"], "completed", "{job}");
+    assert_eq!(h.mock.count("POST", "/v1/responses"), 3);
+    let groups = &job["groups"];
+    assert_eq!(groups[0]["status"], "failed");
+    assert_eq!(groups[0]["error"], "账号受到限流");
+    assert_eq!(groups[0]["retryable"], false);
+    assert_eq!(groups[1]["status"], "failed");
+    assert_eq!(
+        groups[1]["error"],
+        "样本未通过 LM Detector 校验，请查看评分诊断"
+    );
+    assert_eq!(groups[1]["retryable"], true);
+    assert_eq!(groups[1]["report"]["decision"], "unscorable");
+    assert_eq!(groups[2]["status"], "completed");
+    for group in groups.as_array().unwrap() {
+        assert!((292..=332).contains(&integer(&group["expected"]).unwrap()));
+    }
+    assert_eq!(job["valid_groups"], 1);
+    assert_eq!(job["report"]["used_outputs"], 1);
+    assert_eq!(job["report"]["prediction"], SAMPLED);
+    assert_eq!(job["report"]["results"].as_array().unwrap().len(), 5);
+    assert_eq!(job["classification"]["outcome"], "unavailable");
+    assert_eq!(job["error"], "");
+    assert!(job["error_code"].is_null());
+    assert_eq!(job["can_retry"], true);
+    // Only the group whose sample could not be scored is asked for again.
+    let id = job["id"].as_str().unwrap();
+    h.runtime
+        .tests
+        .retry_failed(id, &uuid::Uuid::new_v4().simple().to_string())
+        .await
+        .unwrap();
+    let job = finished(&h, id).await;
+    assert_eq!(h.mock.count("POST", "/v1/responses"), 4);
+    assert_eq!(job["groups"][0]["status"], "failed");
+    assert_eq!(job["groups"][1]["status"], "completed");
+    assert_eq!(job["valid_groups"], 2);
+    assert_eq!(job["report"]["used_outputs"], 2);
+    assert_eq!(job["can_retry"], false);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_client_restriction_ends_the_test_and_no_valid_sample_fails_it() {
+    let h = Harness::new().await;
+    let id = integer(&h.seed_account("oauth", true, false).await["id"]).unwrap();
+    h.mock.model_answers.lock().unwrap().push_back((
+        403,
+        json!({"error":{"message":"This account only allows Codex official clients"}}),
+    ));
+    let job = manual_test(&h, id, 3).await;
+    assert_eq!(h.mock.count("POST", "/v1/responses"), 1);
+    assert_eq!(job["status"], "failed");
+    assert_eq!(job["error"], "上游限制客户端身份");
+    assert_eq!(job["error_code"], "client_restricted");
+    assert_eq!(job["completion_reason"], "fatal_error");
+    assert_eq!(job["can_retry"], false);
+    assert_eq!(job["groups"][0]["status"], "failed");
+    for index in [1, 2] {
+        assert_eq!(job["groups"][index]["status"], "cancelled");
+        assert_eq!(job["groups"][index]["uncertain"], false);
+    }
+    *h.mock.model_output.lock().unwrap() = "1, 2, 3".into();
+    h.mock
+        .model_answers
+        .lock()
+        .unwrap()
+        .push_back((0, Value::Null));
+    let job = manual_test(&h, id, 3).await;
+    assert_eq!(h.mock.count("POST", "/v1/responses"), 4);
+    assert_eq!(job["status"], "failed");
+    // The first failure is what the test failed on.
+    assert_eq!(job["error_code"], "incomplete_stream");
+    assert_eq!(job["uncertain"], true);
+    assert_eq!(job["can_retry"], true);
+    assert!(job["report"].is_null());
     h.close().await;
 }
 
@@ -1881,7 +2153,7 @@ async fn credit_model_consumes_only_with_slot_and_recovers_once_without_hourly_q
         task.await.unwrap().unwrap();
         let job = h.runtime.tests.latest(id).unwrap();
         assert_eq!(job["status"], "completed");
-        assert_eq!(job["engine"], "modeltrace");
+        assert_eq!(job["engine"], "lm_detector");
         assert_eq!(job["planned_groups"], 1);
         assert_eq!(job["groups"].as_array().unwrap().len(), 1);
         assert_eq!(

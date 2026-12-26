@@ -2,17 +2,17 @@
 use crate::{
     compat::{sha256, string},
     error::{Error, Result},
-    fingerprint_bank::git_blob_digest,
     settings::Settings,
     store::{valid_object, Store},
     tokenizer,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -27,6 +27,8 @@ const PREVIOUS_BUNDLED_REVISIONS: &[&str] = &[
     "6060f691bd8190b71dbf5300bb80d6233fa82fca",
     "c111a9137e411293d4e1e34f75f2a73fb5c61896",
 ];
+/// How long the active bank stays loaded with nothing using it.
+pub const IDLE_TTL: Duration = Duration::from_secs(15 * 60);
 const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
     (
@@ -52,16 +54,45 @@ pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../resources/lm-detector/manifest.json"))
         .expect("bundled manifest")
 }
+fn gunzip_bytes(compressed: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(compressed)
+        .read_to_end(&mut out)
+        .map_err(|_| unavailable())?;
+    Ok(out)
+}
+/// The id git gives a file of these bytes, which is how upstream's tree names it.
+pub fn git_blob_digest(raw: &[u8]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", raw.len()));
+    hash.update(raw);
+    format!("{:x}", hash.finalize())
+}
+fn github_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2)
+            .user_agent(concat!("Sub2Ops/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("github sync HTTP client")
+    });
+    &CLIENT
+}
 fn valid_revision(v: &str) -> bool {
     v.len() == 40
         && v.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn unavailable() -> Error {
-    Error::new(503, "LM Detector 检测库无效或不兼容，请更新检测库或服务端")
+    Error::new(503, "LM Detector 指纹库无效或不兼容，请更新指纹库或服务端")
 }
 fn unreadable() -> Error {
-    Error::new(409, "上游检测库格式已变化，请升级服务端；当前检测库已保留")
+    Error::new(409, "上游指纹库格式已变化，请升级服务端；当前指纹库已保留")
 }
 /// Whether a file of upstream's decides how a reply is scored. Of its SDK,
 /// the entry point, loader and error type are this build's own or unread by
@@ -173,10 +204,26 @@ impl Snapshot {
             BUNDLED_LM_TOKENIZER_BUILT_AT,
         )
     }
-    fn verify_and_read_version(path: &Path, meta: &Value) -> Result<Value> {
+    /// The models the bank tells apart, by upstream's id and name.
+    fn models(&self) -> Value {
+        self.detector
+            .models()
+            .iter()
+            .map(|model| json!({"id":model.id,"name":model.display_name}))
+            .collect()
+    }
+    /// The version and models of a downloaded revision, read without
+    /// building its detector.
+    fn verify_and_read_metadata(path: &Path, meta: &Value) -> Result<(Value, Value)> {
         #[derive(serde::Deserialize)]
-        struct BuiltAtHeader {
+        struct Model {
+            id: String,
+            display_name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct BankHeader {
             built_at: String,
+            models: Vec<Model>,
         }
         #[derive(serde::Deserialize)]
         struct GeneratedAtHeader {
@@ -200,14 +247,17 @@ impl Snapshot {
                 return Err(unavailable());
             }
         }
-        let bank_hdr: BuiltAtHeader =
+        let bank_hdr: BankHeader =
             serde_json::from_slice(&bank_bytes).map_err(|_| unavailable())?;
         let tok_hdr: GeneratedAtHeader =
             serde_json::from_slice(&tokenizer_bytes).map_err(|_| unavailable())?;
-        Ok(Self::version(
-            meta,
-            &bank_hdr.built_at,
-            &tok_hdr.generated_at,
+        Ok((
+            Self::version(meta, &bank_hdr.built_at, &tok_hdr.generated_at),
+            bank_hdr
+                .models
+                .into_iter()
+                .map(|model| json!({"id":model.id,"name":model.display_name}))
+                .collect(),
         ))
     }
     fn bundled() -> Result<Self> {
@@ -217,11 +267,9 @@ impl Snapshot {
         // projection. Reports still identify the unchanged upstream source files.
         meta["files"]["unified_bank.json"]["sha256"] =
             include_str!(concat!(env!("OUT_DIR"), "/lm-detector-bank.sha256")).into();
-        let bank_bytes = crate::modeltrace::gunzip_bytes(FILES[0].1).map_err(|_| unavailable())?;
-        let detector_bytes =
-            crate::modeltrace::gunzip_bytes(FILES[1].1).map_err(|_| unavailable())?;
-        let tokenizer_bytes =
-            crate::modeltrace::gunzip_bytes(FILES[2].1).map_err(|_| unavailable())?;
+        let bank_bytes = gunzip_bytes(FILES[0].1)?;
+        let detector_bytes = gunzip_bytes(FILES[1].1)?;
+        let tokenizer_bytes = gunzip_bytes(FILES[2].1)?;
         let mut snapshot = Self::load_bytes(&bank_bytes, &detector_bytes, &tokenizer_bytes, &meta)?;
         snapshot.version["files"] = source["files"].clone();
         Ok(snapshot)
@@ -297,6 +345,11 @@ impl Snapshot {
         self.merged_models.contains(id)
     }
 }
+/// The state of a bank with nothing downloaded: the bundled revision, and
+/// nothing to say of an update.
+fn bundled_state() -> Value {
+    json!({"revision":REVISION,"checked_at":null,"synced_at":null,"error":""})
+}
 #[derive(Default)]
 struct Snapshots {
     active: Option<Arc<Snapshot>>,
@@ -323,11 +376,7 @@ impl Bank {
         let root = settings.data_dir().join("lm-detector");
         Self {
             clock: Arc::new(chrono::Utc::now),
-            state: Store::new(
-                root.join("state.json"),
-                json!({"revision":REVISION,"checked_at":null,"synced_at":null,"error":""}),
-                valid_object,
-            ),
+            state: Store::new(root.join("state.json"), bundled_state(), valid_object),
             root,
             jobs,
             snapshots: Arc::new(Mutex::new(Snapshots::default())),
@@ -371,7 +420,7 @@ impl Bank {
             return Ok(snapshot);
         }
         let path = self.root.join(revision);
-        let loaded = if revision == REVISION && !path.exists() {
+        let loaded = if revision == REVISION {
             Arc::new(Snapshot::bundled()?)
         } else {
             Arc::new(Snapshot::load(&path, &cached_meta(&path, revision)?)?)
@@ -385,22 +434,23 @@ impl Bank {
         }
         Ok(loaded)
     }
-    pub async fn version_metadata(&self, revision: String) -> Result<Value> {
+    /// The version and models of a revision, without loading it.
+    async fn metadata(&self, revision: String) -> Result<(Value, Value)> {
         if !valid_revision(&revision) {
             return Err(unavailable());
         }
         {
             let cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(snapshot) = cache.history.get(&revision).and_then(Weak::upgrade) {
-                return Ok(snapshot.version.clone());
+                return Ok((snapshot.version.clone(), snapshot.models()));
             }
         }
         let path = self.root.join(&revision);
-        if revision == REVISION && !path.exists() {
-            return Ok(Snapshot::bundled_version());
+        if revision == REVISION {
+            return Ok((Snapshot::bundled_version(), manifest()["models"].take()));
         }
         crate::supervision::join(tokio::task::spawn_blocking(move || {
-            Snapshot::verify_and_read_version(&path, &cached_meta(&path, &revision)?)
+            Snapshot::verify_and_read_metadata(&path, &cached_meta(&path, &revision)?)
         }))
         .await
         .map_err(|_| unavailable())?
@@ -412,6 +462,45 @@ impl Bank {
         }))
         .await
         .map_err(|_| unavailable())?
+    }
+    /// The bank a new job runs on. A download that can no longer be read is
+    /// given up for the bundled data, as at startup, rather than failing
+    /// every job until someone updates.
+    pub async fn active(&self) -> Result<Arc<Snapshot>> {
+        let this = self.clone();
+        crate::supervision::join(tokio::task::spawn_blocking(move || {
+            let revision = this.revision()?;
+            match this.snapshot(&revision) {
+                Err(_) if revision != REVISION => {
+                    this.adopt_bundled(&revision)?;
+                    this.snapshot(REVISION)
+                }
+                loaded => loaded,
+            }
+        }))
+        .await
+        .map_err(|_| unavailable())?
+    }
+    /// Goes back to the bundled data: the download is given up, and with it
+    /// what the last update left to show. Jobs under way, and those that can
+    /// be retried, keep the revision they began with.
+    pub async fn restore(&self) -> Result<Value> {
+        {
+            let _lock = self
+                .sync_lock
+                .try_lock()
+                .map_err(|_| Error::new(409, "指纹库正在更新"))?;
+            let this = self.clone();
+            crate::supervision::join(tokio::task::spawn_blocking(move || {
+                let revision = this.revision()?;
+                this.adopt_bundled(&revision)?;
+                *this.sync_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok::<_, Error>(())
+            }))
+            .await
+            .map_err(|_| unavailable())??;
+        }
+        self.public().await
     }
     /// Saved state moves to the bundled revision at startup when it names a pin
     /// of an earlier build, or a downloaded revision that this build cannot read
@@ -430,22 +519,31 @@ impl Bank {
         {
             return Ok(());
         }
+        self.adopt_bundled(&revision)
+    }
+    /// Moves the state from a revision to the bundled one, unless an update
+    /// has moved it since, and reclaims the downloads nothing refers to.
+    fn adopt_bundled(&self, from: &str) -> Result<()> {
         let moved = self.state.transaction(|state| {
-            if state["revision"] != revision.as_str() {
+            if state["revision"] != from {
                 return Ok(false);
             }
-            state["revision"] = REVISION.into();
-            state["synced_at"] = crate::compat::datetime((self.clock)()).into();
-            state["error"] = "".into();
-            state["result"] = "updated".into();
+            *state = bundled_state();
             Ok(true)
         })?;
-        if moved
-            && self
-                .prune_revisions(BTreeSet::from([REVISION.into()]))
-                .is_err()
-        {
-            eprintln!("LM Detector 旧库清理失败");
+        if moved {
+            let keep = {
+                let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+                cache.active = None;
+                cache.last_used = None;
+                cache
+                    .history
+                    .retain(|_, snapshot| snapshot.strong_count() > 0);
+                cache.history.keys().cloned().collect()
+            };
+            if self.prune_revisions(keep).is_err() {
+                eprintln!("LM Detector 旧库清理失败");
+            }
         }
         Ok(())
     }
@@ -458,52 +556,57 @@ impl Bank {
             .is_ok_and(|snapshot| !superseded(&snapshot.version["built_at"]))
     }
     pub async fn public(&self) -> Result<Value> {
+        let revision = self.revision()?;
+        let (version, models) = match self.metadata(revision.clone()).await {
+            // As a job would find it: see `active`.
+            Err(_) if revision != REVISION => {
+                self.adopt_bundled(&revision)?;
+                self.metadata(self.revision()?).await?
+            }
+            read => read?,
+        };
         let state = self.state.read_shared()?;
+        let syncing = self.sync_lock.try_lock().is_err();
         let sync_error = self
             .sync_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let version = self
-            .version_metadata(string(&state["revision"]).into())
-            .await?;
         let (error, result) = match sync_error {
+            // What the last update came to says nothing of the one under way.
+            _ if syncing => (json!(""), Value::Null),
             Some(err) => (Value::String(err), Value::String("failed".into())),
             None => (state["error"].clone(), state["result"].clone()),
         };
-        Ok(
-            json!({"version":version,"source":if state["revision"]==REVISION{"bundled"}else{"remote"},"checked_at":state["checked_at"],"synced_at":state["synced_at"],"error":error,"result":result,"status":if self.sync_lock.try_lock().is_err(){"syncing"}else{"idle"}}),
-        )
+        Ok(json!({
+            "source": if version["revision"] == REVISION { "bundled" } else { "remote" },
+            "version": version,
+            "models": models,
+            "checked_at": state["checked_at"],
+            "synced_at": state["synced_at"],
+            "error": error,
+            "result": result,
+            "status": if syncing { "syncing" } else { "idle" },
+        }))
     }
+    /// Starts an update to upstream's latest commit. The bank is updated
+    /// when asked and at no other time.
     pub async fn request_sync(&self) -> Result<Value> {
-        self.start_sync(true)?;
+        self.start_sync()?;
         self.public().await
     }
-
-    pub fn sync_if_due(&self) -> Result<()> {
-        self.evict_idle(crate::fingerprint_bank::IDLE_MATRIX_TTL);
-        self.start_sync(false)
-    }
-
-    fn start_sync(&self, manual: bool) -> Result<()> {
-        let lock = match self.sync_lock.clone().try_lock_owned() {
-            Ok(lock) => lock,
-            Err(_) if !manual => return Ok(()),
-            Err(_) => return Err(Error::new(409, "检测库正在更新")),
-        };
-        if !manual {
-            let state = self.state.read_shared()?;
-            if !check_due(&state["checked_at"], (self.clock)()) {
-                return Ok(());
-            }
-        }
+    fn start_sync(&self) -> Result<()> {
+        let lock = self
+            .sync_lock
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Error::new(409, "指纹库正在更新"))?;
         let this = self.clone();
         *self.sync_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.tasks.spawn(async move {
-            let before = this.revision().ok();
             let result = tokio::time::timeout(Duration::from_secs(180), this.download())
                 .await
-                .unwrap_or_else(|_| Err(Error::new(504, "检测库更新超时，当前版本已保留")));
+                .unwrap_or_else(|_| Err(Error::new(504, "指纹库更新超时，当前版本已保留")));
             let recorded = this.state.transaction(|state| {
                 state["checked_at"] = crate::compat::datetime((this.clock)()).into();
                 state["error"] = result
@@ -512,18 +615,17 @@ impl Bank {
                     .map(|e| crate::security::safe_error(&e.detail, 200))
                     .unwrap_or_default()
                     .into();
-                state["result"] = if result.is_err() {
-                    json!("failed")
-                } else if Some(string(&state["revision"])) == before.as_deref() {
-                    json!("up-to-date")
-                } else {
-                    json!("updated")
-                };
+                state["result"] = match result {
+                    Err(_) => "failed",
+                    Ok(true) => "updated",
+                    Ok(false) => "up-to-date",
+                }
+                .into();
                 Ok(())
             });
             if recorded.is_err() {
                 *this.sync_error.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some("检测库更新状态无法保存，请检查服务端存储后重试".into());
+                    Some("指纹库更新状态无法保存，请检查服务端存储后重试".into());
             }
             drop(lock);
         })
@@ -531,17 +633,22 @@ impl Bank {
     pub async fn close(&self, seconds: u64) {
         self.tasks.close(seconds).await;
     }
-    async fn download(&self) -> Result<()> {
+    /// Whether upstream's latest commit was installed: it is not where it is
+    /// the one in use, or its data was built before the bundled data.
+    async fn download(&self) -> Result<bool> {
         // The API is addressed by repository id, which outlives upstream renames
         // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
         self.download_from(
-            crate::fingerprint_bank::github_sync_client(),
+            github_client(),
             "https://api.github.com/repositories/1368475153",
             "https://raw.githubusercontent.com/Ikaleio/dubias",
         )
         .await
     }
-    async fn download_from(&self, client: &reqwest::Client, api: &str, raw: &str) -> Result<()> {
+    async fn download_from(&self, client: &reqwest::Client, api: &str, raw: &str) -> Result<bool> {
+        // A download that no longer reads is given up first, so that it is
+        // fetched again rather than taken for the latest.
+        let active = self.active().await?;
         let head: Value = serde_json::from_slice(
             &fetch(client, &format!("{api}/commits/main"), 2 * 1024 * 1024).await?,
         )
@@ -550,8 +657,8 @@ impl Bank {
         if !valid_revision(revision) {
             return Err(unavailable());
         }
-        if revision == self.revision()? {
-            return Ok(());
+        if active.version["revision"] == revision {
+            return Ok(false);
         }
         // Resolve only the data and algorithm directories: the full repository tree can be much larger than the data itself.
         let root = tree(client, api, revision).await?;
@@ -601,22 +708,6 @@ impl Bank {
             .iter()
             .map(|(name, _, _)| tree_entry(&data, name, "blob"))
             .collect::<Result<Vec<_>>>()?;
-        // Nothing is downloaded while the data is the active one's and this
-        // build stands to upstream's scoring of it as it did: with the same
-        // data and other scoring files, the revision is installed for its mark.
-        let mark = compat(&algorithm, &sdk);
-        if self
-            .version_metadata(self.revision()?)
-            .await
-            .is_ok_and(|active_version| {
-                active_version["compat"] == mark
-                    && FILES.iter().zip(&blobs).all(|((name, _, _), blob)| {
-                        active_version["files"][*name]["git_blob"].as_str() == Some(blob.as_str())
-                    })
-            })
-        {
-            return Ok(());
-        }
         std::fs::create_dir_all(&self.root)?;
         let stage = tempfile::tempdir_in(&self.root)?;
         let mut files = json!({});
@@ -639,7 +730,7 @@ impl Bank {
         let meta = json!({"revision":revision,"files":files,"algorithm":algorithm,"sdk":sdk});
         self.activate(stage, meta).await
     }
-    async fn activate(&self, stage: tempfile::TempDir, meta: Value) -> Result<()> {
+    async fn activate(&self, stage: tempfile::TempDir, meta: Value) -> Result<bool> {
         let revision = string(&meta["revision"]);
         if !valid_revision(revision) {
             return Err(unavailable());
@@ -648,56 +739,32 @@ impl Bank {
             stage.path().join("manifest.json"),
             serde_json::to_vec(&meta)?,
         )?;
-        let dest = self.root.join(revision);
-        let cached = dest.exists();
-        let snapshot = if cached {
-            let stage_path = stage.path().to_path_buf();
-            let dest_path = dest.clone();
-            let check = meta.clone();
-            crate::supervision::join(tokio::task::spawn_blocking(move || -> Result<Snapshot> {
-                for (name, _, limit) in FILES {
-                    let disk_name = disk_file_name(name, &check);
-                    let bytes =
-                        std::fs::read(stage_path.join(disk_name)).map_err(|_| unavailable())?;
-                    let expected = check["files"][name]
-                        .get("compact_sha256")
-                        .unwrap_or(&check["files"][name]["sha256"]);
-                    if bytes.len() > limit || expected.as_str() != Some(sha256(&bytes).as_str()) {
-                        return Err(unavailable());
-                    }
-                }
-                let existing_meta: Value = serde_json::from_slice(
-                    &std::fs::read(dest_path.join("manifest.json")).map_err(|_| unavailable())?,
-                )
-                .map_err(|_| unavailable())?;
-                if public_files_metadata(&existing_meta["files"])
-                    != public_files_metadata(&check["files"])
-                {
-                    return Err(unavailable());
-                }
-                Snapshot::load(&dest_path, &existing_meta)
-            }))
-            .await
-            .map_err(|_| unavailable())??
-        } else {
-            let path = stage.path().to_path_buf();
-            let check = meta.clone();
-            // What was staged is upstream's own files, each checked against its
-            // tree: data this build's SDK cannot read is in a layout it does
-            // not know, and the data in use stays.
-            crate::supervision::join(tokio::task::spawn_blocking(move || {
-                Snapshot::load(&path, &check)
-            }))
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unreadable())?
-        };
+        // What was staged is upstream's own files, each checked against its
+        // tree: data this build's SDK cannot read is in a layout it does not
+        // know, and the data in use stays.
+        let path = stage.path().to_path_buf();
+        let check = meta.clone();
+        let snapshot = crate::supervision::join(tokio::task::spawn_blocking(move || {
+            Snapshot::load(&path, &check)
+        }))
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unreadable())?;
         // Data built before the bundled data is not put in its place.
         if superseded(&snapshot.version["built_at"]) {
-            return Ok(());
+            return Ok(false);
         }
-        if !cached {
-            std::fs::create_dir_all(&self.root)?;
+        std::fs::create_dir_all(&self.root)?;
+        // A copy of the revision left here, damaged or written by an earlier
+        // build, gives way to the one just read and goes with this directory.
+        let replaced = tempfile::tempdir_in(&self.root)?;
+        {
+            // Revisions are loaded under this lock.
+            let _loading = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            let dest = self.root.join(revision);
+            if dest.exists() {
+                std::fs::rename(&dest, replaced.path().join(revision))?;
+            }
             std::fs::rename(stage.path(), &dest)?;
         }
         let previous = self.state.transaction(|state| {
@@ -726,7 +793,7 @@ impl Bank {
         if !matches!(crate::supervision::join(cleanup).await, Ok(Ok(()))) {
             eprintln!("LM Detector 旧库清理失败");
         }
-        Ok(())
+        Ok(true)
     }
 
     fn prune_revisions(&self, mut keep: BTreeSet<String>) -> Result<()> {
@@ -737,16 +804,11 @@ impl Bank {
                 .into_iter()
                 .flat_map(|map| map.values())
             {
-                if job["engine"] == ENGINE
-                    && (crate::model_tests::ACTIVE.contains(&string(&job["status"]))
-                        || job["status"] == "needs_confirmation"
-                        || job["can_retry"] == true)
+                if crate::model_tests::ACTIVE.contains(&string(&job["status"]))
+                    || job["status"] == "needs_confirmation"
+                    || job["can_retry"] == true
                 {
-                    let rev = string(&job["resource_revision"]);
-                    if !valid_revision(rev) {
-                        return Err(unavailable());
-                    }
-                    keep.insert(rev.to_owned());
+                    keep.insert(string(&job["resource_revision"]).to_owned());
                 }
             }
         }
@@ -802,12 +864,6 @@ fn cached_meta(path: &Path, revision: &str) -> Result<Value> {
     }
     Ok(meta)
 }
-fn check_due(checked_at: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
-    crate::compat::parse_datetime(checked_at)
-        .and_then(|last| (now - last).to_std().ok())
-        .is_none_or(|age| age >= crate::fingerprint_bank::CHECK_INTERVAL)
-}
-
 async fn tree(client: &reqwest::Client, api: &str, id: &str) -> Result<Value> {
     let tree: Value = serde_json::from_slice(
         &fetch(client, &format!("{api}/git/trees/{id}"), 2 * 1024 * 1024).await?,
@@ -886,9 +942,9 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
             Error::new(
                 502,
                 if e.is_timeout() {
-                    "检测库下载超时，当前版本已保留"
+                    "指纹库下载超时，当前版本已保留"
                 } else {
-                    "检测库连接失败，当前版本已保留"
+                    "指纹库连接失败，当前版本已保留"
                 },
             )
         })?;
@@ -897,24 +953,24 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
         // Redirects are never followed: a moved upstream needs a release that knows its new address.
         return Err(Error::new(
             502,
-            "检测库上游地址已迁移，请升级服务端；当前版本已保留",
+            "指纹库上游地址已迁移，请升级服务端；当前版本已保留",
         ));
     }
     if !status.is_success() {
         return Err(Error::new(
             502,
-            format!("检测库下载失败（HTTP {}），当前版本已保留", status.as_u16()),
+            format!("指纹库下载失败（HTTP {}），当前版本已保留", status.as_u16()),
         ));
     }
     if response.content_length().is_some_and(|n| n > limit as u64) {
-        return Err(Error::new(502, "检测库文件超过大小限制，当前版本已保留"));
+        return Err(Error::new(502, "指纹库文件超过大小限制，当前版本已保留"));
     }
     let mut stream = response.bytes_stream();
     let mut bytes = vec![];
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| Error::new(502, "检测库下载中断，当前版本已保留"))?;
+        let chunk = chunk.map_err(|_| Error::new(502, "指纹库下载中断，当前版本已保留"))?;
         if bytes.len() + chunk.len() > limit {
-            return Err(Error::new(502, "检测库文件超过大小限制，当前版本已保留"));
+            return Err(Error::new(502, "指纹库文件超过大小限制，当前版本已保留"));
         }
         bytes.extend(chunk);
     }
@@ -1008,7 +1064,7 @@ mod tests {
                 task,
             }
         }
-        async fn update(&self, bank: &Bank) -> Result<()> {
+        async fn update(&self, bank: &Bank) -> Result<bool> {
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             bank.download_from(&client, &self.base, &self.base).await
         }
@@ -1135,12 +1191,10 @@ mod tests {
             MockUpstream::serve(self.responses(revision)).await
         }
     }
-    /// The pinned scoring files with the bundled data, or with a bank of other bytes.
-    fn update_responses(revision: &str, changed: bool) -> BTreeMap<String, (u16, Vec<u8>)> {
+    /// The pinned scoring files with a bank of other bytes than the bundled.
+    fn update_responses(revision: &str) -> BTreeMap<String, (u16, Vec<u8>)> {
         let mut upstream = Upstream::pinned();
-        if changed {
-            upstream.data[0].push(b'\n');
-        }
+        upstream.data[0].push(b'\n');
         upstream.responses(revision)
     }
     fn test_bank(root: &Path) -> Bank {
@@ -1172,41 +1226,34 @@ mod tests {
             ),
         )
     }
-    #[test]
-    fn daily_deadline_includes_a_missed_or_first_run() {
-        let checked = json!("2026-11-19T10:00:00Z");
-        let start = crate::compat::parse_datetime(&checked).unwrap();
-        assert!(check_due(&Value::Null, start));
-        assert!(!check_due(
-            &checked,
-            start + chrono::Duration::seconds(86_399)
-        ));
-        assert!(check_due(&checked, start + chrono::Duration::days(1)));
-        assert!(check_due(&checked, start + chrono::Duration::days(3)));
-    }
-
     #[tokio::test]
-    async fn automatic_checks_share_the_manual_update_and_skip_a_recent_check() {
+    async fn an_update_under_way_is_the_only_one_and_shows_nothing_of_the_last() {
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
-        bank.sync_if_due().unwrap();
-        assert!(bank.sync_lock.try_lock().is_err());
-        bank.sync_if_due().unwrap();
-        assert_eq!(bank.start_sync(true).unwrap_err().status.as_u16(), 409);
-
-        let other_root = tempfile::tempdir().unwrap();
-        let recent = test_bank(other_root.path());
-        recent
-            .state
+        bank.state
             .transaction(|state| {
-                state["checked_at"] = crate::compat::now().into();
+                state["error"] = "指纹库连接失败，当前版本已保留".into();
+                state["result"] = "failed".into();
                 Ok(())
             })
             .unwrap();
-        recent.sync_if_due().unwrap();
-        assert!(recent.sync_lock.try_lock().is_ok());
-        recent.start_sync(true).unwrap();
-        assert!(recent.sync_lock.try_lock().is_err());
+        let status = bank.public().await.unwrap();
+        assert_eq!(
+            [&status["status"], &status["result"], &status["error"]],
+            ["idle", "failed", "指纹库连接失败，当前版本已保留"]
+        );
+        let under_way = bank.sync_lock.clone().lock_owned().await;
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["status"], "syncing");
+        assert_eq!(status["result"], Value::Null);
+        assert_eq!(status["error"], "");
+        for refused in [bank.request_sync().await, bank.restore().await] {
+            let error = refused.unwrap_err();
+            assert_eq!(error.status.as_u16(), 409);
+            assert_eq!(error.detail, "指纹库正在更新");
+        }
+        drop(under_way);
+        assert_eq!(bank.public().await.unwrap()["result"], "failed");
     }
 
     #[tokio::test]
@@ -1290,19 +1337,18 @@ mod tests {
                 bank.state
                     .transaction(|state| {
                         state["revision"] = (*previous).into();
-                        state["error"] = "上游 SDK 已变化，请升级服务端；当前检测库已保留".into();
+                        state["error"] = "上游 SDK 已变化，请升级服务端；当前指纹库已保留".into();
                         state["result"] = "failed".into();
                         Ok(())
                     })
                     .unwrap();
-                assert!(bank.public().await.is_err());
             }
             bank.migrate_bundled().unwrap();
             let status = bank.public().await.unwrap();
             assert_eq!(status["version"]["revision"], REVISION);
             assert_eq!(status["source"], "bundled");
             assert_eq!(status["error"], "");
-            assert_eq!(status["result"], "updated");
+            assert_eq!(status["result"], Value::Null);
         }
         assert!(
             !bank
@@ -1344,7 +1390,7 @@ mod tests {
         bank.state
             .transaction(|state| {
                 state["checked_at"] = crate::compat::datetime((bank.clock)()).into();
-                state["error"] = "上游 SDK 已变化，请升级服务端；当前检测库已保留".into();
+                state["error"] = "上游 SDK 已变化，请升级服务端；当前指纹库已保留".into();
                 state["result"] = "failed".into();
                 Ok(())
             })
@@ -1362,7 +1408,7 @@ mod tests {
         assert_eq!(status["version"]["compat"]["exact"], true);
         assert_eq!(status["source"], "bundled");
         assert_eq!(status["error"], "");
-        assert_eq!(status["result"], "updated");
+        assert_eq!(status["result"], Value::Null);
         assert!(
             !upgraded.root.join(LAST_DOWNLOAD).exists(),
             "the cache built before the bundled data is reclaimed"
@@ -1454,7 +1500,7 @@ mod tests {
             bank.state
                 .transaction(|state| {
                     state["revision"] = revision.clone().into();
-                    state["error"] = "检测库连接失败，当前版本已保留".into();
+                    state["error"] = "指纹库连接失败，当前版本已保留".into();
                     state["result"] = "failed".into();
                     Ok(())
                 })
@@ -1468,29 +1514,141 @@ mod tests {
             assert_eq!(status["version"]["revision"], REVISION, "{case}");
             assert_eq!(status["source"], "bundled", "{case}");
             assert_eq!(status["error"], "", "{case}");
-            assert_eq!(status["result"], "updated", "{case}");
+            assert_eq!(status["result"], Value::Null, "{case}");
             assert!(restarted.load(REVISION.into()).await.is_ok(), "{case}");
         }
     }
     #[tokio::test]
-    async fn unchanged_data_scored_by_the_pinned_files_skips_downloads_and_preserves_the_revision()
-    {
+    async fn a_cache_damaged_while_in_use_gives_way_to_bundled_and_is_fetched_again() {
+        for read in ["status", "job", "update"] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            let revision = "1".repeat(40);
+            let upstream = Upstream::pinned().serve(&revision).await;
+            assert!(upstream.update(&bank).await.unwrap(), "{read}");
+            drop(bank);
+            let bank = test_bank(root.path());
+            let detector = bank.root.join(&revision).join("shared_detector.bin");
+            std::fs::write(&detector, b"damaged fixture cache").unwrap();
+            match read {
+                "status" => {
+                    let status = bank.public().await.unwrap();
+                    assert_eq!(status["version"]["revision"], REVISION);
+                    assert_eq!(status["source"], "bundled");
+                    assert_eq!(status["synced_at"], Value::Null);
+                }
+                "job" => assert_eq!(bank.active().await.unwrap().version["revision"], REVISION),
+                _ => {}
+            }
+            // Upstream still at that commit: it is not taken for the one in use.
+            assert!(upstream.update(&bank).await.unwrap(), "{read}");
+            assert_eq!(upstream.data_requests(), 6, "{read}");
+            assert_eq!(
+                std::fs::read(&detector).unwrap(),
+                full_files()[1].1,
+                "{read}"
+            );
+            assert_eq!(bank.active().await.unwrap().version["revision"], revision);
+            assert!(!upstream.update(&bank).await.unwrap(), "{read}");
+        }
+    }
+    #[tokio::test]
+    async fn the_bundled_revision_is_read_from_this_build_whatever_an_earlier_one_left() {
+        // Downloaded by a build that did not have it yet, and damaged since.
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let (stage, meta) = fixture();
+        std::fs::write(stage.path().join("shared_detector.bin"), b"damaged fixture").unwrap();
+        install_cache(&bank, stage, &meta);
+        bank.migrate_bundled().unwrap();
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"], Snapshot::bundled_version());
+        assert_eq!(status["source"], "bundled");
+        assert_eq!(bank.active().await.unwrap().version, status["version"]);
+        bank.restore().await.unwrap();
+        assert!(!bank.root.join(REVISION).exists());
+    }
+    #[tokio::test]
+    async fn restoring_drops_the_download_and_what_the_last_update_left_to_show() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let bundled = bank.public().await.unwrap();
+        for (n, pinned) in [('1', true), ('2', false)] {
+            let revision = n.to_string().repeat(40);
+            let upstream = Upstream::pinned().serve(&revision).await;
+            assert!(upstream.update(&bank).await.unwrap());
+            bank.state
+                .transaction(|state| {
+                    state["checked_at"] = crate::compat::datetime((bank.clock)()).into();
+                    state["result"] = "updated".into();
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(bank.public().await.unwrap()["source"], "remote");
+            // A job under way keeps the bank it began with.
+            let job = match pinned {
+                true => Some(bank.active().await.unwrap()),
+                false => None,
+            };
+            assert_eq!(bank.restore().await.unwrap(), bundled);
+            assert_eq!(bank.root.join(&revision).exists(), pinned);
+            assert_eq!(bank.active().await.unwrap().version["revision"], REVISION);
+            if let Some(job) = job {
+                assert_eq!(job.version["revision"], revision);
+            }
+        }
+        // With nothing downloaded there is nothing to drop.
+        assert_eq!(bank.restore().await.unwrap(), bundled);
+    }
+    #[tokio::test]
+    async fn the_status_lists_the_models_of_the_bank_in_use() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let models = manifest()["models"].clone();
+        assert_eq!(bank.public().await.unwrap()["models"], models);
+        let mut upstream = Upstream::pinned();
+        let mut data: Value = serde_json::from_slice(&upstream.data[0]).unwrap();
+        data["models"][0]["display_name"] = "Renamed upstream".into();
+        upstream.data[0] = serde_json::to_vec(&data).unwrap();
+        upstream
+            .serve(&"1".repeat(40))
+            .await
+            .update(&bank)
+            .await
+            .unwrap();
+        let mut renamed = models;
+        renamed[0]["name"] = "Renamed upstream".into();
+        // Of the loaded detector, and read from the files after a restart.
+        for bank in [bank, test_bank(root.path())] {
+            let status = bank.public().await.unwrap();
+            assert_eq!(status["models"], renamed);
+            assert!(status["version"].get("models").is_none());
+        }
+    }
+    #[tokio::test]
+    async fn a_later_commit_with_the_same_data_and_scoring_files_is_installed() {
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
         let revision = "1".repeat(40);
         // Upstream's entry point, loader, error type and transport are other
         // files than at the pin, which is nothing to the scoring.
         let upstream = Upstream::pinned().serve(&revision).await;
-        upstream.update(&bank).await.unwrap();
-        assert_eq!(bank.revision().unwrap(), REVISION);
-        assert!(!bank.root.exists());
-        assert_eq!(upstream.data_requests(), 0);
-        let requests = upstream.requests.lock().unwrap();
-        assert!(requests.iter().any(|p| p.ends_with("/sdk/rust/Cargo.toml")));
+        assert!(upstream.update(&bank).await.unwrap());
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"]["revision"], revision);
+        assert_eq!(status["version"]["compat"]["exact"], true);
+        assert_eq!(status["source"], "remote");
+        assert_eq!(upstream.data_requests(), 3);
         // The scoring files are told by the ids upstream's trees give them: none is downloaded.
-        assert!(!requests
+        assert!(!upstream
+            .requests
+            .lock()
+            .unwrap()
             .iter()
             .any(|p| p.ends_with(".rs") || p.ends_with(".ts")));
+        // The commit in use is only asked for.
+        assert!(!upstream.update(&bank).await.unwrap());
+        assert_eq!(upstream.data_requests(), 3);
     }
     #[tokio::test]
     async fn the_same_data_scored_by_other_files_is_installed_marked_compatible_and_stays_so() {
@@ -1530,12 +1688,6 @@ mod tests {
         assert_eq!(retried.version["revision"], REVISION);
         assert_eq!(retried.version["compat"]["exact"], true);
 
-        // Another commit with the same data and the same files changes nothing.
-        let next = upstream.serve(&"2".repeat(40)).await;
-        next.update(&restarted).await.unwrap();
-        assert_eq!(restarted.revision().unwrap(), revision);
-        assert_eq!(next.data_requests(), 0);
-
         // Upstream back at the pinned files: the data is installed as upstream scores it.
         let exact = Upstream::pinned().serve(&"3".repeat(40)).await;
         exact.update(&restarted).await.unwrap();
@@ -1572,7 +1724,7 @@ mod tests {
         upstream.data = data_built_at(OLDER);
         let revision = "1".repeat(40);
         let served = upstream.serve(&revision).await;
-        served.update(&bank).await.unwrap();
+        assert!(!served.update(&bank).await.unwrap());
         assert_eq!(served.data_requests(), 3);
         assert_eq!(bank.revision().unwrap(), REVISION);
         assert!(!bank.root.join(&revision).exists());
@@ -1589,12 +1741,12 @@ mod tests {
         assert_eq!(status["version"]["compat"]["exact"], true);
     }
     #[tokio::test]
-    async fn changed_data_is_downloaded_once_and_reused_after_restart() {
+    async fn a_download_is_compacted_on_disk_reused_after_restart_and_reclaimed() {
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
         let pinned = bank.load(REVISION.into()).await.unwrap();
         let revision = "1".repeat(40);
-        let upstream = MockUpstream::serve(update_responses(&revision, true)).await;
+        let upstream = MockUpstream::serve(update_responses(&revision)).await;
         upstream.update(&bank).await.unwrap();
         assert_eq!(bank.revision().unwrap(), revision);
         assert!(!bank.root.join(&revision).join("unified_bank.json").exists());
@@ -1628,21 +1780,10 @@ mod tests {
                 .count(),
             3
         );
-        let next_revision = "2".repeat(40);
-        let next = MockUpstream::serve(update_responses(&next_revision, true)).await;
         let restarted = test_bank(root.path());
         // A revision this build reads, with data no older than the bundled, survives startup.
         restarted.migrate_bundled().unwrap();
         assert_eq!(restarted.revision().unwrap(), revision);
-        next.update(&restarted).await.unwrap();
-        assert_eq!(restarted.revision().unwrap(), revision);
-        assert!(!restarted.root.join(&next_revision).exists());
-        assert!(!next
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p.contains("/data/")));
 
         // Verify unreferenced compacted remote directories are reclaimed cleanly on later updates.
         for (rev, extra) in [("3".repeat(40), b"  " as &[u8]), ("4".repeat(40), b"   ")] {
@@ -1658,42 +1799,6 @@ mod tests {
         assert!(restarted.root.join("4".repeat(40)).is_dir());
     }
     #[tokio::test]
-    async fn unreadable_active_cache_does_not_prevent_a_verified_new_revision() {
-        let root = tempfile::tempdir().unwrap();
-        let bank = test_bank(root.path());
-        let (stage, mut meta) = fixture();
-        let old_revision = "1".repeat(40);
-        meta["revision"] = old_revision.clone().into();
-        bank.activate(stage, meta).await.unwrap();
-        let old_detector = bank.root.join(&old_revision).join("shared_detector.bin");
-        std::fs::write(&old_detector, b"damaged fixture cache").unwrap();
-        drop(bank);
-
-        let restarted = test_bank(root.path());
-        assert!(restarted.public().await.is_err());
-        let revision = "2".repeat(40);
-        let upstream = MockUpstream::serve(update_responses(&revision, false)).await;
-        upstream.update(&restarted).await.unwrap();
-        assert_eq!(
-            restarted.public().await.unwrap()["version"]["revision"],
-            revision
-        );
-        assert_eq!(
-            upstream
-                .requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|p| p.contains("/data/"))
-                .count(),
-            3
-        );
-        assert_eq!(
-            std::fs::read(old_detector).unwrap(),
-            b"damaged fixture cache"
-        );
-    }
-    #[tokio::test]
     async fn network_failure_and_invalid_or_unreadable_downloads_keep_the_active_bank() {
         let revision = "1".repeat(40);
         let detector = format!("/{revision}/data/shared_detector.bin");
@@ -1703,18 +1808,18 @@ mod tests {
             detector_with(|header| header["schema"] = "shared-detector-v9".into());
         for (mut responses, replaced, detail) in [
             (
-                update_responses(&revision, true),
+                update_responses(&revision),
                 Some((detector.clone(), 503, vec![])),
-                json!("检测库下载失败（HTTP 503），当前版本已保留"),
+                json!("指纹库下载失败（HTTP 503），当前版本已保留"),
             ),
             (
-                update_responses(&revision, true),
+                update_responses(&revision),
                 Some((detector.clone(), 200, b"invalid blob".to_vec())),
                 unavailable().detail,
             ),
             (
                 // Not the package manifest upstream's tree names.
-                update_responses(&revision, true),
+                update_responses(&revision),
                 Some((
                     format!("/{revision}/sdk/rust/Cargo.toml"),
                     200,
@@ -1725,7 +1830,7 @@ mod tests {
             (
                 unknown_layout.responses(&revision),
                 None,
-                json!("上游检测库格式已变化，请升级服务端；当前检测库已保留"),
+                json!("上游指纹库格式已变化，请升级服务端；当前指纹库已保留"),
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -1746,12 +1851,12 @@ mod tests {
     }
     #[tokio::test]
     async fn moved_upstream_is_reported_apart_from_other_failures_and_never_followed() {
-        const MOVED: &str = "检测库上游地址已迁移，请升级服务端；当前版本已保留";
+        const MOVED: &str = "指纹库上游地址已迁移，请升级服务端；当前版本已保留";
         for (code, message) in [
             (301, MOVED),
             (302, MOVED),
-            (403, "检测库下载失败（HTTP 403），当前版本已保留"),
-            (503, "检测库下载失败（HTTP 503），当前版本已保留"),
+            (403, "指纹库下载失败（HTTP 403），当前版本已保留"),
+            (503, "指纹库下载失败（HTTP 503），当前版本已保留"),
         ] {
             let root = tempfile::tempdir().unwrap();
             let bank = test_bank(root.path());
@@ -1765,11 +1870,7 @@ mod tests {
             ]))
             .await;
             let error = bank
-                .download_from(
-                    crate::fingerprint_bank::github_sync_client(),
-                    &upstream.base,
-                    &upstream.base,
-                )
+                .download_from(github_client(), &upstream.base, &upstream.base)
                 .await
                 .unwrap_err();
             assert_eq!(error.status.as_u16(), 502, "{code}");
@@ -2092,7 +2193,7 @@ mod tests {
             [string(&manifest["repository"]), REVISION]
         );
         let bundled = Snapshot::bundled().unwrap();
-        assert_eq!(manifest["models"], bundled.detector.models().len());
+        assert_eq!(manifest["models"], bundled.models());
         assert_eq!(
             bundled.version["compat"],
             json!({"exact":true,"sdk":sdk,"upstream_sdk":sdk})
@@ -2149,7 +2250,7 @@ mod tests {
         assert_eq!(status["result"], "failed");
         assert_eq!(
             status["error"],
-            "上游检测库格式已变化，请升级服务端；当前检测库已保留"
+            "上游指纹库格式已变化，请升级服务端；当前指纹库已保留"
         );
     }
 }

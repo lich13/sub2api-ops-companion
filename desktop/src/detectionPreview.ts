@@ -1,6 +1,11 @@
 import type { Account } from "./types";
 import { templateBatchPreview } from "./operationPreview";
-import { lmCompatPreview, modelTestCandidates } from "./modelTestPreview";
+import {
+  bankModelsPreview,
+  bankVersionPreview,
+  modelTestCandidates,
+} from "./modelTestPreview";
+import type { BankStatusReply } from "./protocol";
 const version = () => crypto.randomUUID().replaceAll("-", "").repeat(2);
 const values = {
   full: {
@@ -44,19 +49,42 @@ let templates = {
 };
 const accountProfiles = new Map<number, Profile>();
 const detections = new Map<number, Record<string, unknown>>();
-const bank = {
-  version: {
-    revision: "a".repeat(40),
-    sha256: "b".repeat(64),
-    built_at: "2026-09-30T22:05:57Z",
-    analyzer_version: 1,
-  },
+const bundledRevision = "a".repeat(40),
+  updatedRevision = "c".repeat(40);
+let bank: BankStatusReply = {
+  version: bankVersionPreview(bundledRevision),
   source: "bundled",
   status: "idle",
-  result: "up-to-date",
-  checked_at: Date.now() / 1000,
-  synced_at: 0,
+  error: "",
+  models: bankModelsPreview,
 };
+function bankPreview(method: string, path: string) {
+  if (method === "POST" && path.endsWith("/sync")) {
+    bank = { ...bank, status: "syncing" };
+    setTimeout(() => {
+      const at = new Date().toISOString(),
+        current = bank.version.revision === updatedRevision;
+      bank = {
+        ...bank,
+        version: bankVersionPreview(updatedRevision),
+        source: "remote",
+        status: "idle",
+        checked_at: at,
+        synced_at: current ? bank.synced_at : at,
+        result: current ? "up-to-date" : "updated",
+      };
+    }, 800);
+  }
+  if (method === "POST" && path.endsWith("/restore"))
+    bank = {
+      version: bankVersionPreview(bundledRevision),
+      source: "bundled",
+      status: "idle",
+      error: "",
+      models: bankModelsPreview,
+    };
+  return structuredClone(bank);
+}
 export function detectionPreview(
   method: string,
   path: string,
@@ -155,30 +183,8 @@ export function detectionPreview(
         : {}),
     });
   }
-  if (
-    path.startsWith("/modeltrace/fingerprint-bank") ||
-    path.startsWith("/lm-detector/fingerprint-bank")
-  ) {
-    if (method === "POST") {
-      bank.status = "checking";
-      setTimeout(() => {
-        bank.status = "idle";
-        bank.checked_at = Date.now() / 1000;
-      }, 800);
-    }
-    return structuredClone(
-      path.startsWith("/lm-detector/")
-        ? {
-            ...bank,
-            version: {
-              ...bank.version,
-              analyzer_version: "lmfpd-0.4.0",
-              compat: lmCompatPreview(),
-            },
-          }
-        : bank,
-    );
-  }
+  if (path.startsWith("/lm-detector/fingerprint-bank"))
+    return bankPreview(method, path);
   const aid = Number(path.split("/")[2]);
   let value = detections.get(aid) || {
     account_id: aid,
@@ -207,20 +213,11 @@ export function detectionPreview(
   };
   const account = accounts.find((a) => a.id === aid);
   const openai = account?.platform === "openai";
-  const selection = (
-    platforms as Record<string, { engine: string; sample_count: number }>
-  )?.[account?.platform ?? "openai"];
+  const selection = (platforms as Record<string, { sample_count: number }>)?.[
+    account?.platform ?? "openai"
+  ];
   const defaultModel = openai ? model : "";
-  value = {
-    ...value,
-    engine: selection?.engine ?? (openai ? "modeltrace" : "lm_detector"),
-    sample_count:
-      selection?.engine === "lm_detector"
-        ? selection.sample_count
-        : openai
-          ? 3
-          : 1,
-  };
+  value = { ...value, sample_count: selection?.sample_count ?? 1 };
   const effectiveModel = value.model_override ?? defaultModel;
   if (value.model_id !== effectiveModel)
     value = { ...value, version: version() };

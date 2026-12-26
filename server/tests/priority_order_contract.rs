@@ -1,5 +1,3 @@
-#[path = "common/fingerprint_cache.rs"]
-mod fingerprint_cache;
 #[path = "common/harness.rs"]
 mod test_harness;
 
@@ -224,7 +222,6 @@ impl Harness {
         let database_url = isolated.runtime_url("priority_order_runtime");
 
         let temp = tempfile::tempdir().expect("create priority-order state directory");
-        fingerprint_cache::seed(temp.path(), chrono::Utc::now());
         let database_pool = PgPoolOptions::new()
             .max_connections(2)
             .connect(&database_url)

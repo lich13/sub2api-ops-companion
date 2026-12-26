@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from server_http_contract import CheckFailure, ROOT, TemporaryPostgres, require, seed_fingerprint_cache
+from server_http_contract import CheckFailure, ROOT, TemporaryPostgres, require
 
 
 SERVICE = "sub2api-ops-companion"
@@ -151,11 +151,6 @@ def service_environment(database_url: str) -> dict[str, str]:
     }
 
 
-def copy_bank_cache(source: Path, container: str) -> None:
-    for name in ("modeltrace-bank-state.json", "lm-detector"):
-        docker("cp", str(source / name), f"{container}:/data/{name}")
-
-
 def wait_healthy(name: str, timeout: float = 45) -> dict:
     deadline = time.monotonic() + timeout
     last_status = "starting"
@@ -236,12 +231,6 @@ def run(args: argparse.Namespace) -> None:
         scratch = Path(directory)
         restart, _, healthcheck = compose_contract(args.image, scratch)
         postgres = TemporaryPostgres(scratch, args.postgres_bin_dir)
-        cache_seed = scratch / "bank-seed"
-        cache_seed.mkdir()
-        seed_fingerprint_cache(cache_seed)
-        (cache_seed / "modeltrace-bank-state.json").chmod(0o644)
-        (cache_seed / "lm-detector").chmod(0o755)
-        (cache_seed / "lm-detector/state.json").chmod(0o644)
         containers = []
         events_process = None
         try:
@@ -251,7 +240,6 @@ def run(args: argparse.Namespace) -> None:
             healthy_name = "sub2ops-runtime-healthy-" + uuid.uuid4().hex[:12]
             containers.append(healthy_name)
             docker(*create_args(healthy_name, restart, healthcheck, env, args.image, user))
-            copy_bank_cache(cache_seed, healthy_name)
             docker("start", healthy_name)
             info = wait_healthy(healthy_name)
             require(info["Config"].get("User") == user, "running service user differs from Compose")
@@ -270,7 +258,6 @@ def run(args: argparse.Namespace) -> None:
             failed_name = "sub2ops-runtime-failure-" + uuid.uuid4().hex[:12]
             containers.append(failed_name)
             docker(*create_args(failed_name, restart, healthcheck, env, args.image, user, fixture))
-            copy_bank_cache(cache_seed, failed_name)
             events_process, events = die_events(failed_name)
             docker("start", failed_name)
             exit_code = first_exit_code(events)

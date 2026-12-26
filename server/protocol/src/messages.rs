@@ -426,19 +426,36 @@ pub struct BankCompat {
 
 #[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BankVersionReply<AnalyzerVersion> {
+pub struct BankVersionReply {
     pub revision: String,
     pub sha256: String,
-    pub analyzer_version: AnalyzerVersion,
+    pub analyzer_version: String,
+    pub built_at: Option<String>,
     pub compat: Option<BankCompat>,
+}
+
+/// A model the bank tells apart, by the name to show for it.
+#[typeshare]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BankModel {
+    pub id: String,
+    pub name: String,
 }
 
 #[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct BankStatusReply<AnalyzerVersion> {
-    pub version: BankVersionReply<AnalyzerVersion>,
+pub struct BankStatusReply {
+    pub version: BankVersionReply,
+    /// `bundled`, or `remote` where an update was downloaded.
     pub source: String,
+    /// `syncing` while an update is under way, otherwise `idle`.
     pub status: String,
+    pub checked_at: Option<String>,
+    pub synced_at: Option<String>,
+    /// What the last update came to: `updated`, `up-to-date` or `failed`.
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub models: Option<Vec<BankModel>>,
 }
 
 #[typeshare]
@@ -594,13 +611,6 @@ pub enum DetectionBasis {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum DetectionEngineWire {
-    Modeltrace,
-    LmDetector,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
 pub enum VerdictModeWire {
     Strict,
     Relaxed,
@@ -625,6 +635,14 @@ pub struct ModelFingerprintCandidateScore {
     pub score: Option<f64>,
 }
 
+/// How many integers one sample held, and the fewest it is scored by.
+#[typeshare]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelFingerprintSample {
+    pub parsed_numbers: Integer,
+    pub minimum_numbers: Integer,
+}
+
 #[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelFingerprintReport {
@@ -636,6 +654,7 @@ pub struct ModelFingerprintReport {
     pub merged_class: Option<bool>,
     pub ranking_score: Option<f64>,
     pub results: Option<Vec<ModelFingerprintCandidateScore>>,
+    pub diagnostics: Option<Vec<ModelFingerprintSample>>,
     pub bank_version: Option<FlexibleBankVersion>,
 }
 
@@ -672,10 +691,14 @@ pub struct ModelTestGroupDiagnostics {
 pub struct ModelTestGroupStatus {
     pub index: Integer,
     pub status: String,
+    /// The integers asked for.
+    pub expected: Option<Integer>,
     pub attempts: Option<Integer>,
     pub ttft_ms: Option<f64>,
     pub duration_ms: Option<f64>,
     pub error: Option<String>,
+    /// What became of the request upstream is not known, and it was not sent again.
+    pub uncertain: Option<bool>,
     pub report: Option<ModelFingerprintReport>,
     pub diagnostics: Option<ModelTestGroupDiagnostics>,
 }
@@ -741,7 +764,6 @@ pub struct ModelTestJob {
     pub status: String,
     pub phase: Option<String>,
     pub automatic: Option<bool>,
-    pub engine: Option<DetectionEngineWire>,
     pub tokenizer_probe: Option<bool>,
     pub planned_groups: Option<Integer>,
     pub completed_groups: Option<Integer>,
@@ -799,7 +821,6 @@ pub struct DetectionGroupPredictionItem {
 pub struct DetectionLogSummary {
     pub verdict_mode: Option<VerdictModeWire>,
     pub degraded_model_id: Option<String>,
-    pub engine: Option<String>,
     pub sample_count: Option<Integer>,
     pub decision: Option<String>,
     pub reason: Option<String>,
@@ -914,7 +935,6 @@ pub struct ConfigOAuthHeader {
 #[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DetectionPlatformSetting {
-    pub engine: String,
     pub sample_count: Integer,
 }
 

@@ -10,12 +10,12 @@ public struct SavedConnection: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Saved with an `engine`, which `AppStore.updatePreferences` writes and nothing here reads: a
+/// selection saved for an engine that no longer exists is one for LM Detector.
 public struct ModelTestPreference: Codable, Sendable, Equatable {
-    public var engine: String
     public var sample_count: Int
 
-    public init(engine: String, sample_count: Int) {
-        self.engine = engine
+    public init(sample_count: Int) {
         self.sample_count = sample_count
     }
 }

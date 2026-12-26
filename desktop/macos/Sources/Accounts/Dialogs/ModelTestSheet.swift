@@ -7,7 +7,6 @@ public struct ModelTestSheet: View {
     public let onClose: () -> Void
 
     @State private var lifecycle = DialogTaskLifecycle()
-    @State private var engine: ModelTestEngine = .modeltrace
     @State private var sampleCount: Int = 1
     @State private var concurrency: Int = 1
     @State private var tokenizerProbe: Bool = false
@@ -27,6 +26,7 @@ public struct ModelTestSheet: View {
     @State private var policyLoading: Bool = true
     @State private var policySaving: Bool = false
     @State private var policyError: String = ""
+    @State private var bankModels: [BankModel] = []
     @FocusState private var degradedFocused: Bool
 
     @State private var job: ModelTestJob? = nil
@@ -63,8 +63,22 @@ public struct ModelTestSheet: View {
         self.onClose = onClose
     }
 
-    private var supportsModelTrace: Bool {
-        account.platform == "openai"
+    /// No more groups can be sampled at once than there are.
+    nonisolated static func effectiveConcurrency(_ chosen: Int, sampleCount: Int) -> Int {
+        min(chosen, sampleCount)
+    }
+
+    /// The bank's models a degraded target can name: a name with a slash stands for several that cannot be told apart.
+    nonisolated static func degradedCandidates(_ models: [BankModel]) -> [BankModel] {
+        models.filter { !$0.name.contains("/") }
+    }
+
+    private var effectiveConcurrency: Int {
+        Self.effectiveConcurrency(concurrency, sampleCount: sampleCount)
+    }
+
+    nonisolated static func verdictModeTitle(_ mode: String) -> String {
+        mode == "relaxed" ? "宽松模式 · 仅匹配指定降智模型" : "严格模式 · 家族与版本层级"
     }
 
     private var preferenceKey: String {
@@ -198,25 +212,25 @@ public struct ModelTestSheet: View {
                         }
                     }
 
-                    // Row 2: Engine | Samples | Concurrency (3-column grid matching .model-test-controls)
+                    // Row 2: Samples | Concurrency
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("检测源")
+                            Text("采样组数")
                                 .font(DS.fontBody)
                                 .foregroundStyle(DS.muted)
                             LinearSelect(
-                                label: engine == .modeltrace ? "ModelTrace" : "LM Detector",
-                                accessibilityTitle: "检测源",
+                                label: ModelTestWording.sampleCount(sampleCount),
+                                accessibilityTitle: "采样组数",
                                 height: DS.controlHeightField,
                                 expandWidth: true,
-                                disabled: isRunning || !store.state.online || !supportsModelTrace,
-                                entries: (supportsModelTrace ? [ModelTestEngine.modeltrace, .lm_detector] : [.lm_detector]).map { eng in
+                                disabled: isRunning || !store.state.online,
+                                entries: [1, 3].map { count in
                                     LinearMenuEntry(
-                                        id: eng.rawValue,
-                                        title: eng == .modeltrace ? "ModelTrace" : "LM Detector",
-                                        checked: engine == eng
+                                        id: "\(count)",
+                                        title: ModelTestWording.sampleCount(count),
+                                        checked: sampleCount == count
                                     ) {
-                                        engine = eng
+                                        sampleCount = count
                                     }
                                 }
                             )
@@ -224,52 +238,32 @@ public struct ModelTestSheet: View {
                         .frame(maxWidth: .infinity)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("组数")
-                                .font(DS.fontBody)
-                                .foregroundStyle(DS.muted)
-                            let effectiveSamples = engine == .lm_detector ? sampleCount : 3
-                            LinearSelect(
-                                label: "\(effectiveSamples) 组",
-                                accessibilityTitle: "采样组数",
-                                height: DS.controlHeightField,
-                                width: 100,
-                                disabled: engine != .lm_detector || isRunning || !store.state.online,
-                                entries: [1, 3].map { count in
-                                    LinearMenuEntry(id: "\(count)", title: "\(count) 组", checked: effectiveSamples == count) {
-                                        sampleCount = count
-                                    }
-                                }
-                            )
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
                             Text("并发")
                                 .font(DS.fontBody)
                                 .foregroundStyle(DS.muted)
                             LinearSelect(
-                                label: "\(concurrency)",
+                                label: "\(effectiveConcurrency)",
                                 accessibilityTitle: "并发数",
                                 height: DS.controlHeightField,
-                                width: 92,
+                                expandWidth: true,
                                 disabled: isRunning || !store.state.online,
-                                entries: [1, 2, 3].map { c in
-                                    LinearMenuEntry(id: "\(c)", title: "\(c)", checked: concurrency == c) {
+                                entries: (1...sampleCount).map { c in
+                                    LinearMenuEntry(id: "\(c)", title: "\(c)", checked: effectiveConcurrency == c) {
                                         concurrency = c
                                         Task { await store.updatePreferences(modelTestConcurrency: c) }
                                     }
                                 }
                             )
                         }
+                        .frame(maxWidth: .infinity)
                     }
 
-                    if engine == .lm_detector {
-                        LinearCheckbox(
-                            isChecked: tokenizerProbe,
-                            label: "分词器探测",
-                            disabled: isRunning
-                        ) {
-                            tokenizerProbe.toggle()
-                        }
+                    LinearCheckbox(
+                        isChecked: tokenizerProbe,
+                        label: "附加分词器探测",
+                        disabled: isRunning
+                    ) {
+                        tokenizerProbe.toggle()
                     }
 
                     // Row 3: Verdict Mode & Degraded Target (equal-width 2-column grid per DESIGN.md line 61)
@@ -279,17 +273,17 @@ public struct ModelTestSheet: View {
                                 .font(DS.fontBody)
                                 .foregroundStyle(DS.muted)
                             LinearSelect(
-                                label: verdictMode == "relaxed" ? "宽松模式" : "严格模式",
+                                label: Self.verdictModeTitle(verdictMode),
                                 accessibilityTitle: "判定模式",
                                 height: DS.controlHeightField,
                                 expandWidth: true,
                                 disabled: isRunning || policyLoading || policySaving || !store.state.online,
                                 entries: [
-                                    LinearMenuEntry(id: "strict", title: "严格模式", checked: verdictMode == "strict") {
+                                    LinearMenuEntry(id: "strict", title: Self.verdictModeTitle("strict"), checked: verdictMode == "strict") {
                                         verdictMode = "strict"
                                         Task { await savePolicy() }
                                     },
-                                    LinearMenuEntry(id: "relaxed", title: "宽松模式", checked: verdictMode == "relaxed") {
+                                    LinearMenuEntry(id: "relaxed", title: Self.verdictModeTitle("relaxed"), checked: verdictMode == "relaxed") {
                                         verdictMode = "relaxed"
                                         Task { await savePolicy() }
                                     },
@@ -303,19 +297,42 @@ public struct ModelTestSheet: View {
                                 Text("降智模型")
                                     .font(DS.fontBody)
                                     .foregroundStyle(DS.muted)
-                                LinearTextField(
-                                    text: $degradedTarget,
-                                    prompt: DefaultModelId.legacyDegraded.rawValue,
-                                    height: DS.controlHeightField,
-                                    disabled: isRunning || policyLoading || policySaving || !store.state.online,
-                                    onSubmit: {
-                                        Task { await savePolicy() }
+                                HStack(spacing: 6) {
+                                    LinearTextField(
+                                        text: $degradedTarget,
+                                        prompt: DefaultModelId.legacyDegraded.rawValue,
+                                        height: DS.controlHeightField,
+                                        disabled: isRunning || policyLoading || policySaving || !store.state.online,
+                                        onSubmit: {
+                                            Task { await savePolicy() }
+                                        }
+                                    )
+                                    .focused($degradedFocused)
+                                    .onChange(of: degradedFocused) { _, focused in
+                                        if !focused && policyDirty {
+                                            Task { await savePolicy() }
+                                        }
                                     }
-                                )
-                                .focused($degradedFocused)
-                                .onChange(of: degradedFocused) { _, focused in
-                                    if !focused && policyDirty {
-                                        Task { await savePolicy() }
+
+                                    let candidates = Self.degradedCandidates(bankModels)
+                                    if !candidates.isEmpty {
+                                        LinearMenuIconTrigger(
+                                            systemName: "chevron.down",
+                                            label: "从指纹库选择降智模型",
+                                            boxSize: DS.controlHeightField,
+                                            bordered: true,
+                                            disabled: isRunning || policyLoading || policySaving || !store.state.online,
+                                            entries: candidates.map { model in
+                                                LinearMenuEntry(
+                                                    id: model.id,
+                                                    title: model.name == model.id ? model.id : "\(model.name)（\(model.id)）",
+                                                    checked: degradedTarget.trimmingCharacters(in: .whitespacesAndNewlines) == model.id
+                                                ) {
+                                                    degradedTarget = model.id
+                                                    Task { await savePolicy() }
+                                                }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -357,9 +374,10 @@ public struct ModelTestSheet: View {
                     FingerprintBankStatusView(
                         online: store.state.online,
                         connectionKey: store.connectionKey,
-                        engines: [engine],
-                        taskVersion: (job?.engine ?? "modeltrace") == engine.rawValue ? job?.bank_version : nil
-                    )
+                        startsOpen: false
+                    ) { status in
+                        bankModels = status.models ?? []
+                    }
 
                     if !error.isEmpty {
                         Text(error)
@@ -470,22 +488,12 @@ public struct ModelTestSheet: View {
     private func initializeFromPreferences() {
         let savedConc = store.state.preferences.model_test_concurrency ?? 1
         concurrency = [1, 2, 3].contains(savedConc) ? savedConc : 1
-        if let saved = store.state.preferences.model_test_preferences?[preferenceKey] {
-            if supportsModelTrace, let parsed = ModelTestEngine(rawValue: saved.engine) {
-                engine = parsed
-            } else {
-                engine = supportsModelTrace ? .modeltrace : .lm_detector
-            }
-            sampleCount = saved.sample_count == 3 ? 3 : 1
-        } else {
-            engine = supportsModelTrace ? .modeltrace : .lm_detector
-            sampleCount = 1
-        }
+        sampleCount = store.state.preferences.model_test_preferences?[preferenceKey]?.sample_count == 3 ? 3 : 1
     }
 
     private func persistPreference() {
         var map = store.state.preferences.model_test_preferences ?? [:]
-        map[preferenceKey] = ModelTestPreference(engine: engine.rawValue, sample_count: sampleCount)
+        map[preferenceKey] = ModelTestPreference(sample_count: sampleCount)
         Task { await store.updatePreferences(modelTestPreferences: map) }
     }
 
@@ -582,7 +590,6 @@ public struct ModelTestSheet: View {
             currentSelected: selectedModel
         )
         if let latest, latestRunning {
-            engine = ModelTestEngine(rawValue: latest.engine ?? "") ?? .modeltrace
             sampleCount = latest.planned_groups == 3 ? 3 : 1
             concurrency = latest.concurrency ?? 1
         }
@@ -673,16 +680,13 @@ public struct ModelTestSheet: View {
         var payload: [String: JSONValue] = [
             "model_id": .string(selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)),
             "expected_version": .string(account.version),
-            "concurrency": .int(Int64(concurrency)),
-            "engine": .string(engine.rawValue),
+            "sample_count": .int(Int64(sampleCount)),
+            "concurrency": .int(Int64(effectiveConcurrency)),
+            "tokenizer_probe": .bool(tokenizerProbe),
             "request_id": .string(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()),
         ]
         if let opVer = account.operation_versions["model_test"] {
             payload["expected_operation_version"] = .string(opVer)
-        }
-        if engine == .lm_detector {
-            payload["sample_count"] = .int(Int64(sampleCount))
-            payload["tokenizer_probe"] = .bool(tokenizerProbe)
         }
         do {
             let created: ModelTestJob = try await RustBridge.shared.api(

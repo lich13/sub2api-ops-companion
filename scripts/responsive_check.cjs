@@ -949,7 +949,7 @@ async function eventChecks(h, fixture) {
   await h.visible(logTable, "detection-log-table");
   const logHeaders = await logTable.locator("thead th").allTextContents();
   await h.state(isDeepStrictEqual(logHeaders.map((label) => label.trim()),
-    ["结果时间", "账号", "模型", "触发", "执行", "结论", "预测", "匹配度", "处置／恢复", "通知"]),
+    ["结果时间", "账号", "模型", "触发", "执行", "结论", "预测", "置信度", "处置／恢复", "通知"]),
   "detection-log-column-labels", logTable);
   const logRows = logTable.locator("tbody tr.detection-log-row");
   await h.visible(logRows.first(), "detection-log-row");
@@ -958,7 +958,7 @@ async function eventChecks(h, fixture) {
   const firstLog = logRows.first();
   const firstLogCells = firstLog.locator("td");
   await h.state((await firstLogCells.nth(4).textContent() || "").includes("已完成")
-    && (await firstLogCells.nth(5).textContent() || "").includes("未确认降智")
+    && (await firstLogCells.nth(5).textContent() || "").includes("未命中降智规则")
     && await firstLogCells.nth(4).locator("span").count() > 0,
   "detection-log-status-or-conclusion-mismatch", firstLog);
   const accountOpen = firstLogCells.nth(1).getByRole("button");
@@ -966,7 +966,7 @@ async function eventChecks(h, fixture) {
   await accountOpen.click();
   const logDetail = page.getByRole("dialog", { name: "自动检测日志详情", exact: true });
   await h.within(logDetail, "detection-log-detail", { touch: false, scroll: false });
-  await h.state((await logDetail.textContent() || "").includes("未确认降智"), "detection-log-detail-conclusion-missing", logDetail);
+  await h.state((await logDetail.textContent() || "").includes("未命中降智规则"), "detection-log-detail-conclusion-missing", logDetail);
   await h.layout();
   await h.click(logDetail.getByRole("button", { name: "关闭日志详情", exact: true }), "detection-log-detail-close");
   await logDetail.waitFor({ state: "hidden" });

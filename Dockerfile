@@ -38,7 +38,6 @@ RUN apt-get update \
     && install -d -o 10001 -g 10001 -m 0700 /data
 COPY --from=build /usr/local/bin/sub2ops-server /usr/local/bin/sub2ops-server
 COPY --from=settlement-web /build/dist /usr/local/share/sub2ops/settlement
-COPY server/resources/modeltrace/LICENSE.txt /usr/share/doc/sub2ops/ModelTrace-LICENSE
 COPY server/resources/lm-detector/LICENSE.txt /usr/share/doc/sub2ops/LM-Detector-LICENSE
 ARG BUILD_REVISION=development
 LABEL org.opencontainers.image.title="Sub2Ops Companion" \

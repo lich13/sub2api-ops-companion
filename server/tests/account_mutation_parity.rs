@@ -4,8 +4,6 @@ use test_harness::{
     operation_settings, spawn_loopback, write_loopback_config, IsolatedDatabase,
     OperationsBatchExt, OperationsSubmitExt,
 };
-#[path = "common/fingerprint_cache.rs"]
-mod fingerprint_cache;
 
 use axum::{
     body::{to_bytes, Body},
@@ -836,7 +834,6 @@ impl Harness {
         let database_url = isolated.runtime_url("account_mutation_runtime");
 
         let temp = tempfile::tempdir().expect("create test state directory");
-        fingerprint_cache::seed(temp.path(), chrono::Utc::now());
         let upstream_listener = TcpListener::bind(("127.0.0.1", 0))
             .await
             .expect("bind loopback upstream");

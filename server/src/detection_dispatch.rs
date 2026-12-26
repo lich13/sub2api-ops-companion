@@ -387,11 +387,8 @@ pub fn notification_message(event: &Value) -> (&'static str, String) {
         .filter(|v| !v.is_empty())
         .unwrap_or(string(&event["prediction"]))
     );
-    if event["engine"] == crate::lm_detector::ENGINE {
-        body.push_str(&format!(
-            "检测源：LM Detector · {} 组\n",
-            integer(&event["sample_count"]).unwrap_or(1)
-        ));
+    if let Some(count) = integer(&event["sample_count"]) {
+        body.push_str(&format!("采样组数：{count}\n"));
         if event["basis"] == "sample_family" {
             for group in event["group_predictions"].as_array().into_iter().flatten() {
                 body.push_str(&format!(

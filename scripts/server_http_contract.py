@@ -94,43 +94,6 @@ def command_result(command: list[str], *, timeout: float = 20, cwd: Path | None 
                           capture_output=True, timeout=timeout, check=False)
 
 
-def seed_fingerprint_cache(state_dir: Path) -> None:
-    """Keep both daily bank checks on bundled fixture data."""
-    data_dir = ROOT / "server" / "resources" / "modeltrace"
-    manifest = json.loads((data_dir / "manifest.json").read_text(encoding="utf-8"))
-    raw = (data_dir / "unified_bank.json").read_bytes()
-    expected = manifest["files"]["bank"]["sha256"]
-    require(hashlib.sha256(raw).hexdigest() == expected, "bundled model fixture checksum differs")
-    built = json.loads(raw)["built_at"]
-    now = time.time()
-    version = {
-        "revision": manifest["revision"],
-        "sha256": expected,
-        "built_at": built,
-        "analyzer_version": manifest["analyzerVersion"],
-        "core_blob": manifest["files"]["core"]["gitBlob"],
-        "challenge_blob": manifest["files"]["challenge"]["gitBlob"],
-    }
-    state = {
-        "version": 1,
-        "active": {"raw_bank": raw.decode("utf-8"), "version": version},
-        "checked_at": now,
-        "synced_at": now,
-        "source": "bundled",
-        "cooldown_until": None,
-        "last_error": None,
-        "result": "fixture-cached",
-    }
-    lm_root = state_dir / "lm-detector"
-    lm_root.mkdir(exist_ok=True)
-    lm_revision = json.loads((ROOT / "server/resources/lm-detector/manifest.json").read_text())["revision"]
-    checked_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    (lm_root / "state.json").write_text(json.dumps({"revision": lm_revision, "checked_at": checked_iso, "error": ""}))
-    (state_dir / "modeltrace-bank-state.json").write_text(
-        json.dumps(state, ensure_ascii=False), encoding="utf-8"
-    )
-
-
 class TemporaryPostgres:
     def __init__(self, root: Path, bin_dir: str | None = None) -> None:
         self.root = root / "postgres"
@@ -443,10 +406,9 @@ ROUTE_PROBES = [
     RouteProbe("DELETE", API + "/account-templates/full", {}, (401, 422)),
     RouteProbe("GET", API + "/accounts/4001/model-detection"),
     RouteProbe("PUT", API + "/accounts/4001/model-detection", {}, (401, 422)),
-    RouteProbe("GET", API + "/modeltrace/fingerprint-bank"),
-    RouteProbe("POST", API + "/modeltrace/fingerprint-bank/sync"),
     RouteProbe("GET", API + "/lm-detector/fingerprint-bank"),
     RouteProbe("POST", API + "/lm-detector/fingerprint-bank/sync"),
+    RouteProbe("POST", API + "/lm-detector/fingerprint-bank/restore"),
     RouteProbe("POST", API + "/accounts/4001/model-tests", {}, (401, 422)),
     RouteProbe("GET", API + "/accounts/4001/model-tests/latest"),
     RouteProbe("GET", API + "/model-tests/11111111111111111111111111111111"),
@@ -1107,7 +1069,6 @@ def run_owned(args: argparse.Namespace) -> dict[str, object]:
             temporary_path = Path(temporary)
             state_dir = temporary_path / "state"
             state_dir.mkdir(mode=0o700)
-            seed_fingerprint_cache(state_dir)
             postgres = TemporaryPostgres(temporary_path, args.postgres_bin_dir)
             postgres.start()
             result["database"] = {

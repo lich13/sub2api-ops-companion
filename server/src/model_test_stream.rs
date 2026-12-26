@@ -1,15 +1,16 @@
-use crate::{
-    compat::{integer, string, truthy},
-    modeltrace::{NUMBERS, THOUGHT_TAG},
-};
+use crate::compat::{integer, string, truthy};
 use futures_util::{future::BoxFuture, StreamExt};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
+static THOUGHT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<\s*(/?)\s*(think|thinking|reasoning|analysis|seed:think)\s*>").unwrap()
+});
 pub const MAX_TEXT: usize = 32 * 1024;
 const MAX_FRAME: usize = 256 * 1024;
 #[derive(Debug, Clone)]
@@ -43,6 +44,9 @@ pub fn failure(status: u16, payload: &Value) -> Failure {
         .unwrap_or(payload)
         .to_string()
         .to_lowercase();
+    if text.contains("this account only allows codex official clients") {
+        return Failure::new("client_restricted", false);
+    }
     if matches!(status, 401..=403)
         || [
             "unauthorized",
@@ -81,6 +85,9 @@ pub fn failure(status: u16, payload: &Value) -> Failure {
     Failure::new("upstream_error", true)
 }
 pub fn isolated_answer(text: &str) -> String {
+    if !text.contains('<') {
+        return text.to_owned();
+    }
     let mut stack = vec![];
     let mut parts = String::new();
     let mut cursor = 0;
@@ -110,203 +117,15 @@ pub fn isolated_answer(text: &str) -> String {
     }
     parts
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NumberScanState {
-    Idle { prev_boundary: bool },
-    Sign { valid_left: bool },
-    Digits { valid_left: bool },
-}
-
-#[derive(Clone)]
-struct StreamAnswerTracker {
-    tag_stack: Vec<&'static str>,
-    pending_tag: String,
-    has_visible: bool,
-    num_state: NumberScanState,
-    complete_numbers: usize,
-}
-
-impl Default for StreamAnswerTracker {
-    fn default() -> Self {
-        Self {
-            tag_stack: Vec::new(),
-            pending_tag: String::new(),
-            has_visible: false,
-            num_state: NumberScanState::Idle {
-                prev_boundary: false,
-            },
-            complete_numbers: 0,
-        }
-    }
-}
-
-fn parse_thought_tag(raw: &str) -> Option<(bool, &'static str)> {
-    let inner = raw.strip_prefix('<')?.strip_suffix('>')?.trim();
-    let (closing, rest) = if let Some(rest) = inner.strip_prefix('/') {
-        (true, rest.trim())
-    } else {
-        (false, inner)
-    };
-    let name = match () {
-        _ if rest.eq_ignore_ascii_case("think") => "think",
-        _ if rest.eq_ignore_ascii_case("thinking") => "thinking",
-        _ if rest.eq_ignore_ascii_case("reasoning") => "reasoning",
-        _ if rest.eq_ignore_ascii_case("analysis") => "analysis",
-        _ if rest.eq_ignore_ascii_case("seed:think") => "seed:think",
-        _ => return None,
-    };
-    Some((closing, name))
-}
-
-#[inline]
-fn is_number_boundary(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || matches!(c, '.' | '+' | '-')
-}
-
-#[inline]
-fn is_regex_digit(c: char) -> bool {
-    c.is_ascii_digit() || (!c.is_ascii() && NUMBERS.is_match(c.encode_utf8(&mut [0u8; 4])))
-}
-
-impl StreamAnswerTracker {
-    fn reset(&mut self) {
-        self.tag_stack.clear();
-        self.pending_tag.clear();
-        self.has_visible = false;
-        self.num_state = NumberScanState::Idle {
-            prev_boundary: false,
-        };
-        self.complete_numbers = 0;
-    }
-
-    fn feed_visible(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.has_visible = true;
-        for c in text.chars() {
-            match self.num_state {
-                NumberScanState::Idle { prev_boundary } => {
-                    if c == '+' || c == '-' {
-                        self.num_state = NumberScanState::Sign {
-                            valid_left: !prev_boundary,
-                        };
-                    } else if is_regex_digit(c) {
-                        self.num_state = NumberScanState::Digits {
-                            valid_left: !prev_boundary,
-                        };
-                    } else {
-                        self.num_state = NumberScanState::Idle {
-                            prev_boundary: is_number_boundary(c),
-                        };
-                    }
-                }
-                NumberScanState::Sign { valid_left } => {
-                    if is_regex_digit(c) {
-                        self.num_state = NumberScanState::Digits { valid_left };
-                    } else if c == '+' || c == '-' {
-                        self.num_state = NumberScanState::Sign { valid_left: false };
-                    } else {
-                        self.num_state = NumberScanState::Idle {
-                            prev_boundary: is_number_boundary(c),
-                        };
-                    }
-                }
-                NumberScanState::Digits { valid_left } => {
-                    if is_regex_digit(c) {
-                        continue;
-                    }
-                    if valid_left && !is_number_boundary(c) {
-                        self.complete_numbers += 1;
-                    }
-                    if c == '+' || c == '-' {
-                        self.num_state = NumberScanState::Sign { valid_left: false };
-                    } else {
-                        self.num_state = NumberScanState::Idle {
-                            prev_boundary: is_number_boundary(c),
-                        };
-                    }
-                }
-            }
-        }
-    }
-
-    fn feed(&mut self, chunk: &str) {
-        let mut rest = chunk;
-        while !rest.is_empty() {
-            if self.pending_tag.is_empty() {
-                if let Some(pos) = rest.find('<') {
-                    if self.tag_stack.is_empty() && pos > 0 {
-                        self.feed_visible(&rest[..pos]);
-                    }
-                    self.pending_tag.push('<');
-                    rest = &rest[pos + 1..];
-                } else {
-                    if self.tag_stack.is_empty() {
-                        self.feed_visible(rest);
-                    }
-                    break;
-                }
-            } else {
-                let next_lt = rest.find('<');
-                let next_gt = rest.find('>');
-                match (next_lt, next_gt) {
-                    (Some(lt), Some(gt)) if lt < gt => {
-                        self.pending_tag.push_str(&rest[..lt]);
-                        let flushed = std::mem::take(&mut self.pending_tag);
-                        if self.tag_stack.is_empty() {
-                            self.feed_visible(&flushed);
-                        }
-                        self.pending_tag.push('<');
-                        rest = &rest[lt + 1..];
-                    }
-                    (_, Some(gt)) => {
-                        self.pending_tag.push_str(&rest[..=gt]);
-                        let candidate = std::mem::take(&mut self.pending_tag);
-                        if let Some((closing, name)) = parse_thought_tag(&candidate) {
-                            if closing {
-                                if self.tag_stack.last() == Some(&name) {
-                                    self.tag_stack.pop();
-                                }
-                            } else {
-                                self.tag_stack.push(name);
-                            }
-                        } else if self.tag_stack.is_empty() {
-                            self.feed_visible(&candidate);
-                        }
-                        rest = &rest[gt + 1..];
-                    }
-                    (Some(lt), None) => {
-                        self.pending_tag.push_str(&rest[..lt]);
-                        let flushed = std::mem::take(&mut self.pending_tag);
-                        if self.tag_stack.is_empty() {
-                            self.feed_visible(&flushed);
-                        }
-                        self.pending_tag.push('<');
-                        rest = &rest[lt + 1..];
-                    }
-                    (None, None) => {
-                        self.pending_tag.push_str(rest);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct Collector {
-    expected: usize,
+    wait_usage: bool,
     input_tokens: Option<i64>,
     cache_read: i64,
     cache_creation: i64,
     parts: BTreeMap<(i64, i64), String>,
     channels: BTreeMap<(i64, i64), bool>,
     total_bytes: usize,
-    answer_bytes: usize,
-    tracker: StreamAnswerTracker,
-    tracker_dirty: bool,
     pub completed: bool,
     pub returned_model: Option<String>,
     pub recognized: bool,
@@ -314,19 +133,21 @@ pub struct Collector {
     pub end_reason: String,
     pub metadata: Value,
 }
+impl Default for Collector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Collector {
-    pub fn new(expected: usize) -> Self {
+    pub fn new() -> Self {
         Self {
-            expected,
+            wait_usage: false,
             input_tokens: None,
             cache_read: 0,
             cache_creation: 0,
             parts: BTreeMap::new(),
             channels: BTreeMap::new(),
             total_bytes: 0,
-            answer_bytes: 0,
-            tracker: StreamAnswerTracker::default(),
-            tracker_dirty: false,
             completed: false,
             returned_model: None,
             recognized: false,
@@ -335,21 +156,8 @@ impl Collector {
             metadata: json!({}),
         }
     }
-    fn sync_tracker(&mut self) {
-        if !self.tracker_dirty {
-            return;
-        }
-        self.tracker.reset();
-        for (key, value) in &self.parts {
-            if !self.channels.get(key).copied().unwrap_or(false) {
-                self.tracker.feed(value);
-            }
-        }
-        self.tracker_dirty = false;
-    }
-    pub fn has_visible_answer(&mut self) -> bool {
-        self.sync_tracker();
-        self.tracker.has_visible
+    fn has_visible_answer(&self) -> bool {
+        !isolated_answer(&self.text()).is_empty()
     }
     pub fn text(&self) -> String {
         self.parts
@@ -433,13 +241,11 @@ impl Collector {
         value: &Value,
         snapshot: bool,
         reasoning: bool,
-        guard: bool,
     ) -> TransportResult<()> {
         let Some(value) = value.as_str() else {
             return Ok(());
         };
         let old_len = self.parts.get(&key).map_or(0, String::len);
-        let old_reasoning = self.channels.get(&key).copied().unwrap_or(false);
         let new_len = if snapshot {
             value.len()
         } else {
@@ -449,37 +255,13 @@ impl Collector {
         if next_total > MAX_TEXT {
             return Err(Failure::new("output_limit", true));
         }
-        let is_tail_append = !snapshot
-            && !reasoning
-            && !old_reasoning
-            && !self.tracker_dirty
-            && self
-                .parts
-                .iter()
-                .rev()
-                .find(|(k, _)| !self.channels.get(k).copied().unwrap_or(false))
-                .is_none_or(|(last_key, _)| key >= *last_key);
         let entry = self.parts.entry(key).or_default();
         if snapshot {
             entry.clear();
         }
         entry.push_str(value);
         self.total_bytes = next_total;
-        let old_answer = if old_reasoning { 0 } else { old_len };
-        let new_answer = if reasoning { 0 } else { new_len };
-        self.answer_bytes = self.answer_bytes - old_answer + new_answer;
         self.channels.insert(key, reasoning);
-        if is_tail_append {
-            self.tracker.feed(value);
-        } else if !reasoning || !old_reasoning {
-            self.tracker_dirty = true;
-        }
-        if guard && !snapshot && !reasoning && self.answer_bytes >= self.expected * 4 {
-            self.sync_tracker();
-            if self.tracker.complete_numbers > self.expected * 2 {
-                return Err(Failure::new("output_limit", true));
-            }
-        }
         Ok(())
     }
     fn response_output(&mut self, response: &Value) -> TransportResult<()> {
@@ -500,29 +282,17 @@ impl Collector {
                     && !matches!(string(&item["phase"]), "final" | "final_answer");
             for (j, content) in item["content"].as_array().into_iter().flatten().enumerate() {
                 if matches!(string(&content["type"]), "output_text" | "text") {
-                    self.update(
-                        (i as i64, j as i64),
-                        &content["text"],
-                        true,
-                        reasoning,
-                        false,
-                    )?;
+                    self.update((i as i64, j as i64), &content["text"], true, reasoning)?;
                 }
             }
             for (j, content) in item["summary"].as_array().into_iter().flatten().enumerate() {
                 if content.is_object() {
-                    self.update(
-                        (i as i64, 1000 + j as i64),
-                        &content["text"],
-                        true,
-                        true,
-                        false,
-                    )?;
+                    self.update((i as i64, 1000 + j as i64), &content["text"], true, true)?;
                 }
             }
         }
         if response["output_text"].is_string() && !truthy(&response["output"]) {
-            self.update((0, 0), &response["output_text"], true, false, false)?;
+            self.update((0, 0), &response["output_text"], true, false)?;
         }
         Ok(())
     }
@@ -593,7 +363,6 @@ impl Collector {
                         },
                         true,
                         reasoning,
-                        false,
                     )?;
                 }
                 self.completed = !event["stop_reason"].is_null();
@@ -611,7 +380,6 @@ impl Collector {
                     },
                     true,
                     reasoning,
-                    false,
                 )?;
                 self.channels.insert((i, 0), reasoning);
             } else if kind == "content_block_delta" {
@@ -628,7 +396,6 @@ impl Collector {
                     },
                     false,
                     reasoning,
-                    true,
                 )?;
             } else if kind == "message_delta" {
                 if let Some(reason) = event["delta"]["stop_reason"].as_str() {
@@ -660,7 +427,7 @@ impl Collector {
                     continue;
                 }
                 let message = &choice[if whole { "message" } else { "delta" }];
-                self.update((0, 0), &message["content"], whole, false, !whole)?;
+                self.update((0, 0), &message["content"], whole, false)?;
                 self.update(
                     (0, 1000),
                     message
@@ -668,10 +435,10 @@ impl Collector {
                         .unwrap_or(&message["reasoning"]),
                     whole,
                     true,
-                    false,
                 )?;
                 if !choice["finish_reason"].is_null() {
-                    self.completed = true;
+                    // Usage follows the finish reason in its own chunk.
+                    self.completed = !self.wait_usage || whole;
                     self.end_reason = crate::compat::text(&choice["finish_reason"])
                         .chars()
                         .take(40)
@@ -733,7 +500,6 @@ impl Collector {
                         &content["text"],
                         true,
                         self.channels.get(&(index, 0)).copied().unwrap_or(false),
-                        false,
                     )?;
                 }
             }
@@ -757,7 +523,6 @@ impl Collector {
                 event.get("delta").unwrap_or(&event["text"]),
                 !kind.ends_with("delta"),
                 self.channels.get(&(index, 0)).copied().unwrap_or(false),
-                true,
             )?;
         } else if kind.contains("reasoning") && (kind.ends_with("delta") || kind.ends_with("done"))
         {
@@ -766,7 +531,6 @@ impl Collector {
                 event.get("delta").unwrap_or(&event["text"]),
                 kind.ends_with("done"),
                 true,
-                false,
             )?;
         }
         if kind == "response.completed" {
@@ -853,25 +617,19 @@ impl Target {
         pooled_client(self.proxy.as_deref())
     }
     pub fn payload(&self, prompt: &str) -> Value {
-        if self.protocol == "messages" {
-            json!({"model":self.model,"messages":[{"role":"user","content":prompt}],"stream":true,"max_tokens":4096})
-        } else if self.protocol == "chat_completions" {
-            let mut payload = json!({"model":self.model,"messages":[{"role":"user","content":prompt}],"stream":true});
-            payload[if self.platform == "openai" {
-                "max_completion_tokens"
-            } else {
-                "max_tokens"
-            }] = 4096.into();
-            if self.platform != "openai" {
-                payload["stream_options"] = json!({"include_usage":true});
+        let messages = json!([{"role":"user","content":prompt}]);
+        match self.protocol.as_str() {
+            "messages" => {
+                json!({"model":self.model,"messages":messages,"max_tokens":8192,"stream":true})
             }
-            payload
-        } else {
-            let mut payload = json!({"model":self.model,"input":[{"role":"user","content":[{"type":"input_text","text":prompt}]}],"instructions":"You are a helpful assistant.","stream":true,"store":false});
-            if !self.oauth {
-                payload["max_output_tokens"] = 4096.into();
+            "chat_completions" => {
+                json!({"model":self.model,"messages":messages,"stream":true,"stream_options":{"include_usage":true}})
             }
-            payload
+            // The ChatGPT Codex endpoint rejects a request without instructions.
+            _ if self.oauth => {
+                json!({"model":self.model,"input":[{"role":"user","content":[{"type":"input_text","text":prompt}]}],"instructions":"You are a helpful assistant.","stream":true,"store":false})
+            }
+            _ => json!({"model":self.model,"input":messages,"stream":true,"store":false}),
         }
     }
 }
@@ -960,7 +718,9 @@ async fn frame(
     let raw = data.join(&b'\n');
     let raw = raw.trim_ascii();
     if raw == b"[DONE]" {
-        if collector.protocol == Some("chat_completions") && !collector.text().is_empty() {
+        if collector.protocol == Some("chat_completions")
+            && (collector.wait_usage || !collector.text().is_empty())
+        {
             collector.completed = true;
             collector.end_reason = "done".into();
         }
@@ -973,59 +733,56 @@ async fn frame(
 pub async fn execute(
     target: &Target,
     prompt: &str,
-    expected: usize,
     client: &reqwest::Client,
     callback: Option<Progress>,
     diag: &mut Value,
 ) -> TransportResult<(String, Option<String>)> {
-    execute_request(target, prompt, expected, client, callback, diag, false).await
+    execute_request(
+        target,
+        &target.payload(prompt),
+        client,
+        callback,
+        diag,
+        false,
+    )
+    .await
 }
 
+/// Input tokens of a prompt whose answer does not matter.
 pub async fn execute_probe(
     target: &Target,
     prompt: &str,
     client: &reqwest::Client,
     diag: &mut Value,
 ) -> TransportResult<i64> {
-    execute_request(target, prompt, 3000, client, None, diag, true).await?;
+    let mut payload = target.payload(prompt);
+    if target.protocol == "messages" {
+        payload["max_tokens"] = 16.into();
+    }
+    execute_request(target, &payload, client, None, diag, true).await?;
     integer(&diag["input_tokens"]).ok_or_else(|| Failure::new("no_usage", false))
 }
 
 async fn execute_request(
     target: &Target,
-    prompt: &str,
-    expected: usize,
+    payload: &Value,
     client: &reqwest::Client,
     callback: Option<Progress>,
     diag: &mut Value,
-    probe: bool,
+    wait_usage: bool,
 ) -> TransportResult<(String, Option<String>)> {
     let started = Instant::now();
-    let mut collector = Collector::new(expected);
-    let mut payload = target.payload(prompt);
-    if probe {
-        payload
-            .as_object_mut()
-            .unwrap()
-            .shift_remove("max_output_tokens");
-        payload
-            .as_object_mut()
-            .unwrap()
-            .shift_remove("max_completion_tokens");
-        if target.protocol == "chat_completions" {
-            payload.as_object_mut().unwrap().shift_remove("max_tokens");
-            payload["stream_options"] = json!({"include_usage":true});
-        }
-    }
+    let mut collector = Collector::new();
+    collector.wait_usage = wait_usage;
     *diag = json!({"protocol":target.protocol,"bytes":0,"events":0});
-    if !target.oauth && !probe {
-        diag["max_output_tokens"] = 4096.into();
+    if let Some(limit) = payload.get("max_tokens") {
+        diag["max_output_tokens"] = limit.clone();
     }
     let result = async {
         let response = client
             .post(&target.url)
             .headers(target.headers.clone())
-            .json(&payload)
+            .json(payload)
             .send()
             .await
             .map_err(|_| Failure::new("network_error", true))?;
@@ -1052,8 +809,8 @@ async fn execute_request(
         let mut chunks = response.bytes_stream();
         if status != 200 {
             let mut raw = vec![];
-            while let Some(chunk) = chunks.next().await {
-                let chunk = chunk.map_err(|_| Failure::new("network_error", true))?;
+            // An interrupted body still leaves the status to go by.
+            while let Some(Ok(chunk)) = chunks.next().await {
                 raw.extend(chunk.iter().take(MAX_TEXT - raw.len()));
                 if raw.len() >= MAX_TEXT {
                     break;
@@ -1061,7 +818,8 @@ async fn execute_request(
             }
             return Err(failure(
                 status,
-                &serde_json::from_slice(&raw).unwrap_or(json!({})),
+                &serde_json::from_slice(&raw)
+                    .unwrap_or_else(|_| json!({"error":String::from_utf8_lossy(&raw)})),
             ));
         }
         let mut buffer = vec![];
@@ -1098,7 +856,7 @@ async fn execute_request(
                     frame(&lines, &mut collector, diag, started, &callback).await?;
                     lines.clear();
                     frame_size = 0;
-                    if collector.completed && (!probe || integer(&diag["input_tokens"]).is_some()) {
+                    if collector.completed {
                         return Ok((collector.text(), collector.returned_model.clone()));
                     }
                 } else {
@@ -1152,116 +910,113 @@ async fn execute_request(
 mod tests {
     use super::*;
 
-    fn reference_count(text: &str) -> (bool, usize) {
-        let answer = isolated_answer(text);
-        let count = NUMBERS
-            .find_iter(&answer)
-            .filter(|m| {
-                m.end() < answer.len()
-                    && answer[..m.start()]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|c| !is_number_boundary(c))
-                    && answer[m.end()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|c| !is_number_boundary(c))
-            })
-            .count();
-        (!answer.is_empty(), count)
-    }
-
-    #[test]
-    fn incremental_tracker_matches_reference_across_arbitrary_chunk_splits() {
-        let samples = [
-            "<think>1 2 3 </think>45, 67, -8, +9, 10.5, 11+12, a13, --14, 15 ",
-            "<THINKING>nested <reasoning>inner</think> still hidden</reasoning> done</THINKING><seed:think>999</seed:think> 1, 2, 3<analysis>x</analysis>, 4 ",
-            "prefix <not_thought> 100, 200 <unclosed",
-            "prefix <a <b <think>hidden</think> 123, 456 ",
-            "</think>7, 8, 9",
-            "<  Seed:Think  > 1 2 3 < / seed:think > 10 20 30 ",
-            "123",
-        ];
-        for sample in samples {
-            for step in [1usize, 2, 3, 5, 7, 13, sample.len().max(1)] {
-                let mut tracker = StreamAnswerTracker::default();
-                let mut prefix = String::new();
-                let chars: Vec<char> = sample.chars().collect();
-                for chunk in chars.chunks(step) {
-                    let s: String = chunk.iter().collect();
-                    prefix.push_str(&s);
-                    tracker.feed(&s);
-                    let (expected_visible, expected_count) = reference_count(&prefix);
-                    assert_eq!(
-                        tracker.has_visible, expected_visible,
-                        "visible mismatch step={step} prefix={prefix:?}"
-                    );
-                    assert_eq!(
-                        tracker.complete_numbers, expected_count,
-                        "count mismatch step={step} prefix={prefix:?}"
-                    );
-                }
-            }
+    fn target(protocol: &str, platform: &str, oauth: bool) -> Target {
+        Target {
+            platform: platform.into(),
+            url: "http://127.0.0.1:9/fixture".into(),
+            headers: Default::default(),
+            proxy: None,
+            model: "fixture-model".into(),
+            oauth,
+            protocol: protocol.into(),
         }
     }
 
     #[test]
-    fn collector_chunk_splitting_keeps_identical_ttft_and_output_limit() {
-        let numbers = (1..=30)
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let body = format!("<think>hidden thinking 1 2 3 4 5</think>{numbers}, ");
-        let expected = 4; // cutoff triggers when complete_numbers > 8 and answer_bytes >= 16
-
-        let run_split = |chunk_size: usize| -> (Option<usize>, Option<&'static str>) {
-            let mut collector = Collector::new(expected);
-            let mut ttft_byte = None;
-            let mut fed = 0usize;
-            let chars: Vec<char> = body.chars().collect();
-            for chunk in chars.chunks(chunk_size) {
-                let s: String = chunk.iter().collect();
-                fed += s.len();
-                let res = collector.update((0, 0), &json!(s), false, false, true);
-                if ttft_byte.is_none() && collector.has_visible_answer() {
-                    ttft_byte = Some(fed);
-                }
-                if let Err(err) = res {
-                    return (ttft_byte, Some(err.code));
-                }
-            }
-            (ttft_byte, None)
-        };
-
-        let (ttft_1, err_1) = run_split(1);
-        assert_eq!(err_1, Some("output_limit"));
-        assert!(ttft_1.is_some());
-        for size in [2, 3, 5, 7] {
-            let (ttft, err) = run_split(size);
-            assert_eq!(err, Some("output_limit"), "chunk size {size}");
-            assert!(ttft.is_some(), "ttft missing for chunk size {size}");
+    fn requests_leave_the_answer_length_to_the_model() {
+        assert_eq!(
+            target("responses", "openai", false).payload("fixture"),
+            json!({"model":"fixture-model","input":[{"role":"user","content":"fixture"}],"stream":true,"store":false})
+        );
+        assert_eq!(
+            target("messages", "anthropic", false).payload("fixture"),
+            json!({"model":"fixture-model","messages":[{"role":"user","content":"fixture"}],"max_tokens":8192,"stream":true})
+        );
+        for platform in ["openai", "grok"] {
+            assert_eq!(
+                target("chat_completions", platform, false).payload("fixture"),
+                json!({"model":"fixture-model","messages":[{"role":"user","content":"fixture"}],"stream":true,"stream_options":{"include_usage":true}})
+            );
         }
+        assert_eq!(
+            target("responses", "openai", true).payload("fixture"),
+            json!({"model":"fixture-model","input":[{"role":"user","content":[{"type":"input_text","text":"fixture"}]}],"instructions":"You are a helpful assistant.","stream":true,"store":false})
+        );
     }
 
     #[test]
-    fn snapshot_replacement_recomputes_tracker_cleanly() {
-        let mut collector = Collector::new(10);
+    fn a_client_restriction_is_told_apart_from_bad_credentials() {
+        for payload in [
+            json!({"error":{"message":"This account only allows Codex official clients"}}),
+            json!({"error":"This account only allows Codex official clients"}),
+        ] {
+            let failure = failure(403, &payload);
+            assert_eq!(failure.code, "client_restricted");
+            assert!(!failure.retryable && !failure.uncertain);
+        }
+        assert_eq!(
+            failure(403, &json!({"error":"fixture"})).code,
+            "auth_or_quota"
+        );
+    }
+
+    #[test]
+    fn visible_answer_ignores_split_thoughts_and_follows_snapshots() {
+        let mut collector = Collector::new();
+        for (chunk, visible) in [
+            ("<thi", false),
+            ("nk>1, 2, 3", false),
+            ("</think", false),
+            (">4, 5", true),
+        ] {
+            collector
+                .update((0, 0), &json!(chunk), false, false)
+                .unwrap();
+            assert_eq!(collector.has_visible_answer(), visible, "{chunk}");
+        }
         collector
-            .update((0, 0), &json!("<think>hidden"), false, false, true)
+            .update((0, 0), &json!("<think>hidden"), true, false)
             .unwrap();
         assert!(!collector.has_visible_answer());
         collector
-            .update((0, 0), &json!("1, 2, 3 "), true, false, false)
+            .update((0, 1), &json!("reasoning"), false, true)
             .unwrap();
-        assert!(collector.has_visible_answer());
-        collector.sync_tracker();
-        assert_eq!(collector.tracker.complete_numbers, 3);
+        assert!(!collector.has_visible_answer());
+    }
+
+    #[test]
+    fn a_long_answer_ends_only_at_the_byte_limit() {
+        let mut collector = Collector::new();
+        let numbers = "123, ".repeat(6000);
+        collector
+            .update((0, 0), &json!(numbers), false, false)
+            .unwrap();
+        let error = collector
+            .update((0, 0), &json!(numbers), false, false)
+            .unwrap_err();
+        assert_eq!(error.code, "output_limit");
+    }
+
+    #[test]
+    fn a_usage_probe_waits_for_the_chunk_after_the_finish_reason() {
+        let finished =
+            json!({"choices":[{"index":0,"delta":{"content":"1"},"finish_reason":"stop"}]});
+        for (wait_usage, whole, completed) in [
+            (false, false, true),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let mut collector = Collector::new();
+            collector.wait_usage = wait_usage;
+            collector.accept(&finished, "", whole).unwrap();
+            assert_eq!(collector.completed, completed);
+        }
     }
 
     #[test]
     fn token_usage_extraction_covers_openai_responses_and_anthropic_vectors() {
         // OpenAI Chat Completions
-        let mut chat = Collector::new(10);
+        let mut chat = Collector::new();
         chat.accept(
             &json!({
                 "choices": [{"index": 0, "delta": {"content": "1"}, "finish_reason": "stop"}],
@@ -1281,7 +1036,7 @@ mod tests {
         assert_eq!(chat.metadata["reasoning_tokens"], 12);
 
         // OpenAI Responses API
-        let mut resp = Collector::new(10);
+        let mut resp = Collector::new();
         resp.accept(
             &json!({
                 "type": "response.completed",
@@ -1305,7 +1060,7 @@ mod tests {
         assert_eq!(resp.metadata["reasoning_tokens"], 20);
 
         // Anthropic Messages API (sums input_tokens + cache_read + cache_creation across start & delta)
-        let mut msg = Collector::new(10);
+        let mut msg = Collector::new();
         msg.accept(
             &json!({
                 "type": "message_start",

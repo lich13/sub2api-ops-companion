@@ -815,10 +815,6 @@ def run_owned(command: list[str], postgres_bin_dir: str | None) -> dict[str, obj
         temporary_path = Path(temporary_owner.name)
         state_dir = temporary_path / "state"
         state_dir.mkdir(mode=0o700)
-        # The service must start and restart with the same fixed bank. A new
-        # state directory otherwise starts a real network sync that can race
-        # the deliberate SIGKILL in the unknown-request recovery case.
-        http.seed_fingerprint_cache(state_dir)
         postgres = http.TemporaryPostgres(temporary_path, postgres_bin_dir)
         postgres.start()
         seed_accounts(postgres.url)

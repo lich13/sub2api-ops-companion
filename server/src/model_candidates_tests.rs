@@ -459,7 +459,6 @@ async fn failed_persist_leaves_prior_disk_sizes_intact_for_subsequent_eviction()
     let cache_path = temp.path().join("account-model-cache.json");
     let valid_bytes = std::fs::read(&cache_path).unwrap();
     std::fs::write(&cache_path, br#"{"version":1,"entries":"broken"}"#).unwrap();
-    cache.disk.as_ref().unwrap().evict_cache();
     assert!(cache
         .get("account-1".into(), true, async { Ok(models()) })
         .await
@@ -467,7 +466,6 @@ async fn failed_persist_leaves_prior_disk_sizes_intact_for_subsequent_eviction()
 
     // Restore valid 5 MiB file and verify persisting another 5 MiB entry still knows account-1 is 5 MiB and evicts it.
     std::fs::write(&cache_path, &valid_bytes).unwrap();
-    cache.disk.as_ref().unwrap().evict_cache();
     cache
         .get("account-2".into(), true, async {
             Ok(vec![json!({

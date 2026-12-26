@@ -285,17 +285,32 @@ export interface BankCompat {
   upstream_sdk?: string;
 }
 
-export interface BankVersionReply<AnalyzerVersion> {
+/** A model the bank tells apart, by the name to show for it. */
+export interface BankModel {
+  id: string;
+  name: string;
+}
+
+export interface BankVersionReply {
   revision: string;
   sha256: string;
-  analyzer_version: AnalyzerVersion;
+  analyzer_version: string;
+  built_at?: string;
   compat?: BankCompat;
 }
 
-export interface BankStatusReply<AnalyzerVersion> {
-  version: BankVersionReply<AnalyzerVersion>;
+export interface BankStatusReply {
+  version: BankVersionReply;
+  /** `bundled`, or `remote` where an update was downloaded. */
   source: string;
+  /** `syncing` while an update is under way, otherwise `idle`. */
   status: string;
+  checked_at?: string;
+  synced_at?: string;
+  /** What the last update came to: `updated`, `up-to-date` or `failed`. */
+  result?: string;
+  error?: string;
+  models?: BankModel[];
 }
 
 export interface BarkSettingsReply {
@@ -477,7 +492,6 @@ export interface ChoiceRecord {
 }
 
 export interface DetectionPlatformSetting {
-  engine: string;
   sample_count: number;
 }
 
@@ -579,7 +593,6 @@ export interface DetectionReceipt {
 export interface DetectionLogSummary {
   verdict_mode?: "strict" | "relaxed";
   degraded_model_id?: string;
-  engine?: string;
   sample_count?: number;
   decision?: string;
   reason?: string;
@@ -803,7 +816,6 @@ export interface ModelDetectionReply {
   model_source: string;
   version: string;
   status: string;
-  engine?: string;
   sample_count?: number;
   verdict_mode?: string;
   degraded_model_id?: string;
@@ -825,6 +837,12 @@ export interface ModelFingerprintCandidateScore {
   score?: number;
 }
 
+/** How many integers one sample held, and the fewest it is scored by. */
+export interface ModelFingerprintSample {
+  parsed_numbers: number;
+  minimum_numbers: number;
+}
+
 export interface ModelFingerprintReport {
   prediction?: string;
   prediction_name?: string;
@@ -834,6 +852,7 @@ export interface ModelFingerprintReport {
   merged_class?: boolean;
   ranking_score?: number;
   results?: ModelFingerprintCandidateScore[];
+  diagnostics?: ModelFingerprintSample[];
   bank_version?: {
     revision: string;
     sha256?: string;
@@ -885,10 +904,14 @@ export interface ModelTestGroupDiagnostics {
 export interface ModelTestGroupStatus {
   index: number;
   status: string;
+  /** The integers asked for. */
+  expected?: number;
   attempts?: number;
   ttft_ms?: number;
   duration_ms?: number;
   error?: string;
+  /** What became of the request upstream is not known, and it was not sent again. */
+  uncertain?: boolean;
   report?: ModelFingerprintReport;
   diagnostics?: ModelTestGroupDiagnostics;
 }
@@ -932,7 +955,6 @@ export interface ModelTestJob {
   status: string;
   phase?: string;
   automatic?: boolean;
-  engine?: "modeltrace" | "lm_detector";
   tokenizer_probe?: boolean;
   planned_groups?: number;
   completed_groups?: number;

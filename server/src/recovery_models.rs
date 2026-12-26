@@ -2,15 +2,20 @@ use crate::{
     compat::{datetime, digest, integer, operation_versions, parse_datetime, string, truthy},
     credit,
     error::{Error, Result},
-    model_detection::{Detection, TARGET},
+    model_detection::Detection,
     model_tests::ACTIVE,
-    model_verdict::{is_downgrade, valid_report},
+    model_verdict::{classify, lm_contains, relaxed, scored_as_upstream},
     oauth_queries::Source,
     quota, recovery_rules,
 };
 use chrono::Duration;
 use serde_json::{json, Value};
 
+/// What a recovery comes to on a bank not scored as upstream did: it proves
+/// nothing, so neither a test nor a card is spent on it.
+pub(crate) fn compatible_bank_hold() -> Value {
+    json!({"success":false,"error":"指纹库处于兼容模式，已暂停恢复验证","error_code":"bank_unavailable"})
+}
 impl Detection {
     pub(crate) fn recovery_wait(
         &self,
@@ -206,22 +211,12 @@ impl Detection {
                 }
                 return Ok(result.clone());
             }
-            let report = &job["report"];
-            let policy_verdict = crate::model_verdict::classify(&job);
-            let valid = if crate::model_verdict::relaxed(&job) {
-                matches!(string(&policy_verdict["outcome"]), "normal" | "degraded")
-            } else {
-                job["status"] == "completed" && valid_report(report)
-            };
-            let degraded = if crate::model_verdict::relaxed(&job) {
-                policy_verdict["outcome"] == "degraded"
-            } else {
-                is_downgrade(
-                    string(&job["requested_model"]),
-                    string(&report["prediction"]),
-                )
-            };
-            if valid && !degraded {
+            // Only a verdict that names the model proves a recovery.
+            let acts = scored_as_upstream(&job["bank_version"]);
+            let verdict = classify(&job);
+            let passed = acts && verdict["outcome"] == "normal";
+            let degraded = acts && verdict["outcome"] == "degraded";
+            if passed {
                 if let Err(error) = self.guard(&job).await {
                     if error.status.is_server_error() {
                         return Ok(self.recovery_wait(
@@ -259,24 +254,26 @@ impl Detection {
                     })
                     .unwrap_or(401);
                 code = format!("http_{status}");
+            } else if code == "upstream_error" {
+                code = "model_request_failed".into();
             }
             let result_code = if degraded {
                 "detection_held"
-            } else if valid {
+            } else if passed {
                 ""
             } else {
                 &code
             };
             let default_error = if degraded {
                 "账号已判定降智"
-            } else if valid {
+            } else if passed {
                 ""
             } else {
                 "模型验证未获得有效样本"
             };
-            self.log_receipt(string(&job["id"]), "verification", &json!({"status":if valid && !degraded {"passed"} else {"failed"},"reason":default_error,"completed_at":job["completed_at"]}));
+            self.log_receipt(string(&job["id"]), "verification", &json!({"status":if passed {"passed"} else {"failed"},"reason":default_error,"completed_at":job["completed_at"]}));
             return Ok(json!({
-                "success": valid && !degraded,
+                "success": passed,
                 "error_code": result_code,
                 "error": job["error"].as_str().filter(|v| !v.is_empty()).unwrap_or(default_error),
                 "model_id": job["requested_model"],
@@ -315,15 +312,14 @@ impl Detection {
                 json!({"success":false,"error":"所选模型不在当前账号上游模型目录中","error_code":"model_unavailable"}),
             );
         }
-        let bank = self.tests.bank.compiled();
-        if if crate::model_verdict::relaxed(&value) {
-            !bank.contains_policy(&value)
-        } else {
-            !bank.contains_exact(TARGET)
-        } {
-            return Ok(
-                json!({"success":false,"error":"指纹库缺少降智判定模型","error_code":"bank_unavailable"}),
-            );
+        let blocked = match self.tests.lm_bank.active().await {
+            Err(_) => "指纹库暂不可用",
+            Ok(bank) if !scored_as_upstream(&bank.version) => return Ok(compatible_bank_hold()),
+            Ok(bank) if relaxed(&value) && !lm_contains(&bank, &value) => "指纹库缺少降智判定模型",
+            Ok(_) => "",
+        };
+        if !blocked.is_empty() {
+            return Ok(json!({"success":false,"error":blocked,"error_code":"bank_unavailable"}));
         }
         let mark = self.mark(id)?;
         let job = self
@@ -334,6 +330,7 @@ impl Detection {
                     "model_id": model,
                     "expected_operation_version": operation_versions(&row)["model_test"],
                     "request_id": request,
+                    "sample_count": 1,
                     "concurrency": 1,
                 }),
                 Some(&json!({
@@ -341,7 +338,6 @@ impl Detection {
                     "detection_mark_version": mark["version"],
                     "triggers": [format!("{kind}:{fingerprint}")],
                     "recovery_context": context,
-                    "planned_groups": 1,
                 })),
             )
             .await?;

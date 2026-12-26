@@ -269,29 +269,89 @@
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
+/* Two rows a group on a phone; one, under a heading, where there is the width. */
 .model-test-groups {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 18px;
-}
-.model-test-groups > div {
-  display: grid;
-  grid-template-columns: 58px minmax(0, 1fr) 40px 76px 76px;
-  align-items: center;
-  gap: 8px;
-  padding: 10px;
+  margin: 16px 0;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+  overflow: hidden;
   font-size: 12px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
-.model-test-groups > div > span:nth-child(n + 3) {
+.model-test-group-head {
+  display: none;
+  color: var(--muted);
+}
+.model-test-group-head,
+.model-test-groups summary {
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+}
+.model-test-group-head,
+.model-test-dialog .model-test-groups summary {
+  padding: 10px 12px;
+}
+.model-test-dialog .model-test-groups summary {
+  display: grid;
+  list-style: none;
+}
+.model-test-groups summary::-webkit-details-marker {
+  display: none;
+}
+.model-test-groups summary > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.model-test-groups summary > :first-child {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.model-test-groups summary > :nth-child(3) {
+  grid-area: 2 / 1 / auto / 3;
+}
+.model-test-groups summary > :nth-child(4) {
+  grid-area: 2 / 3;
   text-align: right;
 }
-.model-test-groups .bad-text {
-  grid-column: 1 / -1;
-  text-align: left !important;
+.model-test-groups summary > :nth-child(5) {
+  grid-area: 1 / 3;
+  text-align: right;
+}
+.model-test-groups details + details {
+  border-top: 1px solid var(--line);
+}
+.model-test-groups svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.model-test-groups details[open] summary svg {
+  transform: rotate(90deg);
+}
+.model-test-groups details > div {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+@media (min-width: 641px) {
+  .model-test-group-head {
+    display: grid;
+    border-bottom: 1px solid var(--line);
+  }
+  .model-test-group-head,
+  .model-test-groups summary {
+    grid-template-columns: 88px 88px minmax(0, 1fr) 76px 76px;
+  }
+  .model-test-groups summary > :nth-child(n + 3) {
+    grid-area: auto;
+  }
+  .model-test-group-head > :nth-child(n + 4) {
+    text-align: right;
+  }
 }
 .model-test-result dl {
   display: grid;
@@ -313,6 +373,35 @@
   margin: 0;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+.detection-badge {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+}
+.detection-badge.is-bad {
+  background: var(--badge-rose-bg);
+  color: var(--badge-rose);
+}
+.detection-badge.is-interrupted {
+  background: var(--badge-orange-bg);
+  color: var(--badge-orange);
+}
+.detection-badge.is-good {
+  background: var(--badge-emerald-bg);
+  color: var(--badge-emerald);
+}
+.detection-badge.is-warning {
+  background: var(--badge-amber-bg);
+  color: var(--badge-amber);
+}
+.detection-badge.is-neutral {
+  background: var(--badge-neutral-bg);
+  color: var(--badge-neutral);
 }
 .model-test-diagnostics {
   margin-top: 16px;
@@ -342,23 +431,8 @@
   margin: 16px 0 0;
   padding: 14px 0 0;
 }
-.model-test-content .fingerprint-status-row {
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.model-test-content .fingerprint-status details,
-.model-test-content .fingerprint-status dd {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .model-test-model-main {
   grid-column: 1 / -1;
-}
-.model-test-source {
-  color: var(--muted);
-  font-size: 13px;
-  margin: 0 0 12px;
-  overflow-wrap: anywhere;
 }
 .lm-probe-option {
   margin: -4px 0 18px;
@@ -370,24 +444,17 @@
   min-height: var(--control-h-touch);
   cursor: pointer;
 }
-.lm-conclusion {
-  display: grid;
-  gap: 5px;
-  margin-bottom: 14px;
-}
-.lm-conclusion strong {
-  font-size: 18px;
-  overflow-wrap: anywhere;
-}
-.lm-conclusion > span {
-  font-size: 12px;
-}
 .lm-fingerprint-result {
   margin-bottom: 18px;
 }
-.lm-fingerprint-result p {
+.lm-fingerprint-result dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.lm-fingerprint-result dd > .muted {
   font-size: 12px;
-  line-height: 1.6;
 }
 .lm-candidates {
   margin-top: 16px;
@@ -419,10 +486,6 @@
 .lm-candidate-heading {
   color: var(--muted);
 }
-.model-test-group-details,
-.model-test-request-details {
-  margin: 16px 0;
-}
 .model-test-dialog summary {
   cursor: pointer;
   display: list-item;
@@ -430,20 +493,6 @@
   align-content: center;
   line-height: 1.5;
   padding: 12px 0;
-}
-.model-test-group-prediction {
-  grid-column: 1 / -1;
-  text-align: left !important;
-  overflow-wrap: anywhere;
-}
-.model-test-version {
-  margin-top: 16px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.model-test-version p {
-  overflow-wrap: anywhere;
-  line-height: 1.6;
 }
 .lm-tokenizer {
   border-top: 1px solid var(--line);
@@ -485,31 +534,14 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-@media (max-width: 640px) {
-  .model-test-groups > div {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .model-test-groups > div > span:nth-child(3),
-  .model-test-groups > div > span:nth-child(4) {
-    grid-column: 1;
-    text-align: left;
-  }
-  .model-test-groups > div > span:nth-child(5) {
-    grid-column: 2;
-  }
-}
 @media (max-width: 520px) {
   .lm-candidates > div {
     grid-template-columns: minmax(0, 1fr) 70px 56px;
     gap: 6px;
   }
-  .model-test-content .fingerprint-status-row > button {
-    flex-basis: 100%;
-    justify-content: center;
-  }
 }
 
-/* Account templates and timed ModelTrace detection share the compact settings surface. */
+/* Account templates and timed detection share the compact settings surface. */
 .account-templates-dialog,
 .model-detection-dialog {
   width: min(1120px, calc(100vw - 32px));

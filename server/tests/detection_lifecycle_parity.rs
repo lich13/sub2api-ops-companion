@@ -1,5 +1,7 @@
 #![cfg(feature = "test-fixtures")]
 
+#[path = "common/lm_samples.rs"]
+mod lm_samples;
 #[path = "common/harness.rs"]
 mod test_harness;
 use axum::{
@@ -10,6 +12,7 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use lm_samples::{sample, SAMPLED};
 use serde_json::{json, Value};
 use sqlx::{types::Json as SqlJson, PgPool};
 use std::{
@@ -22,9 +25,10 @@ use std::{
     time::Duration as StdDuration,
 };
 use sub2ops_server::{
-    compat::{account_version, datetime, integer, parse_datetime, sha256},
+    compat::{account_version, datetime, integer, parse_datetime},
     db::Database,
-    model_detection, modeltrace,
+    model_detection,
+    model_verdict::classify,
     oauth_state::Update,
     runtime::Runtime,
     settings::Settings,
@@ -38,8 +42,6 @@ use tokio::{net::TcpListener, task::JoinHandle};
 const ADMIN_KEY: &str = "fixture-only";
 const DETECTION_FIXTURE: &str =
     include_str!("../../tests/contracts/detection-lifecycle/fixtures.json");
-const MODELTRACE_FIXTURE: &str =
-    include_str!("../../tests/contracts/modeltrace-runtime/fixtures.json");
 static NEXT_ACCOUNT_ID: AtomicI64 = AtomicI64::new(9_800_000);
 
 fn fixture() -> Value {
@@ -54,19 +56,48 @@ fn object_field_is_empty_or_missing(value: &Value, key: &str) -> bool {
     }
 }
 
-fn modeltrace_fixture() -> Value {
-    serde_json::from_str(MODELTRACE_FIXTURE).expect("pinned ModelTrace result fixture")
-}
-
 fn reference_time() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2031, 4, 5, 6, 7, 8).unwrap()
 }
 
-fn sample_text(case: &str, index: usize) -> String {
-    modeltrace_fixture()["modeltrace_runtime"][case]["outputs"][index]
-        .as_str()
-        .expect("synthetic output from pinned ModelTrace fixture")
-        .to_owned()
+/// An answer the detector cannot score.
+const UNSCORABLE: &str = "fixture without a fingerprint sample";
+
+/// An answer the bank names after a higher tier than the common samples.
+fn opus_sample() -> String {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/contracts/lm-detector/analyze.json"
+    ))
+    .unwrap();
+    let case = &fixture["cases"][5];
+    assert_eq!(case["expected"]["prediction"], "claude-opus-4.8");
+    case["outputs"][0]["text"].as_str().unwrap().into()
+}
+
+/// What a finished one-group run leaves when the detector names `model`.
+fn one_group_result(model: &str) -> Value {
+    let report = json!({
+        "prediction":model,
+        "prediction_name":model,
+        "decision":"partial",
+        "used_outputs":1,
+        "probability":0.97,
+        "merged_class":false
+    });
+    json!({
+        "engine":"lm_detector",
+        "status":"completed",
+        "planned_groups":1,
+        "report":report,
+        "groups":[{"index":1,"status":"completed","error":"","transport_complete":true,"report":report}]
+    })
+}
+
+fn with(mut job: Value, fields: Value) -> Value {
+    job.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    job
 }
 
 fn response_sse(text: &str) -> String {
@@ -209,6 +240,8 @@ struct MockUpstream {
     bark_gate: Arc<StdMutex<Option<Gate>>>,
     invalid_schedulable_response: Arc<StdMutex<bool>>,
     model_failures: Arc<AtomicUsize>,
+    /// The prompt the failures started with; the other groups are answered.
+    model_failure_prompt: Arc<StdMutex<Option<Value>>>,
     model_failure_status: Arc<AtomicUsize>,
     bark_failures: Arc<AtomicUsize>,
     bark_response_failures: Arc<AtomicUsize>,
@@ -235,6 +268,7 @@ impl MockUpstream {
             bark_gate: Arc::new(StdMutex::new(None)),
             invalid_schedulable_response: Arc::new(StdMutex::new(false)),
             model_failures: Arc::new(AtomicUsize::new(0)),
+            model_failure_prompt: Default::default(),
             model_failure_status: Arc::new(AtomicUsize::new(
                 StatusCode::SERVICE_UNAVAILABLE.as_u16() as usize,
             )),
@@ -282,6 +316,7 @@ impl MockUpstream {
     fn set_model_failure_response(&self, count: usize, status: u16) {
         self.model_failure_status
             .store(status as usize, Ordering::Release);
+        *self.model_failure_prompt.lock().unwrap() = None;
         self.model_failures.store(count, Ordering::Release);
     }
 
@@ -468,7 +503,15 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         }));
     }
     if method == Method::POST && path == "/v1/responses" {
-        if take_failure(&state.model_failures) {
+        let prompt = payload["input"].clone();
+        let failing = state.model_failures.load(Ordering::Acquire) > 0
+            && *state
+                .model_failure_prompt
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| prompt.clone())
+                == prompt;
+        if failing && take_failure(&state.model_failures) {
             let status =
                 StatusCode::from_u16(state.model_failure_status.load(Ordering::Acquire) as u16)
                     .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
@@ -621,7 +664,7 @@ impl Harness {
         runtime
             .tests
             .set_test_endpoint(&format!("{base_url}/v1/responses"))
-            .expect("use the loopback-only ModelTrace endpoint for this test Runtime");
+            .expect("use the loopback-only model endpoint for this test Runtime");
         runtime
             .actions
             .set_model_directory_endpoint(&format!("{base_url}/fixture-models"))
@@ -756,6 +799,31 @@ impl Harness {
             .expect("save detection schedule through real Runtime control")
     }
 
+    /// Makes the model the bank names every sample after the degraded one of this account.
+    fn target_sampled_model(&self, id: i64) {
+        self.runtime()
+            .detection
+            .update(
+                id,
+                json!({"verdict_mode":"relaxed","degraded_model_id":SAMPLED}),
+            )
+            .unwrap();
+    }
+
+    /// Automatic detections of OpenAI accounts then take three groups.
+    async fn sample_three_groups(&self) {
+        self.runtime()
+            .config
+            .save(
+                "oauth",
+                &json!({"model_detection_platforms":{"openai":{"engine":"lm_detector","sample_count":3}}}),
+                "fixture",
+                None,
+            )
+            .await
+            .expect("configure three groups for automatic detections");
+    }
+
     async fn set_detection_model(&self, model_id: &str) {
         self.save_detection_model_value(json!(model_id))
             .await
@@ -838,29 +906,6 @@ impl Harness {
         self.runtime = Some(runtime);
     }
 
-    async fn restart_with_bank_state(&mut self, state: &Value) {
-        let old = self
-            .runtime
-            .take()
-            .expect("Runtime to restart with synthetic bank state");
-        old.close().await;
-        drop(old);
-        let path = self.settings.data_dir().join("modeltrace-bank-state.json");
-        fs::write(
-            path,
-            serde_json::to_vec(state).expect("serialize synthetic fingerprint bank state"),
-        )
-        .expect("write synthetic fingerprint bank state in the fixture-owned directory");
-        let runtime = Self::open_runtime(
-            self.settings.clone(),
-            self.clock.clone(),
-            self.monotonic_origin,
-            &self.base_url,
-        )
-        .await;
-        self.runtime = Some(runtime);
-    }
-
     async fn close(mut self) {
         if let Some(runtime) = self.runtime.take() {
             runtime.close().await;
@@ -873,96 +918,6 @@ impl Harness {
     }
 }
 
-fn bank_state_without_target() -> Value {
-    let mut bank: Value =
-        serde_json::from_str(include_str!("../resources/modeltrace/unified_bank.json")).unwrap();
-    let (_, mut version) =
-        modeltrace::bundled_compiled().expect("load bundled synthetic bank source");
-    let models = bank["models"].as_array_mut().unwrap();
-    let target_index = models
-        .iter()
-        .position(|model| model["id"] == model_detection::TARGET)
-        .expect("bundled bank contains its target before the fixture mutation");
-    models.remove(target_index);
-    let model_ids = models
-        .iter()
-        .map(|model| model["id"].clone())
-        .collect::<Vec<_>>();
-    bank["robust"]["model_order"] = json!(model_ids);
-    for feature in ["hellinger", "ordered_blocks"] {
-        bank["robust"][feature]["centroids"]
-            .as_array_mut()
-            .unwrap()
-            .remove(target_index);
-    }
-    for environment in bank["robust"]["ordered_blocks"]["environment_centroids"]
-        .as_array_mut()
-        .unwrap()
-    {
-        environment.as_array_mut().unwrap().remove(target_index);
-    }
-
-    let raw_bank = serde_json::to_string(&bank).expect("serialize target-less synthetic bank");
-    let manifest = modeltrace::manifest();
-    version["sha256"] = sha256(&raw_bank).into();
-    version["core_blob"] = manifest["files"]["core"]["gitBlob"].clone();
-    version["challenge_blob"] = manifest["files"]["challenge"]["gitBlob"].clone();
-    json!({
-        "version":1,
-        "active":{"raw_bank":raw_bank,"version":version},
-        "source":"fixture",
-        "checked_at":0,
-        "synced_at":0,
-        "cooldown_until":null,
-        "last_error":null,
-        "result":null
-    })
-}
-
-fn bank_state_with_swapped_model_labels(left_id: &str, right_id: &str) -> Value {
-    assert_ne!(left_id, right_id);
-    let mut bank: Value =
-        serde_json::from_str(include_str!("../resources/modeltrace/unified_bank.json")).unwrap();
-    let (_, mut version) =
-        modeltrace::bundled_compiled().expect("load bundled synthetic bank source");
-    let models = bank["models"].as_array_mut().unwrap();
-    let left_index = models
-        .iter()
-        .position(|model| model["id"] == left_id)
-        .expect("synthetic bank contains the first model label");
-    let right_index = models
-        .iter()
-        .position(|model| model["id"] == right_id)
-        .expect("synthetic bank contains the second model label");
-    let left_name = models[left_index]["display_name"].clone();
-    let right_name = models[right_index]["display_name"].clone();
-    models[left_index]["id"] = right_id.into();
-    models[left_index]["display_name"] = right_name;
-    models[right_index]["id"] = left_id.into();
-    models[right_index]["display_name"] = left_name;
-    let model_order = models
-        .iter()
-        .map(|model| model["id"].clone())
-        .collect::<Vec<_>>();
-    bank["robust"]["model_order"] = json!(model_order);
-
-    let raw_bank = serde_json::to_string(&bank).expect("serialize relabeled synthetic bank");
-    let manifest = modeltrace::manifest();
-    version["sha256"] = sha256(&raw_bank).into();
-    version["core_blob"] = manifest["files"]["core"]["gitBlob"].clone();
-    version["challenge_blob"] = manifest["files"]["challenge"]["gitBlob"].clone();
-    json!({
-        "version":1,
-        "active":{"raw_bank":raw_bank,"version":version},
-        "source":"fixture",
-        "checked_at":0,
-        "synced_at":0,
-        "cooldown_until":null,
-        "last_error":null,
-        "result":null
-    })
-}
-
 fn completed_recheck_job(
     id: i64,
     generation: &Value,
@@ -971,30 +926,28 @@ fn completed_recheck_job(
     job_id: &str,
     completed_at: DateTime<Utc>,
 ) -> Value {
-    json!({
-        "id":job_id,
-        "account_id":id,
-        "automatic":true,
-        "degradation_recheck":true,
-        "status":"completed",
-        "completed_at":datetime(completed_at),
-        "detection_generation":generation,
-        "detection_mark_version":mark_version,
-        "recheck_account_version":account_version,
-        "recheck_schedulable":true,
-        "requested_model":"gpt-6-luna",
-        "first_group_valid":true,
-        "first_group_prediction":"claude-sonnet-4-6",
-        "report":{"prediction":"claude-sonnet-4-6","used_outputs":1,"probability":0.97},
-        "groups":[{"index":1,"status":"completed","error":""}],
-        "error_code":null,
-        "can_retry":false
-    })
+    with(
+        one_group_result(SAMPLED),
+        json!({
+            "id":job_id,
+            "account_id":id,
+            "automatic":true,
+            "degradation_recheck":true,
+            "completed_at":datetime(completed_at),
+            "detection_generation":generation,
+            "detection_mark_version":mark_version,
+            "recheck_account_version":account_version,
+            "recheck_schedulable":true,
+            "requested_model":"gpt-6-luna",
+            "error_code":null,
+            "can_retry":false
+        }),
+    )
 }
 
 #[tokio::test]
 async fn global_detection_model_overlays_legacy_fields_and_keeps_put_validation() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     harness.mock.set_models(vec![
         json!({"id":"gpt-6-luna"}),
         json!({"id":"gpt-6-astra"}),
@@ -1120,7 +1073,7 @@ async fn global_detection_model_overlays_legacy_fields_and_keeps_put_validation(
 
 #[tokio::test]
 async fn key_detection_override_uses_shared_candidates_and_survives_global_changes() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     harness
         .mock
         .set_models(vec![json!({"id":"gpt-6-sol"}), json!({"id":"gpt-6-luna"})]);
@@ -1249,7 +1202,7 @@ async fn key_detection_override_uses_shared_candidates_and_survives_global_chang
 
 #[tokio::test]
 async fn global_detection_model_normalizes_and_changed_model_rejects_pending_candidate_save() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let id = integer(&harness.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     let initial = harness.runtime().config.snapshot(Some("oauth")).unwrap();
     assert_eq!(initial["oauth"]["model_detection_model_id"], "gpt-6-luna");
@@ -1340,7 +1293,7 @@ async fn detection_scheduler_consumes_duplicate_clues_and_honors_exact_persisted
     let cooldown = expected["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
 
@@ -1415,7 +1368,7 @@ async fn detection_scheduler_consumes_duplicate_clues_and_honors_exact_persisted
         .to_owned();
     let first_job = harness.wait_job_terminal(&first_job_id).await;
     assert_eq!(first_job["status"], "completed");
-    assert_eq!(first_job["first_group_prediction"], "claude-sonnet-4-6");
+    assert_eq!(first_job["report"]["prediction"], SAMPLED);
     assert_eq!(first_job["automatic_disposition"], Value::Null);
     assert_eq!(harness.mock.count("POST", "/push"), 0);
     assert_eq!(
@@ -1454,11 +1407,9 @@ async fn detection_scheduler_consumes_duplicate_clues_and_honors_exact_persisted
     assert_eq!(first_requests[0].payload["model"], "gpt-6-luna");
     assert_eq!(first_requests[0].payload["stream"], true);
     assert_eq!(first_requests[0].payload["store"], false);
-    assert_eq!(first_requests[0].payload["max_output_tokens"], 4096);
-    assert_eq!(
-        first_requests[0].payload["input"][0]["content"][0]["type"],
-        "input_text"
-    );
+    assert!(first_requests[0].payload.get("max_output_tokens").is_none());
+    assert_eq!(first_requests[0].payload["input"][0]["role"], "user");
+    assert!(first_requests[0].payload["input"][0]["content"].is_string());
 
     let consumed_before_restart =
         harness.runtime().detection.store.read_shared().unwrap()["consumed"].clone();
@@ -1537,9 +1488,10 @@ async fn cooling_clues_are_consumed_without_later_replay() {
     let cooldown = fixture()["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 10).await;
     harness
         .runtime()
@@ -1609,7 +1561,7 @@ async fn cooling_clues_are_consumed_without_later_replay() {
 
 #[tokio::test]
 async fn unavailable_candidate_rechecks_after_one_minute_and_resumes_a_full_interval() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -1695,19 +1647,20 @@ async fn unavailable_candidate_rechecks_after_one_minute_and_resumes_a_full_inte
 
 #[tokio::test]
 async fn missing_fingerprint_target_pauses_candidate_without_dispatch_or_recheck_loop() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
-    harness
-        .restart_with_bank_state(&bank_state_without_target())
-        .await;
     harness
         .runtime()
         .detection
         .update(
             id,
-            json!({"next_at":datetime(harness.now()-Duration::seconds(1))}),
+            json!({
+                "verdict_mode":"relaxed",
+                "degraded_model_id":"fixture-model-the-bank-lacks",
+                "next_at":datetime(harness.now()-Duration::seconds(1))
+            }),
         )
         .unwrap();
 
@@ -1722,12 +1675,6 @@ async fn missing_fingerprint_target_pauses_candidate_without_dispatch_or_recheck
         blocked["candidate_recheck_at"],
         datetime(harness.now() + Duration::minutes(1))
     );
-    assert!(!harness
-        .runtime()
-        .tests
-        .bank
-        .compiled()
-        .contains_exact(model_detection::TARGET));
     assert_eq!(
         harness.mock.count("GET", &models_path),
         models_count_before_tick
@@ -1753,7 +1700,7 @@ async fn all_automatic_sources_and_models_share_the_same_exact_cooldown_boundary
     let cooldown = fixture()["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -1831,7 +1778,6 @@ async fn all_automatic_sources_and_models_share_the_same_exact_cooldown_boundary
             }),
             Some(&json!({
                 "triggers":["scheduled"],
-                "planned_groups":1,
                 "detection_generation":harness.runtime().detection.control(id).unwrap()["generation"]
             })),
         )
@@ -1958,7 +1904,7 @@ async fn failed_dispatched_job_still_owns_cooldown_and_retry_keeps_original_time
     let cooldown = fixture()["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -2048,7 +1994,7 @@ async fn failed_dispatched_job_still_owns_cooldown_and_retry_keeps_original_time
 
 #[tokio::test]
 async fn retryable_model_transport_failure_preserves_first_dispatch_timestamp() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -2089,7 +2035,7 @@ async fn retryable_model_transport_failure_preserves_first_dispatch_timestamp() 
 
 #[tokio::test]
 async fn capacity_provider_and_slow_evidence_survive_bark_config_and_initialization() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness
@@ -2318,21 +2264,15 @@ async fn capacity_provider_and_slow_evidence_survive_bark_config_and_initializat
 }
 
 #[tokio::test]
-async fn automatic_sol_prediction_uses_requested_astra_model_and_stops_after_first_group() {
-    let mut harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+async fn automatic_verdict_compares_the_forwarded_model_after_every_group() {
+    let harness = Harness::new(sample(0)).await;
+    harness.sample_three_groups().await;
     harness
-        .restart_with_bank_state(&bank_state_with_swapped_model_labels(
-            model_detection::TARGET,
-            "gpt-6-sol",
-        ))
-        .await;
-    let bank = harness.runtime().tests.bank.compiled();
-    assert!(bank.contains_exact(model_detection::TARGET));
-    assert!(bank.contains_exact("gpt-6-sol"));
-
+        .mock
+        .set_model_outputs([sample(0), sample(1), sample(2)]);
     harness.mock.set_models(vec![
         json!({"id":"gpt-6-astra","name":"fixture requested model"}),
-        json!({"id":"gpt-6-sol","name":"fixture forwarded model"}),
+        json!({"id":"claude-opus-4.8","name":"fixture forwarded model"}),
         json!({"id":"gpt-6-luna","name":"fixture model"}),
         json!({"id":model_detection::TARGET,"name":"fixture legacy target"}),
     ]);
@@ -2386,20 +2326,23 @@ async fn automatic_sol_prediction_uses_requested_astra_model_and_stops_after_fir
     assert_eq!(reused["id"], job_id);
     assert_eq!(reused["requested_model"], "gpt-6-astra");
     assert_eq!(harness.mock.count("POST", "/v1/responses"), 0);
+    // Claude Haiku is no downgrade of the requested GPT, but is one of the forwarded Opus.
     harness
         .runtime()
         .tests
-        .update(&job_id, json!({"forwarded_model":"gpt-6-sol"}))
+        .update(&job_id, json!({"forwarded_model":"claude-opus-4.8"}))
         .unwrap();
     drop(budget);
 
     let job = harness.wait_job_terminal(&job_id).await;
     assert_eq!(job["requested_model"], "gpt-6-astra");
-    assert_eq!(job["forwarded_model"], "gpt-6-sol");
-    assert_eq!(job["first_group_valid"], true);
-    assert_eq!(job["first_group_prediction"], "gpt-6-sol");
-    assert_eq!(job["report"]["prediction"], "gpt-6-sol");
+    assert_eq!(job["forwarded_model"], "claude-opus-4.8");
+    assert_eq!(job["verdict_mode"], "strict");
+    assert_eq!(job["report"]["prediction"], SAMPLED);
+    assert_eq!(job["report"]["used_outputs"], 3);
+    assert_eq!(job["classification"]["outcome"], "degraded");
     assert_eq!(job["automatic_disposition"]["status"], "completed");
+    assert_eq!(job["automatic_disposition"]["basis"], "aggregate");
     assert_eq!(job["completion_reason"], "automatic_degradation");
     assert_eq!(
         job["groups"]
@@ -2408,10 +2351,10 @@ async fn automatic_sol_prediction_uses_requested_astra_model_and_stops_after_fir
             .iter()
             .filter(|group| group["status"] == "completed")
             .count(),
-        1
+        3
     );
     let responses = harness.mock.calls("POST", "/v1/responses");
-    assert_eq!(responses.len(), 1);
+    assert_eq!(responses.len(), 3);
     assert_native_oauth_calls_for(&responses, "gpt-6-astra");
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(
@@ -2433,10 +2376,11 @@ async fn automatic_sol_prediction_uses_requested_astra_model_and_stops_after_fir
 }
 
 #[tokio::test]
-async fn automatic_first_group_verdict_confirms_schedulable_write_before_bark_and_deduplicates() {
-    let mut harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+async fn automatic_verdict_confirms_schedulable_write_before_bark_and_deduplicates() {
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     let account_name = row["name"].as_str().unwrap().to_owned();
     let clue_id = format!("error:fixture-automatic-bark-{id}");
     harness.enable_detection(id, 1).await;
@@ -2467,9 +2411,7 @@ async fn automatic_first_group_verdict_confirms_schedulable_write_before_bark_an
         .to_owned();
     let job = harness.wait_job_terminal(&job_id).await;
     assert_eq!(job["completion_reason"], "automatic_degradation");
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
-    assert_eq!(job["report"]["prediction"], "gpt-5.6-luna");
-    assert!(job["report"]["probability"].as_f64().unwrap() < 0.99);
+    assert_eq!(job["report"]["prediction"], SAMPLED);
     assert_eq!(job["automatic_disposition"]["status"], "completed");
     assert_eq!(job["triggers"], json!([clue_id]));
     assert_eq!(job["groups"][0]["diagnostics"]["http_status"], 200);
@@ -2542,7 +2484,7 @@ async fn automatic_first_group_verdict_confirms_schedulable_write_before_bark_an
     assert!(bark[0].payload["body"]
         .as_str()
         .unwrap()
-        .contains("首组指纹推测：gpt-5.6-luna"));
+        .contains(&format!("最终汇总指纹推测：{SAMPLED}\n采样组数：1\n")));
     harness
         .runtime()
         .detection
@@ -2634,9 +2576,10 @@ async fn automatic_notification_retries_use_durable_backoff_and_send_once_after_
         .iter()
         .map(|value| value.as_i64().unwrap())
         .collect::<Vec<_>>();
-    let mut harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -2703,6 +2646,7 @@ async fn automatic_notification_retries_use_durable_backoff_and_send_once_after_
 
     let body_error_row = harness.seed_account("apikey", true, json!({})).await;
     let body_error_id = integer(&body_error_row["id"]).unwrap();
+    harness.target_sampled_model(body_error_id);
     harness.enable_detection(body_error_id, 1).await;
     harness
         .runtime()
@@ -2798,7 +2742,7 @@ async fn automatic_notification_retries_use_durable_backoff_and_send_once_after_
 
 #[tokio::test]
 async fn pending_disposition_retries_after_restart() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -2876,9 +2820,10 @@ async fn pending_disposition_retries_after_restart() {
 
 #[tokio::test]
 async fn confirmed_bark_waits_for_enabled_valid_config_and_invalid_config_preserves_queue() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let first = harness.seed_account("apikey", true, json!({})).await;
     let first_id = integer(&first["id"]).unwrap();
+    harness.target_sampled_model(first_id);
     harness.enable_detection(first_id, 1).await;
     harness
         .runtime()
@@ -2921,6 +2866,7 @@ async fn confirmed_bark_waits_for_enabled_valid_config_and_invalid_config_preser
 
     let second = harness.seed_account("apikey", true, json!({})).await;
     let second_id = integer(&second["id"]).unwrap();
+    harness.target_sampled_model(second_id);
     harness.enable_detection(second_id, 1).await;
     harness
         .runtime()
@@ -2982,9 +2928,10 @@ async fn confirmed_bark_waits_for_enabled_valid_config_and_invalid_config_preser
 
 #[tokio::test]
 async fn disposition_response_timeout_verifies_committed_write_without_replay() {
-    let mut harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -3127,7 +3074,7 @@ fn full_usage_result(now: DateTime<Utc>) -> Value {
 
 #[tokio::test]
 async fn quota_evidence_uses_independent_freshness_precedence_and_configured_key_limits() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let now = harness.now();
     let empty_row = harness
         .seed_account("oauth", true, fresh_empty_credits(now))
@@ -3327,7 +3274,7 @@ async fn marked_recheck_waits_for_shared_cooldown_then_clears_mark_without_sched
     let cooldown = expected["oracle"]["marked_recheck_shared_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let mark = harness.runtime().detection.mark(id).unwrap();
@@ -3400,8 +3347,8 @@ async fn marked_recheck_waits_for_shared_cooldown_then_clears_mark_without_sched
         job["detection_generation"],
         harness.runtime().detection.control(id).unwrap()["generation"]
     );
-    assert_eq!(job["first_group_valid"], true);
-    assert_eq!(job["first_group_prediction"], "claude-sonnet-4-6");
+    assert_eq!(job["report"]["prediction"], SAMPLED);
+    assert_eq!(job["classification"]["outcome"], "normal");
     harness.runtime().detection.tick().await.unwrap();
     let control = harness.runtime().detection.control(id).unwrap();
     assert_eq!(control["recheck_recovery"]["status"], "completed");
@@ -3484,41 +3431,41 @@ async fn marked_recheck_waits_for_shared_cooldown_then_clears_mark_without_sched
 }
 
 #[tokio::test]
-async fn sol_request_with_astra_prediction_stays_unmarked_and_clears_a_qualified_recheck() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+async fn forwarded_sol_with_astra_prediction_stays_unmarked_and_clears_a_qualified_recheck() {
+    let harness = Harness::new(sample(0)).await;
     harness.mock.set_models(vec![
-        json!({"id":"gpt-6.1-sol","name":"fixture requested model"}),
-        json!({"id":"gpt-6.1-astra","name":"fixture forwarded model"}),
+        json!({"id":"gpt-6.1-astra","name":"fixture requested model"}),
+        json!({"id":"gpt-6.1-sol","name":"fixture forwarded model"}),
         json!({"id":"gpt-6-astra","name":"fixture prediction"}),
     ]);
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness
-        .enable_detection_with_model(id, 1, "gpt-6.1-sol")
+        .enable_detection_with_model(id, 1, "gpt-6.1-astra")
         .await;
 
     let control = harness.runtime().detection.control(id).unwrap();
     let initial_mark = harness.runtime().detection.mark(id).unwrap();
-    let verdict_job = json!({
-        "id":"fixture-sol-astra-verdict",
-        "account_id":id,
-        "automatic":true,
-        "degradation_recheck":false,
-        "detection_generation":control["generation"],
-        "detection_mark_version":initial_mark["version"],
-        "requested_model":"gpt-6.1-sol",
-        "forwarded_model":"gpt-6.1-astra",
-        "triggers":["scheduled"]
-    });
-    let astra_report = json!({
-        "prediction":"gpt-6-astra",
-        "used_outputs":1,
-        "probability":0.97
-    });
+    // An older Astra is a downgrade of the requested Astra, but none of the forwarded Sol.
+    let verdict_job = with(
+        one_group_result("gpt-6-astra"),
+        json!({
+            "id":"fixture-sol-astra-verdict",
+            "account_id":id,
+            "automatic":true,
+            "degradation_recheck":false,
+            "detection_generation":control["generation"],
+            "detection_mark_version":initial_mark["version"],
+            "requested_model":"gpt-6.1-astra",
+            "forwarded_model":"gpt-6.1-sol",
+            "triggers":["scheduled"]
+        }),
+    );
+    assert_eq!(classify(&verdict_job)["outcome"], "normal");
     assert!(harness
         .runtime()
         .detection
-        .verdict(&verdict_job, &astra_report)
+        .verdict(&verdict_job, &verdict_job["report"])
         .await
         .unwrap()
         .is_null());
@@ -3562,18 +3509,20 @@ async fn sol_request_with_astra_prediction_stays_unmarked_and_clears_a_qualified
     let account = harness.runtime().actions.account(id, None).await.unwrap();
     let account_version =
         sub2ops_server::compat::operation_versions(&account)["model_test"].clone();
-    let mut recheck_job = completed_recheck_job(
-        id,
-        &current["generation"],
-        &marked["version"],
-        &account_version,
-        "fixture-sol-astra-recheck",
-        harness.now(),
+    let recheck_job = with(
+        with(
+            completed_recheck_job(
+                id,
+                &current["generation"],
+                &marked["version"],
+                &account_version,
+                "fixture-sol-astra-recheck",
+                harness.now(),
+            ),
+            one_group_result("gpt-6-astra"),
+        ),
+        json!({"requested_model":"gpt-6.1-astra","forwarded_model":"gpt-6.1-sol"}),
     );
-    recheck_job["requested_model"] = "gpt-6.1-sol".into();
-    recheck_job["forwarded_model"] = "gpt-6.1-astra".into();
-    recheck_job["first_group_prediction"] = "gpt-6-astra".into();
-    recheck_job["report"]["prediction"] = "gpt-6-astra".into();
 
     let receipt = harness
         .runtime()
@@ -3583,7 +3532,7 @@ async fn sol_request_with_astra_prediction_stays_unmarked_and_clears_a_qualified
         .unwrap();
     assert_eq!(receipt["status"], "completed");
     assert_eq!(receipt["mark_cleared"], true);
-    assert_eq!(receipt["model_id"], "gpt-6.1-sol");
+    assert_eq!(receipt["model_id"], "gpt-6.1-astra");
     assert_eq!(receipt["prediction"], "gpt-6-astra");
     assert_eq!(
         harness.runtime().detection.mark(id).unwrap()["marked"],
@@ -3605,17 +3554,16 @@ async fn sol_request_with_astra_prediction_stays_unmarked_and_clears_a_qualified
 }
 
 #[tokio::test]
-async fn failed_first_group_retry_scores_first_sample_separately_from_aggregate() {
+async fn failed_group_retry_resends_that_group_alone_and_judges_the_full_aggregate() {
     let cooldown = fixture()["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let harness = Harness::new(sample_text("above_99", 0)).await;
-    harness.mock.set_model_outputs([
-        sample_text("above_99", 2),
-        sample_text("automatic_first_group", 0),
-    ]);
+    let harness = Harness::new(sample(0)).await;
+    harness.sample_three_groups().await;
+    harness.mock.set_model_outputs([sample(1), sample(2)]);
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     let mark = harness.runtime().detection.mark(id).unwrap();
     let marked = harness
@@ -3658,16 +3606,15 @@ async fn failed_first_group_retry_scores_first_sample_separately_from_aggregate(
     assert_eq!(initial_job["detection_mark_version"], marked["version"]);
     assert_eq!(initial_job["status"], "completed");
     assert_eq!(initial_job["can_retry"], true);
-    assert_eq!(initial_job["first_group_valid"], false);
-    assert!(initial_job["first_group_prediction"].is_null());
+    assert_eq!(initial_job["classification"]["outcome"], "unavailable");
+    assert_eq!(initial_job["automatic_disposition"], Value::Null);
     assert_eq!(initial_job["groups"][0]["status"], "failed");
     assert_eq!(initial_job["groups"][0]["attempts"], 3);
     assert_eq!(initial_job["groups"][0]["retryable"], true);
     assert_eq!(initial_job["groups"][1]["status"], "completed");
     assert_eq!(initial_job["groups"][2]["status"], "completed");
-    assert_eq!(initial_job["report"]["prediction"], "gpt-5.4");
+    assert_eq!(initial_job["report"]["prediction"], SAMPLED);
     assert_eq!(initial_job["report"]["used_outputs"], 2);
-    assert!(initial_job["report"]["probability"].as_f64().unwrap() < 0.99);
     assert_eq!(harness.mock.count("POST", "/v1/responses"), 5);
     let initial_dispatch = harness.runtime().detection.store.read_shared().unwrap()
         ["automatic_starts"][id.to_string()]
@@ -3680,7 +3627,7 @@ async fn failed_first_group_retry_scores_first_sample_separately_from_aggregate(
     );
 
     harness.advance(cooldown);
-    harness.mock.set_model_outputs([sample_text("above_99", 0)]);
+    harness.mock.set_model_outputs([sample(0)]);
     let gate = Gate::new();
     harness.mock.set_model_gate(Some(gate.clone()));
     let retry = harness
@@ -3699,7 +3646,7 @@ async fn failed_first_group_retry_scores_first_sample_separately_from_aggregate(
     let retry_in_flight = harness.runtime().tests.get(&job_id).unwrap();
     assert_eq!(retry_in_flight["groups"][1]["status"], "completed");
     assert_eq!(retry_in_flight["groups"][2]["status"], "completed");
-    assert_eq!(retry_in_flight["report"]["prediction"], "gpt-5.4");
+    assert_eq!(retry_in_flight["report"]["prediction"], SAMPLED);
     assert_eq!(retry_in_flight["report"]["used_outputs"], 2);
     assert_eq!(retry_in_flight["automatic_disposition"], Value::Null);
     assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -3709,11 +3656,9 @@ async fn failed_first_group_retry_scores_first_sample_separately_from_aggregate(
     let completed = harness.wait_job_terminal(&job_id).await;
     assert_eq!(completed["status"], "completed");
     assert_eq!(completed["requested_model"], "gpt-6-luna");
-    assert_eq!(completed["first_group_valid"], true);
-    assert_eq!(completed["first_group_prediction"], "claude-sonnet-4-6");
-    assert_eq!(completed["report"]["prediction"], "gpt-5.6-luna");
+    assert_eq!(completed["report"]["prediction"], SAMPLED);
     assert_eq!(completed["report"]["used_outputs"], 3);
-    assert!(completed["report"]["probability"].as_f64().unwrap() < 0.99);
+    assert_eq!(completed["classification"]["outcome"], "degraded");
     assert_eq!(
         completed["automatic_disposition"]["status"],
         "still_degraded"
@@ -3755,7 +3700,7 @@ async fn reopening_marked_account_still_waits_for_shared_dispatch_cooldown() {
     let cooldown = fixture()["oracle"]["marked_recheck_shared_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", false, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let initial_mark = harness.runtime().detection.mark(id).unwrap();
@@ -3837,7 +3782,7 @@ async fn reopening_marked_account_still_waits_for_shared_dispatch_cooldown() {
         .to_owned();
     let job = harness.wait_job_terminal(&job_id).await;
     assert_eq!(job["degradation_recheck"], true);
-    assert_eq!(job["first_group_valid"], true);
+    assert_eq!(job["classification"]["outcome"], "normal");
     assert_eq!(harness.mock.count("POST", "/v1/responses"), 1);
     harness.runtime().detection.tick().await.unwrap();
     assert_eq!(
@@ -3861,9 +3806,10 @@ async fn reopening_marked_account_still_waits_for_shared_dispatch_cooldown() {
 
 #[tokio::test]
 async fn target_recheck_and_stale_generation_cannot_clear_a_mark_or_emit_notifications() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     let mark = harness.runtime().detection.mark(id).unwrap();
     harness
         .runtime()
@@ -3898,7 +3844,11 @@ async fn target_recheck_and_stale_generation_cannot_clear_a_mark_or_emit_notific
         .to_owned();
     let target_job = harness.wait_job_terminal(&target_job_id).await;
     assert_eq!(target_job["degradation_recheck"], true);
-    assert_eq!(target_job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(target_job["report"]["prediction"], SAMPLED);
+    assert_eq!(
+        target_job["automatic_disposition"]["status"],
+        "still_degraded"
+    );
     harness.runtime().detection.tick().await.unwrap();
     assert_eq!(
         harness.runtime().detection.mark(id).unwrap()["marked"],
@@ -3923,23 +3873,14 @@ async fn target_recheck_and_stale_generation_cannot_clear_a_mark_or_emit_notific
         .unwrap()
         - 1;
     let account = harness.runtime().actions.account(id, None).await.unwrap();
-    let job = json!({
-        "id":"fixture-stale-generation",
-        "account_id":id,
-        "automatic":true,
-        "degradation_recheck":true,
-        "status":"completed",
-        "completed_at":datetime(harness.now()),
-        "detection_generation":stale_generation,
-        "detection_mark_version":mark["version"],
-        "recheck_account_version":sub2ops_server::compat::operation_versions(&account)["model_test"],
-        "recheck_schedulable":true,
-        "first_group_valid":true,
-        "first_group_prediction":"claude-sonnet-4-6",
-        "report":{"prediction":"claude-sonnet-4-6","used_outputs":1},
-        "groups":[{"status":"completed"}],
-        "requested_model":"gpt-6-luna"
-    });
+    let job = completed_recheck_job(
+        id,
+        &json!(stale_generation),
+        &mark["version"],
+        &sub2ops_server::compat::operation_versions(&account)["model_test"],
+        "fixture-stale-generation",
+        harness.now(),
+    );
     let stale_result = harness
         .runtime()
         .detection
@@ -3962,7 +3903,7 @@ async fn target_recheck_and_stale_generation_cannot_clear_a_mark_or_emit_notific
 
 #[tokio::test]
 async fn late_recheck_is_rejected_after_mark_change_manual_release_or_schedule_close() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
 
     let changed_mark_row = harness.seed_account("apikey", true, json!({})).await;
     let changed_mark_id = integer(&changed_mark_row["id"]).unwrap();
@@ -4220,7 +4161,7 @@ async fn late_recheck_is_rejected_after_mark_change_manual_release_or_schedule_c
 
 #[tokio::test]
 async fn same_recheck_job_id_with_new_completion_time_is_processed_after_retry() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 15).await;
@@ -4245,7 +4186,7 @@ async fn same_recheck_job_id_with_new_completion_time_is_processed_after_retry()
     let account_version =
         sub2ops_server::compat::operation_versions(&account)["model_test"].clone();
     let first_completed_at = harness.now();
-    let mut failed_first_group = completed_recheck_job(
+    let mut failed_group = completed_recheck_job(
         id,
         &control["generation"],
         &mark["version"],
@@ -4253,8 +4194,9 @@ async fn same_recheck_job_id_with_new_completion_time_is_processed_after_retry()
         &job_id,
         first_completed_at,
     );
-    failed_first_group["first_group_valid"] = false.into();
-    failed_first_group["report"]["used_outputs"] = 0.into();
+    failed_group["groups"][0]["status"] = "failed".into();
+    failed_group["groups"][0]["retryable"] = true.into();
+    failed_group["report"]["used_outputs"] = 0.into();
     harness
         .runtime()
         .detection
@@ -4276,8 +4218,8 @@ async fn same_recheck_job_id_with_new_completion_time_is_processed_after_retry()
         .tests
         .store
         .transaction(|state| {
-            state["jobs"][&job_id] = failed_first_group.clone();
-            state["accounts"][id.to_string()] = failed_first_group.clone();
+            state["jobs"][&job_id] = failed_group.clone();
+            state["accounts"][id.to_string()] = failed_group.clone();
             Ok(())
         })
         .unwrap();
@@ -4354,7 +4296,7 @@ async fn dispatch_history_survives_pruned_job_summaries_and_restart() {
     let cooldown = fixture()["oracle"]["automatic_dispatch_cooldown_seconds"]
         .as_i64()
         .unwrap();
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let started_at = harness.now() - Duration::seconds(10);
@@ -4411,7 +4353,7 @@ async fn dispatch_history_survives_pruned_job_summaries_and_restart() {
 
 #[tokio::test]
 async fn invalid_or_unwritable_detection_state_fails_closed_without_external_dispatch() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -4453,15 +4395,16 @@ async fn invalid_or_unwritable_detection_state_fails_closed_without_external_dis
 
 #[tokio::test]
 async fn missing_result_report_variants_never_clear_marks_or_create_outbox_events() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let cases = [
-        "target-first-group",
+        "lower-family-sample",
         "target-aggregate",
         "empty-report",
         "missing-prediction",
-        "invalid-first-group",
+        "unscorable-sample",
         "retry-eligible",
         "failed-group",
+        "compatible-bank",
         "manual-result",
     ];
     let mut accounts = Vec::new();
@@ -4500,15 +4443,21 @@ async fn missing_result_report_variants_never_clear_marks_or_create_outbox_event
             harness.now(),
         );
         match case {
-            "target-first-group" => job["first_group_prediction"] = model_detection::TARGET.into(),
+            "lower-family-sample" => {
+                job["groups"][0]["report"] = one_group_result("grok-4.7")["report"].clone()
+            }
             "target-aggregate" => job["report"]["prediction"] = model_detection::TARGET.into(),
             "empty-report" => job["report"]["used_outputs"] = 0.into(),
             "missing-prediction" => job["report"]["prediction"] = Value::Null,
-            "invalid-first-group" => job["first_group_valid"] = false.into(),
-            "retry-eligible" => job["can_retry"] = true.into(),
+            "unscorable-sample" => {
+                job["groups"][0]["report"]["decision"] = "unscorable".into();
+                job["groups"][0]["report"]["used_outputs"] = 0.into();
+            }
+            "retry-eligible" => job["groups"][0]["retryable"] = true.into(),
             "failed-group" => {
                 job["groups"] = json!([{"index":1,"status":"failed","error":"fixture"}])
             }
+            "compatible-bank" => job["bank_version"] = json!({"compat":{"exact":false}}),
             "manual-result" => job["automatic"] = false.into(),
             _ => unreachable!(),
         }
@@ -4550,39 +4499,42 @@ async fn missing_result_report_variants_never_clear_marks_or_create_outbox_event
 
 #[tokio::test]
 async fn non_degraded_and_empty_automatic_reports_create_no_disposition_notification() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
+    let mut empty = one_group_result(model_detection::TARGET);
+    empty["report"]["used_outputs"] = 0.into();
+    let mut compatible = one_group_result(model_detection::TARGET);
+    compatible["bank_version"] = json!({"compat":{"exact":false}});
     let cases = [
-        (
-            "non-degraded",
-            json!({"prediction":"gpt-6-luna","probability":0.91,"used_outputs":1}),
-        ),
-        (
-            "empty-report",
-            json!({"prediction":"gpt-5.6-luna","probability":null,"used_outputs":0}),
-        ),
+        ("non-degraded", one_group_result("gpt-6-luna"), "normal"),
+        ("empty-report", empty, "unavailable"),
+        ("compatible-bank", compatible, "degraded"),
     ];
     let mut account_ids = Vec::new();
-    for (case, report) in cases {
+    for (case, result, outcome) in cases {
         let row = harness.seed_account("apikey", true, json!({})).await;
         let id = integer(&row["id"]).unwrap();
         harness.enable_detection(id, 1).await;
         let control = harness.runtime().detection.control(id).unwrap();
         let mark = harness.runtime().detection.mark(id).unwrap();
-        let job = json!({
-            "id":format!("fixture-verdict-{case}"),
-            "account_id":id,
-            "automatic":true,
-            "degradation_recheck":false,
-            "detection_generation":control["generation"],
-            "detection_mark_version":mark["version"],
-            "requested_model":"gpt-6-luna",
-            "triggers":["scheduled"]
-        });
+        let job = with(
+            result,
+            json!({
+                "id":format!("fixture-verdict-{case}"),
+                "account_id":id,
+                "automatic":true,
+                "degradation_recheck":false,
+                "detection_generation":control["generation"],
+                "detection_mark_version":mark["version"],
+                "requested_model":"gpt-6-luna",
+                "triggers":["scheduled"]
+            }),
+        );
+        assert_eq!(classify(&job)["outcome"], outcome, "case {case}");
         assert!(
             harness
                 .runtime()
                 .detection
-                .verdict(&job, &report)
+                .verdict(&job, &job["report"])
                 .await
                 .unwrap()
                 .is_null(),
@@ -4618,10 +4570,10 @@ async fn non_degraded_and_empty_automatic_reports_create_no_disposition_notifica
 
     let automatic_row = harness.seed_account("apikey", true, json!({})).await;
     let automatic_id = integer(&automatic_row["id"]).unwrap();
-    let normal_output = sample_text("above_99", 1);
+    harness.sample_three_groups().await;
     harness
         .mock
-        .set_model_outputs([normal_output.clone(), normal_output.clone(), normal_output]);
+        .set_model_outputs([sample(0), sample(1), sample(2)]);
     harness.enable_detection(automatic_id, 1).await;
     harness
         .runtime()
@@ -4639,11 +4591,9 @@ async fn non_degraded_and_empty_automatic_reports_create_no_disposition_notifica
     let automatic_job = harness.wait_job_terminal(&automatic_job_id).await;
     assert_eq!(automatic_job["status"], "completed");
     assert_eq!(automatic_job["automatic"], true);
-    assert_eq!(automatic_job["first_group_prediction"], "claude-opus-5");
-    assert_eq!(automatic_job["first_group_valid"], true);
-    assert_eq!(automatic_job["report"]["prediction"], "claude-opus-5");
+    assert_eq!(automatic_job["report"]["prediction"], SAMPLED);
     assert_eq!(automatic_job["report"]["used_outputs"], 3);
-    assert!(automatic_job["report"]["probability"].as_f64().unwrap() < 0.99);
+    assert_eq!(automatic_job["classification"]["outcome"], "normal");
     assert_eq!(automatic_job["automatic_disposition"], Value::Null);
     assert_eq!(
         automatic_job["groups"]
@@ -4696,7 +4646,7 @@ async fn non_degraded_and_empty_automatic_reports_create_no_disposition_notifica
 #[cfg(unix)]
 #[tokio::test]
 async fn automatic_dispatch_registration_failure_never_reaches_upstream() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -4768,7 +4718,7 @@ async fn automatic_dispatch_registration_failure_never_reaches_upstream() {
 #[cfg(unix)]
 #[tokio::test]
 async fn control_store_failure_before_verdict_leaves_mark_schedule_and_outbox_untouched() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness
@@ -4778,24 +4728,25 @@ async fn control_store_failure_before_verdict_leaves_mark_schedule_and_outbox_un
         .unwrap();
     let control = harness.runtime().detection.control(id).unwrap();
     let mark = harness.runtime().detection.mark(id).unwrap();
-    let job = json!({
-        "id":"fixture-control-save-failure",
-        "account_id":id,
-        "automatic":true,
-        "degradation_recheck":false,
-        "detection_generation":control["generation"],
-        "detection_mark_version":mark["version"],
-        "requested_model":"gpt-6-luna",
-        "triggers":["scheduled"]
-    });
+    let job = with(
+        one_group_result(model_detection::TARGET),
+        json!({
+            "id":"fixture-control-save-failure",
+            "account_id":id,
+            "automatic":true,
+            "degradation_recheck":false,
+            "detection_generation":control["generation"],
+            "detection_mark_version":mark["version"],
+            "requested_model":"gpt-6-luna",
+            "triggers":["scheduled"]
+        }),
+    );
+    assert_eq!(classify(&job)["outcome"], "degraded");
     let read_only = DirectoryReadOnly::new(harness.settings.data_dir());
     assert!(harness
         .runtime()
         .detection
-        .verdict(
-            &job,
-            &json!({"prediction":model_detection::TARGET,"probability":0.97,"used_outputs":1}),
-        )
+        .verdict(&job, &job["report"],)
         .await
         .is_err());
     drop(read_only);
@@ -4825,29 +4776,30 @@ async fn control_store_failure_before_verdict_leaves_mark_schedule_and_outbox_un
 
 #[tokio::test]
 async fn manual_generation_change_rejects_a_stale_verdict_without_any_disposition() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let before = harness.runtime().detection.control(id).unwrap();
     let mark = harness.runtime().detection.mark(id).unwrap();
-    let stale_job = json!({
-        "id":"fixture-stale-verdict-job",
-        "account_id":id,
-        "automatic":true,
-        "degradation_recheck":false,
-        "detection_generation":before["generation"],
-        "detection_mark_version":mark["version"],
-        "requested_model":"gpt-6-luna",
-        "triggers":["scheduled"]
-    });
+    let stale_job = with(
+        one_group_result(model_detection::TARGET),
+        json!({
+            "id":"fixture-stale-verdict-job",
+            "account_id":id,
+            "automatic":true,
+            "degradation_recheck":false,
+            "detection_generation":before["generation"],
+            "detection_mark_version":mark["version"],
+            "requested_model":"gpt-6-luna",
+            "triggers":["scheduled"]
+        }),
+    );
+    assert_eq!(classify(&stale_job)["outcome"], "degraded");
     harness.runtime().detection.human_control(id, true).unwrap();
     let error = harness
         .runtime()
         .detection
-        .verdict(
-            &stale_job,
-            &json!({"prediction":model_detection::TARGET,"probability":0.97,"used_outputs":1}),
-        )
+        .verdict(&stale_job, &stale_job["report"])
         .await
         .unwrap_err();
     assert_eq!(error.status.as_u16(), 409);
@@ -4876,9 +4828,10 @@ async fn manual_generation_change_rejects_a_stale_verdict_without_any_dispositio
 
 #[tokio::test]
 async fn missing_admin_authorization_preserves_the_mark_without_schedule_or_bark() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -4924,7 +4877,7 @@ async fn missing_admin_authorization_preserves_the_mark_without_schedule_or_bark
     harness.mock.set_model_gate(None);
     let job = harness.wait_job_terminal(&job_id).await;
     let current = harness.runtime().detection.view(id).await.unwrap();
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(job["classification"]["outcome"], "degraded");
     assert_eq!(current["disposition"]["status"], "needs_confirmation");
     assert_eq!(current["disposition"]["marked"], true);
     assert_eq!(current["disposition"]["schedule_verified"], false);
@@ -4947,9 +4900,10 @@ async fn missing_admin_authorization_preserves_the_mark_without_schedule_or_bark
 
 #[tokio::test]
 async fn capacity_mark_persistence_failure_does_not_write_schedule_or_queue_bark() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     let mark_path = harness
         .runtime()
@@ -4980,7 +4934,7 @@ async fn capacity_mark_persistence_failure_does_not_write_schedule_or_queue_bark
         .to_owned();
     let job = harness.wait_job_terminal(&job_id).await;
     let account = harness.runtime().actions.account(id, None).await.unwrap();
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(job["classification"]["outcome"], "degraded");
     assert_eq!(account["schedulable"], true);
     assert_eq!(
         harness.runtime().detection.mark(id).unwrap()["marked"],
@@ -5004,9 +4958,10 @@ async fn capacity_mark_persistence_failure_does_not_write_schedule_or_queue_bark
 
 #[tokio::test]
 async fn verified_schedule_response_is_required_before_a_degraded_result_enters_the_outbox() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -5023,7 +4978,7 @@ async fn verified_schedule_response_is_required_before_a_degraded_result_enters_
         .unwrap()
         .to_owned();
     let job = harness.wait_job_terminal(&job_id).await;
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(job["classification"]["outcome"], "degraded");
     assert_eq!(harness.mock.count("POST", "/v1/responses"), 1);
     assert_eq!(
         harness
@@ -5090,7 +5045,7 @@ async fn verified_schedule_response_is_required_before_a_degraded_result_enters_
 #[cfg(unix)]
 #[tokio::test]
 async fn disposition_outbox_and_bark_receipts_recover_from_local_write_failures() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let before = harness.runtime().detection.control(id).unwrap();
@@ -5284,7 +5239,7 @@ async fn disposition_outbox_and_bark_receipts_recover_from_local_write_failures(
 
 #[tokio::test]
 async fn manual_generation_change_rejects_a_stale_detection_guard() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -5332,9 +5287,10 @@ async fn manual_generation_change_rejects_a_stale_detection_guard() {
 
 #[tokio::test]
 async fn manual_override_suppresses_a_queued_verified_disposition_notification() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -5384,9 +5340,10 @@ async fn manual_override_suppresses_a_queued_verified_disposition_notification()
 
 #[tokio::test]
 async fn manual_generation_change_during_schedule_write_blocks_receipt_and_bark() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -5456,7 +5413,7 @@ async fn manual_generation_change_during_schedule_write_blocks_receipt_and_bark(
 
 #[tokio::test]
 async fn completed_worker_anchors_next_interval_and_closed_schedule_cancels_active_request() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -5596,7 +5553,7 @@ async fn completed_worker_anchors_next_interval_and_closed_schedule_cancels_acti
 
 #[tokio::test]
 async fn automatic_detection_state_persists_across_runtime_restart() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let default = harness.runtime().detection.view(id).await.unwrap();
@@ -5635,7 +5592,7 @@ async fn automatic_detection_state_persists_across_runtime_restart() {
 
 #[tokio::test]
 async fn completed_worker_anchors_interval_from_current_clock_without_catch_up() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 15).await;
@@ -5682,7 +5639,7 @@ async fn completed_worker_anchors_interval_from_current_clock_without_catch_up()
 
 #[tokio::test]
 async fn disabling_generation_drops_old_marked_clue_without_model_recheck() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let enabled = harness.enable_detection(id, 1).await;
@@ -5767,7 +5724,7 @@ async fn disabling_generation_drops_old_marked_clue_without_model_recheck() {
 
 #[tokio::test]
 async fn closed_oauth_and_key_accounts_do_not_dispatch_marked_or_unmarked() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let mut cases = Vec::new();
     for kind in ["oauth", "apikey"] {
         for marked in [false, true] {
@@ -5838,7 +5795,7 @@ async fn closed_oauth_and_key_accounts_do_not_dispatch_marked_or_unmarked() {
 
 #[tokio::test]
 async fn reopening_after_long_unschedulable_pause_preserves_settings_and_full_interval() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", false, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 15).await;
@@ -5916,7 +5873,7 @@ async fn reopening_after_long_unschedulable_pause_preserves_settings_and_full_in
 
 #[tokio::test]
 async fn account_pause_and_resume_after_long_gap_starts_a_fresh_full_interval() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 15).await;
@@ -5995,13 +5952,10 @@ async fn account_pause_and_resume_after_long_gap_starts_a_fresh_full_interval() 
 
 #[tokio::test]
 async fn manual_model_request_has_priority_over_detection_using_shared_parent_credentials() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
-    harness.mock.set_model_outputs([
-        sample_text("automatic_first_group", 0),
-        sample_text("above_99", 0),
-        sample_text("above_99", 2),
-        sample_text("automatic_first_group", 0),
-    ]);
+    let harness = Harness::new(sample(0)).await;
+    harness
+        .mock
+        .set_model_outputs([sample(0), sample(1), sample(2)]);
     let parent = harness.seed_account("apikey", true, json!({})).await;
     let parent_id = integer(&parent["id"]).unwrap();
     let manual_child = harness.seed_shared_child_account(parent_id).await;
@@ -6035,6 +5989,7 @@ async fn manual_model_request_has_priority_over_detection_using_shared_parent_cr
                 "model_id":"gpt-6-luna",
                 "expected_version":account_version(&manual_live),
                 "request_id":uuid::Uuid::new_v4().simple().to_string(),
+                "sample_count":3,
                 "concurrency":1
             }),
             None,
@@ -6105,13 +6060,10 @@ async fn manual_model_request_has_priority_over_detection_using_shared_parent_cr
 #[tokio::test]
 async fn manual_request_is_exempt_from_automatic_timestamp_and_same_job_registration_is_idempotent()
 {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
-    harness.mock.set_model_outputs([
-        sample_text("above_99", 0),
-        sample_text("below_99", 0),
-        sample_text("below_99", 1),
-        sample_text("below_99", 2),
-    ]);
+    let harness = Harness::new(sample(0)).await;
+    harness
+        .mock
+        .set_model_outputs([sample(0), sample(0), sample(1), sample(2)]);
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -6147,6 +6099,7 @@ async fn manual_request_is_exempt_from_automatic_timestamp_and_same_job_registra
                 "model_id":"gpt-6-luna",
                 "expected_version":account_version(&live),
                 "request_id":"fixture-manual-cooldown-exemption",
+                "sample_count":3,
                 "concurrency":1
             }),
             None,
@@ -6230,7 +6183,7 @@ async fn manual_request_is_exempt_from_automatic_timestamp_and_same_job_registra
 
 #[tokio::test]
 async fn shared_parent_children_have_independent_automatic_dispatch_records() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let parent = harness.seed_account("apikey", true, json!({})).await;
     let parent_id = integer(&parent["id"]).unwrap();
     let first = harness.seed_shared_child_account(parent_id).await;
@@ -6302,7 +6255,7 @@ async fn shared_parent_children_have_independent_automatic_dispatch_records() {
 
 #[tokio::test]
 async fn queued_cancel_does_not_consume_cooldown_but_dispatched_cancel_survives_restart() {
-    let mut harness = Harness::new(sample_text("above_99", 0)).await;
+    let mut harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let live = harness.runtime().actions.account(id, None).await.unwrap();
@@ -6420,15 +6373,14 @@ async fn queued_cancel_does_not_consume_cooldown_but_dispatched_cancel_survives_
 }
 
 #[tokio::test]
-async fn manual_model_test_never_runs_automatic_disposition_for_a_target_first_group() {
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
-    harness.mock.set_model_outputs([
-        sample_text("automatic_first_group", 0),
-        sample_text("above_99", 0),
-        sample_text("above_99", 2),
-    ]);
+async fn manual_model_test_never_runs_automatic_disposition_for_a_degraded_verdict() {
+    let harness = Harness::new(sample(0)).await;
+    harness
+        .mock
+        .set_model_outputs([sample(0), sample(1), sample(2)]);
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     let account = harness.runtime().actions.account(id, None).await.unwrap();
     let started = harness
@@ -6440,6 +6392,7 @@ async fn manual_model_test_never_runs_automatic_disposition_for_a_target_first_g
                 "model_id":"gpt-6-luna",
                 "expected_version":account_version(&account),
                 "request_id":uuid::Uuid::new_v4().simple().to_string(),
+                "sample_count":3,
                 "concurrency":1
             }),
             None,
@@ -6451,7 +6404,7 @@ async fn manual_model_test_never_runs_automatic_disposition_for_a_target_first_g
         .await;
     assert_eq!(job["trigger_source"], "manual");
     assert_eq!(job["automatic"], false);
-    assert_eq!(job["first_group_prediction"], "gpt-5.6-luna");
+    assert_eq!(job["classification"]["outcome"], "degraded");
     assert!(job["automatic_disposition"].is_null());
     assert_eq!(harness.mock.count("POST", "/v1/responses"), 3);
     assert!(harness
@@ -6481,7 +6434,7 @@ async fn manual_model_test_never_runs_automatic_disposition_for_a_target_first_g
 
 #[tokio::test]
 async fn detection_credits_unknown_or_stale_evidence_does_not_override_fresh_usage_clock() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let now = harness.now();
     let row = harness
         .seed_account(
@@ -6538,7 +6491,7 @@ async fn detection_credits_unknown_or_stale_evidence_does_not_override_fresh_usa
 
 #[tokio::test]
 async fn native_credit_and_usage_evidence_matrix_matches_full_runtime_admission() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let now = harness.now();
     let empty_credits = json!({
         "codex_credits_snapshot":{
@@ -6701,7 +6654,7 @@ async fn native_credit_and_usage_evidence_matrix_matches_full_runtime_admission(
 
 #[tokio::test]
 async fn oauth_recovery_restarts_interval_but_preserves_shared_cooldown() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let now = harness.now();
     let row = harness
         .seed_account("oauth", true, fresh_empty_credits(now))
@@ -6792,7 +6745,7 @@ async fn oauth_recovery_restarts_interval_but_preserves_shared_cooldown() {
 
 #[tokio::test]
 async fn stale_oauth_rejection_is_ignored_but_fresh_rejection_blocks_recheck() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let now = harness.now();
     let row = harness
         .seed_account("oauth", true, fresh_available_credits(now))
@@ -6958,7 +6911,7 @@ impl Harness {
 
 #[tokio::test]
 async fn smart_frequency_tiers_floor_pause_failure_and_restart_do_not_drift() {
-    let mut h = Harness::new(sample_text("above_99", 0)).await;
+    let mut h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     let other = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     h.business_requests(other, 120).await;
@@ -7066,7 +7019,7 @@ async fn smart_frequency_tiers_floor_pause_failure_and_restart_do_not_drift() {
 
 #[tokio::test]
 async fn smart_idle_cancels_waiting_periodic_work_and_pauses_marked_rechecks() {
-    let h = Harness::new(sample_text("above_99", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     h.business_requests(id, 120).await;
     h.smart_detection(id, 5).await;
@@ -7138,7 +7091,7 @@ async fn smart_idle_cancels_waiting_periodic_work_and_pauses_marked_rechecks() {
 
 #[tokio::test]
 async fn smart_settings_survive_restart_and_old_clients_preserve_mode_and_floor() {
-    let mut h = Harness::new(sample_text("above_99", 0)).await;
+    let mut h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     let disabled = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     h.enable_detection(id, 37).await;
@@ -7203,7 +7156,7 @@ async fn smart_settings_survive_restart_and_old_clients_preserve_mode_and_floor(
 
 #[tokio::test]
 async fn smart_dispatch_rechecks_activity_but_allows_started_work_to_complete() {
-    let h = Harness::new(sample_text("above_99", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     h.business_requests(id, 120).await;
     h.smart_detection(id, 5).await;
@@ -7260,15 +7213,14 @@ async fn smart_dispatch_rechecks_activity_but_allows_started_work_to_complete() 
 }
 
 #[tokio::test]
-async fn final_aggregate_disposes_when_first_group_has_no_valid_verdict() {
-    let h = Harness::new(sample_text("automatic_first_group", 0)).await;
-    h.mock.set_model_outputs([
-        "fixture without a fingerprint sample".to_owned(),
-        sample_text("automatic_first_group", 0),
-        sample_text("automatic_first_group", 0),
-    ]);
+async fn an_unscorable_group_blocks_disposition_until_its_retry_completes_the_aggregate() {
+    let h = Harness::new(sample(0)).await;
+    h.sample_three_groups().await;
+    h.mock
+        .set_model_outputs([UNSCORABLE.to_owned(), sample(1), sample(2)]);
     let row = h.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    h.target_sampled_model(id);
     h.enable_detection(id, 1).await;
     h.runtime()
         .detection
@@ -7282,10 +7234,33 @@ async fn final_aggregate_disposes_when_first_group_has_no_valid_verdict() {
         .as_str()
         .unwrap()
         .to_owned();
+    let partial = h.wait_job_terminal(&job_id).await;
+    assert_eq!(partial["status"], "completed");
+    assert_eq!(partial["groups"][0]["status"], "failed");
+    assert_eq!(partial["groups"][0]["retryable"], true);
+    assert_eq!(partial["report"]["prediction"], SAMPLED);
+    assert_eq!(partial["report"]["used_outputs"], 2);
+    assert_eq!(partial["classification"]["outcome"], "unavailable");
+    assert_eq!(partial["automatic_disposition"], Value::Null);
+    h.runtime().detection.tick().await.unwrap();
+    assert_eq!(h.runtime().detection.mark(id).unwrap()["marked"], false);
+    assert_eq!(
+        h.mock
+            .count("POST", &format!("/api/v1/admin/accounts/{id}/schedulable")),
+        0
+    );
+
+    h.advance(300);
+    h.runtime()
+        .tests
+        .retry_failed(&job_id, &uuid::Uuid::new_v4().simple().to_string())
+        .await
+        .unwrap();
     let job = h.wait_job_terminal(&job_id).await;
     assert_eq!(job["status"], "completed");
-    assert_ne!(job["first_group_valid"], true);
-    assert_eq!(job["report"]["prediction"], "gpt-5.6-luna");
+    assert_eq!(h.mock.count("POST", "/v1/responses"), 4);
+    assert_eq!(job["report"]["prediction"], SAMPLED);
+    assert_eq!(job["report"]["used_outputs"], 3);
     assert_eq!(job["automatic_disposition"]["basis"], "aggregate");
     assert_eq!(job["automatic_disposition"]["marked"], true);
     assert_eq!(job["automatic_disposition"]["schedule_verified"], true);
@@ -7298,8 +7273,8 @@ async fn final_aggregate_disposes_when_first_group_has_no_valid_verdict() {
         1
     );
     let summary = sub2ops_server::detection_logs::summary(&job);
-    assert_ne!(summary["first_downgrade"], true);
-    assert_eq!(summary["aggregate_downgrade"], true);
+    assert!(summary["first_downgrade"].is_null());
+    assert_eq!(summary["outcome"], "degraded");
     assert_eq!(summary["disposition"]["basis"], "aggregate");
     let (_, message) = sub2ops_server::detection_dispatch::notification_message(
         &json!({"basis":"aggregate","prediction":"gpt-5.6-luna","first_group_prediction":"fixture-first","marked":true,"schedule_verified":true}),
@@ -7311,7 +7286,7 @@ async fn final_aggregate_disposes_when_first_group_has_no_valid_verdict() {
 
 #[tokio::test]
 async fn verdict_policy_partial_saves_preserve_schedule_and_legacy_clients_preserve_policy() {
-    let h = Harness::new(sample_text("above_99", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let row = h.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     let initial = h.enable_detection(id, 17).await;
@@ -7361,9 +7336,11 @@ async fn verdict_policy_partial_saves_preserve_schedule_and_legacy_clients_prese
 }
 
 #[tokio::test]
-async fn relaxed_modeltrace_waits_for_all_samples_and_only_aggregate_target_disposes() {
-    for target in ["gpt-5.6-luna", "gpt-6-luna"] {
-        let h = Harness::new(sample_text("automatic_first_group", 0)).await;
+async fn relaxed_policy_waits_for_all_samples_and_only_aggregate_target_disposes() {
+    for target in [SAMPLED, "gpt-6-luna"] {
+        let h = Harness::new(sample(0)).await;
+        h.sample_three_groups().await;
+        h.mock.set_model_outputs([sample(0), sample(1), sample(2)]);
         let row = h.seed_account("apikey", true, json!({})).await;
         let id = integer(&row["id"]).unwrap();
         let initial = h.enable_detection(id, 1).await;
@@ -7380,7 +7357,7 @@ async fn relaxed_modeltrace_waits_for_all_samples_and_only_aggregate_target_disp
         assert_eq!(h.mock.count("POST", "/v1/responses"), 3);
         assert_eq!(job["verdict_mode"], "relaxed");
         assert_eq!(job["degraded_model_id"], target);
-        let degraded = target == "gpt-5.6-luna";
+        let degraded = target == SAMPLED;
         assert_eq!(
             job["classification"]["outcome"],
             if degraded { "degraded" } else { "normal" }
@@ -7396,7 +7373,7 @@ async fn relaxed_modeltrace_waits_for_all_samples_and_only_aggregate_target_disp
 
 #[tokio::test]
 async fn policy_change_during_automatic_sampling_keeps_snapshot_and_prevents_stale_disposition() {
-    let h = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     let initial = h.enable_detection(id, 1).await;
     let saved = h
@@ -7404,7 +7381,7 @@ async fn policy_change_during_automatic_sampling_keeps_snapshot_and_prevents_sta
         .detection
         .save_test(
             id,
-            &json!({"expected_version":initial["version"],"verdict_mode":"relaxed"}),
+            &json!({"expected_version":initial["version"],"verdict_mode":"relaxed","degraded_model_id":SAMPLED}),
         )
         .await
         .unwrap();
@@ -7431,6 +7408,7 @@ async fn policy_change_during_automatic_sampling_keeps_snapshot_and_prevents_sta
     gate.release.notify_waiters();
     let finished = h.wait_job_terminal(job["id"].as_str().unwrap()).await;
     assert_eq!(finished["verdict_mode"], "relaxed");
+    assert_eq!(finished["classification"]["outcome"], "degraded");
     assert_ne!(finished["automatic_disposition"]["marked"], true);
     assert_eq!(
         h.mock
@@ -7441,16 +7419,16 @@ async fn policy_change_during_automatic_sampling_keeps_snapshot_and_prevents_sta
 }
 
 #[tokio::test]
-async fn normal_first_group_still_allows_aggregate_degradation_disposition() {
-    let h = Harness::new(sample_text("automatic_first_group", 0)).await;
-    h.mock.set_model_outputs([
-        sample_text("above_99", 2),
-        sample_text("automatic_first_group", 0),
-        sample_text("automatic_first_group", 0),
-    ]);
+async fn one_normal_group_still_allows_aggregate_degradation_disposition() {
+    let h = Harness::new(sample(0)).await;
+    h.mock.set_models(vec![json!({"id":"claude-sonnet-4.6"})]);
+    h.sample_three_groups().await;
+    h.mock
+        .set_model_outputs([opus_sample(), sample(1), sample(2)]);
     let row = h.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
-    h.enable_detection(id, 1).await;
+    h.enable_detection_with_model(id, 1, "claude-sonnet-4.6")
+        .await;
     let job = h
         .runtime()
         .detection
@@ -7458,27 +7436,31 @@ async fn normal_first_group_still_allows_aggregate_degradation_disposition() {
         .await
         .unwrap();
     let job = h.wait_job_terminal(job["id"].as_str().unwrap()).await;
-    assert_eq!(job["first_group_valid"], true);
-    assert!(!sub2ops_server::model_verdict::is_downgrade(
-        "gpt-6-luna",
-        job["first_group_prediction"].as_str().unwrap()
-    ));
+    let predictions = job["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["report"]["prediction"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(predictions, ["claude-opus-4.8", SAMPLED, SAMPLED]);
+    assert_eq!(job["verdict_mode"], "strict");
+    assert_eq!(job["report"]["prediction"], SAMPLED);
     assert_eq!(job["automatic_disposition"]["basis"], "aggregate");
     assert_eq!(job["automatic_disposition"]["schedule_verified"], true);
     h.close().await;
 }
+
 #[tokio::test]
 async fn aggregate_disposition_respects_human_override_and_invalid_analysis() {
     for human in [true, false] {
-        let h = Harness::new(if human {
-            sample_text("automatic_first_group", 0)
-        } else {
-            "fixture invalid".into()
-        })
-        .await;
-        h.mock.set_model_outputs(["fixture invalid".into()]);
+        let h = Harness::new(sample(0)).await;
+        h.sample_three_groups().await;
+        if !human {
+            h.mock.set_model_outputs([UNSCORABLE.to_owned()]);
+        }
         let row = h.seed_account("apikey", true, json!({})).await;
         let id = integer(&row["id"]).unwrap();
+        h.target_sampled_model(id);
         h.enable_detection(id, 1).await;
         let gate = Gate::new();
         if human {
@@ -7491,13 +7473,15 @@ async fn aggregate_disposition_respects_human_override_and_invalid_analysis() {
             .await
             .unwrap();
         if human {
-            tokio::time::timeout(StdDuration::from_secs(8), gate.entered.notified())
-                .await
-                .unwrap();
-            gate.release.notify_one();
-            tokio::time::timeout(StdDuration::from_secs(8), gate.entered.notified())
-                .await
-                .unwrap();
+            // The last group is still open, so only the verdict is left to see the change.
+            for group in 0..3 {
+                tokio::time::timeout(StdDuration::from_secs(8), gate.entered.notified())
+                    .await
+                    .unwrap();
+                if group < 2 {
+                    gate.release.notify_one();
+                }
+            }
             let control = h.runtime().detection.control(id).unwrap();
             h.runtime()
                 .detection
@@ -7506,10 +7490,19 @@ async fn aggregate_disposition_respects_human_override_and_invalid_analysis() {
                     json!({"generation":integer(&control["generation"]).unwrap()+1}),
                 )
                 .unwrap();
-            gate.release.notify_waiters();
+            gate.release.notify_one();
             h.mock.set_model_gate(None);
         }
         let job = h.wait_job_terminal(job["id"].as_str().unwrap()).await;
+        assert_eq!(job["status"], "completed");
+        if human {
+            assert_eq!(job["classification"]["outcome"], "degraded");
+            assert_eq!(job["automatic_disposition"]["status"], "overridden");
+        } else {
+            assert_eq!(job["classification"]["outcome"], "unavailable");
+            assert_eq!(job["automatic_disposition"], Value::Null);
+        }
+        assert_eq!(h.runtime().detection.mark(id).unwrap()["marked"], false);
         assert_ne!(job["automatic_disposition"]["marked"], true);
         assert_eq!(
             h.mock
@@ -7523,9 +7516,10 @@ async fn aggregate_disposition_respects_human_override_and_invalid_analysis() {
 #[tokio::test]
 async fn disposition_notification_caps_retries_at_five_attempts() {
     let delays = [5_i64, 30, 120, 600];
-    let harness = Harness::new(sample_text("automatic_first_group", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
+    harness.target_sampled_model(id);
     harness.enable_detection(id, 1).await;
     harness
         .runtime()
@@ -7585,7 +7579,7 @@ async fn disposition_notification_caps_retries_at_five_attempts() {
 
 #[tokio::test]
 async fn temporary_database_failure_keeps_an_automatic_job_queued() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -7643,7 +7637,7 @@ async fn temporary_database_failure_keeps_an_automatic_job_queued() {
 
 #[tokio::test]
 async fn clue_batch_failure_keeps_completed_acknowledgements_and_unprocessed_events() {
-    let h = Harness::new(sample_text("above_99", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let row = h.seed_account("apikey", false, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     // Detection is disabled, so processing a valid clue records its ignored result.
@@ -7692,7 +7686,7 @@ async fn clue_batch_failure_keeps_completed_acknowledgements_and_unprocessed_eve
 
 #[tokio::test]
 async fn in_lock_guard_read_failure_after_business_conflict_preserves_active_job() {
-    let harness = Harness::new(sample_text("above_99", 0)).await;
+    let harness = Harness::new(sample(0)).await;
     let row = harness.seed_account("apikey", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
     harness.enable_detection(id, 1).await;
@@ -7816,7 +7810,7 @@ async fn in_lock_guard_read_failure_after_business_conflict_preserves_active_job
 
 #[tokio::test]
 async fn smart_frequency_gate_keeps_memory_samples_skips_unchanged_writes_and_survives_restart() {
-    let mut h = Harness::new(sample_text("above_99", 0)).await;
+    let mut h = Harness::new(sample(0)).await;
     let id1 = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     let id2 = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
 
@@ -8013,7 +8007,7 @@ async fn smart_frequency_gate_keeps_memory_samples_skips_unchanged_writes_and_su
 
 #[tokio::test]
 async fn idle_smart_detection_wakes_within_bounded_delay_and_recovers_on_upstream_only_calls() {
-    let h = Harness::new(sample_text("above_99", 0)).await;
+    let h = Harness::new(sample(0)).await;
     let id = integer(&h.seed_account("apikey", true, json!({})).await["id"]).unwrap();
     h.smart_detection(id, 30).await;
 

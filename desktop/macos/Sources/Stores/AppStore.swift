@@ -711,8 +711,9 @@ public final class AppStore {
         if let prefsMap = modelTestPreferences {
             args["modelTestPreferences"] = .object(
                 prefsMap.mapValues { pref in
+                    // The bridge still requires an engine by name, and there is only this one.
                     .object([
-                        "engine": .string(pref.engine),
+                        "engine": .string("lm_detector"),
                         "sample_count": .int(Int64(pref.sample_count)),
                     ])
                 }

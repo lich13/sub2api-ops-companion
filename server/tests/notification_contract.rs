@@ -1,5 +1,3 @@
-#[path = "common/fingerprint_cache.rs"]
-mod fingerprint_cache;
 #[path = "common/harness.rs"]
 mod test_harness;
 
@@ -330,7 +328,6 @@ impl Drop for CaptureServer {
 }
 
 async fn runtime_for(root: &Path, base_url: String, clock: fn() -> DateTime<Utc>) -> Arc<Runtime> {
-    fingerprint_cache::seed(root, clock());
     let config = settings(
         root,
         database_url(),

@@ -550,29 +550,55 @@ public struct BankCompat: Codable, Sendable, Equatable {
 	}
 }
 
-public struct BankVersionReply<AnalyzerVersion: Codable & Equatable & Sendable>: Codable, Sendable, Equatable {
+/// A model the bank tells apart, by the name to show for it.
+public struct BankModel: Codable, Sendable, Equatable {
+	public let id: String
+	public let name: String
+
+	public init(id: String, name: String) {
+		self.id = id
+		self.name = name
+	}
+}
+
+public struct BankVersionReply: Codable, Sendable, Equatable {
 	public let revision: String
 	public let sha256: String
-	public let analyzer_version: AnalyzerVersion
+	public let analyzer_version: String
+	public let built_at: String?
 	public let compat: BankCompat?
 
-	public init(revision: String, sha256: String, analyzer_version: AnalyzerVersion, compat: BankCompat?) {
+	public init(revision: String, sha256: String, analyzer_version: String, built_at: String?, compat: BankCompat?) {
 		self.revision = revision
 		self.sha256 = sha256
 		self.analyzer_version = analyzer_version
+		self.built_at = built_at
 		self.compat = compat
 	}
 }
 
-public struct BankStatusReply<AnalyzerVersion: Codable & Equatable & Sendable>: Codable, Sendable, Equatable {
-	public let version: BankVersionReply<AnalyzerVersion>
+public struct BankStatusReply: Codable, Sendable, Equatable {
+	public let version: BankVersionReply
+	/// `bundled`, or `remote` where an update was downloaded.
 	public let source: String
+	/// `syncing` while an update is under way, otherwise `idle`.
 	public let status: String
+	public let checked_at: String?
+	public let synced_at: String?
+	/// What the last update came to: `updated`, `up-to-date` or `failed`.
+	public let result: String?
+	public let error: String?
+	public let models: [BankModel]?
 
-	public init(version: BankVersionReply<AnalyzerVersion>, source: String, status: String) {
+	public init(version: BankVersionReply, source: String, status: String, checked_at: String?, synced_at: String?, result: String?, error: String?, models: [BankModel]?) {
 		self.version = version
 		self.source = source
 		self.status = status
+		self.checked_at = checked_at
+		self.synced_at = synced_at
+		self.result = result
+		self.error = error
+		self.models = models
 	}
 }
 
@@ -933,11 +959,9 @@ public struct ChoiceRecord: Codable, Sendable, Equatable {
 }
 
 public struct DetectionPlatformSetting: Codable, Sendable, Equatable {
-	public let engine: String
 	public let sample_count: Int
 
-	public init(engine: String, sample_count: Int) {
-		self.engine = engine
+	public init(sample_count: Int) {
 		self.sample_count = sample_count
 	}
 }
@@ -1135,7 +1159,6 @@ public struct DetectionReceipt: Codable, Sendable, Equatable {
 public struct DetectionLogSummary: Codable, Sendable, Equatable {
 	public let verdict_mode: String?
 	public let degraded_model_id: String?
-	public let engine: String?
 	public let sample_count: Int?
 	public let decision: String?
 	public let reason: String?
@@ -1157,10 +1180,9 @@ public struct DetectionLogSummary: Codable, Sendable, Equatable {
 	public let verification: DetectionReceipt?
 	public let restoration: DetectionReceipt?
 
-	public init(verdict_mode: String?, degraded_model_id: String?, engine: String?, sample_count: Int?, decision: String?, reason: String?, prediction_name: String?, classification: DetectionClassificationInfo?, bank_version: FingerprintBankVersion?, group_predictions: [DetectionGroupPredictionItem]?, outcome: String, analysis_available: Bool, first_prediction: String, prediction: String, probability: Double?, first_probability: Double?, used_outputs: Int?, first_downgrade: Bool?, aggregate_downgrade: Bool?, disposition: DetectionReceipt?, recovery: DetectionReceipt?, verification: DetectionReceipt?, restoration: DetectionReceipt?) {
+	public init(verdict_mode: String?, degraded_model_id: String?, sample_count: Int?, decision: String?, reason: String?, prediction_name: String?, classification: DetectionClassificationInfo?, bank_version: FingerprintBankVersion?, group_predictions: [DetectionGroupPredictionItem]?, outcome: String, analysis_available: Bool, first_prediction: String, prediction: String, probability: Double?, first_probability: Double?, used_outputs: Int?, first_downgrade: Bool?, aggregate_downgrade: Bool?, disposition: DetectionReceipt?, recovery: DetectionReceipt?, verification: DetectionReceipt?, restoration: DetectionReceipt?) {
 		self.verdict_mode = verdict_mode
 		self.degraded_model_id = degraded_model_id
-		self.engine = engine
 		self.sample_count = sample_count
 		self.decision = decision
 		self.reason = reason
@@ -1558,7 +1580,6 @@ public struct ModelDetectionReply: Codable, Sendable, Equatable {
 	public let model_source: String
 	public let version: String
 	public let status: String
-	public let engine: String?
 	public let sample_count: Int?
 	public let verdict_mode: String?
 	public let degraded_model_id: String?
@@ -1572,7 +1593,7 @@ public struct ModelDetectionReply: Codable, Sendable, Equatable {
 	public let job_id: String?
 	public let last_result: DetectionResult?
 
-	public init(account_id: Int, enabled: Bool, schedule_mode: ScheduleMode, interval_minutes: Int, min_interval_minutes: Int, effective_interval_minutes: Int?, recent_request_count: Int?, last_automatic_started_at: String?, next_allowed_at: String?, model_id: String, model_override: String?, global_model_id: String, model_source: String, version: String, status: String, engine: String?, sample_count: Int?, verdict_mode: String?, degraded_model_id: String?, generation: Int?, disposition: Disposition?, disposition_notification: NotificationResult?, recheck_recovery: DetectionRecovery?, recovery_notification: NotificationResult?, next_at: String?, reason: String?, job_id: String?, last_result: DetectionResult?) {
+	public init(account_id: Int, enabled: Bool, schedule_mode: ScheduleMode, interval_minutes: Int, min_interval_minutes: Int, effective_interval_minutes: Int?, recent_request_count: Int?, last_automatic_started_at: String?, next_allowed_at: String?, model_id: String, model_override: String?, global_model_id: String, model_source: String, version: String, status: String, sample_count: Int?, verdict_mode: String?, degraded_model_id: String?, generation: Int?, disposition: Disposition?, disposition_notification: NotificationResult?, recheck_recovery: DetectionRecovery?, recovery_notification: NotificationResult?, next_at: String?, reason: String?, job_id: String?, last_result: DetectionResult?) {
 		self.account_id = account_id
 		self.enabled = enabled
 		self.schedule_mode = schedule_mode
@@ -1588,7 +1609,6 @@ public struct ModelDetectionReply: Codable, Sendable, Equatable {
 		self.model_source = model_source
 		self.version = version
 		self.status = status
-		self.engine = engine
 		self.sample_count = sample_count
 		self.verdict_mode = verdict_mode
 		self.degraded_model_id = degraded_model_id
@@ -1618,6 +1638,17 @@ public struct ModelFingerprintCandidateScore: Codable, Sendable, Equatable {
 	}
 }
 
+/// How many integers one sample held, and the fewest it is scored by.
+public struct ModelFingerprintSample: Codable, Sendable, Equatable {
+	public let parsed_numbers: Int
+	public let minimum_numbers: Int
+
+	public init(parsed_numbers: Int, minimum_numbers: Int) {
+		self.parsed_numbers = parsed_numbers
+		self.minimum_numbers = minimum_numbers
+	}
+}
+
 public struct ModelFingerprintReport: Codable, Sendable, Equatable {
 	public let prediction: String?
 	public let prediction_name: String?
@@ -1627,9 +1658,10 @@ public struct ModelFingerprintReport: Codable, Sendable, Equatable {
 	public let merged_class: Bool?
 	public let ranking_score: Double?
 	public let results: [ModelFingerprintCandidateScore]?
+	public let diagnostics: [ModelFingerprintSample]?
 	public let bank_version: FingerprintBankVersion?
 
-	public init(prediction: String?, prediction_name: String?, probability: Double?, used_outputs: Int?, decision: String?, merged_class: Bool?, ranking_score: Double?, results: [ModelFingerprintCandidateScore]?, bank_version: FingerprintBankVersion?) {
+	public init(prediction: String?, prediction_name: String?, probability: Double?, used_outputs: Int?, decision: String?, merged_class: Bool?, ranking_score: Double?, results: [ModelFingerprintCandidateScore]?, diagnostics: [ModelFingerprintSample]?, bank_version: FingerprintBankVersion?) {
 		self.prediction = prediction
 		self.prediction_name = prediction_name
 		self.probability = probability
@@ -1638,6 +1670,7 @@ public struct ModelFingerprintReport: Codable, Sendable, Equatable {
 		self.merged_class = merged_class
 		self.ranking_score = ranking_score
 		self.results = results
+		self.diagnostics = diagnostics
 		self.bank_version = bank_version
 	}
 }
@@ -1723,20 +1756,26 @@ public struct ModelTestGroupDiagnostics: Codable, Sendable, Equatable {
 public struct ModelTestGroupStatus: Codable, Sendable, Equatable {
 	public let index: Int
 	public let status: String
+	/// The integers asked for.
+	public let expected: Int?
 	public let attempts: Int?
 	public let ttft_ms: Double?
 	public let duration_ms: Double?
 	public let error: String?
+	/// What became of the request upstream is not known, and it was not sent again.
+	public let uncertain: Bool?
 	public let report: ModelFingerprintReport?
 	public let diagnostics: ModelTestGroupDiagnostics?
 
-	public init(index: Int, status: String, attempts: Int?, ttft_ms: Double?, duration_ms: Double?, error: String?, report: ModelFingerprintReport?, diagnostics: ModelTestGroupDiagnostics?) {
+	public init(index: Int, status: String, expected: Int?, attempts: Int?, ttft_ms: Double?, duration_ms: Double?, error: String?, uncertain: Bool?, report: ModelFingerprintReport?, diagnostics: ModelTestGroupDiagnostics?) {
 		self.index = index
 		self.status = status
+		self.expected = expected
 		self.attempts = attempts
 		self.ttft_ms = ttft_ms
 		self.duration_ms = duration_ms
 		self.error = error
+		self.uncertain = uncertain
 		self.report = report
 		self.diagnostics = diagnostics
 	}
@@ -1810,7 +1849,6 @@ public struct ModelTestJob: Codable, Sendable, Equatable {
 	public let status: String
 	public let phase: String?
 	public let automatic: Bool?
-	public let engine: String?
 	public let tokenizer_probe: Bool?
 	public let planned_groups: Int?
 	public let completed_groups: Int?
@@ -1833,7 +1871,7 @@ public struct ModelTestJob: Codable, Sendable, Equatable {
 	public let tokenizer: ModelTestTokenizer?
 	public let bank_version: FingerprintBankVersion?
 
-	public init(id: String, account_id: Int?, account_name: String?, requested_model: String?, forwarded_model: String?, returned_models: [String]?, status: String, phase: String?, automatic: Bool?, engine: String?, tokenizer_probe: Bool?, planned_groups: Int?, completed_groups: Int?, valid_groups: Int?, concurrency: Int?, attempts: Int?, duration_ms: Double?, queued_at: String?, started_at: String?, completed_at: String?, completion_reason: String?, verdict_mode: String?, degraded_model_id: String?, can_retry: Bool?, error: String?, groups: [ModelTestGroupStatus]?, report: ModelFingerprintReport?, classification: ModelTestClassification?, automatic_disposition: ModelTestAutomaticDisposition?, tokenizer: ModelTestTokenizer?, bank_version: FingerprintBankVersion?) {
+	public init(id: String, account_id: Int?, account_name: String?, requested_model: String?, forwarded_model: String?, returned_models: [String]?, status: String, phase: String?, automatic: Bool?, tokenizer_probe: Bool?, planned_groups: Int?, completed_groups: Int?, valid_groups: Int?, concurrency: Int?, attempts: Int?, duration_ms: Double?, queued_at: String?, started_at: String?, completed_at: String?, completion_reason: String?, verdict_mode: String?, degraded_model_id: String?, can_retry: Bool?, error: String?, groups: [ModelTestGroupStatus]?, report: ModelFingerprintReport?, classification: ModelTestClassification?, automatic_disposition: ModelTestAutomaticDisposition?, tokenizer: ModelTestTokenizer?, bank_version: FingerprintBankVersion?) {
 		self.id = id
 		self.account_id = account_id
 		self.account_name = account_name
@@ -1843,7 +1881,6 @@ public struct ModelTestJob: Codable, Sendable, Equatable {
 		self.status = status
 		self.phase = phase
 		self.automatic = automatic
-		self.engine = engine
 		self.tokenizer_probe = tokenizer_probe
 		self.planned_groups = planned_groups
 		self.completed_groups = completed_groups

@@ -50,10 +50,27 @@ struct Preferences {
     model_test_preferences: std::collections::BTreeMap<String, ModelTestPreference>,
 }
 
+/// The one detection engine there is.
+const DETECTION_ENGINE: &str = "lm_detector";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ModelTestPreference {
+    /// Written for the sake of earlier builds, always as `DETECTION_ENGINE`:
+    /// they cannot parse a preference file without it, and lose the saved
+    /// connections along with it.
+    #[serde(default)]
     engine: String,
     sample_count: u8,
+}
+
+/// A selection saved by an earlier build may still name the engine since
+/// removed, and one from the interface names none.
+fn normalize_model_test_preferences(
+    selections: &mut std::collections::BTreeMap<String, ModelTestPreference>,
+) {
+    for selection in selections.values_mut() {
+        selection.engine = DETECTION_ENGINE.into();
+    }
 }
 
 fn normalize_record_columns(columns: Vec<String>) -> Vec<String> {
@@ -217,6 +234,7 @@ fn normalize_preferences(mut prefs: Preferences) -> Preferences {
         }
     }
     prefs.connections = deduped;
+    normalize_model_test_preferences(&mut prefs.model_test_preferences);
     if !prefs.base_url.trim().is_empty() {
         if let Ok(normalized) = normalize_base(&prefs.base_url) {
             prefs.base_url = normalized.clone();
@@ -1094,13 +1112,14 @@ async fn preferences(
         }
         prefs.model_test_concurrency = Some(concurrency);
     }
-    if let Some(selections) = model_test_preferences {
-        if selections.values().any(|v| {
-            !matches!(v.engine.as_str(), "modeltrace" | "lm_detector")
-                || !matches!(v.sample_count, 1 | 3)
-        }) {
-            return Err("检测源或采样组数无效".into());
+    if let Some(mut selections) = model_test_preferences {
+        if selections
+            .values()
+            .any(|v| !matches!(v.sample_count, 1 | 3))
+        {
+            return Err("采样组数无效".into());
         }
+        normalize_model_test_preferences(&mut selections);
         prefs.model_test_preferences = selections;
     }
     #[cfg(desktop)]
@@ -1815,6 +1834,23 @@ mod tests {
         assert_eq!(
             restored.model_test_preferences["https://example.invalid:7"].sample_count,
             3
+        );
+    }
+
+    #[test]
+    fn preferences_naming_the_removed_engine_keep_their_choices_and_connections() {
+        let old: Preferences = serde_json::from_str(r#"{"base_url":"https://example.invalid","model_test_preferences":{"https://example.invalid:7":{"engine":"modeltrace","sample_count":3},"https://example.invalid:8":{"sample_count":1}}}"#).unwrap();
+        let saved = serde_json::to_value(normalize_preferences(old)).unwrap();
+        assert_eq!(
+            saved["model_test_preferences"],
+            serde_json::json!({
+                "https://example.invalid:7": {"engine": "lm_detector", "sample_count": 3},
+                "https://example.invalid:8": {"engine": "lm_detector", "sample_count": 1},
+            })
+        );
+        assert_eq!(
+            saved["connections"][0]["base_url"],
+            "https://example.invalid"
         );
     }
 

@@ -193,8 +193,9 @@ routes! {
     EditConfig(section:W) => ["config", section @ ("oauth" | "bark")], Client, [PUT Config Config];
     BarkTest => ["actions", "bark-test"], Client, [POST None Message];
     QuotaRefresh => ["quota-refresh"], Client, [GET None QuotaRefresh, POST None QuotaRefresh];
-    Bank(engine:W) => [engine @ ("modeltrace" | "lm-detector"), "fingerprint-bank"], Client, [GET None Bank];
-    SyncBank(engine:W) => [engine @ ("modeltrace" | "lm-detector"), "fingerprint-bank", "sync"], Client, [POST None Bank];
+    Bank => ["lm-detector", "fingerprint-bank"], Client, [GET None Bank];
+    SyncBank => ["lm-detector", "fingerprint-bank", "sync"], Client, [POST None Bank];
+    RestoreBank => ["lm-detector", "fingerprint-bank", "restore"], Client, [POST None Bank];
     SystemVersion => ["sub2api-system", "version"], Client, [GET None SystemVersion];
     CheckUpdates => ["sub2api-system", "check-updates"], Client, [GET None SystemUpdates];
     SystemUpdate => ["sub2api-system", "update"], Client, [POST None SystemUpdate];

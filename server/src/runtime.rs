@@ -8,7 +8,6 @@ use crate::{
     credit::CreditController,
     db::Database,
     error::{Error, Result},
-    fingerprint_bank::FingerprintBank,
     keepalive::Keepalive,
     model_detection::Detection,
     model_tests::ModelTests,
@@ -213,10 +212,6 @@ impl Runtime {
                 settings.data_dir().join("model-detection-state.json"),
             ),
             (
-                "fingerprints",
-                settings.data_dir().join("modeltrace-bank-state.json"),
-            ),
-            (
                 "templates",
                 settings.data_dir().join("account-templates.json"),
             ),
@@ -293,12 +288,7 @@ impl Runtime {
             budget.clone(),
         );
         monitor.clock = clock.clone();
-        let mut bank = startup(
-            "fingerprints",
-            FingerprintBank::with_clock(settings.clone(), clock.clone()),
-        )?;
-        bank.supervise(actions.supervisor.clone());
-        let mut tests = ModelTests::new(actions.clone(), bank, hooks.clone(), budget.clone());
+        let mut tests = ModelTests::new(actions.clone(), hooks.clone(), budget.clone());
         tests.clock = clock.clone();
         tests.lm_bank.clock = clock.clone();
         let mut capacity = CapacityAlerts::new(db.clone(), &settings);
@@ -676,7 +666,6 @@ impl Runtime {
         startup("priority_orders", self.priorities.recover_startup())?;
         startup("model_tests", self.tests.startup())?;
         startup("lm_detector", self.tests.lm_bank.migrate_bundled())?;
-        startup("fingerprints", self.tests.bank.adopt_bundled())?;
         startup(
             "capacity",
             self.detection.capacity.initialize(self.detection.now()),
@@ -738,15 +727,17 @@ impl Runtime {
                             Ok(())
                         }
                         "bank" => {
-                            let lm = runtime.tests.lm_bank.sync_if_due();
-                            runtime.tests.bank.sync(false).await;
-                            // Both calls evict idle banks; glibc keeps the freed pages in
-                            // its arenas unless asked to hand them back to the kernel.
+                            runtime
+                                .tests
+                                .lm_bank
+                                .evict_idle(crate::lm_detector::IDLE_TTL);
+                            // glibc keeps the freed pages in its arenas unless asked to
+                            // hand them back to the kernel.
                             #[cfg(all(target_os = "linux", target_env = "gnu"))]
                             unsafe {
                                 libc::malloc_trim(0);
                             }
-                            lm
+                            Ok(())
                         }
                         _ => unreachable!(),
                     };
@@ -979,7 +970,6 @@ impl Runtime {
             self.proxies.close(55),
             self.key_quota.close(),
             self.actions.candidates.close(),
-            self.tests.bank.close(55),
             self.tests.lm_bank.close(55),
             background
         );

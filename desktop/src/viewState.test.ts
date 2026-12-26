@@ -36,7 +36,7 @@ const view = (revision: number, accounts: Account[]): ViewState => ({
   preferences: {
     base_url: "https://fixture.invalid",
     model_test_preferences: {
-      "https://fixture.invalid:1": { engine: "lm_detector", sample_count: 1 },
+      "https://fixture.invalid:1": { sample_count: 1 },
     },
   },
   snapshot: {
@@ -58,7 +58,7 @@ describe("mergeIncomingState", () => {
     const prev = view(7, [account(1)]);
     const next = view(7, [account(1)]);
     next.preferences.model_test_preferences = {
-      "https://fixture.invalid:1": { engine: "lm_detector", sample_count: 3 },
+      "https://fixture.invalid:1": { sample_count: 3 },
     };
     const merged = mergeIncomingState(prev, next);
     expect(merged).not.toBe(prev);
