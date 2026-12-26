@@ -844,7 +844,8 @@ export function useSettlementCenter({
       setError("");
     },
     submitConfirm: (memo?: PaymentMemo) => {
-      if (confirmState) void run(() => confirmState.action(memo));
+      if (confirmState)
+        void run(() => confirmState.action(memo), confirmState.message);
     },
   };
 }

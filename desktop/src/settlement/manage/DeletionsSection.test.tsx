@@ -65,9 +65,11 @@ it("names the account before retrying or cancelling and sends the job version", 
   expect(block.confirm.mock.lastCall![0].text).toBe(
     "重新删除账号「账号 failed」（#101）？删除后无法恢复。",
   );
+  expect(block.confirm.mock.lastCall![0].message).toBe("已重新加入删除队列");
   await block.confirm.mock.lastCall![0].action();
   await click(block.button("取消删除", "账号 queued"));
   expect(block.confirm.mock.lastCall![0].text).toContain("（#102）");
+  expect(block.confirm.mock.lastCall![0].message).toBe("已取消删除任务");
   await block.confirm.mock.lastCall![0].action();
   expect(bridge.mock.calls.map((call) => call.slice(0, 3))).toEqual([
     ["POST", "/settlement/account-deletions/1/retry", { version: 3 }],

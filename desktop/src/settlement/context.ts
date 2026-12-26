@@ -30,6 +30,8 @@ export type ConfirmState = {
   text: string;
   action: (memo?: PaymentMemo) => Promise<unknown>;
   payment?: boolean;
+  /** Shown once the write succeeds, instead of the usual note. */
+  message?: string;
 };
 
 export type DetailState =

@@ -22,6 +22,7 @@ export function DeletionsSection() {
         api(`/account-deletions/${job.id}/${action}`, "POST", {
           version: job.version,
         }),
+      message: action === "retry" ? "已重新加入删除队列" : "已取消删除任务",
     });
   return (
     <section className="manage-list" aria-label="账号删除">

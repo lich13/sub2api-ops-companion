@@ -889,7 +889,7 @@ function operationStatus(): OperationStatus {
         covered_from: null,
         covered_until: null,
         last_success_at: null,
-        last_error_code: "unauthorized",
+        last_error_code: "http_401",
         latest_rate: null,
         latest_record_at: null,
         refunds_available: false,

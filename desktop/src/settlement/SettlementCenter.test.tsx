@@ -289,6 +289,16 @@ describe("shared entry points", () => {
     expect(notify).toHaveBeenLastCalledWith("已保存");
     expect(dom.host!.querySelector('[role="dialog"]')).toBeNull();
 
+    await run(() =>
+      settlement().confirm({
+        text: "取消删除账号？",
+        message: "已取消删除任务",
+        action: async () => undefined,
+      }),
+    );
+    await click(button("确认"));
+    expect(notify).toHaveBeenLastCalledWith("已取消删除任务");
+
     bridge.mockRejectedValueOnce(
       new BridgeError({
         code: "http_error",
