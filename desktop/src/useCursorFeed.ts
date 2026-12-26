@@ -17,6 +17,8 @@ type CursorFeedOptions<T, C> = {
   sort?: (a: T, b: T) => number;
   serialize?: boolean;
   onError?: (error: unknown) => void;
+  /** Reads one page, for a list whose reply has another shape. */
+  read?: (path: string) => Promise<CursorPage<T, C>>;
 };
 
 /**
@@ -33,6 +35,7 @@ export function useCursorFeed<T, C extends string | number>({
   sort,
   serialize = false,
   onError,
+  read = (page) => api<CursorPage<T, C>>("GET", page),
 }: CursorFeedOptions<T, C>) {
   const feedKey = scopeKey ? `${connectionKey}:${scopeKey}` : connectionKey;
   const emptyRef = useRef<T[]>([]);
@@ -57,9 +60,19 @@ export function useCursorFeed<T, C extends string | number>({
     keyOf,
     sort,
     onError,
+    read,
   });
   useEffect(() => {
-    latest.current = { active, online, feedKey, path, keyOf, sort, onError };
+    latest.current = {
+      active,
+      online,
+      feedKey,
+      path,
+      keyOf,
+      sort,
+      onError,
+      read,
+    };
   });
 
   const load = useCallback(
@@ -95,8 +108,7 @@ export function useCursorFeed<T, C extends string | number>({
       const execute = async () => {
         if (!valid()) return false;
         try {
-          const response = await api<CursorPage<T, C>>(
-            "GET",
+          const response = await latest.current.read(
             latest.current.path(before),
           );
           if (!valid()) return false;
