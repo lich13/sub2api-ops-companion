@@ -463,6 +463,64 @@ ROUTE_PROBES = [
     RouteProbe("POST", API + "/actions/bark-test"),
 ]
 
+# The settlement admin API as the desktop route table declares it: the member
+# inbox is absent and the three CSV downloads carry dot-free names.
+SETTLEMENT_PREVIEW = "0123456789abcdef0123456789abcdef"
+SETTLEMENT_ROUTES = [
+    ("GET", "/me"),
+    ("GET", "/bootstrap"),
+    ("GET", "/overview"),
+    ("GET", "/catalog"),
+    ("GET", "/history"),
+    ("GET", "/audit"),
+    ("GET", "/audit-export"),
+    ("GET", "/operations/status"),
+    ("GET", "/accounts/state"),
+    ("PUT", "/accounts/4001/free"),
+    ("POST", "/accounts/4001/upgrade-paid"),
+    ("GET", "/account-deletions"),
+    ("POST", "/account-deletions/1/retry"),
+    ("POST", "/account-deletions/1/cancel"),
+    ("GET", "/vendors"),
+    ("POST", "/vendors"),
+    ("POST", "/vendors/1/members"),
+    ("POST", "/vendors/1/renew"),
+    ("POST", "/vendors/1/archive"),
+    ("PATCH", "/vendor-periods/1"),
+    ("POST", "/vendor-periods/1/start-confirm"),
+    ("POST", "/vendor-periods/1/bill-previews"),
+    ("POST", "/vendor-periods/1/bill-confirm"),
+    ("POST", "/vendor-periods/1/void"),
+    ("GET", f"/vendor-periods/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
+    ("POST", "/cycles"),
+    ("GET", "/cycles/1"),
+    ("PATCH", "/cycles/1"),
+    ("GET", "/cycles/1/start-candidate"),
+    ("POST", "/cycles/1/start-confirm"),
+    ("POST", "/cycles/1/bill-previews"),
+    ("POST", "/cycles/1/bill-confirm"),
+    ("GET", f"/cycles/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
+    ("POST", "/previews"),
+    ("GET", "/expenses"),
+    ("POST", "/expenses"),
+    ("GET", "/expenses/1"),
+    ("PATCH", "/expenses/1"),
+    ("POST", "/settlements"),
+    ("POST", "/settlements/1/void"),
+    ("GET", "/netting/balances"),
+    ("GET", "/netting/balances/1/2"),
+    ("GET", "/netting/payments"),
+    ("POST", "/netting/payments"),
+    ("GET", "/netting/payments/1"),
+    ("GET", "/orders"),
+    ("GET", "/orders/1"),
+    ("POST", "/orders/1/actions"),
+]
+ROUTE_PROBES += [
+    RouteProbe(method, API + "/settlement" + path, None if method == "GET" else {})
+    for method, path in SETTLEMENT_ROUTES
+]
+
 
 NOT_COVERED = [
     "manual_operation_queue_completion_and_idempotent_replay",
@@ -537,6 +595,7 @@ class ContractSuite:
         self.case("unknown_route_semantics", self._unknown_route)
         self.case("retired_routes_remain_unavailable", self._retired_routes)
         self.case("all_declared_http_routes_resolve", self._route_inventory)
+        self.case("settlement_admin_routes_report_disabled", self._settlement_admin_disabled)
         self.case("settlement_credentials_internal_route", self._settlement_credentials)
         self.case("external_calls_are_measured", self._external_calls)
 
@@ -830,6 +889,23 @@ class ContractSuite:
                 missing.append({"method": probe.method, "path": probe.path.split("?")[0], "status": response.status})
         require(not missing, f"{len(missing)} declared routes did not resolve under unauthenticated probes")
         return {"declared_routes": len(ROUTE_PROBES), "missing_routes": 0}
+
+    def _settlement_admin_disabled(self) -> dict[str, object]:
+        # This service runs without settlement, so each route answers after authentication.
+        capabilities = self.expect_status("GET", API + "/capabilities", (200,), headers=self.admin_headers())
+        require(capabilities.body.get("settlement") is False,
+                "capabilities must report settlement as disabled")
+        disabled = {"detail": {"code": "settlement_disabled", "message": "结算中心未启用"}}
+        for method, path in SETTLEMENT_ROUTES:
+            response = self.expect_status(method, API + "/settlement" + path, (503,),
+                                          body=None if method == "GET" else {}, headers=self.admin_headers())
+            require(response.body == disabled, f"{method} /settlement{path} lacks the disabled error")
+        for path in ("/inbox", "/inbox/read", "/audit.csv", "/healthz"):
+            self.expect_status("GET", API + "/settlement" + path, (404,), headers=self.admin_headers())
+        refused = self.expect_status("POST", API + "/settlement/previews", (422,), body=[],
+                                     headers=self.admin_headers())
+        require(response_detail_shape(refused.body), "non-object settlement body lacks a structured error")
+        return {"routes": len(SETTLEMENT_ROUTES), "disabled_status": 503, "capability": False}
 
     def _settlement_credentials(self) -> dict[str, object]:
         require(self.database_url is not None and self.service_log is not None,

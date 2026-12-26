@@ -2031,6 +2031,179 @@ mod tests {
         assert!(should_emit_webview_state(&mut last, &view));
     }
 
+    /// Answers one connection per canned reply and returns the raw requests.
+    fn serve(
+        replies: Vec<(&'static str, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, reply) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 8192];
+                loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                        body.len() >= length
+                    });
+                    if complete || read == 0 {
+                        break;
+                    }
+                }
+                requests.push(String::from_utf8(request).unwrap());
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                );
+                // The client stops reading a reply that exceeds its limit.
+                let _ = stream
+                    .write_all(head.as_bytes())
+                    .and_then(|()| stream.write_all(reply.as_bytes()));
+            }
+            requests
+        });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn settlement_requests_cross_the_bridge_with_their_key_files_and_large_replies() {
+        // One MiB above the ordinary 8 MiB reply limit.
+        let rows = "x".repeat(9 * 1024 * 1024);
+        let preview = serde_json::json!({"id":"0123456789abcdef0123456789abcdef","rows":rows});
+        let csv = "\u{feff}记录编号,时间（UTC）\r\n1,2026-01-01T00:00:00Z\r\n";
+        let (base, server) = serve(vec![
+            ("200 OK", preview.to_string()),
+            (
+                "200 OK",
+                serde_json::json!({"file_name":"settlement-audit.csv","content":csv,"debug_field":"hidden"})
+                    .to_string(),
+            ),
+            ("200 OK", preview.to_string()),
+            (
+                "409 Conflict",
+                serde_json::json!({"detail":"周期已修改或已出单，请重新匹配"}).to_string(),
+            ),
+            (
+                "503 Service Unavailable",
+                serde_json::json!({"detail":{"code":"settlement_disabled","message":"结算中心未启用"}})
+                    .to_string(),
+            ),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = runtime();
+        state.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        state.path = dir.path().join("preferences.json");
+        *state.key.lock().await = Some("fixture-admin-key".into());
+        {
+            let mut view = state.view.lock().await;
+            view.online = true;
+            view.preferences.base_url = base;
+        }
+        let call = |method: &str, path: &str, body: Option<Value>, key: Option<&str>| {
+            api_request_with(
+                &state,
+                method.to_owned(),
+                path.to_owned(),
+                body,
+                key.map(str::to_owned),
+            )
+        };
+        let key = "0f0e0d0c-fixture-key";
+        let bill = serde_json::json!({"version":3,"file_name":"bill.csv","csv":"a,b\r\n1,2\r\n"});
+
+        // A bill preview above the ordinary reply limit arrives whole.
+        let imported = call(
+            "POST",
+            "/settlement/cycles/12/bill-previews",
+            Some(bill.clone()),
+            Some(key),
+        )
+        .await
+        .unwrap();
+        let imported: Value = serde_json::from_str(imported.get()).unwrap();
+        assert_eq!(imported, preview);
+
+        // A CSV export arrives as a named text file without unknown fields.
+        let exported = call(
+            "GET",
+            "/settlement/audit-export?from=2026-01-01",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(exported.get()).unwrap(),
+            serde_json::json!({"file_name":"settlement-audit.csv","content":csv})
+        );
+
+        // Other settlement replies keep the ordinary limit.
+        let oversized = call("GET", "/settlement/overview", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(oversized.code, "size");
+
+        // Settlement errors use the existing failure shape.
+        let conflict = call(
+            "POST",
+            "/settlement/settlements",
+            Some(bill.clone()),
+            Some(key),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict.code, "conflict");
+        assert_eq!(conflict.status, Some(409));
+        assert_eq!(conflict.message, "周期已修改或已出单，请重新匹配 [409]");
+        let disabled = call("GET", "/settlement/overview", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(disabled.code, "settlement_disabled");
+        assert_eq!(disabled.status, Some(503));
+        assert_eq!(disabled.message, "结算中心未启用 [503]");
+
+        // Rejected before any request: the server has no reply left to give.
+        let long = "k".repeat(129);
+        for invalid in ["", "two words", "line\nbreak", "键", long.as_str()] {
+            let refused = call("POST", "/settlement/settlements", None, Some(invalid))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.message, "操作编号无效", "{invalid:?}");
+        }
+        for path in ["/settlement/audit.csv", "/settlement/inbox"] {
+            let refused = call("GET", path, None, None).await.unwrap_err();
+            assert_eq!(refused.message, "客户端不允许此操作", "{path}");
+        }
+
+        let requests = server.join().unwrap();
+        let (head, body) = requests[0].split_once("\r\n\r\n").unwrap();
+        let head = head.to_ascii_lowercase();
+        assert!(head
+            .starts_with("post /api/desktop/v1/settlement/cycles/12/bill-previews http/1.1\r\n"));
+        assert!(head.contains(&format!("\r\nidempotency-key: {key}\r\n")));
+        assert!(head.contains("\r\nx-api-key: fixture-admin-key\r\n"));
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), bill);
+        assert!(requests[1].starts_with(
+            "GET /api/desktop/v1/settlement/audit-export?from=2026-01-01 HTTP/1.1\r\n"
+        ));
+        for read in [&requests[1], &requests[2], &requests[4]] {
+            assert!(!read.to_ascii_lowercase().contains("idempotency-key"));
+        }
+        assert!(requests[3]
+            .to_ascii_lowercase()
+            .contains(&format!("\r\nidempotency-key: {key}\r\n")));
+    }
+
     #[test]
     fn settlement_capability_reaches_the_view_state_and_its_broadcast() {
         let mut view = ViewState::default();
