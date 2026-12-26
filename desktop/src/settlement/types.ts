@@ -201,6 +201,7 @@ export type Account = {
   can_settle?: boolean;
   cost_kind?: CostKind;
   cost_warning?: string | null;
+  upstream?: UpstreamSummary;
 };
 export type Overview = {
   vendor_totals?: {
