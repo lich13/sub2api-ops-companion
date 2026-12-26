@@ -58,12 +58,14 @@
   border-bottom: 1px solid var(--line);
 }
 .settlement-segments button {
+  /* Five labels fit a 320px screen side by side. */
   flex: 1 0 auto;
+  min-width: var(--control-h-touch);
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
-  padding: 8px 10px;
+  padding: 8px 5px;
   color: var(--muted);
   font-weight: 500;
 }
@@ -187,7 +189,7 @@
 }
 .settlement-sheet > header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
