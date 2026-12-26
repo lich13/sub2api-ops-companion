@@ -19,10 +19,12 @@ def check(root: Path = ROOT) -> list[str]:
         if actual != version:
             errors.append(f"{source}: release version differs from server/Cargo.toml")
 
-    for file in ("desktop/package.json", "desktop/src-tauri/tauri.conf.json"):
+    for file in ("desktop/package.json", "desktop/src-tauri/tauri.conf.json", "server/settlement/frontend/package.json"):
         same(file, json.loads((root / file).read_text())["version"])
-    same("desktop/src-tauri/Cargo.toml", tomllib.loads((root / "desktop/src-tauri/Cargo.toml").read_text())["package"]["version"])
-    for file, name in (("server/Cargo.lock", "sub2ops-server"), ("desktop/src-tauri/Cargo.lock", "sub2ops")):
+    for file in ("desktop/src-tauri/Cargo.toml", "server/settlement/Cargo.toml", "server/settlement/xtask/Cargo.toml"):
+        same(file, tomllib.loads((root / file).read_text())["package"]["version"])
+    for file, name in (("server/Cargo.lock", "sub2ops-server"), ("server/Cargo.lock", "settlement"),
+                       ("server/Cargo.lock", "settlement-tools"), ("desktop/src-tauri/Cargo.lock", "sub2ops")):
         packages = tomllib.loads((root / file).read_text())["package"]
         own = [package["version"] for package in packages if package["name"] == name and "source" not in package]
         same(file, own[0] if len(own) == 1 else None)

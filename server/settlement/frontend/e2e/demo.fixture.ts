@@ -35,7 +35,9 @@ async function stopProcess(child: ChildProcess) {
 }
 
 async function startDemo(): Promise<DemoServer & { stop: () => Promise<void> }> {
-  const binary = resolve(repoRoot, "target/debug/settlement-tools");
+  const binary =
+    process.env.SETTLEMENT_DEMO_BIN ??
+    resolve(repoRoot, "../target/debug/settlement-tools");
   await access(binary);
 
   const child = spawn(

@@ -116,19 +116,20 @@ def main() -> int:
     parser.add_argument("--postgres-bin-dir")
     parser.add_argument("--test", help="Run one integration test binary")
     parser.add_argument("--lib", action="store_true", help="Run library tests only")
+    parser.add_argument("--settlement", action="store_true", help="Run the settlement crate tests only")
     parser.add_argument("--filter", help="Run matching tests in the selected binary")
     args = parser.parse_args()
     tests = {path.stem for path in (ROOT / "server" / "tests").glob("*.rs")}
-    if args.lib:
-        if args.test:
-            parser.error("--lib cannot be combined with --test")
+    if sum((args.lib, bool(args.test), args.settlement)) > 1:
+        parser.error("--lib, --test and --settlement are mutually exclusive")
+    if args.lib or args.settlement:
         tests = set()
     if args.test:
         if args.test not in tests:
             parser.error("unknown integration test binary")
         tests = {args.test}
-    if args.filter and not args.test and not args.lib:
-        parser.error("--filter requires --lib or one integration test binary")
+    if args.filter and not (args.test or args.lib or args.settlement):
+        parser.error("--filter requires --lib, --settlement or one integration test binary")
     exit_code = 0
     # Darwin's default TMPDIR is long enough to overflow sockaddr_un after
     # adding the isolated scratch directory and a test socket filename.
@@ -144,7 +145,7 @@ def main() -> int:
             suites: list[tuple[list[str], str | None]] = []
             if args.lib:
                 suites.append((["--lib"], None))
-            elif not args.test:
+            elif not args.test and not args.settlement:
                 suites.append((["--lib", "--bins"], None))
             for test in sorted(tests):
                 suites.append((["--test", test], STATEMENT_LOGS.get(test)))
@@ -163,6 +164,14 @@ def main() -> int:
                         exit_code = run_cargo(arguments, database_url, scratch, extra)
                     if exit_code:
                         break
+            if not exit_code and not (args.lib or args.test):
+                # The settlement crate builds without the server's test-only
+                # feature, isolates its own state and runs in parallel.
+                arguments = ["cargo", "test", "--locked", "--offline", "--manifest-path", "server/Cargo.toml", "-p", "settlement"]
+                if args.filter:
+                    arguments += ["--", args.filter]
+                threads = {"RUST_TEST_THREADS": str(os.cpu_count() or 1), "TEST_POSTGRES_URL": postgres.url}
+                exit_code = run_cargo(arguments, postgres.url, scratch, threads)
         finally:
             postgres.close()
     return exit_code

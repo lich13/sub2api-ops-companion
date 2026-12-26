@@ -1,6 +1,6 @@
 {
   "name": "sub2api-settlement",
-  "version": "0.17.0",
+  "version": "0.1.115",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,6 +1,6 @@
 # Companion 服务
 
-Axum／Tokio 提供 HTTP 服务，Reqwest／Rustls 连接 Sub2API 和通知服务，SQLx 使用现有 PostgreSQL 业务表。生产不加载 Python、不转发至旧 Companion，也不创建替代业务表。
+Axum／Tokio 提供 HTTP 服务，Reqwest／Rustls 连接 Sub2API 和通知服务，SQLx 使用现有 PostgreSQL 业务表。生产不加载 Python，也不在 Sub2API 数据库中建表。结算中心（`settlement/`，独立 crate）编入同一进程，账本为数据目录内的 SQLite，说明见 [docs/settlement](../docs/settlement/deploy.md)。
 
 ## 构建与运行
 
@@ -31,6 +31,7 @@ python scripts/check_release_versions.py
 cargo fmt --check --manifest-path server/Cargo.toml
 python scripts/server_test.py
 cargo clippy --locked --manifest-path server/Cargo.toml --all-targets --features test-fixtures -- -D warnings
+cargo clippy --locked --manifest-path server/Cargo.toml -p settlement -p settlement-tools --all-targets -- -D warnings
 cargo build --locked --manifest-path server/Cargo.toml
 python -m unittest discover -s scripts -p test_dependency_audit.py
 python scripts/server_dependency_audit.py
@@ -39,7 +40,7 @@ python scripts/server_http_contract.py --command-json '["server/target/debug/sub
 python scripts/server_mutation_contract.py --command-json '["server/target/debug/sub2ops-server"]'
 ```
 
-`scripts/server_test.py` 支持 `--test <套件>`、`--lib` 和 `--filter <名称>` 缩小范围。`tests/contracts/` 下的固定数据向量覆盖哈希、时间和数值序列化；进程测试覆盖接口、请求次数和未知结果恢复。
+`scripts/server_test.py` 支持 `--test <套件>`、`--lib`、`--settlement` 和 `--filter <名称>` 缩小范围。`tests/contracts/` 下的固定数据向量覆盖哈希、时间和数值序列化；进程测试覆盖接口、请求次数和未知结果恢复。
 
 依赖审计完整扫描两个锁文件，不忽略通告或限定平台，任何漏洞通告都会阻断发布。
 

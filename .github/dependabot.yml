@@ -43,7 +43,7 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: npm
-    directory: /desktop
+    directories: ['/desktop', '/server/settlement/frontend']
     schedule:
       interval: weekly
       day: monday
