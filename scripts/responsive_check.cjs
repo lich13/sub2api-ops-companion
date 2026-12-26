@@ -1499,7 +1499,9 @@ async function settlementChecks(h) {
   await h.allWithin(tabs.getByRole("tab"), "settlement-tab");
   await h.within(surface.getByRole("button", { name: "刷新结算数据", exact: true }), "settlement-refresh");
 
-  async function views(tab, group, labels) {
+  /** `contents` maps each view, in order, to something only its loaded content shows. */
+  async function views(tab, group, contents) {
+    const labels = Object.keys(contents);
     h.phase = `settlement/${tab}`;
     await h.click(tabs.getByRole("tab", { name: tab, exact: true }), "settlement-tab");
     const segments = surface.getByRole("group", { name: group, exact: true });
@@ -1514,15 +1516,102 @@ async function settlementChecks(h) {
       if (await toolbar.count()) {
         await h.allWithin(toolbar.locator("input, select, button"), "settlement-toolbar");
       }
+      await h.within(contents[label], "settlement-view-content", { touch: false, vertical: false });
       await h.layout();
     }
   }
-  await views("管理", "管理视图", ["周期", "全部订单", "操作记录", "账号删除", "运行状态"]);
-  await views("账号成本", "成本类型", ["账号费用", "固定费用"]);
+  const named = (role, name) => surface.getByRole(role, { name, exact: true });
+  const group = named("article", "Codex 团队");
+  const expense = named("article", "代理线路月费");
+  await views("管理", "管理视图", {
+    周期: named("region", "周期").getByRole("article").first(),
+    全部订单: named("region", "账单").getByRole("article").first(),
+    操作记录: named("region", "操作记录").getByRole("article").first(),
+    账号删除: named("region", "账号删除").getByRole("article").first(),
+    运行状态: named("region", "同步状态"),
+  });
+
+  /** Waits for a sheet and its content, then checks that every control in it can be reached. */
+  async function opened(name, content) {
+    const sheet = page.getByRole("dialog", { name, exact: true });
+    await h.within(sheet, "settlement-sheet", { touch: false, scroll: false });
+    await h.visible(sheet.getByText(content, { exact: true }).first(), "settlement-sheet-content");
+    await h.allWithin(sheet.locator("button:visible, select:visible, input:visible:not([type=checkbox])"), "settlement-sheet-control");
+    await h.layout();
+    return sheet;
+  }
+  /** The bar of a settlement sticks over its content, so a control is moved to the middle before it is used. */
+  async function press(root, name, kind) {
+    const button = root.getByRole("button", { name, exact: true });
+    await button.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await h.click(button, kind);
+  }
+  async function closed(sheet, name) {
+    await press(sheet, name, "settlement-sheet-close");
+    await sheet.waitFor({ state: "hidden" });
+  }
+  /** Goes on from a settlement preview to the review that precedes the settlement. */
+  async function reviewed(sheet, total) {
+    await press(sheet, "确认结算", "settlement-review-entry");
+    const review = await opened("确认出单", total);
+    await h.visible(review.getByRole("button", { name: "确认出单", exact: true }), "settlement-review-submit");
+    return review;
+  }
+
+  h.phase = "settlement/detail";
+  await h.click(surface.getByRole("group", { name: "管理视图", exact: true }).getByRole("button", { name: "周期", exact: true }), "settlement-view");
+  await press(named("region", "周期").getByRole("article").first(), "明细", "settlement-detail-entry");
+  await closed(await opened("周期明细", "周期总消费"), "关闭周期明细");
+
+  await views("账号成本", "成本类型", { 账号费用: group, 固定费用: expense });
+  await h.click(surface.getByRole("group", { name: "成本类型", exact: true }).getByRole("button", { name: "账号费用", exact: true }), "settlement-view");
+  const account = surface.locator(".account-costs > li").filter({ hasText: "Claude Max 甲" });
+
+  h.phase = "settlement/cycle-form";
+  await press(account, "修改成本", "settlement-cycle-entry");
+  await closed(await opened("修改周期成本", "Claude Max 甲"), "取消");
+
+  h.phase = "settlement/groups";
+  await h.click(group.getByRole("button", { name: /Codex 团队/ }), "settlement-group-toggle");
+  await press(group, "管理账号组", "settlement-group-entry");
+  const manager = await opened("账号组管理", "Codex 团队");
+  await press(manager, "整组配置", "settlement-group-edit");
+  await closed(await opened("整组配置", "Codex 团队 1 号"), "取消");
+
+  h.phase = "settlement/account-settlement";
+  await press(account, "结算", "settlement-entry");
+  let sheet = await opened("结算预览 · 1 项", "周期总消费");
+  await h.click(sheet.locator(".bill-panel > summary"), "settlement-bill-toggle");
+  const chosen = page.waitForEvent("filechooser");
+  await press(sheet, "选择文件", "settlement-bill-file");
+  await (await chosen).setFiles({ name: "usage-2026-10-claude-max.csv", mimeType: "text/csv", buffer: Buffer.from("time,model,cost\n") });
+  const bill = sheet.getByRole("region", { name: "账单预览结果", exact: true });
+  await h.visible(bill, "settlement-bill-preview");
+  await h.allWithin(bill.getByRole("button"), "settlement-bill-control");
+  await h.state(await sheet.getByRole("button", { name: "确认结算", exact: true }).isDisabled(), "unconfirmed-bill-can-be-settled", sheet);
+  await press(bill, "确认替换成本", "settlement-bill-confirm");
+  await bill.waitFor({ state: "hidden" });
+  await closed(await reviewed(sheet, "本次合计 · 1 项"), "返回");
+  await closed(sheet, "取消");
+
+  h.phase = "settlement/group-settlement";
+  await press(group, "整组结算", "settlement-entry");
+  sheet = await opened("结算预览 · 2 项", "周期总消费");
+  await closed(await reviewed(sheet, "本次合计 · 2 项"), "返回");
+  await closed(sheet, "取消");
+
+  h.phase = "settlement/expense-settlement";
+  await h.click(surface.getByRole("group", { name: "成本类型", exact: true }).getByRole("button", { name: "固定费用", exact: true }), "settlement-view");
+  await press(expense, "结算", "settlement-entry");
+  sheet = await opened("结算预览 · 1 项", "代理线路月费");
+  await press(await reviewed(sheet, "本次合计 · 1 项"), "确认出单", "settlement-submit");
+  await sheet.waitFor({ state: "hidden" });
+  await h.visible(expense.getByText("已结算", { exact: true }), "settlement-list-after-submit");
+  await h.click(page.getByRole("button", { name: "关闭提示", exact: true }), "settlement-toast-close", { touch: false });
 
   h.phase = "settlement/sheet";
   await h.click(surface.getByRole("button", { name: "新增固定费用", exact: true }), "settlement-new-expense");
-  const sheet = page.getByRole("dialog", { name: "新增固定费用", exact: true });
+  sheet = page.getByRole("dialog", { name: "新增固定费用", exact: true });
   await h.within(sheet, "settlement-sheet", { touch: false, scroll: false });
   await h.layout();
   await h.click(sheet.getByRole("button", { name: "关闭新增固定费用", exact: true }), "settlement-sheet-close");
