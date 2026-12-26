@@ -62,6 +62,8 @@ pub struct Runtime {
     pub(crate) proxies: ProxyDiagnostics,
     pub(crate) sub2api_config: crate::sub2api_config::service::Service,
     pub(crate) key_quota: crate::key_quota::Service,
+    /// Set once when settlement is enabled; see `settlement_admin`.
+    pub settlement_admin: OnceLock<Arc<dyn crate::settlement_admin::Admin>>,
     pub slots: TestSlots,
     pub budget: Arc<Semaphore>,
     pub(crate) closing: AtomicBool,
@@ -338,6 +340,7 @@ impl Runtime {
             proxies,
             sub2api_config: Default::default(),
             key_quota,
+            settlement_admin: OnceLock::new(),
             slots,
             budget,
             closing: AtomicBool::new(false),

@@ -6,6 +6,8 @@ pub(super) struct Call<'a> {
     pub key: &'a str,
     pub path: &'a [&'a str],
     pub query: &'a QueryParams,
+    pub raw_query: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
     pub method: &'a Method,
     pub payload: &'a Value,
     pub accepts_gzip: bool,
@@ -41,6 +43,8 @@ impl<'a> Call<'a> {
             runtime: r,
             key,
             query: q,
+            raw_query,
+            idempotency_key,
             path,
             method,
             payload: p,
@@ -61,6 +65,7 @@ impl<'a> Call<'a> {
                 upstream_connection: r.upstream.connection(),
                 key_quota_fast_read: Some(true),
                 operation_long_poll: Some(true),
+                settlement: Some(r.settlement_admin.get().is_some()),
             }),
             Snapshot => Box::pin(async move {
                 match r.snapshot_http(if_none_match, accepts_gzip).await? {
@@ -315,9 +320,94 @@ impl<'a> Call<'a> {
                 }
                 reply!(crate::account_creation::handle(&r.actions, key, path, p, sync).await?)
             }
+            SettlementMe
+            | SettlementBootstrap
+            | SettlementOverview
+            | SettlementCatalog
+            | SettlementHistory
+            | SettlementAudit
+            | SettlementAuditExport
+            | SettlementOperationsStatus
+            | SettlementAccountsState
+            | SettlementAccountFree(_)
+            | SettlementAccountUpgradePaid(_)
+            | SettlementDeletions
+            | SettlementDeletionRetry(_)
+            | SettlementDeletionCancel(_)
+            | SettlementVendors
+            | SettlementVendorMembers(_)
+            | SettlementVendorRenew(_)
+            | SettlementVendorArchive(_)
+            | SettlementVendorPeriod(_)
+            | SettlementVendorStartConfirm(_)
+            | SettlementVendorBillPreviews(_)
+            | SettlementVendorBillConfirm(_)
+            | SettlementVendorPeriodVoid(_)
+            | SettlementVendorUnmatched(_, _)
+            | SettlementCycles
+            | SettlementCycle(_)
+            | SettlementStartCandidate(_)
+            | SettlementCycleStartConfirm(_)
+            | SettlementCycleBillPreviews(_)
+            | SettlementCycleBillConfirm(_)
+            | SettlementCycleUnmatched(_, _)
+            | SettlementPreviews
+            | SettlementExpenses
+            | SettlementExpense(_)
+            | SettlementSettlements
+            | SettlementVoid(_)
+            | SettlementNettingBalances
+            | SettlementNettingPair(_, _)
+            | SettlementNettingPayments
+            | SettlementNettingPayment(_)
+            | SettlementOrders
+            | SettlementOrder(_)
+            | SettlementOrderActions(_) => Box::pin(async move {
+                let call = crate::settlement_admin::AdminCall {
+                    method: method.as_str().to_owned(),
+                    path: crate::settlement_admin::api_path(&path[1..]),
+                    query: raw_query.map(str::to_owned),
+                    idempotency_key: idempotency_key.map(str::to_owned),
+                    body: (method != Method::GET).then(|| p.clone()),
+                };
+                settlement_request(r, call).await
+            }),
         };
         Ok(action)
     }
+}
+
+async fn settlement_request(
+    runtime: &Runtime,
+    call: crate::settlement_admin::AdminCall,
+) -> Result<DispatchReply> {
+    use crate::settlement_admin::AdminReply;
+    let admin = runtime.settlement_admin.get().ok_or_else(|| {
+        Error::new(
+            503,
+            json!({"code":"settlement_disabled","message":"结算中心未启用"}),
+        )
+    })?;
+    let (status, raw) = match admin.call(call).await {
+        AdminReply::Json { status, body } => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            if !status.is_success() {
+                let detail = match &body["detail"] {
+                    detail @ (Value::String(_) | Value::Object(_)) => detail.clone(),
+                    _ => "结算中心未能完成请求".into(),
+                };
+                return Err(Error { status, detail });
+            }
+            (status, serde_json::to_vec(&body)?)
+        }
+        AdminReply::File { file_name, content } => {
+            let content = String::from_utf8(content)
+                .map_err(|_| Error::new(502, "结算中心导出的文件不是 UTF-8 文本"))?;
+            let file = sub2ops_protocol::dto::SettlementFileReply { file_name, content };
+            (StatusCode::OK, serde_json::to_vec(&file)?)
+        }
+    };
+    Ok(DispatchReply::Json(status, raw))
 }
 
 async fn account_models(

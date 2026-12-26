@@ -881,8 +881,9 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 	public let upstream_connection: ConnectionReply
 	public let key_quota_fast_read: Bool?
 	public let operation_long_poll: Bool?
+	public let settlement: Bool?
 
-	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?) {
+	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?, settlement: Bool?) {
 		self.api_version = api_version
 		self.platforms = platforms
 		self.service = service
@@ -892,6 +893,7 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 		self.upstream_connection = upstream_connection
 		self.key_quota_fast_read = key_quota_fast_read
 		self.operation_long_poll = operation_long_poll
+		self.settlement = settlement
 	}
 }
 
@@ -2336,6 +2338,17 @@ public struct SessionImportReply: Codable, Sendable, Equatable {
 		self.failed = failed
 		self.errors = errors
 		self.warnings = warnings
+	}
+}
+
+/// A settlement CSV download, carried as JSON text.
+public struct SettlementFileReply: Codable, Sendable, Equatable {
+	public let file_name: String
+	public let content: String
+
+	public init(file_name: String, content: String) {
+		self.file_name = file_name
+		self.content = content
 	}
 }
 

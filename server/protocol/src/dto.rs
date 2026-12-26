@@ -96,6 +96,16 @@ pub struct CapabilitiesReply {
     pub key_quota_fast_read: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_long_poll: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<bool>,
+}
+
+/// A settlement CSV download, carried as JSON text.
+#[typeshare]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SettlementFileReply {
+    pub file_name: String,
+    pub content: String,
 }
 
 #[typeshare]
