@@ -32,7 +32,8 @@ const ORIGIN: &str = "https://ops.example.invalid";
 const START: &str = "2025-01-01T00:00:00+00:00";
 const END: &str = "2025-02-01T00:00:00+00:00";
 
-/// What settlement reads beyond the shared schema, and two billable accounts.
+/// What settlement reads beyond the shared schema, and two billable accounts
+/// whose addresses settlement refuses (no HTTPS), so nothing is probed.
 const SEED: &str = r#"
 ALTER TABLE users ADD COLUMN role text NOT NULL DEFAULT 'user';
 CREATE TABLE usage_cleanup_tasks (
@@ -45,8 +46,8 @@ INSERT INTO users (id,username,email,role) VALUES
     (1,'fixture-admin','admin@example.invalid','admin'),
     (2,'fixture-member','member@example.invalid','user');
 INSERT INTO accounts (id,name,platform,type,status,credentials,created_at) VALUES
-    (8901,'fixture-first','openai','apikey','active','{"base_url":"https://upstream-a.example.invalid","api_key":"sk-fixture-first"}','2024-12-01T00:00:00Z'),
-    (8902,'fixture-second','openai','apikey','active','{"base_url":"https://upstream-b.example.invalid","api_key":"sk-fixture-second"}','2024-12-01T00:00:00Z');
+    (8901,'fixture-first','openai','apikey','active','{"base_url":"http://upstream-a.example.invalid","api_key":"sk-fixture-first"}','2024-12-01T00:00:00Z'),
+    (8902,'fixture-second','openai','apikey','active','{"base_url":"http://upstream-b.example.invalid","api_key":"sk-fixture-second"}','2024-12-01T00:00:00Z');
 INSERT INTO usage_logs (id,user_id,account_id,request_id,model,total_cost,created_at) VALUES
     (99000,2,8901,'fixture-embedded-0','fixture-model',0.5,'2024-12-31T00:00:00Z'),
     (99001,2,8901,'fixture-embedded-1','fixture-model',1.5,'2025-01-10T00:00:00Z'),
@@ -435,8 +436,21 @@ async fn an_enabled_server_serves_the_web_app_and_the_app_from_one_ledger() {
         .unwrap();
     assert_eq!(me.status(), StatusCode::OK);
 
-    // The App reads and writes the same ledger as the configured administrator.
+    // The credentials are read in this process as soon as the server runs.
     assert_eq!(server.read("/capabilities").await["settlement"], true);
+    let mut companion = Value::Null;
+    for _ in 0..200 {
+        companion =
+            server.read("/settlement/operations/status").await["upstream_companion"].clone();
+        if !companion["last_success_at"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(companion["enabled"], true);
+    assert_eq!(companion["accounts"], 2, "{companion}");
+
+    // The App reads and writes the same ledger as the configured administrator.
     let cycle = server
         .write(
             "/settlement/cycles",
@@ -457,17 +471,12 @@ async fn an_enabled_server_serves_the_web_app_and_the_app_from_one_ledger() {
         .as_str()
         .unwrap()
         .contains("fixture-admin"));
-    let mut companion = Value::Null;
-    for _ in 0..200 {
-        companion =
-            server.read("/settlement/operations/status").await["upstream_companion"].clone();
-        if !companion["last_success_at"].is_null() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(companion["enabled"], true);
-    assert_eq!(companion["accounts"], 2, "{companion}");
+    // Opening the cycle started another discovery round.
+    eventually("discovery of the account with a cycle", || async {
+        let status = server.read("/settlement/operations/status").await;
+        status["upstream_sources"][0]["discovery_error"] == "invalid_base_url"
+    })
+    .await;
 
     // The administrator is checked in the source database on every call.
     sqlx::query("UPDATE users SET role='user' WHERE id=1")

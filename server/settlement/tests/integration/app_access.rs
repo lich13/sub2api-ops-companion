@@ -236,12 +236,23 @@ async fn app_calls_share_the_web_api_and_mark_their_audit_entries() {
         })
         .collect::<Vec<_>>();
     assert_eq!(marks, [Value::Null, json!("app")]);
+    // Both ways of reading the log tell them apart, newest first.
+    let log = s.ok("GET", "audit", Value::Null, "").await;
+    assert_eq!(log["items"][0]["payload"]["via"], "app");
+    assert!(log["items"][1]["payload"].get("via").is_none());
 
     let export = s
         .ok("GET", "audit.csv?action=create_cycle", Value::Null, "")
         .await;
     assert_eq!(export["name"], "settlement-audit.csv");
-    assert!(export["content"].as_str().unwrap().starts_with('\u{feff}'));
+    let content = export["content"].as_str().unwrap();
+    assert!(content.starts_with('\u{feff}'));
+    let marked: Vec<bool> = content
+        .lines()
+        .skip(1)
+        .map(|row| row.contains(r#"""via"":""app"""#))
+        .collect();
+    assert_eq!(marked, [true, false]);
 
     for (method, path, key, status) in [
         ("POST", "cycles", "", 400),
