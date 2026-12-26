@@ -19,11 +19,13 @@ public struct SettlementAccountCostsView: View {
     public nonisolated static let resources: Set<SettlementStore.Resource> = [.overview, .vendors, .accountState]
 
     /// Every column fits the default main window without scrolling.
-    private let nameWidth: CGFloat = 200
-    private let actionWidth: CGFloat = 240
+    private let nameWidth: CGFloat = 204
+    private let actionWidth: CGFloat = 244
     /// 成本 / 垫付人 / 我的分摊 / 周期消费 / 上游 / 状态.
-    private let columnWidths: [CGFloat] = [82, 60, 104, 76, 112, 96]
-    private let columnSpacing: CGFloat = 10
+    private let columnWidths: [CGFloat] = [82, 60, 100, 76, 112, 96]
+    private let columnSpacing = SettlementLayout.columnSpacing
+    /// Cell edge next to a column line.
+    private let cellInset: CGFloat = 10
 
     public init(store: AppStore, settlement: SettlementStore, active: Bool) {
         self.store = store
@@ -135,21 +137,21 @@ public struct SettlementAccountCostsView: View {
     // MARK: - Table
 
     private var middleWidth: CGFloat {
-        let content = columnWidths.reduce(0, +) + columnSpacing * CGFloat(columnWidths.count - 1) + 20
+        let content = columnWidths.reduce(0, +) + columnSpacing * CGFloat(columnWidths.count - 1) + cellInset * 2
         return max(content, viewportWidth - nameWidth - actionWidth - 2)
     }
 
     /// Spare width goes to the columns, so the table never ends in a gap.
     private func width(_ column: Int) -> CGFloat {
         let content = columnWidths.reduce(0, +)
-        let spare = middleWidth - 20 - columnSpacing * CGFloat(columnWidths.count - 1) - content
+        let spare = middleWidth - cellInset * 2 - columnSpacing * CGFloat(columnWidths.count - 1) - content
         return columnWidths[column] + (spare * columnWidths[column] / content).rounded(.down)
     }
 
     private func table(_ rows: [SettlementAccount], selected: Set<Int>, selectable: Set<Int>) -> some View {
         // The columns are separate stacks, so each row takes its height from the same function.
         HStack(alignment: .top, spacing: 0) {
-            column(rows, selected, width: nameWidth) {
+            column(rows, selected, width: nameWidth, leading: SettlementLayout.rowInset) {
                 nameHeader(selected: selected, selectable: selectable)
             } cell: {
                 nameCell($0, selected: selected)
@@ -160,8 +162,9 @@ public struct SettlementAccountCostsView: View {
             }
             .focusEffectDisabled()
             Rectangle().fill(DS.line).frame(width: 1)
-            column(rows, selected, width: actionWidth) {
-                header("操作", width: actionWidth - 20)
+            column(rows, selected, width: actionWidth, trailing: SettlementLayout.rowInset) {
+                header("操作", width: 60)
+                    .padding(.leading, SettlementLayout.actionTitleInset)
             } cell: {
                 actionCell($0)
             }
@@ -172,18 +175,21 @@ public struct SettlementAccountCostsView: View {
         _ rows: [SettlementAccount],
         _ selected: Set<Int>,
         width: CGFloat,
+        leading: CGFloat? = nil,
+        trailing: CGFloat? = nil,
         @ViewBuilder header: () -> Header,
         cell: @escaping (SettlementAccount) -> Cell
     ) -> some View {
-        VStack(spacing: 0) {
+        let insets = EdgeInsets(top: 0, leading: leading ?? cellInset, bottom: 0, trailing: trailing ?? cellInset)
+        return VStack(spacing: 0) {
             header()
-                .padding(.horizontal, 10)
+                .padding(insets)
                 .frame(width: width, height: DS.tableHeaderHeight, alignment: .leading)
                 .background(DS.surfaceSubtle)
             ForEach(rows) { account in
                 Rectangle().fill(DS.hairline).frame(height: 1)
                 cell(account)
-                    .padding(.horizontal, 10)
+                    .padding(insets)
                     .frame(width: width, height: SettlementAccountCosts.rowHeight(account), alignment: .leading)
                     .background(account.cycle.map { selected.contains($0.id) } == true ? DS.accentBg : DS.surface)
             }
@@ -209,7 +215,7 @@ public struct SettlementAccountCostsView: View {
                 ticked = allTicked ? selected.subtracting(selectable) : selected.union(selectable)
             }
             .frame(width: 18, alignment: .leading)
-            header("账号 / 周期", width: nameWidth - 46)
+            header("账号 / 周期", width: nameWidth - 50)
         }
     }
 
@@ -329,7 +335,7 @@ public struct SettlementAccountCostsView: View {
 
     private func actionCell(_ account: SettlementAccount) -> some View {
         let actions = SettlementAccountCosts.actions(account)
-        return HStack(spacing: 2) {
+        return HStack(spacing: SettlementLayout.actionSpacing) {
             if actions.confirmStart, let cycle = account.cycle {
                 action("确认起点", account) {
                     SettlementCycleDialogs.presentStart(
@@ -500,7 +506,7 @@ public enum SettlementCycleDialogs {
             facts: [
                 SettlementFact(
                     label: "周期",
-                    value: "\(SettlementFormat.time(cycle.start)) — \(SettlementFormat.time(cycle.end))"
+                    value: SettlementFormat.period(cycle.start, cycle.end)
                 ),
                 SettlementFact(
                     label: "成本",

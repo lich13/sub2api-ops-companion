@@ -31,11 +31,12 @@ struct SettlementAccountGroupsView: View {
 
     private func group(_ item: SettlementGroupItem) -> some View {
         let isExpanded = expanded.contains(item.id)
+        let isSelected = item.cycleIds.contains(where: selected.contains)
         let settleBlock = SettlementGroupRules.settleBlock(item.period)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 LinearCheckbox(
-                    isChecked: item.cycleIds.contains(where: selected.contains),
+                    isChecked: isSelected,
                     accessibilityTitle: "选择账号组 \(item.vendor.name)",
                     disabled: settleBlock != nil
                 ) { onToggle(item.cycleIds) }
@@ -55,12 +56,14 @@ struct SettlementAccountGroupsView: View {
                     entries: menu(item)
                 )
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, SettlementLayout.rowInset)
             .padding(.vertical, 10)
 
             if let warning = SettlementGroupRules.warning(item, accounts: accounts) {
                 SettlementNotice(warning, tone: .warning)
-                    .padding(.horizontal, 14)
+                    // Under the group name, past the checkbox and the chevron.
+                    .padding(.leading, 61)
+                    .padding(.trailing, SettlementLayout.rowInset)
                     .padding(.bottom, 10)
             }
 
@@ -68,6 +71,7 @@ struct SettlementAccountGroupsView: View {
                 details(item)
             }
         }
+        .background(isSelected ? DS.accentBg : DS.clear)
     }
 
     private func summary(_ item: SettlementGroupItem, isExpanded: Bool) -> some View {
@@ -115,8 +119,7 @@ struct SettlementAccountGroupsView: View {
     private func subtitle(_ item: SettlementGroupItem) -> String {
         let count = "\(item.members.count) 个账号"
         guard let period = item.period else { return "\(count) · 已结算／待续费" }
-        let start = SettlementFormat.time(period.start)
-        return period.end == nil ? "\(count) · \(start) 起" : "\(count) · \(start) — \(SettlementFormat.time(period.end))"
+        return "\(count) · \(SettlementFormat.period(period.start, period.end))"
     }
 
     private func creditor(_ item: SettlementGroupItem) -> String {
@@ -182,7 +185,7 @@ struct SettlementAccountGroupsView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if let basis = SettlementGroupRules.basis(item, accounts: accounts) {
                 SettlementFactsView(facts: SettlementGroupRules.basisFacts(basis, period: item.period))
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, SettlementLayout.rowInset)
                     .padding(.vertical, 8)
             }
             memberHeader(open: item.period != nil)
@@ -190,7 +193,7 @@ struct SettlementAccountGroupsView: View {
                 Text("无存续成员")
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, SettlementLayout.rowInset)
                     .padding(.vertical, 10)
             }
             ForEach(rows) { row in
@@ -214,7 +217,7 @@ struct SettlementAccountGroupsView: View {
             detail.frame(width: 44, alignment: .trailing)
         }
         .lineLimit(1)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, SettlementLayout.rowInset)
     }
 
     private func memberHeader(open: Bool) -> some View {

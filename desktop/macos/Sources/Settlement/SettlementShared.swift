@@ -214,6 +214,16 @@ struct SettlementFactRow: View {
 
 // MARK: - Lists
 
+/// Distances the rows of the page share.
+enum SettlementLayout {
+    /// Edge of a list or table to its content.
+    static let rowInset: CGFloat = 14
+    static let columnSpacing: CGFloat = 16
+    static let actionSpacing: CGFloat = 4
+    /// Inset of the title in a compact ghost button; 操作 starts above the first title, not above the button.
+    static let actionTitleInset: CGFloat = 7
+}
+
 enum SettlementSearch {
     /// Case-insensitive match of a trimmed query against the searchable text of a row.
     nonisolated static func matches(_ text: String, query: String) -> Bool {
@@ -304,7 +314,7 @@ struct SettlementList<Item: Identifiable, Header: View, Row: View>: View {
                 header
                     .font(DS.fontTableHeader)
                     .foregroundStyle(DS.muted)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, SettlementLayout.rowInset)
                     .frame(height: DS.tableHeaderHeight)
                     .background(DS.surfaceSubtle)
                 Rectangle().fill(DS.line).frame(height: 1)
@@ -330,7 +340,7 @@ private struct SettlementListRow<Content: View>: View {
 
     var body: some View {
         content
-            .padding(.horizontal, 14)
+            .padding(.horizontal, SettlementLayout.rowInset)
             .padding(.vertical, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(hovered ? DS.rowHover : DS.clear)

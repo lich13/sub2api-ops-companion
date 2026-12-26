@@ -83,7 +83,7 @@ public struct SettlementDeletionsView: View {
     }
 
     private func row(_ job: SettlementDeletionJob) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(verbatim: job.account_name)
@@ -103,7 +103,7 @@ public struct SettlementDeletionsView: View {
                 .font(DS.fontCompact)
                 .monospacedDigit()
                 .foregroundStyle(DS.muted)
-            HStack(spacing: 6) {
+            HStack(spacing: SettlementLayout.actionSpacing) {
                 ForEach(Self.actions(for: job), id: \.self) { action in
                     Button(action.label) { confirm(action, job: job) }
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))

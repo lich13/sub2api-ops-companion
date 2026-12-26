@@ -150,7 +150,7 @@ struct SettlementCycleTests {
         #expect(Costs.ownAmount(paid, syncError: nil) == "¥37.50" && Costs.ownDetail(paid) == "37.50% · 自行承担")
         #expect(Costs.ownAmount(paid, syncError: "同步失败") == "—", "live figures are not shown as final while sync fails")
         paid.mine = try Kit.decode(SettlementFixtures.sharePending)
-        #expect(Costs.ownAmount(paid, syncError: nil) == "待定" && Costs.ownDetail(paid) == "待定")
+        #expect(Costs.ownAmount(paid, syncError: nil) == "待定" && Costs.ownDetail(paid) == nil)
 
         let broken = try account(105)
         #expect(Costs.ownAmount(broken, syncError: nil) == "—" && Costs.ownDetail(broken) == nil)
@@ -474,7 +474,7 @@ struct SettlementCycleTests {
         cycle.billable_cost_fen = 9_800
         let request = try #require(SettlementCycleDialogs.voidRequest(cycle))
         #expect(request.message == "作废「示例账号 101」本次结算，并恢复为待重算周期")
-        #expect(lines(request.facts) == ["周期 2026-02-01 08:00:00 — 2026-03-01 08:00:00", "成本 ¥98.00"])
+        #expect(lines(request.facts) == ["周期 2026-02-01\u{A0}08:00:00\u{A0}— 2026-03-01\u{A0}08:00:00", "成本 ¥98.00"])
         #expect(request.path == "/settlements/501/void" && request.body.isEmpty)
     }
 }

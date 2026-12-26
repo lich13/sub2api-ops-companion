@@ -208,6 +208,8 @@ struct SettlementTests {
         #expect(SettlementFormat.time(nil) == "进行中")
         #expect(SettlementFormat.time("", empty: "—") == "—")
         #expect(SettlementFormat.time("not a time") == "时间未知")
+        #expect(SettlementFormat.period("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z") == "2026-02-01\u{A0}08:00:00\u{A0}— 2026-03-01\u{A0}08:00:00")
+        #expect(SettlementFormat.period("2026-02-01T00:00:00Z", nil) == "2026-02-01\u{A0}08:00:00\u{A0}起")
         #expect(SettlementFormat.inputTime("2026-02-01T00:00:00.000000+00:00") == "2026-02-01 08:00:00")
         #expect(SettlementFormat.inputTime(nil) == "")
         #expect(try SettlementFormat.isoFromInput("2026-02-01 08:00:00") == "2026-02-01T00:00:00Z")

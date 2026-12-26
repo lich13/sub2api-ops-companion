@@ -230,7 +230,7 @@ public struct SettlementOrdersView: View {
         status: SettlementStatusLabel,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
                     .font(DS.fontBodySemibold)
@@ -251,7 +251,7 @@ public struct SettlementOrdersView: View {
                     .foregroundStyle(DS.ink)
                 status
             }
-            HStack(spacing: 6) { actions() }
+            HStack(spacing: SettlementLayout.actionSpacing) { actions() }
                 .frame(width: 168, alignment: .trailing)
         }
     }
@@ -281,7 +281,7 @@ public struct SettlementOrdersView: View {
     }
 
     private func rawOrderRow(_ order: SettlementOrder) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: order.account_name)
                     .font(DS.fontCompactSemibold)

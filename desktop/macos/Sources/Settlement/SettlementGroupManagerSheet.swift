@@ -296,7 +296,6 @@ struct SettlementGroupManagerSheet: View {
             bill = target.map {
                 SettlementGroupBillModel(period: $0, cycles: $0.members ?? [], end: billEnd, settlement: settlement)
             }
-            bill?.expanded = true
             block = SettlementGroupRules.billBlock(target)
         }
         errorText = block ?? ""
@@ -492,16 +491,16 @@ struct SettlementGroupManagerSheet: View {
     }
 
     private func range(_ item: SettlementVendorPeriod) -> String {
-        let start = SettlementFormat.time(item.start)
-        return item.end == nil ? "\(start) 起" : "\(start) — \(SettlementFormat.time(item.end))"
+        SettlementFormat.period(item.start, item.end)
     }
 
-    private func people(_ item: SettlementVendorPeriod) -> String {
-        "垫付人 \(item.creditor_name ?? settlement.userName(item.creditor_id)) · \(item.members?.count ?? 0) 个账号"
+    private func creditor(_ item: SettlementVendorPeriod) -> String {
+        item.creditor_name ?? settlement.userName(item.creditor_id)
     }
 
     private func facts(_ item: SettlementVendorPeriod) -> String {
-        people(item) + (SettlementGroupRules.hasSavedBasis(item) ? " · 已设账单依据" : "")
+        "垫付人 \(creditor(item)) · \(item.members?.count ?? 0) 个账号"
+            + (SettlementGroupRules.hasSavedBasis(item) ? " · 已设账单依据" : "")
     }
 
     private func memberNames(_ vendor: SettlementVendor) -> String {
@@ -628,7 +627,7 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func billStep(_ target: SettlementVendorPeriod?) -> some View {
         if let target {
-            SettlementNotice("\(range(target)) · \(people(target))", tone: .hint)
+            SettlementNotice("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))", tone: .hint)
             // Half-typed text is not an end time yet and leaves the draft as it is.
             let end = try? SettlementGroupDraft.instant(timeText, saved: billEnd)
             SettlementField("结束时间（北京时间）") {
@@ -641,7 +640,7 @@ struct SettlementGroupManagerSheet: View {
             }
             if let bill {
                 // Confirming re-reads `settlement.vendors`, which reloads this dialog.
-                SettlementGroupBillPanel(model: bill, disabled: !online) {}
+                SettlementGroupBillFields(model: bill, disabled: !online) {}
                     .onChange(of: target) { _, next in bill.sync(period: next, cycles: next.members ?? [], end: end) }
                     .onChange(of: end) { _, next in bill.sync(period: target, cycles: target.members ?? [], end: next) }
             }
@@ -652,11 +651,15 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func voidStep(_ target: SettlementVendorPeriod?) -> some View {
         if let target {
-            Text("作废「\(target.name)」整组结算？待处理删号将取消，已归档空组将自动恢复。")
-                .font(DS.fontBody)
-                .foregroundStyle(DS.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            SettlementNotice("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))", tone: .hint)
+            SettlementConfirmMessage(
+                message: "作废「\(target.name)」整组结算？待处理删号将取消，已归档空组将自动恢复。",
+                facts: [
+                    SettlementFact(label: "周期", value: range(target)),
+                    SettlementFact(label: "成本", value: SettlementFormat.money(target.cost_fen)),
+                    SettlementFact(label: "垫付人", value: creditor(target)),
+                    SettlementFact(label: "账号", value: "\(target.members?.count ?? 0) 个"),
+                ]
+            )
             SettlementNotice("已报已付或结清的账目无法作废。", tone: .hint)
             if let shownVersion, shownVersion != target.version {
                 SettlementNotice("账期已更新，请核对后再确认。", tone: .warning)
@@ -668,12 +671,17 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func archiveStep(_ target: SettlementVendor?) -> some View {
         if let target {
-            Text("归档「\(target.name)」？组内账号将恢复为待配置，历史账目保留。")
-                .font(DS.fontBody)
-                .foregroundStyle(DS.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            SettlementNotice("释放成员：\(memberNames(target))", tone: .hint)
-            SettlementNotice("上期总成本 \(SettlementFormat.money(target.periods.first?.cost_fen ?? target.cost_fen)) · 共 \(target.periods.count) 期账目", tone: .hint)
+            SettlementConfirmMessage(
+                message: "归档「\(target.name)」？组内账号将恢复为待配置，历史账目保留。",
+                facts: [
+                    SettlementFact(label: "释放成员", value: memberNames(target)),
+                    SettlementFact(
+                        label: "上期总成本",
+                        value: SettlementFormat.money(target.periods.first?.cost_fen ?? target.cost_fen)
+                    ),
+                    SettlementFact(label: "账目", value: "\(target.periods.count) 期"),
+                ]
+            )
         }
         blockLine(target.map { SettlementGroupRules.archiveBlock($0) } ?? "账号组状态已变化，请刷新重试")
     }

@@ -199,7 +199,7 @@ struct SettlementAllocationView: View {
                 let upstream = SettlementAllocationText.upstream(of: calculation)
                 SettlementAmountHeader(
                     title: name ?? calculation.cycle.name,
-                    detail: "\(SettlementFormat.time(calculation.cycle.start)) — \(SettlementFormat.time(calculation.end))",
+                    detail: SettlementFormat.period(calculation.cycle.start, calculation.end),
                     amount: SettlementAllocationText.amount(calculation)
                 )
                 SettlementFactsView(facts: SettlementAllocationText.usageFacts(calculation))

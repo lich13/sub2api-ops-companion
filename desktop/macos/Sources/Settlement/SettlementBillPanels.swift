@@ -220,11 +220,9 @@ private struct SettlementUnmatchedExportButton: View {
 struct SettlementGroupBillPanel: View {
     var model: SettlementGroupBillModel
     var disabled: Bool
-    /// Runs after the start or the basis changed and the affected resources were re-read.
     var onConfirmed: @MainActor () -> Void
 
     var body: some View {
-        let locked = disabled || model.busy
         SettlementBillFrame(
             title: "\(model.period.name) · 上游账单 / 补计（可选）",
             detail: "\(model.hasSavedBasis ? "已设账单依据" : "默认按本地消费分摊")"
@@ -232,6 +230,21 @@ struct SettlementGroupBillPanel: View {
             expanded: model.expanded,
             toggle: { model.expanded.toggle() }
         ) {
+            SettlementGroupBillFields(model: model, disabled: disabled, onConfirmed: onConfirmed)
+        }
+    }
+}
+
+/// The panel without its foldable frame, for the dialog that shows nothing else.
+struct SettlementGroupBillFields: View {
+    var model: SettlementGroupBillModel
+    var disabled: Bool
+    /// Runs after the start or the basis changed and the affected resources were re-read.
+    var onConfirmed: @MainActor () -> Void
+
+    var body: some View {
+        let locked = disabled || model.busy
+        VStack(alignment: .leading, spacing: 12) {
             if !model.startConfirmed {
                 HStack(alignment: .bottom, spacing: 10) {
                     SettlementField("确认共同起点（北京时间）") {

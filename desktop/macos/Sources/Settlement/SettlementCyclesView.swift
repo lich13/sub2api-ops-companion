@@ -18,7 +18,7 @@ public struct SettlementCyclesView: View {
     private static let costWidth: CGFloat = 92
     private static let creditorWidth: CGFloat = 72
     private static let statusWidth: CGFloat = 88
-    private static let actionWidth: CGFloat = 176
+    private static let actionWidth: CGFloat = 180
 
     public init(store: AppStore, settlement: SettlementStore, active: Bool) {
         self.store = store
@@ -91,11 +91,9 @@ public struct SettlementCyclesView: View {
             ?? cycle.vendor_period_version
     }
 
-    /// `[组名 · ]开始 — 结束`; each timestamp stays on one line when the text wraps.
+    /// The period, after the name of the account group it belongs to.
     nonisolated static func periodText(_ cycle: SettlementCycle) -> String {
-        let start = SettlementFormat.time(cycle.start).replacingOccurrences(of: " ", with: "\u{A0}")
-        let end = SettlementFormat.time(cycle.end).replacingOccurrences(of: " ", with: "\u{A0}")
-        let period = "\(start)\u{A0}— \(end)"
+        let period = SettlementFormat.period(cycle.start, cycle.end)
         return cycle.vendor_period_name.map { "\($0) · \(period)" } ?? period
     }
 
@@ -124,17 +122,19 @@ public struct SettlementCyclesView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             Text("账号 / 周期").frame(maxWidth: .infinity, alignment: .leading)
             Text("成本").frame(width: Self.costWidth, alignment: .trailing)
             Text("垫付人").frame(width: Self.creditorWidth, alignment: .leading)
             Text("状态").frame(width: Self.statusWidth, alignment: .leading)
-            Text("操作").frame(width: Self.actionWidth, alignment: .leading)
+            Text("操作")
+                .padding(.leading, SettlementLayout.actionTitleInset)
+                .frame(width: Self.actionWidth, alignment: .leading)
         }
     }
 
     private func row(_ cycle: SettlementCycle, actions: [Action]) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: cycle.name)
                     .font(DS.fontBodySemibold)
@@ -182,7 +182,7 @@ public struct SettlementCyclesView: View {
             }
             .frame(width: Self.statusWidth, alignment: .leading)
 
-            HStack(spacing: 2) {
+            HStack(spacing: SettlementLayout.actionSpacing) {
                 ForEach(actions, id: \.self) { action in
                     Button(action.label) { perform(action, on: cycle) }
                         .buttonStyle(LinearButtonStyle(variant: Self.variant(action), compact: true))

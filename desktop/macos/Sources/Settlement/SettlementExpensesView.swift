@@ -40,7 +40,7 @@ public struct SettlementExpensesView: View {
     private func row(_ item: SettlementExpenseCalculation) -> some View {
         let expense = item.expense
         let actions = SettlementExpenseRules.actions(item)
-        return HStack(spacing: 12) {
+        return HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(expense.name)
                     .font(DS.fontBodySemibold)
@@ -67,7 +67,7 @@ public struct SettlementExpensesView: View {
             SettlementStatusLabel(expense.status ?? "open")
                 .frame(width: 70, alignment: .leading)
 
-            HStack(spacing: 2) {
+            HStack(spacing: SettlementLayout.actionSpacing) {
                 ForEach(actions, id: \.self) { action in
                     button(action, item: item)
                 }

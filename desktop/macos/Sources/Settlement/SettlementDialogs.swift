@@ -326,6 +326,28 @@ struct SettlementConfirmRequest: Equatable {
     var body: [String: JSONValue]
 }
 
+/// The question of a confirmation above the figures of what it acts on.
+struct SettlementConfirmMessage: View {
+    var message: String
+    var facts: [SettlementFact]
+
+    var body: some View {
+        Text(verbatim: message)
+            .font(DS.fontBodyMedium)
+            .foregroundStyle(DS.ink)
+            .fixedSize(horizontal: false, vertical: true)
+        if !facts.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
+                    SettlementFactRow(fact.label, fact.value)
+                }
+            }
+            .padding(12)
+            .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
+        }
+    }
+}
+
 /// Confirms one write on an order, a deletion job or a settled record.
 ///
 /// `request` is evaluated on every render, so the re-read after a conflict replaces the figures
@@ -379,11 +401,7 @@ struct SettlementConfirmSheet: View {
             onClose: onClose
         ) {
             if let current {
-                Text(verbatim: current.message)
-                    .font(DS.fontBodyMedium)
-                    .foregroundStyle(DS.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !current.facts.isEmpty { factRows(current.facts) }
+                SettlementConfirmMessage(message: current.message, facts: current.facts)
             } else {
                 Text("该项已处理或已变化，无需再确认")
                     .font(DS.fontBody)
@@ -401,16 +419,6 @@ struct SettlementConfirmSheet: View {
             .buttonStyle(LinearButtonStyle(variant: destructive ? .solidDanger : .primary))
             .disabled(busy || current == nil || memoError != nil || !store.state.online)
         }
-    }
-
-    private func factRows(_ facts: [SettlementFact]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { _, fact in
-                SettlementFactRow(fact.label, fact.value)
-            }
-        }
-        .padding(12)
-        .linearSurface(.flat, radius: DS.panelRadius, background: DS.surfaceSubtle)
     }
 
     @ViewBuilder

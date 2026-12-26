@@ -81,8 +81,8 @@ struct SettlementManageTests {
         #expect(SettlementCyclesView.periodVersion(for: stale, vendors: vendors) == 2)
         #expect(SettlementCyclesView.periodVersion(for: stale, vendors: []) == 1)
 
-        #expect(SettlementCyclesView.periodText(cycles[0]) == "2026-02-01\u{A0}08:00:00\u{A0}— 进行中")
-        #expect(SettlementCyclesView.periodText(member) == "示例账号组 · 2026-02-01\u{A0}08:00:00\u{A0}— 进行中")
+        #expect(SettlementCyclesView.periodText(cycles[0]) == "2026-02-01\u{A0}08:00:00\u{A0}起")
+        #expect(SettlementCyclesView.periodText(member) == "示例账号组 · 2026-02-01\u{A0}08:00:00\u{A0}起")
     }
 
     // MARK: - Orders and netting

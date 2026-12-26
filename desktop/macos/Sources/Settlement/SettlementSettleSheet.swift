@@ -145,7 +145,9 @@ struct SettlementSettleSheet: View {
         block {
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(name) · 确认周期起点").font(DS.fontCardHeading).foregroundStyle(DS.ink)
-                SettlementStartView(model: start, disabled: locked) { model.panelConfirmed() }
+                SettlementStartView(model: start, disabled: locked) {
+                    SettlementStartConfirmButton(model: start, disabled: locked, compact: true) { model.panelConfirmed() }
+                }
             }
         }
     }
