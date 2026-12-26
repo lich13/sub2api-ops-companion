@@ -33,6 +33,10 @@ function isExpense(
 const parts = (...values: (string | false | null | undefined)[]) =>
   values.filter(Boolean).join(" · ");
 
+/** Marks attributed amounts the split could not use. */
+const unapplied = (upstream: UpstreamSummary) =>
+  upstream.attributed_applied === false ? "（未采用）" : "";
+
 function UpstreamFacts({ value }: { value: UpstreamSummary }) {
   const local = value.basis === "local";
   const fallback = local ? null : upstreamFallbackMessage(value);
@@ -78,6 +82,15 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
               value.unmatched_local_amount != null &&
                 usd(value.unmatched_local_amount),
             )}
+          </Fact>
+        )}
+        {!!value.attributed_count && (
+          <Fact label="推定归属">
+            {parts(
+              `${value.attributed_count} 条`,
+              value.attributed_amount != null && usd(value.attributed_amount),
+            )}
+            {unapplied(value)}
           </Fact>
         )}
         {!!value.upstream_only_count && (
@@ -204,8 +217,14 @@ export function Allocation({
   );
 }
 
+/** 本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者。 */
+const attributedDetail = (share: Share, upstream: UpstreamSummary) =>
+  Number(share.attributed_amount ?? 0) > 0 &&
+  `推定归属 ${usd(share.attributed_amount!)}${unapplied(upstream)}`;
+
 /** What this person's share is weighted by, when upstream charges decide it. */
 function upstreamDetail(share: Share, upstream: UpstreamSummary) {
+  if (!upstreamWeighted(upstream)) return attributedDetail(share, upstream);
   const { upstream_amount, estimated_amount, tool_amount } = share;
   if (upstream_amount == null && estimated_amount == null) return null;
   const local = Number(share.consumption);
@@ -223,6 +242,7 @@ function upstreamDetail(share: Share, upstream: UpstreamSummary) {
     upstream_amount != null &&
       `${upstream.label} ${usd(upstream_amount)}${toolNote}`,
     Number(estimated_amount ?? 0) !== 0 && `估算 ${usd(estimated_amount!)}`,
+    attributedDetail(share, upstream),
     local > 0 && !pendingShare(share) && `等效倍率 ${ratio(weight / local)}`,
   );
 }
@@ -241,14 +261,14 @@ export function AllocationRows({
       pendingShare(share) ||
       share.amount_fen !== 0 ||
       Number(share.share) !== 0 ||
-      (!!upstream && Number(share.consumption) > 0),
+      (!!upstream &&
+        (Number(share.consumption) > 0 || Number(share.attributed_amount) > 0)),
   );
   if (!visible.length) return null;
-  const weighted = upstream && upstreamWeighted(upstream) ? upstream : null;
   return (
     <ul className="allocation-rows">
       {visible.map((share) => {
-        const detail = weighted && upstreamDetail(share, weighted);
+        const detail = upstream && upstreamDetail(share, upstream);
         return (
           <li key={share.user_id}>
             <div>

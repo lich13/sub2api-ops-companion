@@ -451,6 +451,35 @@ struct SettlementCycleTests {
         #expect(Texts.upstreamNotices(upstream).isEmpty)
     }
 
+    @Test("What failed requests cost upstream is listed apart, with whether the split uses it")
+    func attributedAmounts() throws {
+        var upstream: SettlementUpstreamSummary = try Kit.decode(SettlementFixtures.upstream)
+        #expect(!lines(Texts.upstreamFacts(upstream)).contains { $0.hasPrefix("推定归属") })
+        upstream.attributed_count = 3
+        upstream.attributed_amount = "0.75"
+        upstream.attributed_applied = true
+        let facts = lines(Texts.upstreamFacts(upstream))
+        let index = try #require(facts.firstIndex(of: "推定归属 3 条 · $0.75"))
+        #expect(facts[index + 1].hasPrefix("仅在上游"))
+
+        var share: SettlementShare = try Kit.decode(SettlementFixtures.shareUpstream)
+        share.attributed_amount = "0.50"
+        #expect(Texts.shareDetail(share, upstream: upstream)
+            == "本地 $12.50 · 上游甲 $10.20（含工具调用 2 笔 $0.10） · 估算 $0.50 · 推定归属 $0.50 · 等效倍率 0.848×")
+        // Nothing but a failed request of their own.
+        let failedOnly: SettlementShare = try Kit.decode(
+            #"{"user_id":9,"user_name":"成员戊","consumption":"0","amount_fen":0,"share":"0","self_covered":false,"attributed_amount":"0.25"}"#
+        )
+        #expect(Texts.visibleShares([failedOnly], upstream: upstream) == [failedOnly])
+
+        upstream.status = "no_match"
+        upstream.attributed_applied = false
+        #expect(lines(Texts.upstreamFacts(upstream)).contains("推定归属 3 条 · $0.75（未采用）"))
+        #expect(Texts.shareDetail(share, upstream: upstream) == "推定归属 $0.50（未采用）")
+        share.attributed_amount = "0"
+        #expect(Texts.shareDetail(share, upstream: upstream) == nil)
+    }
+
     @Test("Users without anything to pay are hidden, pending ones are not")
     func visibleShares() throws {
         let zero: SettlementShare = try Kit.decode(

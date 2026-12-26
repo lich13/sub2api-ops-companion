@@ -50,6 +50,8 @@ public struct SettlementShare: Decodable, Sendable, Equatable, Identifiable {
     /// Upstream tool-call fees of this user's requests, already included in `upstream_amount`.
     public var tool_amount: String?
     public var tool_count: Int?
+    /// Upstream deductions of this user's failed requests, apart from `upstream_amount`; only when the cycle has any.
+    public var attributed_amount: String?
 
     public var id: Int { user_id }
     /// Mirrors `pendingShare` in the web client.
@@ -81,6 +83,11 @@ public struct SettlementUpstreamSummary: Decodable, Sendable, Equatable {
     public var tool_count: Int?
     public var daily_matched_count: Int?
     public var ratio: String?
+    /// Upstream deductions of locally failed requests, only when there are any.
+    public var attributed_count: Int?
+    public var attributed_amount: String?
+    /// Whether the split uses them.
+    public var attributed_applied: Bool?
 }
 
 /// Read-only view of an automatically discovered upstream source.

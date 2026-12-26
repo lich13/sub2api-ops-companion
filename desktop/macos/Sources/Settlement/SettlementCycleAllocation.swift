@@ -76,6 +76,11 @@ enum SettlementAllocationText {
         }
     }
 
+    /// Marks attributed amounts the split could not use.
+    private nonisolated static func unapplied(_ value: SettlementUpstreamSummary) -> String {
+        value.attributed_applied == false ? "（未采用）" : ""
+    }
+
     nonisolated static func upstreamFacts(_ value: SettlementUpstreamSummary) -> [SettlementFact] {
         let local = value.basis == "local"
         var facts = [SettlementFact(
@@ -113,6 +118,15 @@ enum SettlementAllocationText {
             facts.append(SettlementFact(
                 label: "未匹配本地（按平均倍率估算）",
                 value: "\(count) 条" + (value.unmatched_local_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
+            ))
+        }
+        if let count = value.attributed_count, count > 0 {
+            facts.append(SettlementFact(
+                label: "推定归属",
+                value: "\(count) 条"
+                    + (value.attributed_amount.map { " · \(SettlementFormat.usd($0))" } ?? "")
+                    + unapplied(value),
+                help: "本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者"
             ))
         }
         if let count = value.upstream_only_count, count > 0 {
@@ -153,15 +167,20 @@ enum SettlementAllocationText {
     ) -> [SettlementShare] {
         shares.filter { share in
             share.isPending || share.amount_fen != 0 || decimal(share.share) != 0
-                || (upstream != nil && (decimal(share.consumption) ?? 0) > 0)
+                || (upstream != nil
+                    && ((decimal(share.consumption) ?? 0) > 0 || (decimal(share.attributed_amount) ?? 0) > 0))
         }
     }
 
-    /// 本地 → 上游 → 等效倍率 of one user, only where upstream amounts weighted the split.
+    /// 本地 → 上游 → 等效倍率 of one user where upstream amounts weighted the split, else only what
+    /// was attributed to them.
     nonisolated static func shareDetail(_ share: SettlementShare, upstream: SettlementUpstreamSummary?) -> String? {
-        guard let upstream, upstream.basis == "auto", upstreamFallback(upstream) == nil,
-              share.upstream_amount != nil || share.estimated_amount != nil
-        else { return nil }
+        guard let upstream else { return nil }
+        let attributed = share.attributed_amount.flatMap { amount in
+            (decimal(amount) ?? 0) > 0 ? "推定归属 \(SettlementFormat.usd(amount))\(unapplied(upstream))" : nil
+        }
+        guard upstream.basis == "auto", upstreamFallback(upstream) == nil else { return attributed }
+        guard share.upstream_amount != nil || share.estimated_amount != nil else { return nil }
         let tool = decimal(share.tool_amount) ?? 0
         var text = "本地 \(SettlementFormat.usd(share.consumption))"
         if let amount = share.upstream_amount {
@@ -175,6 +194,7 @@ enum SettlementAllocationText {
         if let estimated = share.estimated_amount, decimal(estimated) != 0 {
             text += " · 估算 \(SettlementFormat.usd(estimated))"
         }
+        if let attributed { text += " · \(attributed)" }
         if let local = decimal(share.consumption), local > 0, !share.isPending {
             // Tool-call fees are part of the upstream amount but not of the token multiplier.
             let weight = (decimal(share.upstream_amount) ?? 0) + (decimal(share.estimated_amount) ?? 0) - tool

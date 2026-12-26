@@ -121,6 +121,7 @@ describe("allocation", () => {
       "Alice60.00%¥30.00本地 $10.00 · 示例上游 $8.04（含工具调用 4 笔 $0.04） · 估算 $1.00 · 等效倍率 0.9×",
       "Carol0.00%¥0.00本地 $2.00 · 示例上游 $0.00 · 等效倍率 0×",
     ]);
+    expect(text()).not.toContain("推定归属");
 
     // Without upstream coverage the shares follow local consumption.
     await dom.render(
@@ -134,6 +135,66 @@ describe("allocation", () => {
     expect(text()).toContain("分摊依据本地消费比例");
     expect(text()).toContain("上游无覆盖，按本地消费比例分摊");
     expect(rows()).toEqual(["Alice60.00%¥30.00"]);
+  });
+
+  it("lists what failed requests cost upstream, and whether the split uses it", async () => {
+    const attributed = {
+      ...upstream,
+      attributed_count: 3,
+      attributed_amount: "0.75",
+      attributed_applied: true,
+    };
+    const allocations = [
+      share({
+        upstream_amount: "8",
+        estimated_amount: "1",
+        attributed_amount: "0.5",
+      }),
+      // Nothing but a failed request of their own.
+      share({
+        user_id: 2,
+        user_name: "Bob",
+        consumption: "0",
+        amount_fen: 0,
+        share: "0",
+        upstream_amount: "0",
+        attributed_amount: "0.25",
+      }),
+      share({
+        user_id: 3,
+        user_name: "Carol",
+        consumption: "0",
+        amount_fen: 0,
+        share: "0",
+        attributed_amount: "0",
+      }),
+    ];
+    await dom.render(
+      <Allocation value={calculation({ upstream: attributed, allocations })} />,
+    );
+    expect(text()).toContain("推定归属3 条 · $0.75仅在上游（不计入）");
+    expect(rows()).toEqual([
+      "Alice60.00%¥30.00本地 $10.00 · 示例上游 $8.00 · 估算 $1.00 · 推定归属 $0.50 · 等效倍率 0.9×",
+      "Bob0.00%¥0.00本地 $0.00 · 示例上游 $0.00 · 推定归属 $0.25",
+    ]);
+
+    await dom.render(
+      <Allocation
+        value={calculation({
+          upstream: {
+            ...attributed,
+            status: "no_match",
+            attributed_applied: false,
+          },
+          allocations,
+        })}
+      />,
+    );
+    expect(text()).toContain("推定归属3 条 · $0.75（未采用）");
+    expect(rows()).toEqual([
+      "Alice60.00%¥30.00推定归属 $0.50（未采用）",
+      "Bob0.00%¥0.00推定归属 $0.25（未采用）",
+    ]);
   });
 
   it("shows a bill instead of the upstream basis, and neither for a group member", async () => {
