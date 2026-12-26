@@ -857,25 +857,25 @@ button.netting-order:hover { background: var(--hover); }
 .netting-order span { margin-top: 4px; font-size: 12px; color: var(--muted); }
 .netting-order b { white-space: nowrap; }
 /* Unified collapsible disclosure arrow styles */
-:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .audit-list details) > summary {
+:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .upstream-unused, .audit-list details) > summary {
   cursor: pointer;
   list-style: none;
 }
-:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .audit-list details) > summary::-webkit-details-marker {
+:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .upstream-unused, .audit-list details) > summary::-webkit-details-marker {
   display: none;
 }
-:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .audit-list details) > summary > svg {
+:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .upstream-unused, .audit-list details) > summary > svg {
   flex-shrink: 0;
   transition: transform 150ms ease;
 }
-:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .audit-list details)[open] > summary > svg {
+:is(.bill-import, .vendor-group, .manual-ambiguous, .raw-orders, .upstream-unused, .audit-list details)[open] > summary > svg {
   transform: rotate(180deg);
 }
-.manual-ambiguous > summary, .raw-orders > summary, .audit-list details > summary {
+.manual-ambiguous > summary, .raw-orders > summary, .upstream-unused > summary, .audit-list details > summary {
   align-items: center;
   gap: 6px;
 }
-.audit-list details > summary { display: inline-flex; }
+:is(.upstream-unused, .audit-list details) > summary { display: inline-flex; }
 .manual-ambiguous > summary, .raw-orders > summary { display: flex; justify-content: space-between; }
 .raw-orders { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .raw-orders summary { font-size: 13px; font-weight: 600; }
@@ -899,8 +899,10 @@ button.netting-order:hover { background: var(--hover); }
 .operation-status b { font-weight: 600; }
 .operation-status .form-error { flex-basis: 100%; margin: 0; }
 .operation-status > .upstream-sources { flex-basis: 100%; gap: 8px; }
-.upstream-sources > div { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+:is(.upstream-sources, .upstream-unused) > div { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .upstream-sources > .upstream-sources-head { justify-content: space-between; align-items: center; }
+.upstream-unused > summary { color: var(--muted); }
+.upstream-unused > div { margin-top: 8px; }
 .upstream-companion { margin: 0; font-size: 12px; color: var(--muted); }
 .upstream-sources b { color: var(--ink); }
 .upstream-sources .is-warning, .upstream-sources .is-warning b { color: var(--warning); }

@@ -36,7 +36,8 @@ export type UpstreamDiscovery =
   | "unsupported"
   | "error"
   | "pending"
-  | "disabled";
+  | "disabled"
+  | "idle";
 export type UpstreamBasis = "auto" | "local";
 export type UpstreamStatus =
   | "ok"
@@ -71,7 +72,8 @@ export type UpstreamSummary = {
   refunds_available?: boolean;
   daily_matched_count?: number | null;
 };
-/** Read-only admin view of an automatically discovered upstream source (credentials come from Sub2API/Sub2Ops). */
+/** An account with an unsettled cycle and its automatically discovered source; without
+ * an enabled source only the state, its reason and the address just tried are set. */
 export type UpstreamSource = {
   account_id: number;
   account_name: string | null;
@@ -81,8 +83,11 @@ export type UpstreamSource = {
   discovery_error: string | null;
   origin: string | null;
   generation: number | null;
+  /** Null while nothing is covered, and with `covered_all`. */
   covered_from: string | null;
   covered_until: string | null;
+  /** The upstream's whole history is covered: no lower bound. */
+  covered_all: boolean;
   last_success_at: string | null;
   last_error_code: string | null;
   latest_rate: string | null;
@@ -91,7 +96,7 @@ export type UpstreamSource = {
   daily_days: number | null;
   checked_at: string | null;
 };
-/** Connection to Sub2Ops, which supplies API-key credentials for upstream discovery. */
+/** The latest automatic discovery round, which starts by reading the account credentials. */
 export type UpstreamCompanion = {
   enabled: boolean;
   last_attempt_at: string | null;
