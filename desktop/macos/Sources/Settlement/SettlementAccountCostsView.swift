@@ -19,11 +19,12 @@ public struct SettlementAccountCostsView: View {
     /// Shared reads this block shows; the page shell re-reads them while the block is visible.
     public nonisolated static let resources: Set<SettlementStore.Resource> = [.overview, .vendors, .accountState]
 
-    private let nameWidth: CGFloat = 220
-    private let actionWidth: CGFloat = 256
+    /// Every column fits the default main window without scrolling.
+    private let nameWidth: CGFloat = 200
+    private let actionWidth: CGFloat = 240
     /// 成本 / 垫付人 / 我的分摊 / 周期消费 / 上游 / 状态.
-    private let columnWidths: [CGFloat] = [104, 92, 116, 104, 164, 132]
-    private let columnSpacing: CGFloat = 12
+    private let columnWidths: [CGFloat] = [82, 60, 104, 76, 112, 96]
+    private let columnSpacing: CGFloat = 10
 
     public init(store: AppStore, settlement: SettlementStore, active: Bool) {
         self.store = store
@@ -71,7 +72,7 @@ public struct SettlementAccountCostsView: View {
                 label: filter.label,
                 accessibilityTitle: "状态筛选",
                 height: DS.controlHeightCompact,
-                minWidth: 104,
+                width: 120,
                 compactFont: true,
                 entries: SettlementAccountCosts.Filter.allCases.map { option in
                     LinearMenuEntry(id: option.rawValue, title: option.label, checked: option == filter) {
@@ -273,23 +274,24 @@ public struct SettlementAccountCostsView: View {
             Text(text)
                 .font(trailing ? DS.fontBodyMedium : DS.fontCompact)
                 .foregroundStyle(text == SettlementFormat.placeholder ? DS.muted : DS.ink)
+                .lineLimit(1)
                 .help(text)
             if let detail {
                 Text(detail)
                     .font(DS.fontPriorityMeta)
                     .foregroundStyle(warning ? DS.warn : DS.muted)
+                    .lineLimit(trailing ? 1 : 2)
                     .help(detail)
             }
         }
         .monospacedDigit()
-        .lineLimit(1)
         .frame(width: width, alignment: trailing ? .trailing : .leading)
     }
 
     private func statusCell(_ status: SettlementAccountCosts.Status, detail: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: status.symbol).font(DS.iconFont(10, weight: .semibold))
-            Text(status.label).font(DS.fontCompactMedium).lineLimit(2)
+            Text(status.label).font(DS.fontCompactMedium).lineLimit(3)
         }
         .foregroundStyle(status.warning ? DS.warn : SettlementStatusLabel.tone(status.status))
         .help(detail ?? status.label)

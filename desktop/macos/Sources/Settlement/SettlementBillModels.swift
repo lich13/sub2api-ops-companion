@@ -222,7 +222,7 @@ final class SettlementCycleBillModel {
     }
 
     /// A rejected confirmation (404/409) spends the preview; the entered file stays.
-    private func write(dropsPreview: Bool, _ request: () async throws -> Void) async -> Bool {
+    private func write(dropsPreview: Bool, _ request: @MainActor () async throws -> Void) async -> Bool {
         ticket &+= 1
         confirming = true
         busy = true
@@ -531,7 +531,7 @@ final class SettlementGroupBillModel {
     private func write(
         dropsPreview: Bool,
         onSuccess: () -> Void = {},
-        _ request: () async throws -> Void
+        _ request: @MainActor () async throws -> Void
     ) async -> Bool {
         ticket &+= 1
         confirming = true

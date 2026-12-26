@@ -59,7 +59,7 @@ enum SettlementCycleTestKit {
     }
 
     @MainActor
-    static func eventually(_ condition: () async -> Bool) async -> Bool {
+    static func eventually(_ condition: @MainActor () async -> Bool) async -> Bool {
         for _ in 0..<400 {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
