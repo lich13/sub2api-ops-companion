@@ -15,8 +15,11 @@ use axum::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use settlement::{store, time, upstream};
-use support::http::{HttpHarness, Session};
+use settlement::{UpstreamAccount, store, time, upstream};
+use support::{
+    host::FakeHost,
+    http::{HttpHarness, Session},
+};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -25,7 +28,6 @@ const TOKEN: &str = "feed-token-0001";
 const OTHER_TOKEN: &str = "feed-token-0002";
 const API_KEY: &str = "sk-feed-key-0001";
 const RATE_KEY: &str = "sk-rate-key-0001";
-const COMPANION_TOKEN: &str = "companion-token-0001";
 const QUOTA_PER_UNIT: i64 = 500_000;
 
 #[derive(Default)]
@@ -285,59 +287,6 @@ async fn usage(
     (StatusCode::OK, Json(json!({"daily_usage": feed.daily})))
 }
 
-type Listing = Arc<Mutex<Vec<Value>>>;
-
-/// Sub2Ops stand-in serving the credential list under a base path.
-struct FakeCompanion {
-    url: String,
-    accounts: Listing,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl FakeCompanion {
-    async fn start() -> Self {
-        let accounts: Listing = Arc::default();
-        let router = Router::new()
-            .route(
-                "/ops/api/internal/v1/settlement/upstream-credentials",
-                get(credentials),
-            )
-            .with_state(accounts.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
-        Self {
-            url: format!("http://{address}/ops"),
-            accounts,
-            task,
-        }
-    }
-}
-
-impl Drop for FakeCompanion {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-async fn credentials(
-    State(accounts): State<Listing>,
-    headers: HeaderMap,
-) -> (StatusCode, Json<Value>) {
-    if !bearer(&headers, COMPANION_TOKEN) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "unauthorized"})),
-        );
-    }
-    (
-        StatusCode::OK,
-        Json(json!({"accounts": accounts.lock().unwrap().clone()})),
-    )
-}
-
 async fn billing(
     State(feed): State<Shared>,
     uri: Uri,
@@ -507,7 +456,7 @@ struct Setup {
     clock: Clock,
     harness: HttpHarness,
     admin: Session,
-    companion: FakeCompanion,
+    host: FakeHost,
 }
 
 async fn setup() -> Setup {
@@ -518,7 +467,7 @@ async fn setup() -> Setup {
         clock,
         harness,
         admin,
-        companion: FakeCompanion::start().await,
+        host: FakeHost::default(),
     }
 }
 
@@ -550,28 +499,27 @@ impl Setup {
     }
     /// List an account in the fake Sub2Ops, replacing an earlier entry.
     fn list(&self, account: i64, base: &str, api_key: &str, access_token: Option<&str>) {
-        let mut accounts = self.companion.accounts.lock().unwrap();
-        accounts.retain(|a| a["account_id"] != account);
-        accounts.push(json!({
-            "account_id": account, "name": format!("Upstream fixture {account}"),
-            "platform": "openai", "parent_account_id": null, "base_url": base,
-            "api_key": api_key, "access_token": access_token,
-        }));
+        self.unlist(account);
+        self.host.accounts.lock().unwrap().push(UpstreamAccount {
+            account_id: account,
+            base_url: base.to_owned(),
+            api_key: api_key.to_owned(),
+            access_token: access_token.map(str::to_owned),
+        });
     }
     fn unlist(&self, account: i64) {
-        self.companion
+        self.host
             .accounts
             .lock()
             .unwrap()
-            .retain(|a| a["account_id"] != account);
+            .retain(|a| a.account_id != account);
     }
-    async fn discover_with(&self, token: &str) -> settlement::error::Result<Value> {
+    async fn try_discover(&self) -> settlement::error::Result<Value> {
         let service = &self.harness.app.service;
-        let companion = upstream::Companion::new(&self.companion.url, token).unwrap();
-        service.upstream.discover(&service.store, &companion).await
+        service.upstream.discover(&service.store, &self.host).await
     }
     async fn discover(&self) -> Value {
-        self.discover_with(COMPANION_TOKEN).await.unwrap()
+        self.try_discover().await.unwrap()
     }
     async fn source(&self, account: i64) -> Value {
         self.rows(&format!(
@@ -693,16 +641,18 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     // Neither protocol accepts this key: unsupported, not an error.
     s.list(900, &rate.base, "sk-unknown-0001", None);
 
-    let error = s.discover_with("wrong-token").await.unwrap_err();
+    *s.host.listing_error.lock().unwrap() = Some("db_query");
+    let error = s.try_discover().await.unwrap_err();
     assert_eq!(error.status, 503);
     assert!(s.rows("SELECT * FROM upstream_sources").await.is_empty());
     let (_, status_view) = s.harness.get(&s.admin, "operations/status").await;
     assert_eq!(
         status_view["upstream_companion"]["last_error_code"],
-        "http_401"
+        "db_query"
     );
     assert_eq!(status_view["upstream_sources"], json!([]));
 
+    *s.host.listing_error.lock().unwrap() = None;
     let counts = s.discover().await;
     assert_eq!(
         counts,
@@ -779,7 +729,7 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     assert!(newapi.requests().iter().any(|r| r == "/api/status"));
     assert!(newapi.requests().iter().all(|r| !r.starts_with("/v1/")));
 
-    let secrets = [TOKEN, API_KEY, RATE_KEY, "sk-unknown-0001", COMPANION_TOKEN];
+    let secrets = [TOKEN, API_KEY, RATE_KEY, "sk-unknown-0001"];
     let mut texts = vec![status_view.to_string()];
     for table in [
         "upstream_sources",

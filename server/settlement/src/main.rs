@@ -24,7 +24,7 @@ async fn run() -> Result<()> {
         return settlement::cli(&config, &arguments).await;
     }
     let bind = config.bind;
-    let service = settlement::start(config).await?;
+    let service = settlement::start(config, None).await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let result = axum::serve(
         listener,

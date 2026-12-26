@@ -1,15 +1,22 @@
 use crate::{
+    embedded::Deletion,
     error::{Error, Result},
     http::App,
     json::{digest, dumps, flag, int, text, without},
-    service::{Db, admin, audit, one},
+    service::{Db, admin, audit, one, via_app},
     store::{self, all, exec},
     time,
 };
 use serde_json::{Value, json};
 
-fn public_job(row: Value) -> Value {
-    without(row, &["session_id", "account_created_at"])
+pub(crate) fn public_job(row: Value) -> Value {
+    without(row, &["session_id", "account_created_at", "origin"])
+}
+
+/// Where a deletion task was sent from. A web task is carried out with its
+/// administrator's web session, an App task by the host.
+pub(crate) fn origin(actor: &Value) -> &'static str {
+    if via_app(actor) { "app" } else { "web" }
 }
 
 pub fn scope(aid: i64, rows: Vec<Value>) -> Result<Value> {
@@ -116,11 +123,16 @@ pub async fn change(
     };
     exec(
         db,
-        "UPDATE account_deletions SET status=?,actor_id=?,session_id=?,error=NULL,version=version+1,updated_at=? WHERE id=?",
+        "UPDATE account_deletions SET status=?,actor_id=?,session_id=?,origin=?,error=NULL,version=version+1,updated_at=? WHERE id=?",
         &[
             json!(target),
             actor["id"].clone(),
             json!(if action == "retry" { session } else { None }),
+            if action == "retry" {
+                json!(origin(actor))
+            } else {
+                row["origin"].clone()
+            },
             json!(time::now()),
             json!(jid),
         ],
@@ -281,7 +293,7 @@ impl App {
         if changed != 0 {
             audit(
                 &mut db,
-                &json!({"id":job["actor_id"]}),
+                &json!({"id":job["actor_id"],"via":job["origin"]}),
                 &format!("account_deletion_{status}"),
                 job["account_id"].clone(),
                 &json!({"deletion_id":job["id"],"settlement_id":job["settlement_id"],"error":error}),
@@ -495,13 +507,21 @@ impl App {
             }
         }
         let result = async {
-            let error = self.delete_upstream(&job).await?;
+            let outcome = if job["origin"] == "app" {
+                self.delete_by_host(&job).await
+            } else {
+                self.delete_upstream(&job).await?
+            };
+            let error = match &outcome {
+                Deletion::Failed(reason) => Some(reason.as_str()),
+                _ => None,
+            };
             match self.probe_deletion(&job).await {
                 "deleted" => {
                     self.settle_deletion_state(&job, &["running"], "done", None)
                         .await
                 }
-                "unknown" => {
+                state if state == "unknown" || matches!(outcome, Deletion::Unknown) => {
                     self.settle_deletion_state(
                         &job,
                         &["running"],
@@ -543,7 +563,14 @@ impl App {
         Ok(())
     }
 
-    async fn delete_upstream(&self, job: &Value) -> Result<Option<&'static str>> {
+    async fn delete_by_host(&self, job: &Value) -> Deletion {
+        match &self.hooks {
+            Some(hooks) => hooks.delete_account(int(job, "account_id")).await,
+            None => Deletion::Failed("此删除由 App 发起，请在 Sub2Ops 中重试".into()),
+        }
+    }
+
+    async fn delete_upstream(&self, job: &Value) -> Result<Deletion> {
         let mut conn = self.service.store.conn().await?;
         let mut candidates = Vec::new();
         if !job["session_id"].is_null()
@@ -573,7 +600,7 @@ impl App {
             .filter(|s| !time::is_expired(&s["expires_at"]))
             .collect();
         if active.is_empty() {
-            return Ok(Some("登录已失效，请重新进入后重试删除"));
+            return Ok(Deletion::Failed("登录已失效，请重新进入后重试删除".into()));
         }
         let mut valid_token = None;
         let mut last_reason = "管理员校验未通过，请重新登录后重试删除";
@@ -603,7 +630,7 @@ impl App {
             break;
         }
         let Some(token) = valid_token else {
-            return Ok(Some(last_reason));
+            return Ok(Deletion::Failed(last_reason.into()));
         };
         let response = self
             .client
@@ -616,18 +643,28 @@ impl App {
             .send()
             .await;
         let Ok(response) = response else {
-            return Ok(Some("删除请求未得到确认，请核对账号状态后重试"));
+            return Ok(Deletion::Failed(
+                "删除请求未得到确认，请核对账号状态后重试".into(),
+            ));
         };
         if [401, 403].contains(&response.status().as_u16()) {
-            return Ok(Some("管理员权限已失效，请重新登录后重试删除"));
+            return Ok(Deletion::Failed(
+                "管理员权限已失效，请重新登录后重试删除".into(),
+            ));
         }
         if !response.status().is_success() {
-            return Ok(Some("Sub2API 未确认删除，请核对账号状态后重试"));
+            return Ok(Deletion::Failed(
+                "Sub2API 未确认删除，请核对账号状态后重试".into(),
+            ));
         }
         match response.json::<Value>().await {
-            Ok(v) if v["code"] == 0 => Ok(None),
-            Ok(_) => Ok(Some("Sub2API 未确认删除，请核对账号状态后重试")),
-            Err(_) => Ok(Some("删除请求未得到确认，请核对账号状态后重试")),
+            Ok(v) if v["code"] == 0 => Ok(Deletion::Confirmed),
+            Ok(_) => Ok(Deletion::Failed(
+                "Sub2API 未确认删除，请核对账号状态后重试".into(),
+            )),
+            Err(_) => Ok(Deletion::Failed(
+                "删除请求未得到确认，请核对账号状态后重试".into(),
+            )),
         }
     }
 }

@@ -5,10 +5,41 @@ use crate::{
     error::{Error, Result},
     http::{App, Reply},
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, future::BoxFuture};
 use serde_json::Value;
-use std::{panic::AssertUnwindSafe, time::Duration};
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinSet};
+
+/// What the settlement service asks of its host.
+pub trait Hooks: Send + Sync {
+    /// Every API Key account that has an upstream address and key, or a short
+    /// error code for the operations page.
+    fn upstream_accounts(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<Vec<UpstreamAccount>, &'static str>>;
+    /// Delete a Sub2API account for the App's administrator.
+    fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion>;
+}
+
+/// An API Key account with its effective upstream credentials.
+#[derive(Clone)]
+pub struct UpstreamAccount {
+    pub account_id: i64,
+    pub base_url: String,
+    pub api_key: String,
+    /// The saved new-api access token.
+    pub access_token: Option<String>,
+}
+
+/// Outcome of a deletion request. The source database decides either way; this
+/// tells what to record while it still lists the account.
+pub enum Deletion {
+    Confirmed,
+    /// The account was not deleted, for this reason.
+    Failed(String),
+    /// The request may have taken effect: the task waits for a later check.
+    Unknown,
+}
 
 /// One settlement API request made by the host for its App administrator.
 pub struct Call<'a> {
@@ -36,8 +67,9 @@ async fn wait_stop(mut rx: watch::Receiver<bool>) {
 /// Open the ledger, check the source database, recover interrupted work and
 /// start the background jobs. The first full sync runs in the background, so
 /// the host can listen at once; `/settlement/healthz` reports when it is done.
-pub async fn start(config: Config) -> Result<Embedded> {
-    let app = App::new(config).await?;
+/// Without hooks there is no upstream discovery and no deletion for the App.
+pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embedded> {
+    let app = App::with_hooks(config, hooks).await?;
     app.recover_deletions().await?;
     app.reminders.recover(&app).await?;
     let (cancel, cancelled) = watch::channel(false);
@@ -59,7 +91,7 @@ pub async fn start(config: Config) -> Result<Embedded> {
         if matches!(kind, "upstream" | "discovery") && (app.config.read_only || app.config.test) {
             continue;
         }
-        if kind == "discovery" && app.service.upstream.companion().is_none() {
+        if kind == "discovery" && !app.service.upstream.discovers() {
             continue;
         }
         // Without background jobs the ledger still gets its first full sync.
@@ -139,10 +171,9 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
                 "sync" | "reminders" => 60 + failures * 5,
                 // Sources keep their own schedules and backoff.
                 "upstream" => 10,
-                // Companion credentials are read at start-up and then every five
+                // Upstream credentials are read at start-up and then every five
                 // minutes counted from each start (a long probing round does not
-                // push the next one back); a failed read (e.g. Sub2Ops still
-                // starting) is retried sooner.
+                // push the next one back); a failed read is retried sooner.
                 "discovery" => {
                     if failures == 0 {
                         300_u64.saturating_sub(began.elapsed().as_secs()).max(1)

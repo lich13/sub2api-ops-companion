@@ -213,7 +213,7 @@ impl Reminders {
             .body(body.to_owned())
             .send()
             .await;
-        let success = match &response {
+        let success = match response {
             Ok(r) if r.status().is_success() => true,
             Ok(r) => {
                 tracing::warn!(
@@ -227,7 +227,8 @@ impl Reminders {
             Err(err) => {
                 tracing::warn!(
                     reminder_id = id,
-                    error = %err,
+                    // The error names the webhook address, which may hold a secret.
+                    error = %err.without_url(),
                     attempts,
                     "reminder webhook request failed"
                 );

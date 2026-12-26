@@ -1,6 +1,7 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use axum::{
@@ -11,6 +12,7 @@ use axum::{
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
 use settlement::{
+    Embedded,
     config::Config,
     http::App,
     json::hash,
@@ -19,7 +21,7 @@ use settlement::{
 use tempfile::TempDir;
 use tokio::{net::TcpListener, task::JoinHandle};
 
-use super::legacy;
+use super::{host::FakeHost, legacy};
 
 pub struct Session {
     pub cookie: String,
@@ -67,6 +69,36 @@ impl HttpHarness {
         upstream: Router,
         configure: impl FnOnce(&mut Config),
     ) -> Self {
+        let (temporary, config, auth_task) = Self::prepare(source, upstream, configure).await;
+        let app = App::new(config).await.expect("isolated app");
+        if sync_initial {
+            app.service.sync(true).await.expect("initial fixture sync");
+        }
+        let router = app.router();
+        Self::serve(temporary, app, router, auth_task).await
+    }
+
+    /// The service as a host runs it, reachable at the same routes.
+    pub async fn embedded(
+        source: Value,
+        upstream: Router,
+        host: Arc<FakeHost>,
+        configure: impl FnOnce(&mut Config),
+    ) -> (Self, Embedded) {
+        let (temporary, config, auth_task) = Self::prepare(source, upstream, configure).await;
+        let service = settlement::start(config, Some(host))
+            .await
+            .expect("embedded service");
+        let harness =
+            Self::serve(temporary, service.app.clone(), service.router(), auth_task).await;
+        (harness, service)
+    }
+
+    async fn prepare(
+        source: Value,
+        upstream: Router,
+        configure: impl FnOnce(&mut Config),
+    ) -> (TempDir, Config, JoinHandle<()>) {
         let temporary = TempDir::new().expect("isolated test directory");
         let fixture_path = temporary.path().join("source.json");
         std::fs::write(&fixture_path, serde_json::to_vec(&source).unwrap())
@@ -78,19 +110,21 @@ impl HttpHarness {
             axum::serve(auth_listener, upstream).await.unwrap();
         });
 
-        let mut config = default_config(temporary.path(), fixture_path.clone());
+        let mut config = default_config(temporary.path(), fixture_path);
         config.verify_url = format!("http://{auth_address}");
         configure(&mut config);
-        let app = App::new(config).await.expect("isolated app");
-        if sync_initial {
-            app.service.sync(true).await.expect("initial fixture sync");
-        }
+        (temporary, config, auth_task)
+    }
 
+    async fn serve(
+        temporary: TempDir,
+        app: App,
+        router: Router,
+        auth_task: JoinHandle<()>,
+    ) -> Self {
         let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = api_listener.local_addr().unwrap();
-        let router = app
-            .router()
-            .into_make_service_with_connect_info::<SocketAddr>();
+        let router = router.into_make_service_with_connect_info::<SocketAddr>();
         let api_task = tokio::spawn(async move {
             axum::serve(api_listener, router).await.unwrap();
         });
@@ -101,8 +135,8 @@ impl HttpHarness {
             .unwrap();
 
         Self {
+            fixture_path: temporary.path().join("source.json"),
             _temporary: temporary,
-            fixture_path,
             app,
             address,
             base: format!("http://{address}/settlement/api/v1"),

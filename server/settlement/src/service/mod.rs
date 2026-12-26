@@ -11,7 +11,7 @@ mod vendors;
 use crate::{
     error::{Error, Result},
     inventory::Inventory,
-    json::{digest, dumps, int, text},
+    json::{digest, dumps, int, merge, text, without},
     source::Source,
     store::{self, Store},
     time,
@@ -819,6 +819,17 @@ pub fn admin(actor: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Made by the App rather than a web session.
+pub(crate) fn via_app(actor: &Value) -> bool {
+    actor["via"] == "app"
+}
+/// The signed-in user as clients see it.
+pub(crate) fn me(actor: &Value) -> Value {
+    without(
+        merge(actor.clone(), json!({"version": crate::VERSION})),
+        &["via"],
+    )
+}
 fn valid_key(key: &str) -> Result<()> {
     if key.is_empty() || key.chars().count() > 128 {
         return Err(Error::new(400, "请求缺少有效的操作编号"));
@@ -832,6 +843,9 @@ pub async fn audit(
     entity: Value,
     payload: &Value,
 ) -> Result<()> {
+    // Web and App share their administrators; `via` tells the App's entries apart.
+    let marked = via_app(actor).then(|| merge(payload.clone(), json!({"via":"app"})));
+    let payload = marked.as_ref().unwrap_or(payload);
     store::exec(
         db,
         "INSERT INTO audit(actor_id,action,entity_id,payload,created_at) VALUES(?,?,?,?,?)",

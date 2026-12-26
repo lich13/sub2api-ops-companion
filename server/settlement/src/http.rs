@@ -1,9 +1,9 @@
 use crate::{
     config::Config,
-    embedded::Call,
+    embedded::{Call, Hooks},
     error::{Error, Result},
     json::{array, flag, hash, int, text},
-    service::{Prepared, Service, admin},
+    service::{Prepared, Service, admin, me},
     source::Source,
     store::{self, Store},
     time,
@@ -66,6 +66,7 @@ pub struct App {
     pub limiter: Arc<crate::rate::Limiter>,
     pub metrics: Arc<crate::metrics::Metrics>,
     pub reminders: Arc<crate::reminders::Reminders>,
+    pub(crate) hooks: Option<Arc<dyn Hooks>>,
     ledger_lock: Arc<std::sync::Mutex<Option<crate::keys::LedgerLock>>>,
     index_html: Option<Bytes>,
     auth_inflight: Arc<std::sync::Mutex<AuthInflightMap>>,
@@ -75,6 +76,9 @@ pub struct App {
 }
 impl App {
     pub async fn new(config: Config) -> Result<Self> {
+        Self::with_hooks(config, None).await
+    }
+    pub async fn with_hooks(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Self> {
         let ledger_lock = if config.test {
             None
         } else {
@@ -86,11 +90,12 @@ impl App {
         let metrics = crate::metrics::Metrics::environment(config.test)?;
         let reminders = crate::reminders::Reminders::environment(config.test, config.read_only)?;
         let source = Source::new(&config).await?;
-        let companion = crate::upstream::Companion::environment(config.test, config.read_only)?;
+        // Discovery stays off in read-only and test instances.
+        let discovery = hooks.clone().filter(|_| !config.test && !config.read_only);
         let upstream = Arc::new(crate::upstream::Upstream::new(
             cipher.clone(),
             config.test,
-            companion,
+            discovery,
         )?);
         let service = Service::new(store, source, upstream).await?;
         let client = reqwest::Client::builder()
@@ -109,6 +114,7 @@ impl App {
             limiter: Arc::new(limiter),
             metrics: Arc::new(metrics),
             reminders: Arc::new(reminders),
+            hooks,
             ledger_lock: Arc::new(std::sync::Mutex::new(ledger_lock)),
             index_html,
             auth_inflight: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -392,7 +398,7 @@ impl App {
             .ok_or_else(Error::unavailable)
     }
     /// The App's administrator, checked against the source database on every call
-    /// and shaped like a signed-in web user.
+    /// and shaped like a signed-in web user. `via` marks what it changes.
     async fn app_actor(&self, id: i64) -> Result<Value> {
         let user = self
             .service
@@ -405,7 +411,9 @@ impl App {
             Some(u) if flag(u, "deleted") => "已删除",
             Some(u) if text(u, "status") != "active" => "已停用",
             Some(u) if text(u, "role") != "admin" => "不是管理员",
-            Some(u) => return Ok(json!({"id":u["id"],"name":u["name"],"role":u["role"]})),
+            Some(u) => {
+                return Ok(json!({"id":u["id"],"name":u["name"],"role":u["role"],"via":"app"}));
+            }
         };
         Err(Error::new(
             403,
@@ -514,10 +522,7 @@ impl App {
         crate::input::query_choices(query, query_fields)?;
         if method == "GET" {
             return match route {
-                Route::Me => Ok(crate::json::merge(
-                    actor.clone(),
-                    json!({"version": crate::VERSION}),
-                )),
+                Route::Me => Ok(me(actor)),
                 Route::Bootstrap => s.bootstrap(actor).await,
                 Route::Vendors => {
                     if query.get("view").map(String::as_str) == Some("summary") {

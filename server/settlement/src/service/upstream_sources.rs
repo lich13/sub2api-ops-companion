@@ -2,7 +2,7 @@ use super::*;
 use crate::upstream;
 
 impl Service {
-    /// Refresh sources from the companion service (no-op when it is not configured).
+    /// Refresh sources from the host's credential list (no-op without one).
     pub async fn upstream_discover(&self) -> Result<()> {
         self.upstream.discover_configured(&self.store).await
     }

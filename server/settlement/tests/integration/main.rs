@@ -3,6 +3,7 @@ mod support;
 mod account_inventory;
 mod account_presentation;
 mod accurate_cost;
+mod app_access;
 mod backup_migrations;
 mod coverage_restart;
 mod golden_compat;
