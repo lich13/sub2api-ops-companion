@@ -1,0 +1,141 @@
+.account-costs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.account-costs > li {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.account-cost-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.account-cost-head > div {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+.account-cost-head strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.account-cost-head small {
+  font-size: 11px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.account-cost-head > .settlement-status {
+  flex: 0 1 auto;
+  max-width: 45%;
+  white-space: normal;
+}
+.account-cost-head .settlement-status svg {
+  flex-shrink: 0;
+}
+/* The touch area reaches into the card padding, so the box lines up with the text. */
+.account-cost-check {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--control-h-touch);
+  height: var(--control-h-touch);
+  margin: -12px -8px -12px -12px;
+}
+.account-cost-check input[type="checkbox"] {
+  min-height: 0;
+}
+.account-cost-warning {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.account-costs .account-cost-note {
+  color: var(--warn);
+}
+.account-cost-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+}
+.account-cost-facts > div {
+  min-width: 0;
+}
+.account-cost-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.account-cost-facts dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.account-cost-facts dd small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+}
+.account-cost-facts .account-cost-upstream {
+  grid-column: 1 / -1;
+}
+.account-cost-upstream dd {
+  font-size: 12px;
+  font-weight: 500;
+}
+.account-cost-meter {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--usage-track-bg);
+}
+.account-cost-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.account-cost-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-cost-actions button {
+  flex: 1 1 auto;
+}
+.settlement-field select {
+  width: 100%;
+  font-size: 16px;
+}
+.start-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.start-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.start-confirm-actions button {
+  flex: 1 1 auto;
+}
+.start-confirm-result {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
