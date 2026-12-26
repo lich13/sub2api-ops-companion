@@ -114,6 +114,7 @@ export default function FingerprintBankStatus({
           : value?.result === "up-to-date"
             ? "已是最新"
             : "");
+  const compatible = value?.version.compat?.exact === false;
   return (
     <div className="fingerprint-status">
       <div className="fingerprint-status-row">
@@ -123,6 +124,7 @@ export default function FingerprintBankStatus({
               ? "LM Detector 检测库"
               : "ModelTrace 指纹库"}{" "}
             {value?.version.revision.slice(0, 8) || "—"}
+            {compatible && " · 兼容模式"}
           </summary>
           {value && (
             <dl>
@@ -146,12 +148,23 @@ export default function FingerprintBankStatus({
               <dd>{time(value.cooldown_until)}</dd>
               <dt>SHA-256</dt>
               <dd>{value.version.sha256}</dd>
+              {value.version.compat && (
+                <>
+                  <dt>评分算法</dt>
+                  <dd>
+                    {value.version.compat.exact
+                      ? "与上游一致"
+                      : `兼容模式 · 上游 SDK ${value.version.compat.upstream_sdk ?? "未知"}，本版 SDK ${value.version.compat.sdk}`}
+                  </dd>
+                </>
+              )}
               {taskVersion && (
                 <>
                   <dt>本轮使用</dt>
                   <dd>
                     {taskVersion.revision.slice(0, 8)} · 分析器{" "}
                     {taskVersion.analyzer_version}
+                    {taskVersion.compat?.exact === false && " · 兼容模式"}
                     <br />
                     {taskVersion.sha256}
                   </dd>
@@ -177,6 +190,11 @@ export default function FingerprintBankStatus({
         >
           {result}
         </span>
+      )}
+      {compatible && (
+        <p className="muted">
+          检测与报告照常，自动处置暂停；升级服务端后恢复。
+        </p>
       )}
     </div>
   );

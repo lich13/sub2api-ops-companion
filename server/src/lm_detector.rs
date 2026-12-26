@@ -17,13 +17,15 @@ use std::{
 };
 
 pub const ENGINE: &str = "lm_detector";
-const REVISION: &str = "c111a9137e411293d4e1e34f75f2a73fb5c61896";
+/// The pins of earlier builds. The current one, `REVISION`, is the bundled
+/// manifest's, which the build writes out beside the bundled data's dates.
 const PREVIOUS_BUNDLED_REVISIONS: &[&str] = &[
     "fd9b4caf6feafbec64d45a1552432515bf4efa39",
     "7663b6580cb6c9123da72e9218e700537544f1db",
     "f920cfe2ff0bab94989ce01ac061e21425b6e321",
     "33fb43f26670be0ed7817ab13e5c4c4731ccb76a",
     "6060f691bd8190b71dbf5300bb80d6233fa82fca",
+    "c111a9137e411293d4e1e34f75f2a73fb5c61896",
 ];
 const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
@@ -57,6 +59,47 @@ fn valid_revision(v: &str) -> bool {
 }
 fn unavailable() -> Error {
     Error::new(503, "LM Detector 检测库无效或不兼容，请更新检测库或服务端")
+}
+fn unreadable() -> Error {
+    Error::new(409, "上游检测库格式已变化，请升级服务端；当前检测库已保留")
+}
+/// Whether a file of upstream's decides how a reply is scored. Of its SDK,
+/// the entry point, loader and error type are this build's own or unread by
+/// the scoring, and the transport is left out; of the shared sources, the
+/// tokenizer's are the ones ported here.
+fn scored(path: &str) -> bool {
+    match path.strip_prefix("sdk/rust/src/") {
+        Some(file) => !["data.rs", "error.rs", "lib.rs", "request.rs", "sample.rs"].contains(&file),
+        None => path.starts_with("shared/tokenizer-") && path.ends_with(".ts"),
+    }
+}
+/// How this build's scoring stands to upstream's at a revision. The two
+/// agree with the very files upstream scored the data with, in the SDK
+/// version this build pins: the version stands for the SDK's files no id is
+/// pinned of, its entry point and loader, which this build has its own of.
+/// With other files, another version, or none recorded (a revision an
+/// earlier build downloaded, or a package that writes no version out) the
+/// data still loads and is scored, by the SDK this build pins, and what a
+/// report then says is no ground for automatic disposition.
+fn compat(algorithm: &Value, sdk: &Value) -> Value {
+    let pinned = manifest();
+    let upstream: serde_json::Map<_, _> = algorithm
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(path, _)| scored(path))
+        .map(|(path, blob)| (path.clone(), blob.clone()))
+        .collect();
+    let exact = pinned["algorithm"].as_object() == Some(&upstream)
+        && sdk.is_string()
+        && pinned["sdk"] == *sdk;
+    json!({"exact": exact, "sdk": pinned["sdk"], "upstream_sdk": sdk.as_str()})
+}
+/// Whether the bundled data was built after data built at `built_at`.
+fn superseded(built_at: &Value) -> bool {
+    crate::compat::parse_datetime_text(BUNDLED_LM_BUILT_AT)
+        .zip(crate::compat::parse_datetime(built_at))
+        .is_some_and(|(bundled, cached)| bundled > cached)
 }
 
 fn compact_unified_bank(raw: &[u8]) -> Result<Vec<u8>> {
@@ -95,7 +138,9 @@ pub struct Snapshot {
     pub version: Value,
 }
 impl Snapshot {
-    fn bundled_version() -> Value {
+    /// The bundled data as a downloaded revision's manifest would name it:
+    /// upstream's files, and the scoring files and SDK version this build pins.
+    fn bundled_meta() -> Value {
         let bundled = manifest();
         let files: serde_json::Map<String, Value> = FILES
             .iter()
@@ -106,15 +151,27 @@ impl Snapshot {
                 )
             })
             .collect();
-        let sha = files["shared_detector.bin"]["sha256"].clone();
+        json!({"revision":REVISION,"files":files,"algorithm":bundled["algorithm"],"sdk":bundled["sdk"]})
+    }
+    /// What a job records of the bank it runs on: the data, the analyzer of
+    /// this build, and how that stands to the files upstream scored it with.
+    fn version(meta: &Value, built_at: &str, tokenizer_built_at: &str) -> Value {
         json!({
-            "revision": REVISION,
-            "sha256": sha,
-            "files": Value::Object(files),
-            "built_at": BUNDLED_LM_BUILT_AT,
-            "tokenizer_built_at": BUNDLED_LM_TOKENIZER_BUILT_AT,
-            "analyzer_version": bundled["analyzer_version"],
+            "revision": meta["revision"],
+            "sha256": meta["files"]["shared_detector.bin"]["sha256"],
+            "files": public_files_metadata(&meta["files"]),
+            "built_at": built_at,
+            "tokenizer_built_at": tokenizer_built_at,
+            "analyzer_version": manifest()["analyzer_version"],
+            "compat": compat(&meta["algorithm"], &meta["sdk"]),
         })
+    }
+    fn bundled_version() -> Value {
+        Self::version(
+            &Self::bundled_meta(),
+            BUNDLED_LM_BUILT_AT,
+            BUNDLED_LM_TOKENIZER_BUILT_AT,
+        )
     }
     fn verify_and_read_version(path: &Path, meta: &Value) -> Result<Value> {
         #[derive(serde::Deserialize)]
@@ -147,28 +204,15 @@ impl Snapshot {
             serde_json::from_slice(&bank_bytes).map_err(|_| unavailable())?;
         let tok_hdr: GeneratedAtHeader =
             serde_json::from_slice(&tokenizer_bytes).map_err(|_| unavailable())?;
-        let public_files = public_files_metadata(&meta["files"]);
-        Ok(json!({
-            "revision": meta["revision"],
-            "sha256": meta["files"]["shared_detector.bin"]["sha256"],
-            "files": public_files,
-            "built_at": bank_hdr.built_at,
-            "tokenizer_built_at": tok_hdr.generated_at,
-            "analyzer_version": manifest()["analyzer_version"],
-        }))
+        Ok(Self::version(
+            meta,
+            &bank_hdr.built_at,
+            &tok_hdr.generated_at,
+        ))
     }
     fn bundled() -> Result<Self> {
-        let bundled = manifest();
-        let files: serde_json::Map<String, Value> = FILES
-            .iter()
-            .map(|(name, _, _)| {
-                (
-                    (*name).into(),
-                    bundled["files"][format!("data/{name}")].clone(),
-                )
-            })
-            .collect();
-        let mut meta = json!({"revision":REVISION,"files":files});
+        let source = Self::bundled_meta();
+        let mut meta = source.clone();
         // The build verifies the full source bank; runtime verifies its compact
         // projection. Reports still identify the unchanged upstream source files.
         meta["files"]["unified_bank.json"]["sha256"] =
@@ -179,7 +223,7 @@ impl Snapshot {
         let tokenizer_bytes =
             crate::modeltrace::gunzip_bytes(FILES[2].1).map_err(|_| unavailable())?;
         let mut snapshot = Self::load_bytes(&bank_bytes, &detector_bytes, &tokenizer_bytes, &meta)?;
-        snapshot.version["files"] = Value::Object(files);
+        snapshot.version["files"] = source["files"].clone();
         Ok(snapshot)
     }
     fn load_bytes(
@@ -212,8 +256,7 @@ impl Snapshot {
             .map(|m| m.id.clone())
             .collect();
         let tokenizer = tokenizer::Bank::parse(tokenizer_bytes)?;
-        let public_files = public_files_metadata(&meta["files"]);
-        let version = json!({"revision":meta["revision"],"sha256":meta["files"]["shared_detector.bin"]["sha256"],"files":public_files,"built_at":detector.built_at(),"tokenizer_built_at":tokenizer.built_at(),"analyzer_version":manifest()["analyzer_version"]});
+        let version = Self::version(meta, detector.built_at(), tokenizer.built_at());
         Ok(Self {
             detector,
             tokenizer,
@@ -331,14 +374,7 @@ impl Bank {
         let loaded = if revision == REVISION && !path.exists() {
             Arc::new(Snapshot::bundled()?)
         } else {
-            let meta: Value = serde_json::from_slice(
-                &std::fs::read(path.join("manifest.json")).map_err(|_| unavailable())?,
-            )
-            .map_err(|_| unavailable())?;
-            if meta["revision"] != revision {
-                return Err(unavailable());
-            }
-            Arc::new(Snapshot::load(&path, &meta)?)
+            Arc::new(Snapshot::load(&path, &cached_meta(&path, revision)?)?)
         };
         cache
             .history
@@ -364,14 +400,7 @@ impl Bank {
             return Ok(Snapshot::bundled_version());
         }
         crate::supervision::join(tokio::task::spawn_blocking(move || {
-            let meta: Value = serde_json::from_slice(
-                &std::fs::read(path.join("manifest.json")).map_err(|_| unavailable())?,
-            )
-            .map_err(|_| unavailable())?;
-            if meta["revision"] != revision {
-                return Err(unavailable());
-            }
-            Snapshot::verify_and_read_version(&path, &meta)
+            Snapshot::verify_and_read_version(&path, &cached_meta(&path, &revision)?)
         }))
         .await
         .map_err(|_| unavailable())?
@@ -384,17 +413,20 @@ impl Bank {
         .await
         .map_err(|_| unavailable())?
     }
-    /// Saved state moves to the current bundled revision when it names one of the
-    /// listed superseded revisions, or a downloaded revision whose manifest lacks or
-    /// disagrees with the bundled `analyzer_version` (it was verified against another
-    /// SDK). A revision without a readable manifest is left alone. After a move,
-    /// cached directories that no job pins are reclaimed.
+    /// Saved state moves to the bundled revision at startup when it names a pin
+    /// of an earlier build, or a downloaded revision that this build cannot read
+    /// or whose data was built before the bundled data: kept, such a cache would
+    /// be refused, or hide the newer bundled models, at every use. One that reads
+    /// and is no older stays in use, marked by how the scoring files upstream had
+    /// at it stand to the pinned ones. A move drops what the last check said of
+    /// the revision left behind and reclaims cached directories that no job pins.
     pub fn migrate_bundled(&self) -> Result<()> {
         let Ok(revision) = self.revision() else {
             return Ok(());
         };
-        if !PREVIOUS_BUNDLED_REVISIONS.contains(&revision.as_str())
-            && !self.cached_for_another_analyzer(&revision)
+        if revision == REVISION
+            || !PREVIOUS_BUNDLED_REVISIONS.contains(&revision.as_str())
+                && self.cache_stays(&revision)
         {
             return Ok(());
         }
@@ -417,14 +449,13 @@ impl Bank {
         }
         Ok(())
     }
-    fn cached_for_another_analyzer(&self, revision: &str) -> bool {
-        if revision == REVISION {
-            return false;
-        }
-        std::fs::read(self.root.join(revision).join("manifest.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .is_some_and(|meta| meta["analyzer_version"] != manifest()["analyzer_version"])
+    /// Whether this build's SDK reads a downloaded revision and its data was
+    /// not built before the bundled data.
+    fn cache_stays(&self, revision: &str) -> bool {
+        let path = self.root.join(revision);
+        cached_meta(&path, revision)
+            .and_then(|meta| Snapshot::load(&path, &meta))
+            .is_ok_and(|snapshot| !superseded(&snapshot.version["built_at"]))
     }
     pub async fn public(&self) -> Result<Value> {
         let state = self.state.read_shared()?;
@@ -507,17 +538,10 @@ impl Bank {
             crate::fingerprint_bank::github_sync_client(),
             "https://api.github.com/repositories/1368475153",
             "https://raw.githubusercontent.com/Ikaleio/dubias",
-            &manifest(),
         )
         .await
     }
-    async fn download_from(
-        &self,
-        client: &reqwest::Client,
-        api: &str,
-        raw: &str,
-        fixed: &Value,
-    ) -> Result<()> {
+    async fn download_from(&self, client: &reqwest::Client, api: &str, raw: &str) -> Result<()> {
         let head: Value = serde_json::from_slice(
             &fetch(client, &format!("{api}/commits/main"), 2 * 1024 * 1024).await?,
         )
@@ -529,57 +553,66 @@ impl Bank {
         if revision == self.revision()? {
             return Ok(());
         }
-        // Resolve directories separately: the full repository tree can be much larger than the data itself.
-        let root: Value = serde_json::from_slice(
-            &fetch(
-                client,
-                &format!("{api}/git/trees/{revision}"),
-                2 * 1024 * 1024,
-            )
-            .await?,
+        // Resolve only the data and algorithm directories: the full repository tree can be much larger than the data itself.
+        let root = tree(client, api, revision).await?;
+        let data = tree(client, api, &tree_entry(&root, "data", "tree")?).await?;
+        let shared = tree(client, api, &tree_entry(&root, "shared", "tree")?).await?;
+        let sdk = tree(client, api, &tree_entry(&root, "sdk", "tree")?).await?;
+        let rust = tree(client, api, &tree_entry(&sdk, "rust", "tree")?).await?;
+        // The files upstream scores this data with are recorded as they are,
+        // whether or not they are the ones this build pins: what differs is
+        // shown as such, and only data that cannot be read is refused.
+        let algorithm: serde_json::Map<String, Value> =
+            files(client, api, &tree_entry(&rust, "src", "tree")?)
+                .await?
+                .into_iter()
+                .map(|(path, blob)| (format!("sdk/rust/src/{path}"), blob))
+                .chain(
+                    shared["tree"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| entry["type"] == "blob")
+                        .filter_map(|entry| {
+                            Some((
+                                format!("shared/{}", entry["path"].as_str()?),
+                                entry["sha"].as_str()?.to_owned(),
+                            ))
+                        }),
+                )
+                .filter(|(path, _)| scored(path))
+                .map(|(path, blob)| (path, json!(blob)))
+                .collect();
+        let algorithm = Value::Object(algorithm);
+        // Which SDK upstream's is its package says. Where that cannot be told
+        // the data is none the worse: no version is recorded, and the revision
+        // is marked as scored by an SDK that is not known to be this build's.
+        let package = fetch(
+            client,
+            &format!("{raw}/{revision}/sdk/rust/Cargo.toml"),
+            64 * 1024,
         )
-        .map_err(|_| unavailable())?;
-        let data_sha = tree_entry(&root, "data", "tree")?;
-        let data: Value = serde_json::from_slice(
-            &fetch(
-                client,
-                &format!("{api}/git/trees/{data_sha}"),
-                2 * 1024 * 1024,
-            )
-            .await?,
-        )
-        .map_err(|_| unavailable())?;
-        // Changes to the scoring/challenge/tokenizer algorithms require a service release.
-        for (path, expected) in fixed["files"]
-            .as_object()
-            .ok_or_else(unavailable)?
-            .iter()
-            .filter(|(p, _)| {
-                p.starts_with("shared/")
-                    || p.starts_with("sdk/rust/src/")
-                        && !p.ends_with("request.rs")
-                        && !p.ends_with("sample.rs")
-            })
-        {
-            let bytes = fetch(client, &format!("{raw}/{revision}/{path}"), 256 * 1024).await?;
-            if sha256(bytes) != expected["sha256"] {
-                return Err(Error::new(
-                    409,
-                    "上游 SDK 已变化，请升级服务端；当前检测库已保留",
-                ));
-            }
+        .await?;
+        if git_blob_digest(&package) != tree_entry(&rust, "Cargo.toml", "blob")? {
+            return Err(unavailable());
         }
+        let sdk = json!(std::str::from_utf8(&package).ok().and_then(package_version));
         let blobs = FILES
             .iter()
             .map(|(name, _, _)| tree_entry(&data, name, "blob"))
             .collect::<Result<Vec<_>>>()?;
+        // Nothing is downloaded while the data is the active one's and this
+        // build stands to upstream's scoring of it as it did: with the same
+        // data and other scoring files, the revision is installed for its mark.
+        let mark = compat(&algorithm, &sdk);
         if self
             .version_metadata(self.revision()?)
             .await
             .is_ok_and(|active_version| {
-                FILES.iter().zip(&blobs).all(|((name, _, _), blob)| {
-                    active_version["files"][*name]["git_blob"].as_str() == Some(blob.as_str())
-                })
+                active_version["compat"] == mark
+                    && FILES.iter().zip(&blobs).all(|((name, _, _), blob)| {
+                        active_version["files"][*name]["git_blob"].as_str() == Some(blob.as_str())
+                    })
             })
         {
             return Ok(());
@@ -603,9 +636,7 @@ impl Bank {
             files[name] = entry;
             std::fs::write(stage.path().join(disk_name), disk_bytes)?;
         }
-        // Records the SDK these files were verified against; see `migrate_bundled`.
-        let meta =
-            json!({"revision":revision,"files":files,"analyzer_version":fixed["analyzer_version"]});
+        let meta = json!({"revision":revision,"files":files,"algorithm":algorithm,"sdk":sdk});
         self.activate(stage, meta).await
     }
     async fn activate(&self, stage: tempfile::TempDir, meta: Value) -> Result<()> {
@@ -618,7 +649,8 @@ impl Bank {
             serde_json::to_vec(&meta)?,
         )?;
         let dest = self.root.join(revision);
-        let snapshot = if dest.exists() {
+        let cached = dest.exists();
+        let snapshot = if cached {
             let stage_path = stage.path().to_path_buf();
             let dest_path = dest.clone();
             let check = meta.clone();
@@ -650,15 +682,24 @@ impl Bank {
         } else {
             let path = stage.path().to_path_buf();
             let check = meta.clone();
-            let loaded = crate::supervision::join(tokio::task::spawn_blocking(move || {
+            // What was staged is upstream's own files, each checked against its
+            // tree: data this build's SDK cannot read is in a layout it does
+            // not know, and the data in use stays.
+            crate::supervision::join(tokio::task::spawn_blocking(move || {
                 Snapshot::load(&path, &check)
             }))
             .await
-            .map_err(|_| unavailable())??;
+            .map_err(|_| unavailable())?
+            .map_err(|_| unreadable())?
+        };
+        // Data built before the bundled data is not put in its place.
+        if superseded(&snapshot.version["built_at"]) {
+            return Ok(());
+        }
+        if !cached {
             std::fs::create_dir_all(&self.root)?;
             std::fs::rename(stage.path(), &dest)?;
-            loaded
-        };
+        }
         let previous = self.state.transaction(|state| {
             let previous = string(&state["revision"]).to_owned();
             state["revision"] = revision.into();
@@ -750,12 +791,80 @@ impl Bank {
         Ok(())
     }
 }
+/// The manifest a downloaded revision was stored with.
+fn cached_meta(path: &Path, revision: &str) -> Result<Value> {
+    let meta: Value = serde_json::from_slice(
+        &std::fs::read(path.join("manifest.json")).map_err(|_| unavailable())?,
+    )
+    .map_err(|_| unavailable())?;
+    if meta["revision"] != revision {
+        return Err(unavailable());
+    }
+    Ok(meta)
+}
 fn check_due(checked_at: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
     crate::compat::parse_datetime(checked_at)
         .and_then(|last| (now - last).to_std().ok())
         .is_none_or(|age| age >= crate::fingerprint_bank::CHECK_INTERVAL)
 }
 
+async fn tree(client: &reqwest::Client, api: &str, id: &str) -> Result<Value> {
+    let tree: Value = serde_json::from_slice(
+        &fetch(client, &format!("{api}/git/trees/{id}"), 2 * 1024 * 1024).await?,
+    )
+    .map_err(|_| unavailable())?;
+    if tree["truncated"] == true || !tree["tree"].is_array() {
+        return Err(unavailable());
+    }
+    Ok(tree)
+}
+/// Every file under a directory of upstream's, by its path from there and
+/// its git blob id. A directory within it is one more request.
+async fn files(client: &reqwest::Client, api: &str, root: &str) -> Result<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    let mut pending = vec![(String::new(), root.to_owned())];
+    while let Some((prefix, id)) = pending.pop() {
+        let tree = tree(client, api, &id).await?;
+        for entry in tree["tree"].as_array().into_iter().flatten() {
+            let (Some(name), Some(id)) = (entry["path"].as_str(), entry["sha"].as_str()) else {
+                continue;
+            };
+            match entry["type"].as_str() {
+                Some("blob") => found.push((format!("{prefix}{name}"), id.to_owned())),
+                Some("tree") if valid_revision(id) => {
+                    pending.push((format!("{prefix}{name}/"), id.to_owned()))
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+/// The version a `Cargo.toml` gives its package, where it writes one out:
+/// a package may as well take its workspace's.
+fn package_version(manifest: &str) -> Option<String> {
+    let mut package = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            package = line == "[package]";
+        } else if let Some(("version", value)) = line
+            .split_once('=')
+            .filter(|_| package)
+            .map(|(key, value)| (key.trim(), value.trim()))
+        {
+            let version = ['"', '\'']
+                .into_iter()
+                .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))?;
+            return ((1..=32).contains(&version.len())
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)))
+            .then(|| version.to_owned());
+        }
+    }
+    None
+}
 fn tree_entry(tree: &Value, path: &str, kind: &str) -> Result<String> {
     tree["tree"]
         .as_array()
@@ -901,54 +1010,138 @@ mod tests {
         }
         async fn update(&self, bank: &Bank) -> Result<()> {
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
-            bank.download_from(
-                &client,
-                &self.base,
-                &self.base,
-                &json!({"analyzer_version":manifest()["analyzer_version"],"files":{
-                    "sdk/rust/src/analysis.rs":{"sha256":sha256(b"fixture algorithm")}
-                }}),
-            )
-            .await
+            bank.download_from(&client, &self.base, &self.base).await
+        }
+        fn data_requests(&self) -> usize {
+            let requests = self.requests.lock().unwrap();
+            requests.iter().filter(|p| p.contains("/data/")).count()
         }
     }
-    fn update_responses(revision: &str, changed: bool) -> BTreeMap<String, (u16, Vec<u8>)> {
-        let tree = "d".repeat(40);
-        let mut responses = BTreeMap::from([
-            (
+    /// An SDK version of upstream's other than the one this build pins.
+    const UPSTREAM_SDK: &str = "9.8.7";
+    /// The SDK's package manifest as upstream would write it: of a version,
+    /// or taking its workspace's, which the package alone does not tell.
+    fn package(version: Option<&str>) -> String {
+        let version = match version {
+            Some(version) => format!("version = \"{version}\" # as released"),
+            None => "version.workspace = true".to_owned(),
+        };
+        format!("[package]\nname = \"lmfpd\"\n{version}\n\n[dependencies]\nversion = \"0\"\n")
+    }
+    fn pinned_sdk() -> Value {
+        manifest()["sdk"].clone()
+    }
+    /// What upstream has at a revision, as the update asks for it: the files
+    /// under `sdk/rust/src/` and `shared/` by git blob id, the SDK's package
+    /// manifest and the three data files.
+    struct Upstream {
+        listing: Value,
+        package: String,
+        data: [Vec<u8>; 3],
+    }
+    impl Upstream {
+        /// The scoring files and SDK version this build pins, beside files of
+        /// the SDK and the shared sources that score nothing, and the bundled data.
+        fn pinned() -> Self {
+            let mut listing = manifest()["algorithm"].clone();
+            for path in [
+                "sdk/rust/src/data.rs",
+                "sdk/rust/src/error.rs",
+                "sdk/rust/src/lib.rs",
+                "sdk/rust/src/request.rs",
+                "sdk/rust/src/sample.rs",
+                "shared/unrelated.ts",
+            ] {
+                listing[path] = "0".repeat(40).into();
+            }
+            Self {
+                listing,
+                package: package(pinned_sdk().as_str()),
+                data: full_files().map(|(_, bytes, _)| bytes.to_vec()),
+            }
+        }
+        /// Upstream's trees, a directory a request, and its raw files.
+        fn responses(&self, revision: &str) -> BTreeMap<String, (u16, Vec<u8>)> {
+            let blob = |path: &str, id: &Value| json!({"path":path,"type":"blob","sha":id});
+            let branch = |path: &str, id: char| json!({"path":path,"type":"tree","sha":id.to_string().repeat(40)});
+            let (mut src, mut shared) = (Vec::new(), Vec::new());
+            let mut directories: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+            for (path, id) in self.listing.as_object().unwrap() {
+                if let Some(name) = path.strip_prefix("shared/") {
+                    shared.push(blob(name, id));
+                } else if let Some(file) = path.strip_prefix("sdk/rust/src/") {
+                    match file.split_once('/') {
+                        Some((directory, name)) => directories
+                            .entry(directory)
+                            .or_default()
+                            .push(blob(name, id)),
+                        None => src.push(blob(file, id)),
+                    }
+                }
+            }
+            let mut trees = BTreeMap::new();
+            for (directory, entries) in directories {
+                let id = git_blob_digest(directory.as_bytes());
+                src.push(json!({"path":directory,"type":"tree","sha":id}));
+                trees.insert(id, entries);
+            }
+            let data = FILES
+                .iter()
+                .zip(&self.data)
+                .map(|((name, _, _), bytes)| blob(name, &json!(git_blob_digest(bytes))))
+                .collect();
+            let package = json!(git_blob_digest(self.package.as_bytes()));
+            trees.extend([
+                (
+                    revision.to_owned(),
+                    vec![
+                        branch("data", 'd'),
+                        branch("sdk", 'e'),
+                        branch("shared", 'c'),
+                    ],
+                ),
+                ("d".repeat(40), data),
+                ("e".repeat(40), vec![branch("rust", 'f')]),
+                (
+                    "f".repeat(40),
+                    vec![branch("src", 'a'), blob("Cargo.toml", &package)],
+                ),
+                ("a".repeat(40), src),
+                ("c".repeat(40), shared),
+            ]);
+            let mut responses: BTreeMap<String, (u16, Vec<u8>)> = trees
+                .into_iter()
+                .map(|(id, entries)| {
+                    (
+                        format!("/git/trees/{id}"),
+                        (200, serde_json::to_vec(&json!({"tree":entries})).unwrap()),
+                    )
+                })
+                .collect();
+            responses.insert(
                 "/commits/main".into(),
                 (200, serde_json::to_vec(&json!({"sha":revision})).unwrap()),
-            ),
-            (
-                format!("/git/trees/{revision}"),
-                (
-                    200,
-                    serde_json::to_vec(&json!({"tree":[{"path":"data","type":"tree","sha":tree}]}))
-                        .unwrap(),
-                ),
-            ),
-            (
-                format!("/{revision}/sdk/rust/src/analysis.rs"),
-                (200, b"fixture algorithm".to_vec()),
-            ),
-        ]);
-        let entries = full_files()
-            .into_iter()
-            .map(|(name, bytes, _)| {
-                let mut bytes = bytes.to_vec();
-                if changed && name == "unified_bank.json" {
-                    bytes.push(b'\n');
-                }
-                let blob = git_blob_digest(&bytes);
-                responses.insert(format!("/{revision}/data/{name}"), (200, bytes));
-                json!({"path":name,"type":"blob","sha":blob})
-            })
-            .collect::<Vec<_>>();
-        responses.insert(
-            format!("/git/trees/{tree}"),
-            (200, serde_json::to_vec(&json!({"tree":entries})).unwrap()),
-        );
-        responses
+            );
+            responses.insert(
+                format!("/{revision}/sdk/rust/Cargo.toml"),
+                (200, self.package.clone().into_bytes()),
+            );
+            for ((name, _, _), bytes) in FILES.iter().zip(&self.data) {
+                responses.insert(format!("/{revision}/data/{name}"), (200, bytes.clone()));
+            }
+            responses
+        }
+        async fn serve(&self, revision: &str) -> MockUpstream {
+            MockUpstream::serve(self.responses(revision)).await
+        }
+    }
+    /// The pinned scoring files with the bundled data, or with a bank of other bytes.
+    fn update_responses(revision: &str, changed: bool) -> BTreeMap<String, (u16, Vec<u8>)> {
+        let mut upstream = Upstream::pinned();
+        if changed {
+            upstream.data[0].push(b'\n');
+        }
+        upstream.responses(revision)
     }
     fn test_bank(root: &Path) -> Bank {
         let env = BTreeMap::from([
@@ -1081,6 +1274,8 @@ mod tests {
 
     #[tokio::test]
     async fn previous_bundled_pointer_migrates_and_other_revisions_are_left_alone() {
+        assert!(PREVIOUS_BUNDLED_REVISIONS.contains(&"c111a9137e411293d4e1e34f75f2a73fb5c61896"));
+        assert!(!PREVIOUS_BUNDLED_REVISIONS.contains(&REVISION));
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
         bank.migrate_bundled().unwrap();
@@ -1125,85 +1320,273 @@ mod tests {
         assert_eq!(bank.revision().unwrap(), "3".repeat(40));
     }
     #[tokio::test]
-    async fn cache_verified_by_another_analyzer_moves_to_bundled_and_keeps_pinned_revisions() {
-        for analyzer in [None, Some("lmfpd-0.2.1")] {
+    async fn a_cache_built_before_the_bundled_data_moves_to_bundled_and_keeps_pinned_revisions() {
+        // As 0.1.x left its last download: a manifest that names that build's
+        // analyzer and no scoring files, and checks that have failed since on
+        // upstream's SDK having changed.
+        const LAST_DOWNLOAD: &str = "63661b98e1581599a4b3483aa328bba97e4483e9";
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        bank.jobs
+            .transaction(|state| {
+                state["jobs"]["retryable"] = json!({"engine":ENGINE,"status":"failed",
+                    "can_retry":true,"resource_revision":"1".repeat(40)});
+                Ok(())
+            })
+            .unwrap();
+        let older = data_built_at(OLDER);
+        for revision in ["1".repeat(40), LAST_DOWNLOAD.into()] {
+            let (stage, meta) = staged(&older);
+            let meta = json!({"revision":revision,"files":meta["files"],
+                "analyzer_version":"lmfpd-0.2.2"});
+            install_cache(&bank, stage, &meta);
+        }
+        bank.state
+            .transaction(|state| {
+                state["checked_at"] = crate::compat::datetime((bank.clock)()).into();
+                state["error"] = "上游 SDK 已变化，请升级服务端；当前检测库已保留".into();
+                state["result"] = "failed".into();
+                Ok(())
+            })
+            .unwrap();
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"]["revision"], LAST_DOWNLOAD);
+        assert_eq!(status["version"]["built_at"], OLDER);
+        assert_eq!(status["result"], "failed");
+        drop(bank);
+
+        let upgraded = test_bank(root.path());
+        upgraded.migrate_bundled().unwrap();
+        let status = upgraded.public().await.unwrap();
+        assert_eq!(status["version"]["revision"], REVISION);
+        assert_eq!(status["version"]["compat"]["exact"], true);
+        assert_eq!(status["source"], "bundled");
+        assert_eq!(status["error"], "");
+        assert_eq!(status["result"], "updated");
+        assert!(
+            !upgraded.root.join(LAST_DOWNLOAD).exists(),
+            "the cache built before the bundled data is reclaimed"
+        );
+        // The retryable job still runs on the revision it was created on,
+        // which is read and not taken for upstream's scoring.
+        let pinned = upgraded.load("1".repeat(40)).await.unwrap();
+        assert_eq!(
+            pinned.version["compat"],
+            json!({"exact":false,"sdk":pinned_sdk(),"upstream_sdk":null})
+        );
+    }
+    #[tokio::test]
+    async fn a_cache_this_build_reads_that_is_no_older_stays_as_it_is_marked() {
+        let mut other = manifest()["algorithm"].clone();
+        other["sdk/rust/src/analysis.rs"] = "1".repeat(40).into();
+        for (algorithm, sdk, compat) in [
+            // One an earlier build downloaded names neither scoring files nor an SDK.
+            (
+                Value::Null,
+                Value::Null,
+                json!({"exact":false,"sdk":pinned_sdk(),"upstream_sdk":null}),
+            ),
+            (
+                other,
+                json!(UPSTREAM_SDK),
+                json!({"exact":false,"sdk":pinned_sdk(),"upstream_sdk":UPSTREAM_SDK}),
+            ),
+            (
+                manifest()["algorithm"].clone(),
+                pinned_sdk(),
+                json!({"exact":true,"sdk":pinned_sdk(),"upstream_sdk":pinned_sdk()}),
+            ),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let bank = test_bank(root.path());
-            bank.jobs
-                .transaction(|state| {
-                    state["jobs"]["retryable"] = json!({"engine":ENGINE,"status":"failed",
-                        "can_retry":true,"resource_revision":"1".repeat(40)});
-                    Ok(())
-                })
-                .unwrap();
-            for n in ['1', '2'] {
-                let (stage, mut meta) = fixture();
-                meta["revision"] = n.to_string().repeat(40).into();
-                match analyzer {
-                    Some(other) => meta["analyzer_version"] = other.into(),
-                    None => {
-                        meta.as_object_mut().unwrap().remove("analyzer_version");
-                    }
-                }
-                bank.activate(stage, meta).await.unwrap();
+            let (stage, meta) = fixture();
+            let mut meta = json!({"revision":"3".repeat(40),"files":meta["files"]});
+            if !algorithm.is_null() {
+                meta["algorithm"] = algorithm;
+                meta["sdk"] = sdk;
             }
-            assert_eq!(bank.revision().unwrap(), "2".repeat(40));
-            bank.migrate_bundled().unwrap();
-            let status = bank.public().await.unwrap();
-            assert_eq!(status["version"]["revision"], REVISION, "{analyzer:?}");
-            assert_eq!(status["source"], "bundled");
-            assert_eq!(status["error"], "");
-            assert_eq!(status["result"], "updated");
-            assert!(
-                bank.root.join("1".repeat(40)).is_dir(),
-                "a revision pinned by a retryable job is kept"
-            );
-            assert!(
-                !bank.root.join("2".repeat(40)).exists(),
-                "the cache verified by another analyzer is reclaimed"
+            bank.activate(stage, meta).await.unwrap();
+            let saved = std::fs::read(bank.state.path()).unwrap();
+            drop(bank);
+
+            let restarted = test_bank(root.path());
+            restarted.migrate_bundled().unwrap();
+            assert_eq!(std::fs::read(restarted.state.path()).unwrap(), saved);
+            let status = restarted.public().await.unwrap();
+            assert_eq!(status["version"]["revision"], "3".repeat(40));
+            assert_eq!(status["version"]["compat"], compat);
+            assert_eq!(status["source"], "remote");
+            assert_eq!(
+                restarted.load("3".repeat(40)).await.unwrap().version["compat"],
+                compat
             );
         }
     }
     #[tokio::test]
-    async fn revision_without_a_readable_manifest_is_left_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let bank = test_bank(root.path());
-        let (stage, mut meta) = fixture();
-        let damaged = "3".repeat(40);
-        meta["revision"] = damaged.clone().into();
-        bank.activate(stage, meta).await.unwrap();
-        std::fs::write(
-            bank.root.join(&damaged).join("manifest.json"),
-            b"damaged fixture manifest",
-        )
-        .unwrap();
-        // The second revision has no directory at all.
-        for revision in [damaged, "4".repeat(40)] {
+    async fn a_cache_this_build_cannot_read_moves_to_bundled() {
+        for case in ["manifest", "directory", "detector", "layout"] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            let revision = "3".repeat(40);
+            match case {
+                "directory" => {}
+                "layout" => {
+                    let mut data = full_files().map(|(_, bytes, _)| bytes.to_vec());
+                    data[1] =
+                        detector_with(|header| header["schema"] = "shared-detector-v9".into());
+                    let (stage, mut meta) = staged(&data);
+                    meta["revision"] = revision.clone().into();
+                    install_cache(&bank, stage, &meta);
+                }
+                _ => {
+                    let (stage, mut meta) = fixture();
+                    meta["revision"] = revision.clone().into();
+                    bank.activate(stage, meta).await.unwrap();
+                    let file = if case == "manifest" {
+                        "manifest.json"
+                    } else {
+                        "shared_detector.bin"
+                    };
+                    std::fs::write(bank.root.join(&revision).join(file), b"damaged fixture")
+                        .unwrap();
+                }
+            }
             bank.state
                 .transaction(|state| {
                     state["revision"] = revision.clone().into();
+                    state["error"] = "检测库连接失败，当前版本已保留".into();
+                    state["result"] = "failed".into();
                     Ok(())
                 })
                 .unwrap();
-            let saved = std::fs::read(bank.state.path()).unwrap();
-            bank.migrate_bundled().unwrap();
-            assert_eq!(std::fs::read(bank.state.path()).unwrap(), saved);
-            assert_eq!(bank.revision().unwrap(), revision);
+            drop(bank);
+
+            let restarted = test_bank(root.path());
+            assert!(restarted.load(revision.clone()).await.is_err(), "{case}");
+            restarted.migrate_bundled().unwrap();
+            let status = restarted.public().await.unwrap();
+            assert_eq!(status["version"]["revision"], REVISION, "{case}");
+            assert_eq!(status["source"], "bundled", "{case}");
+            assert_eq!(status["error"], "", "{case}");
+            assert_eq!(status["result"], "updated", "{case}");
+            assert!(restarted.load(REVISION.into()).await.is_ok(), "{case}");
         }
-        assert!(bank.root.join("3".repeat(40)).is_dir());
     }
     #[tokio::test]
-    async fn compatible_unchanged_data_skips_downloads_and_preserves_the_revision() {
+    async fn unchanged_data_scored_by_the_pinned_files_skips_downloads_and_preserves_the_revision()
+    {
         let root = tempfile::tempdir().unwrap();
         let bank = test_bank(root.path());
         let revision = "1".repeat(40);
-        let upstream = MockUpstream::serve(update_responses(&revision, false)).await;
+        // Upstream's entry point, loader, error type and transport are other
+        // files than at the pin, which is nothing to the scoring.
+        let upstream = Upstream::pinned().serve(&revision).await;
         upstream.update(&bank).await.unwrap();
         assert_eq!(bank.revision().unwrap(), REVISION);
         assert!(!bank.root.exists());
+        assert_eq!(upstream.data_requests(), 0);
         let requests = upstream.requests.lock().unwrap();
-        assert!(requests.iter().any(|p| p.ends_with("analysis.rs")));
-        assert!(!requests.iter().any(|p| p.contains("/data/")));
+        assert!(requests.iter().any(|p| p.ends_with("/sdk/rust/Cargo.toml")));
+        // The scoring files are told by the ids upstream's trees give them: none is downloaded.
+        assert!(!requests
+            .iter()
+            .any(|p| p.ends_with(".rs") || p.ends_with(".ts")));
+    }
+    #[tokio::test]
+    async fn the_same_data_scored_by_other_files_is_installed_marked_compatible_and_stays_so() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        // A job created on the bundled bank keeps it.
+        let job = bank.load(REVISION.into()).await.unwrap();
+        let mut upstream = Upstream::pinned();
+        upstream.listing["sdk/rust/src/analysis.rs"] = "1".repeat(40).into();
+        upstream.listing["sdk/rust/src/rerank/window.rs"] = "2".repeat(40).into();
+        let revision = "1".repeat(40);
+        let served = upstream.serve(&revision).await;
+        served.update(&bank).await.unwrap();
+        assert_eq!(bank.revision().unwrap(), revision);
+        assert_eq!(served.data_requests(), 3);
+        let compatible = json!({"exact":false,"sdk":pinned_sdk(),"upstream_sdk":pinned_sdk()});
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"]["compat"], compatible);
+        assert_eq!(status["source"], "remote");
+        assert_eq!(
+            bank.load(revision.clone()).await.unwrap().version["compat"],
+            compatible
+        );
+        assert_eq!(job.version["compat"]["exact"], true);
+        drop((job, bank));
+
+        // After a restart the revision stays, marked as it was, and a job
+        // created on the bundled bank is retried on it as upstream scored it.
+        let restarted = test_bank(root.path());
+        restarted.migrate_bundled().unwrap();
+        assert_eq!(restarted.revision().unwrap(), revision);
+        assert_eq!(
+            restarted.public().await.unwrap()["version"]["compat"],
+            compatible
+        );
+        let retried = restarted.load(REVISION.into()).await.unwrap();
+        assert_eq!(retried.version["revision"], REVISION);
+        assert_eq!(retried.version["compat"]["exact"], true);
+
+        // Another commit with the same data and the same files changes nothing.
+        let next = upstream.serve(&"2".repeat(40)).await;
+        next.update(&restarted).await.unwrap();
+        assert_eq!(restarted.revision().unwrap(), revision);
+        assert_eq!(next.data_requests(), 0);
+
+        // Upstream back at the pinned files: the data is installed as upstream scores it.
+        let exact = Upstream::pinned().serve(&"3".repeat(40)).await;
+        exact.update(&restarted).await.unwrap();
+        assert_eq!(restarted.revision().unwrap(), "3".repeat(40));
+        assert_eq!(
+            restarted.public().await.unwrap()["version"]["compat"]["exact"],
+            true
+        );
+    }
+    #[tokio::test]
+    async fn data_of_another_sdk_version_or_an_untold_one_is_marked_compatible() {
+        for (version, upstream_sdk) in [
+            (Some(UPSTREAM_SDK), json!(UPSTREAM_SDK)),
+            (None, Value::Null),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let bank = test_bank(root.path());
+            let mut upstream = Upstream::pinned();
+            upstream.package = package(version);
+            let revision = "1".repeat(40);
+            upstream.serve(&revision).await.update(&bank).await.unwrap();
+            assert_eq!(bank.revision().unwrap(), revision);
+            assert_eq!(
+                bank.public().await.unwrap()["version"]["compat"],
+                json!({"exact":false,"sdk":pinned_sdk(),"upstream_sdk":upstream_sdk})
+            );
+        }
+    }
+    #[tokio::test]
+    async fn data_built_before_the_bundled_data_is_not_installed() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let mut upstream = Upstream::pinned();
+        upstream.data = data_built_at(OLDER);
+        let revision = "1".repeat(40);
+        let served = upstream.serve(&revision).await;
+        served.update(&bank).await.unwrap();
+        assert_eq!(served.data_requests(), 3);
+        assert_eq!(bank.revision().unwrap(), REVISION);
+        assert!(!bank.root.join(&revision).exists());
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"]["revision"], REVISION);
+        assert_eq!(status["source"], "bundled");
+
+        // Data built after it is.
+        upstream.data = data_built_at("2099-01-01T00:00:00.000Z");
+        upstream.serve(&revision).await.update(&bank).await.unwrap();
+        assert_eq!(bank.revision().unwrap(), revision);
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"]["built_at"], "2099-01-01T00:00:00.000Z");
+        assert_eq!(status["version"]["compat"]["exact"], true);
     }
     #[tokio::test]
     async fn changed_data_is_downloaded_once_and_reused_after_restart() {
@@ -1223,6 +1606,10 @@ mod tests {
             "synced {COMPACT_BANK_FILE} must be compacted on disk, got {synced_bank_len} bytes"
         );
         let pub_status = bank.public().await.unwrap();
+        assert_eq!(
+            pub_status["version"]["compat"],
+            json!({"exact":true,"sdk":pinned_sdk(),"upstream_sdk":pinned_sdk()})
+        );
         assert!(pub_status["version"]["files"]["unified_bank.json"]
             .get("compact_sha256")
             .is_none());
@@ -1244,7 +1631,7 @@ mod tests {
         let next_revision = "2".repeat(40);
         let next = MockUpstream::serve(update_responses(&next_revision, true)).await;
         let restarted = test_bank(root.path());
-        // A revision this build downloaded is stamped with its SDK and survives startup.
+        // A revision this build reads, with data no older than the bundled, survives startup.
         restarted.migrate_bundled().unwrap();
         assert_eq!(restarted.revision().unwrap(), revision);
         next.update(&restarted).await.unwrap();
@@ -1258,42 +1645,11 @@ mod tests {
             .any(|p| p.contains("/data/")));
 
         // Verify unreferenced compacted remote directories are reclaimed cleanly on later updates.
-        let mut responses_r3 = update_responses(&"3".repeat(40), true);
-        let mut responses_r4 = update_responses(&"4".repeat(40), true);
-        for (rev, map, extra) in [
-            ("3".repeat(40), &mut responses_r3, b"  " as &[u8]),
-            ("4".repeat(40), &mut responses_r4, b"   " as &[u8]),
-        ] {
-            let mut changed_bank = full_bank().to_vec();
-            changed_bank.extend_from_slice(extra);
-            let blob = git_blob_digest(&changed_bank);
-            map.insert(
-                format!("/{rev}/data/unified_bank.json"),
-                (200, changed_bank),
-            );
-            let tree = "d".repeat(40);
-            let mut tree_val: Value =
-                serde_json::from_slice(&map[&format!("/git/trees/{tree}")].1).unwrap();
-            for entry in tree_val["tree"].as_array_mut().unwrap() {
-                if entry["path"] == "unified_bank.json" {
-                    entry["sha"] = blob.clone().into();
-                }
-            }
-            map.insert(
-                format!("/git/trees/{tree}"),
-                (200, serde_json::to_vec(&tree_val).unwrap()),
-            );
+        for (rev, extra) in [("3".repeat(40), b"  " as &[u8]), ("4".repeat(40), b"   ")] {
+            let mut upstream = Upstream::pinned();
+            upstream.data[0].extend_from_slice(extra);
+            upstream.serve(&rev).await.update(&restarted).await.unwrap();
         }
-        MockUpstream::serve(responses_r3)
-            .await
-            .update(&restarted)
-            .await
-            .unwrap();
-        MockUpstream::serve(responses_r4)
-            .await
-            .update(&restarted)
-            .await
-            .unwrap();
         assert!(
             !restarted.root.join(&revision).exists(),
             "superseded compacted remote revision directory should be pruned"
@@ -1338,39 +1694,48 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn incompatible_sdk_network_failure_and_invalid_downloads_keep_the_active_bank() {
+    async fn network_failure_and_invalid_or_unreadable_downloads_keep_the_active_bank() {
         let revision = "1".repeat(40);
-        for (path, status, bytes) in [
+        let detector = format!("/{revision}/data/shared_detector.bin");
+        // Upstream's own data, in a layout this build's SDK does not know.
+        let mut unknown_layout = Upstream::pinned();
+        unknown_layout.data[1] =
+            detector_with(|header| header["schema"] = "shared-detector-v9".into());
+        for (mut responses, replaced, detail) in [
             (
-                format!("/{revision}/sdk/rust/src/analysis.rs"),
-                200,
-                b"changed algorithm".to_vec(),
+                update_responses(&revision, true),
+                Some((detector.clone(), 503, vec![])),
+                json!("检测库下载失败（HTTP 503），当前版本已保留"),
             ),
-            (format!("/{revision}/data/shared_detector.bin"), 503, vec![]),
             (
-                format!("/{revision}/data/shared_detector.bin"),
-                200,
-                b"invalid blob".to_vec(),
+                update_responses(&revision, true),
+                Some((detector.clone(), 200, b"invalid blob".to_vec())),
+                unavailable().detail,
+            ),
+            (
+                // Not the package manifest upstream's tree names.
+                update_responses(&revision, true),
+                Some((
+                    format!("/{revision}/sdk/rust/Cargo.toml"),
+                    200,
+                    package(Some(UPSTREAM_SDK)).into_bytes(),
+                )),
+                unavailable().detail,
+            ),
+            (
+                unknown_layout.responses(&revision),
+                None,
+                json!("上游检测库格式已变化，请升级服务端；当前检测库已保留"),
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let bank = test_bank(root.path());
-            let mut responses = update_responses(&revision, true);
-            responses.insert(path.clone(), (status, bytes));
+            if let Some((path, status, bytes)) = replaced {
+                responses.insert(path, (status, bytes));
+            }
             let upstream = MockUpstream::serve(responses).await;
             let error = upstream.update(&bank).await.unwrap_err();
-            if path.ends_with("analysis.rs") {
-                assert_eq!(
-                    error.detail,
-                    "上游 SDK 已变化，请升级服务端；当前检测库已保留"
-                );
-                assert!(!upstream
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|p| p.contains("/data/")));
-            }
+            assert_eq!(error.detail, detail);
             assert_eq!(bank.revision().unwrap(), REVISION);
             assert!(!bank.root.join(&revision).exists());
             assert_eq!(
@@ -1404,7 +1769,6 @@ mod tests {
                     crate::fingerprint_bank::github_sync_client(),
                     &upstream.base,
                     &upstream.base,
-                    &manifest(),
                 )
                 .await
                 .unwrap_err();
@@ -1482,8 +1846,68 @@ mod tests {
         }
         (
             root,
-            json!({"revision":REVISION,"files":files,"analyzer_version":manifest()["analyzer_version"]}),
+            json!({"revision":REVISION,"files":files,"algorithm":manifest()["algorithm"],"sdk":manifest()["sdk"]}),
         )
+    }
+    /// A build of upstream's data from before the bundled one.
+    const OLDER: &str = "2026-12-14T11:57:33.071Z";
+    /// The bundled detector with its header changed: the header's length,
+    /// the header, padding to four bytes, then the planes as they are.
+    fn detector_with(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let bytes = full_files()[1].1;
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let mut header: Value = serde_json::from_slice(&bytes[4..4 + n]).unwrap();
+        change(&mut header);
+        let header = serde_json::to_vec(&header).unwrap();
+        let mut changed = (header.len() as u32).to_le_bytes().to_vec();
+        changed.extend(header);
+        changed.resize(changed.len().div_ceil(4) * 4, 0);
+        changed.extend_from_slice(&bytes[(4 + n).div_ceil(4) * 4..]);
+        changed
+    }
+    /// The bundled data as another build of it: a bank, of what the scorer
+    /// reads, and a detector that name each other at `built_at`.
+    fn data_built_at(built_at: &str) -> [Vec<u8>; 3] {
+        let mut bank: Value =
+            serde_json::from_slice(&compact_unified_bank(full_bank()).unwrap()).unwrap();
+        bank["built_at"] = built_at.into();
+        [
+            serde_json::to_vec(&bank).unwrap(),
+            detector_with(|header| header["bank_built_at"] = built_at.into()),
+            full_files()[2].1.to_vec(),
+        ]
+    }
+    /// Data as an update stages it, under the manifest of a download at the
+    /// pinned scoring files.
+    fn staged(data: &[Vec<u8>; 3]) -> (tempfile::TempDir, Value) {
+        let root = tempfile::tempdir().unwrap();
+        let mut files = json!({});
+        for ((name, _, _), bytes) in FILES.iter().zip(data) {
+            std::fs::write(root.path().join(name), bytes).unwrap();
+            files[*name] = json!({"sha256":sha256(bytes),"git_blob":git_blob_digest(bytes),"bytes":bytes.len()});
+        }
+        (
+            root,
+            json!({"revision":REVISION,"files":files,"algorithm":manifest()["algorithm"],"sdk":manifest()["sdk"]}),
+        )
+    }
+    /// A revision in the data directory as a download left it, and the state
+    /// that names it, without the checks an update makes before installing one.
+    fn install_cache(bank: &Bank, stage: tempfile::TempDir, meta: &Value) {
+        let revision = string(&meta["revision"]);
+        std::fs::write(
+            stage.path().join("manifest.json"),
+            serde_json::to_vec(meta).unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(&bank.root).unwrap();
+        std::fs::rename(stage.path(), bank.root.join(revision)).unwrap();
+        bank.state
+            .transaction(|state| {
+                state["revision"] = revision.into();
+                Ok(())
+            })
+            .unwrap();
     }
     #[test]
     fn pinned_sdk_conformance_covers_single_three_and_invalid_samples() {
@@ -1497,6 +1921,8 @@ mod tests {
             "../../tests/contracts/lm-detector/analyze.json"
         ))
         .unwrap();
+        // Upstream's expectations are of this very build of its data.
+        assert_eq!(fixture["data"]["built_at"], BUNDLED_LM_BUILT_AT);
         for case in fixture["cases"].as_array().unwrap() {
             let outputs: Vec<lmfpd::Output> =
                 serde_json::from_value(case["outputs"].clone()).unwrap();
@@ -1555,15 +1981,9 @@ mod tests {
     #[test]
     fn no_calibration_keeps_ranking_and_null_confidence() {
         let (root, mut meta) = fixture();
-        let bytes = full_files()[1].1;
-        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-        let mut header: Value = serde_json::from_slice(&bytes[4..4 + n]).unwrap();
-        header.as_object_mut().unwrap().remove("calibration");
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut changed = (header.len() as u32).to_le_bytes().to_vec();
-        changed.extend(header);
-        changed.resize(changed.len().div_ceil(4) * 4, 0);
-        changed.extend_from_slice(&bytes[(4 + n).div_ceil(4) * 4..]);
+        let changed = detector_with(|header| {
+            header.as_object_mut().unwrap().remove("calibration");
+        });
         std::fs::write(root.path().join("shared_detector.bin"), &changed).unwrap();
         meta["files"]["shared_detector.bin"]["sha256"] = sha256(changed).into();
         let snapshot = Snapshot::load(root.path(), &meta).unwrap();
@@ -1595,65 +2015,115 @@ mod tests {
     }
 
     #[test]
-    fn packed_f32_references_match_inline_f64_across_83_model_bank() {
-        let bundled = Snapshot::bundled().unwrap();
-        assert_eq!(bundled.detector.models().len(), 83);
-        let bytes = full_files()[1].1;
-        let header_len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
-        let mut header: Value = serde_json::from_slice(&bytes[4..4 + header_len]).unwrap();
-        let start = (4 + header_len).div_ceil(4) * 4;
-        let planes = &bytes[start..];
-        let count = planes.len() / 4;
-        let (b0, rest) = planes.split_at(count);
-        let (b1, rest) = rest.split_at(count);
-        let (b2, b3) = rest.split_at(count);
-        let floats: Vec<f32> = (0..count)
-            .map(|i| f32::from_le_bytes([b0[i], b1[i], b2[i], b3[i]]))
-            .collect();
-        // Expand every reference row to an inline f64 JSON array so codec takes the InlineF64 path.
-        for model_refs in header["ranker"]["references"].as_array_mut().unwrap() {
-            for row in model_refs.as_array_mut().unwrap() {
-                let offset = row["$f32"].as_u64().unwrap() as usize;
-                let n = row["n"].as_u64().unwrap() as usize;
-                let inline: Vec<Value> = floats[offset..offset + n]
-                    .iter()
-                    .map(|&v| json!(f64::from(v)))
-                    .collect();
-                *row = Value::Array(inline);
+    fn vendored_sdk_and_bundled_data_are_the_manifests_byte_for_byte() {
+        let manifest = manifest();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |path: &str| std::fs::read(root.join(path)).unwrap();
+        // Every scoring file of the SDK is upstream's as its tree names it,
+        // and none that the manifest pins is missing here.
+        let source = root.join("vendor/lmfpd/src");
+        let mut pending = vec![source.clone()];
+        let mut vendored = BTreeSet::new();
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let file = path.strip_prefix(&source).unwrap().to_str().unwrap();
+                let name = format!("sdk/rust/src/{}", file.replace('\\', "/"));
+                if scored(&name) {
+                    assert_eq!(
+                        manifest["algorithm"][&name],
+                        git_blob_digest(&std::fs::read(&path).unwrap()),
+                        "{name}"
+                    );
+                    vendored.insert(name);
+                }
             }
         }
-        let inline_header = serde_json::to_vec(&header).unwrap();
-        let mut inline_bin = (inline_header.len() as u32).to_le_bytes().to_vec();
-        inline_bin.extend_from_slice(&inline_header);
-        inline_bin.resize(inline_bin.len().div_ceil(4) * 4, 0);
-        inline_bin.extend_from_slice(planes);
-        let compact_bank = crate::modeltrace::gunzip_bytes(FILES[0].1).unwrap();
-        let inline_detector = lmfpd::Detector::load_bytes(&compact_bank, &inline_bin).unwrap();
-
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../tests/contracts/lm-detector/analyze.json"
-        ))
-        .unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 14);
-        assert!(cases.iter().any(|c| c["name"] == "strict-overlong"));
-        for case in cases {
-            let outputs: Vec<lmfpd::Output> =
-                serde_json::from_value(case["outputs"].clone()).unwrap();
-            let strict = case["strict"] == true;
-            let a = bundled.detector.analyze(&outputs, strict).unwrap();
-            let b = inline_detector.analyze(&outputs, strict).unwrap();
-            assert_eq!(a.results.len(), b.results.len(), "{}", case["name"]);
-            for (ra, rb) in a.results.iter().zip(&b.results) {
-                assert_eq!(ra.model, rb.model);
-                assert_eq!(ra.score.to_bits(), rb.score.to_bits(), "{}", case["name"]);
-                assert_eq!(
-                    ra.probability.map(f64::to_bits),
-                    rb.probability.map(f64::to_bits),
-                    "{}",
-                    case["name"]
-                );
-            }
+        let algorithm = manifest["algorithm"].as_object().unwrap();
+        assert!(algorithm.keys().all(|path| scored(path)));
+        assert_eq!(
+            vendored,
+            algorithm
+                .keys()
+                .filter(|path| path.starts_with("sdk/"))
+                .cloned()
+                .collect()
+        );
+        // The data and the license are upstream's files, and the manifest
+        // says of them what they are.
+        for (path, file) in [
+            ("LICENSE", "resources/lm-detector/LICENSE.txt"),
+            ("LICENSE", "vendor/lmfpd/LICENSE"),
+            (
+                "data/unified_bank.json",
+                "resources/lm-detector/unified_bank.json",
+            ),
+            (
+                "data/shared_detector.bin",
+                "resources/lm-detector/shared_detector.bin",
+            ),
+            (
+                "data/tokenizer_bank.json",
+                "resources/lm-detector/tokenizer_bank.json",
+            ),
+        ] {
+            let bytes = read(file);
+            assert_eq!(
+                manifest["files"][path],
+                json!({"sha256":sha256(&bytes),"git_blob":git_blob_digest(&bytes),"bytes":bytes.len()}),
+                "{file}"
+            );
+        }
+        assert_eq!(manifest["files"].as_object().unwrap().len(), 4);
+        // What names the pin agrees with it.
+        assert_eq!(manifest["revision"], REVISION);
+        assert_eq!(manifest["built_at"], BUNDLED_LM_BUILT_AT);
+        let sdk = string(&manifest["sdk"]);
+        assert_eq!(manifest["analyzer_version"], format!("lmfpd-{sdk}"));
+        let package = String::from_utf8(read("vendor/lmfpd/Cargo.toml")).unwrap();
+        assert_eq!(package_version(&package).as_deref(), Some(sdk));
+        let upstream = String::from_utf8(read("vendor/lmfpd/UPSTREAM")).unwrap();
+        assert_eq!(
+            upstream.lines().take(2).collect::<Vec<_>>(),
+            [string(&manifest["repository"]), REVISION]
+        );
+        let bundled = Snapshot::bundled().unwrap();
+        assert_eq!(manifest["models"], bundled.detector.models().len());
+        assert_eq!(
+            bundled.version["compat"],
+            json!({"exact":true,"sdk":sdk,"upstream_sdk":sdk})
+        );
+    }
+    #[test]
+    fn package_version_reads_the_package_table_alone() {
+        for written in [
+            "[package]\nname = \"lmfpd\"\nversion = \"0.4.0\"\n[dependencies]\nversion = \"1\"\n",
+            // As TOML may write it: a comment after it, other quotes, other spacing.
+            "[package]\nversion = \"0.4.0\" # the SDK's\n",
+            "[package] # the SDK\nversion='0.4.0'\n",
+        ] {
+            assert_eq!(
+                package_version(written).as_deref(),
+                Some("0.4.0"),
+                "{written}"
+            );
+        }
+        for untold in [
+            "[dependencies]\nversion = \"1\"\n",
+            "[package]\nname = \"lmfpd\"\n[dependencies]\nversion = \"1\"\n",
+            "[package]\nversion = \"<script>\"\n",
+            "[package]\nversion = \"\"\n",
+            "[package]\nversion.workspace = true\n",
+            "[package]\nversion = 4\n",
+            "[package\nversion = \"0.4.0\"\n",
+            // Written another way than a line of the package's table: not read, and so not known.
+            "package = { name = \"lmfpd\", version = \"0.4.0\" }\n",
+        ] {
+            assert!(package_version(untold).is_none(), "{untold}");
         }
     }
 
@@ -1665,7 +2135,7 @@ mod tests {
         assert_eq!(bank.request_sync().await.unwrap_err().status.as_u16(), 409);
         drop(held);
 
-        let err = Error::new(409, "上游 SDK 已变化，请升级服务端；当前检测库已保留");
+        let err = unreadable();
         bank.state
             .transaction(|state| {
                 state["checked_at"] = crate::compat::datetime((bank.clock)()).into();
@@ -1679,7 +2149,7 @@ mod tests {
         assert_eq!(status["result"], "failed");
         assert_eq!(
             status["error"],
-            "上游 SDK 已变化，请升级服务端；当前检测库已保留"
+            "上游检测库格式已变化，请升级服务端；当前检测库已保留"
         );
     }
 }

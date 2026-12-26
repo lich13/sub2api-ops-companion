@@ -272,6 +272,44 @@ fn detection_platforms_and_templates_and_bank_response_guards() {
 }
 
 #[test]
+fn the_compatible_mode_marker_reaches_the_client_on_the_bank_and_on_a_task() {
+    for compat in [
+        json!({"exact":true,"sdk":"0.4.0","upstream_sdk":"0.4.0"}),
+        json!({"exact":false,"sdk":"0.4.0","upstream_sdk":null}),
+    ] {
+        let version = json!({"revision":"fixture","sha256":"fixture","built_at":"2026-12-22T07:32:45.044Z","analyzer_version":"lmfpd-0.4.0","compat":compat});
+        let bank = json!({"version":version,"source":"cache","status":"idle"});
+        assert_eq!(
+            client_response("GET", "/lm-detector/fingerprint-bank", bank).unwrap()["version"],
+            version
+        );
+        let job = json!({
+            "id":"0123456789abcdef0123456789abcdef",
+            "account_id":7,
+            "status":"completed",
+            "engine":"lm_detector",
+            "bank_version":version,
+            "report":{"prediction":"fixture","bank_version":version}
+        });
+        let reply =
+            client_response("GET", "/model-tests/0123456789abcdef0123456789abcdef", job).unwrap();
+        assert_eq!(reply["bank_version"], version);
+        assert_eq!(reply["report"]["bank_version"], version);
+    }
+    let unmarked = json!({"id":"0123456789abcdef0123456789abcdef","account_id":7,"status":"completed","bank_version":{"revision":"fixture","analyzer_version":1}});
+    assert_eq!(
+        client_response(
+            "GET",
+            "/model-tests/0123456789abcdef0123456789abcdef",
+            unmarked.clone()
+        ),
+        Some(unmarked)
+    );
+    let malformed = json!({"version":{"revision":"fixture","sha256":"fixture","analyzer_version":"lmfpd-0.4.0","compat":{"exact":"no"}},"source":"cache","status":"idle"});
+    assert!(!accepts_reply("/lm-detector/fingerprint-bank", &malformed));
+}
+
+#[test]
 fn detection_log_and_system_update_and_reauthorization_and_keepalive_guards() {
     let valid_log = json!({
         "items":[{

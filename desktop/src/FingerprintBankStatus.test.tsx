@@ -79,6 +79,72 @@ describe("fingerprint bank status", () => {
     ]);
   });
 
+  it("marks a bank and a task's version that upstream scored with other files as compatible mode", async () => {
+    vi.mocked(api).mockResolvedValue(
+      bank({
+        version: {
+          ...currentVersion,
+          analyzer_version: "lmfpd-0.4.0",
+          compat: { exact: false, sdk: "0.4.0", upstream_sdk: null },
+        },
+        source: "cache",
+      }) as never,
+    );
+    await act(async () =>
+      root.render(
+        <FingerprintBankStatus
+          online
+          engine="lm_detector"
+          taskVersion={{
+            ...taskVersion,
+            compat: { exact: false, sdk: "0.4.0", upstream_sdk: "0.5.0" },
+          }}
+        />,
+      ),
+    );
+    await flush();
+
+    expect(container.querySelector("summary")!.textContent).toBe(
+      "LM Detector 检测库 current- · 兼容模式",
+    );
+    expect(container.textContent).toContain(
+      "兼容模式 · 上游 SDK 未知，本版 SDK 0.4.0",
+    );
+    expect(container.textContent).toContain("分析器 7 · 兼容模式");
+    expect(container.textContent).toContain(
+      "检测与报告照常，自动处置暂停；升级服务端后恢复。",
+    );
+  });
+
+  it("shows a bank scored as upstream without the compatible-mode mark", async () => {
+    vi.mocked(api).mockResolvedValue(
+      bank({
+        version: {
+          ...currentVersion,
+          analyzer_version: "lmfpd-0.4.0",
+          compat: { exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0" },
+        },
+      }) as never,
+    );
+    await act(async () =>
+      root.render(
+        <FingerprintBankStatus
+          online
+          engine="lm_detector"
+          taskVersion={{
+            ...taskVersion,
+            compat: { exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0" },
+          }}
+        />,
+      ),
+    );
+    await flush();
+
+    expect(container.textContent).toContain("评分算法与上游一致");
+    expect(container.textContent).not.toContain("兼容模式");
+    expect(container.textContent).not.toContain("自动处置暂停");
+  });
+
   it("follows an automatic LM Detector check until failure and re-enables manual checking", async () => {
     vi.useFakeTimers();
     vi.mocked(api)

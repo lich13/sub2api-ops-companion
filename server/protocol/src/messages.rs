@@ -411,12 +411,26 @@ pub struct HostOperationReply {
     pub updated_at: Option<String>,
 }
 
+/// How this build's scoring stands to the files upstream scored a bank's data
+/// with: `exact` when they are the pinned ones in the pinned SDK version
+/// (`sdk`). Otherwise the data is read and scored all the same, and decides
+/// nothing automatically. `upstream_sdk` is absent where upstream's version
+/// was not recorded.
+#[typeshare]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BankCompat {
+    pub exact: bool,
+    pub sdk: String,
+    pub upstream_sdk: Option<String>,
+}
+
 #[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BankVersionReply<AnalyzerVersion> {
     pub revision: String,
     pub sha256: String,
     pub analyzer_version: AnalyzerVersion,
+    pub compat: Option<BankCompat>,
 }
 
 #[typeshare]
@@ -599,6 +613,7 @@ pub struct FlexibleBankVersion {
     pub sha256: Option<String>,
     pub built_at: Option<String>,
     pub analyzer_version: Option<Json>,
+    pub compat: Option<BankCompat>,
 }
 
 #[typeshare]

@@ -1,0 +1,5 @@
+# The LM Detector SDK's files are checked against the git blob ids upstream
+# gives them, and the bundled data and its fixture against their SHA-256.
+server/vendor/lmfpd/src/** -text
+server/resources/lm-detector/** -text
+tests/contracts/lm-detector/analyze.json -text
