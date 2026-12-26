@@ -30,6 +30,7 @@ cargo fetch --locked --manifest-path server/Cargo.toml
 python scripts/check_release_versions.py
 cargo fmt --check --manifest-path server/Cargo.toml
 python scripts/server_test.py
+cargo test --locked --manifest-path server/Cargo.toml -p sub2ops-protocol
 cargo clippy --locked --manifest-path server/Cargo.toml --all-targets --features test-fixtures -- -D warnings
 cargo clippy --locked --manifest-path server/Cargo.toml -p settlement -p settlement-tools --all-targets -- -D warnings
 cargo build --locked --manifest-path server/Cargo.toml

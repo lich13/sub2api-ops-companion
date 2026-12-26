@@ -224,7 +224,7 @@ fn settlement_slow(path: &str) -> bool {
     settlement_route(path).is_some_and(|route| {
         matches!(route, "previews" | "settlements")
             || route.starts_with("cycles/") && route.ends_with("/start-confirm")
-            || ["/bill-previews", "/bill-confirm", "-export"]
+            || ["/bill-previews", "/bill-confirm", "/void", "-export"]
                 .iter()
                 .any(|suffix| route.ends_with(suffix))
     })
@@ -1000,7 +1000,7 @@ mod tests {
             ("GET", "/settlement/cycles/12/start-candidate", false, false),
             ("PATCH", "/settlement/cycles/12", false, false),
             ("POST", "/settlement/expenses", false, false),
-            ("POST", "/settlement/settlements/4/void", false, false),
+            ("POST", "/settlement/settlements/4/void", true, false),
             ("POST", "/previews", false, false),
             ("GET", "/accounts/7/bill-previews", false, false),
         ] {
