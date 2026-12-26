@@ -6,12 +6,14 @@ import { FormError } from "./ui";
 /** The second tap before a write; a payment also takes a note and a transfer reference. */
 export function ConfirmSheet({
   confirm,
+  online,
   busy,
   error,
   close,
   submit,
 }: {
   confirm: ConfirmState;
+  online: boolean;
   busy: boolean;
   error: string;
   close: () => void;
@@ -57,7 +59,7 @@ export function ConfirmSheet({
         <button
           type="button"
           className="primary"
-          disabled={busy}
+          disabled={busy || !online}
           onClick={() =>
             submit(
               confirm.payment

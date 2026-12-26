@@ -171,6 +171,7 @@ function Toolbar({
           )}
           <button
             type="button"
+            disabled={!value.online}
             onClick={() => value.manageVendor(undefined, "create")}
           >
             新建账号组
@@ -180,6 +181,7 @@ function Toolbar({
               <button
                 type="button"
                 className="primary"
+                disabled={!value.online}
                 onClick={() => value.beginSettlement(value.selected)}
               >
                 批量结算 ({value.selected.length})
@@ -193,7 +195,12 @@ function Toolbar({
       )}
       {expensesView && (
         <div className="settlement-actions">
-          <button type="button" className="primary" onClick={value.newExpense}>
+          <button
+            type="button"
+            className="primary"
+            disabled={!value.online}
+            onClick={value.newExpense}
+          >
             <Plus size={16} />
             新增固定费用
           </button>
@@ -302,6 +309,7 @@ function Sheets({
         <ConfirmSheet
           key={confirmState.text}
           confirm={confirmState}
+          online={value.online}
           busy={value.busy}
           error={center.error}
           close={center.closeConfirm}

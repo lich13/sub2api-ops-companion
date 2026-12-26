@@ -194,6 +194,7 @@ describe("settlement page shell", () => {
     await advance(30_000);
     expect(bridge).not.toHaveBeenCalled();
     expect(dom.host!.textContent).toContain("当前离线");
+    expect(button("新建账号组").disabled).toBe(true);
     expect(blocks()).toEqual(["groups", "accounts"]);
   });
 
