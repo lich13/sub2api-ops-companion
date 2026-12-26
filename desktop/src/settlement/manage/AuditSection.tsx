@@ -164,7 +164,9 @@ function AuditRow({ item: a }: { item: Audit }) {
         <div className="manage-title">
           <strong>{labelOf(auditActionNames, a.action)}</strong>
           <small>
-            {a.actor_name} · <time>{date(a.created_at)}</time>
+            {a.actor_name}
+            {a.payload?.via === "app" && " · 经 App"} ·{" "}
+            <time>{date(a.created_at)}</time>
           </small>
         </div>
       </header>

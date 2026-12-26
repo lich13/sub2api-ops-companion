@@ -137,6 +137,7 @@ export const source = (overrides: Partial<UpstreamSource>): UpstreamSource => ({
   origin: null,
   generation: null,
   covered_from: null,
+  covered_all: false,
   covered_until: null,
   last_success_at: null,
   last_error_code: null,

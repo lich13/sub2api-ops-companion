@@ -60,7 +60,7 @@ it("names every action, shows a cost change and keeps unknown actions as they ar
         after: { cost_fen: 145_000 },
       }),
       audit(3, "merge", { marker: "旧记录" }),
-      audit(2, "future_action"),
+      audit(2, "future_action", { via: "app" }),
     ]),
   );
   await show();
@@ -71,6 +71,9 @@ it("names every action, shows a cost change and keeps unknown actions as they ar
   expect(rows[1]).toContain("合并订单");
   expect(rows[1]).toContain("旧记录");
   expect(rows[2]).toContain("future_action");
+  // Changes made in the App are kept under one administrator, so they say so.
+  expect(rows[2]).toContain("· 经 App · 2026-10-01");
+  expect(rows[0]).not.toContain("经 App");
   // Actions the server no longer records are not offered as a filter.
   const options = [...select().options].map((o) => o.value);
   expect(options).toContain("settle");

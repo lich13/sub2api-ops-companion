@@ -137,7 +137,7 @@ it("separates the sources in use from the others and explains their errors", asy
           discovery: "error",
           discovery_error: "brand_new_code",
         }),
-        source({ account_id: 4, account_name: "待识别来源" }),
+        source({ account_id: 4, account_name: "刚启用的来源" }),
         source({
           account_id: 5,
           account_name: "不支持的账号",
@@ -152,8 +152,7 @@ it("separates the sources in use from the others and explains their errors", asy
           last_error_code: "http_429",
           last_success_at: "2026-01-01T00:00:00Z",
         }),
-        source({ account_id: 7, discovery: "idle" }),
-        source({ account_id: 8, discovery: "retired" as "idle" }),
+        source({ account_id: 8, discovery: "retired" as "disabled" }),
       ],
     }),
   );
@@ -187,18 +186,13 @@ it("separates the sources in use from the others and explains their errors", asy
   expect(used[1].textContent).toContain("读取：每日汇总：上游服务错误 5xx");
   expect(used[2].textContent).toContain("账号 #3");
   expect(used[2].textContent).toContain("识别：brand_new_code");
-  expect(used[3].textContent).toContain("待识别");
+  expect(used[3].textContent).toContain("尚无数据");
 
   const idle = block.host.querySelector("details")!;
   expect(idle.open).toBe(false);
-  expect(idle.querySelector("summary")!.textContent).toBe("未启用 · 4 个");
+  expect(idle.querySelector("summary")!.textContent).toBe("未启用 · 3 个");
   expect([...idle.querySelectorAll("small")].map((e) => e.textContent)).toEqual(
-    [
-      "不支持",
-      "已停用 · 账号已删除或缺少可用的地址与密钥",
-      "未启用",
-      "retired",
-    ],
+    ["不支持", "已停用 · 账号已删除或缺少可用的地址与密钥", "retired"],
   );
   expect(idle.querySelector(".warn, .bad, [role='alert']")).toBeNull();
   for (const broken of ["undefined", "null", "NaN", "Invalid Date"])
@@ -221,14 +215,14 @@ it.each<[string, Partial<UpstreamCompanion>, string, boolean]>([
   [
     "failing",
     { last_error_code: "http_5xx", last_attempt_at: "2026-10-01T00:05:00Z" },
-    "读取账号凭据失败：上游服务错误 5xx（2026-10-01 08:05:00）",
+    "最近一次自动识别失败：上游服务错误 5xx（2026-10-01 08:05:00）",
     true,
   ],
   ["not run yet", {}, "尚未自动识别", false],
   [
     "done",
     { last_success_at: "2026-10-01T00:00:00Z", accounts: 4 },
-    "上次识别 2026-10-01 08:00:00 · 4 个 API Key 账号",
+    "最近一次自动识别 2026-10-01 08:00:00 · 4 个 API Key 账号",
     false,
   ],
 ])(

@@ -2,7 +2,7 @@ import { date } from "../format";
 import { labelOf, newApiAuthNames, upstreamAuthNames } from "../labels";
 import type { UpstreamCompanion, UpstreamSource } from "../types";
 
-/** Error codes of the upstream reads and of source discovery. */
+/** Error codes of the upstream reads, of discovery and of the credential listing. */
 const errorNames: Record<string, string> = {
   timeout: "请求超时",
   network: "网络错误",
@@ -14,7 +14,8 @@ const errorNames: Record<string, string> = {
   http_5xx: "上游服务错误 5xx",
   token_http_401: "访问令牌无效 401",
   token_http_403: "访问令牌无权限 403",
-  token_denied: "访问令牌未登录或无权限",
+  token_denied: "访问令牌无效或无权限",
+  denied: "无效或无权限",
   too_large: "响应内容过大",
   bad_json: "响应格式无效",
   success_false: "上游返回失败",
@@ -26,6 +27,9 @@ const errorNames: Record<string, string> = {
   token_origin_changed: "上游地址已更换，访问令牌需更新",
   invalid_base_url: "上游地址无效",
   not_listed: "账号已删除或缺少可用的地址与密钥",
+  database: "数据库不可用",
+  quota_config: "已保存的访问令牌无法读取",
+  stopped: "服务正在停止",
 };
 
 /** An unknown code is shown as it is. */
@@ -45,15 +49,15 @@ export const sourceAuth = (s: UpstreamSource) =>
   labelOf(s.kind === "new_api" ? newApiAuthNames : upstreamAuthNames, s.auth);
 
 export function sourceCoverage(s: UpstreamSource) {
-  if (!s.covered_all && !s.covered_from) return "尚未覆盖";
-  return `${s.covered_all ? "全部历史" : date(s.covered_from)} — ${s.covered_until ? date(s.covered_until) : "—"}`;
+  if (!s.covered_until) return "尚未覆盖";
+  return `${s.covered_all ? "全部历史" : date(s.covered_from)} — ${date(s.covered_until)}`;
 }
 
 /** Outcome of the last round that read the account credentials and identified the upstreams. */
 export function discoveryRound(value: UpstreamCompanion) {
   if (!value.enabled) return "自动识别未启用";
   if (value.last_error_code)
-    return `读取账号凭据失败：${upstreamError(value.last_error_code)}${value.last_attempt_at ? `（${date(value.last_attempt_at)}）` : ""}`;
+    return `最近一次自动识别失败：${upstreamError(value.last_error_code)}${value.last_attempt_at ? `（${date(value.last_attempt_at)}）` : ""}`;
   if (!value.last_success_at) return "尚未自动识别";
-  return `上次识别 ${date(value.last_success_at)} · ${value.accounts ?? "—"} 个 API Key 账号`;
+  return `最近一次自动识别 ${date(value.last_success_at)} · ${value.accounts ?? "—"} 个 API Key 账号`;
 }

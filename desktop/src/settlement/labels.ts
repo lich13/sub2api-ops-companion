@@ -82,10 +82,9 @@ export const newApiAuthNames: Record<string, string> = {
 export const upstreamDiscoveryNames: Record<string, string> = {
   ok: "已识别",
   unsupported: "不支持",
-  error: "错误",
-  pending: "待识别",
+  pending: "尚无数据",
+  error: "识别失败",
   disabled: "已停用",
-  idle: "未启用",
 };
 
 /** The name for a value, the value itself when it has none, or a dash when absent. */
