@@ -859,7 +859,7 @@ async fn accounts_out_of_scope_are_left_alone_and_resume_where_they_stopped() {
     assert_eq!(stored().await, before);
     let found = s.discovery(600).await;
     assert_eq!(found["discovery"], "ok");
-    assert_eq!(found["covered_from"], s.clock.at(-10));
+    assert_eq!(found["covered_from"], s.clock.at(-120));
     let service = &s.harness.app.service;
     let polls = service.upstream.tick(&service.store).await.unwrap();
     assert_eq!(polls.len(), 1);
@@ -1265,7 +1265,7 @@ async fn failed_or_lagging_fetches_block_settlement_until_refetched() {
     assert_eq!(
         s.rows("SELECT covered_from FROM upstream_state WHERE account_id=600")
             .await[0]["covered_from"],
-        s.clock.at(-10)
+        s.clock.at(-120)
     );
 }
 
@@ -2539,7 +2539,7 @@ async fn token_mode_falls_back_to_key_mode_when_the_token_is_rejected() {
     // The key-mode coverage joined the token's: nothing was dropped.
     let joined = current_state(&s, 600).await;
     assert_eq!(joined["covered_from"], keyed["covered_from"]);
-    assert_eq!(joined["refund_from"], s.clock.at(-10));
+    assert_eq!(joined["refund_from"], s.clock.at(-120));
 
     // Only the log endpoint refusing the token switches modes: a failing
     // `/api/status` (401, 403 or `success: false`) is an ordinary fetch error.
@@ -2964,7 +2964,7 @@ async fn upgraded_import_only_sources_keep_their_coverage_when_first_discovered(
         csv_header(),
         local_time(s.clock.unix(59)),
     );
-    let from = s.clock.at(-60);
+    let from = s.clock.at(-120);
     let until = s.clock.at(3000);
     upstream::import_csv(
         &s.harness.app.service.store,

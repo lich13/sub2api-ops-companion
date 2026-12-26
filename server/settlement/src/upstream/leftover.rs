@@ -50,7 +50,7 @@ pub(super) fn pair_late(
         let Some(tokens) = detail.tokens().filter(|t| t.iter().any(|n| *n > 0)) else {
             continue;
         };
-        let at = second(&local.created_at)?;
+        let at = micros(&local.created_at)?;
         for model in detail.unique_models() {
             by_tokens
                 .entry(Signature { model, tokens })
@@ -62,7 +62,7 @@ pub(super) fn pair_late(
     let mut found = Vec::new();
     let mut uses: HashMap<i64, u32> = HashMap::new();
     for r in left {
-        let at = second(&r.created_at)?;
+        let at = micros(&r.created_at)?;
         let ids: Vec<i64> = by_tokens
             .get(&Signature {
                 model: &r.model,
@@ -70,7 +70,7 @@ pub(super) fn pair_late(
             })
             .into_iter()
             .flatten()
-            .filter(|(logged, _)| (at..=at + LATE).contains(logged))
+            .filter(|(logged, _)| (at..=at + LATE * 1_000_000).contains(logged))
             .map(|(_, id)| *id)
             .collect();
         for id in &ids {
@@ -275,6 +275,10 @@ mod tests {
             (vec![], 0),
             "nothing is logged ahead of its charge"
         );
+
+        let mut barely = local(7, 1, 60, "a", same);
+        barely.0.created_at = barely.0.created_at.replace(".000000", ".500000");
+        assert_eq!(pairs(&[record(1, 0, "a", same)], &[barely]), (vec![], 0));
 
         let other = |model, tokens| {
             pairs(

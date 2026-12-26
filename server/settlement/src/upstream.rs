@@ -11,7 +11,7 @@ mod leftover;
 
 use crate::{
     billing::{self, BillRow, RequestDetail, Signature, UsageRow},
-    embedded::{Hooks, UpstreamAccount},
+    embedded::{FailedAttempt, Hooks, UpstreamAccount},
     error::{Error, Result},
     json::{array, digest, int},
     keys::Keyring,
@@ -39,8 +39,6 @@ type Code = &'static str;
 const OVERLAP: i64 = 120;
 /// Upstream writes the log when the request settles; leave a short delay.
 const SETTLE_DELAY: i64 = 5;
-/// A cycle needs the records from this long before its start: the clocks differ.
-const WINDOW_SLACK: i64 = 10;
 /// Read-only views tolerate this much lag before reporting a stale feed.
 pub(crate) const VIEW_GRACE: i64 = 180;
 const DAY: i64 = 86_400;
@@ -705,7 +703,7 @@ async fn needed_from(db: &mut Db, account_id: i64) -> Result<Option<i64>> {
     .bind(account_id)
     .fetch_one(&mut *db)
     .await?;
-    start.map(|s| Ok(unix(&s)? - WINDOW_SLACK)).transpose()
+    start.map(|s| Ok(unix(&s)? - PAIR_SLACK)).transpose()
 }
 
 fn segments(from: i64, to: i64) -> Vec<(i64, i64)> {
@@ -1052,7 +1050,8 @@ pub struct Upstream {
     companion_state: std::sync::Mutex<discovery::CompanionState>,
     discovering: tokio::sync::Mutex<()>,
     attempts: Option<Arc<dyn Hooks>>,
-    reading_attempts: tokio::sync::Mutex<()>,
+    /// Held while the log is read, with requests of the host that are not saved yet.
+    reading_attempts: tokio::sync::Mutex<Vec<FailedAttempt>>,
 }
 
 /// Join new coverage with the stored one when they overlap or touch (whole
@@ -1115,7 +1114,7 @@ impl Upstream {
             companion_state: std::sync::Mutex::new(discovery::CompanionState::default()),
             discovering: tokio::sync::Mutex::new(()),
             attempts: None,
-            reading_attempts: tokio::sync::Mutex::new(()),
+            reading_attempts: Default::default(),
         })
     }
     pub fn allow_loopback(&self) -> bool {
@@ -2707,7 +2706,7 @@ pub(crate) fn apply_health(
         && !meta.key_mode()
         && match covered_from {
             None => true,
-            Some(from) => micros(from)? > micros(start)? - WINDOW_SLACK * 1_000_000,
+            Some(from) => micros(from)? > micros(start)? - PAIR_SLACK * 1_000_000,
         };
     // new-api logs carry whole seconds, so coverage through second `until` includes
     // everything before `until + 1s`; rate observations keep full precision.

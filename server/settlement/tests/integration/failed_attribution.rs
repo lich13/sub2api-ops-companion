@@ -595,6 +595,13 @@ async fn requests_of_the_host_are_nobodys_and_never_pass_for_a_similar_one() {
         upstream_request_id: "up-own".into(),
         created_at: "2025-01-10T02:00:01Z".into(),
     });
+    // The host hands it over once; a write that fails must not lose it.
+    s.execute(
+        "CREATE TRIGGER refuse BEFORE INSERT ON upstream_attempts BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    )
+    .await;
+    assert!(s.web.app.service.sync_attempts().await.is_err());
+    s.execute("DROP TRIGGER refuse").await;
     let (id, calc) = s.preview(cycle).await;
     let summary = &calc["upstream"];
     assert_eq!(summary["matched_count"], 1);
@@ -609,7 +616,7 @@ async fn requests_of_the_host_are_nobodys_and_never_pass_for_a_similar_one() {
             (3, Some(500), "5", "0", "none")
         ]
     );
-    // It was handed over once and is kept.
+    // The ledger keeps it.
     assert_eq!(s.preview(cycle).await.1["upstream"], *summary);
     assert_eq!(s.settle(&id).await.0, StatusCode::OK);
 }

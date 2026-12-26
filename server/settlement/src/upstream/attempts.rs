@@ -8,7 +8,7 @@
 //!
 //! The host's own requests to an account are kept with them, under no user.
 use super::*;
-use crate::embedded::{FailedAttempt, FailedAttempts, OwnRequest};
+use crate::embedded::{FailedAttempts, OwnRequest};
 
 /// Error-log rows below the watermark that are read again each time: rows get
 /// their ID before their transaction commits.
@@ -188,18 +188,20 @@ impl Upstream {
             return Ok(());
         };
         let asked = time::now();
-        let _guard = self.reading_attempts.lock().await;
-        let own: Vec<_> = hooks
-            .own_requests()
-            .into_iter()
-            .map(|request: OwnRequest| FailedAttempt {
-                account_id: request.account_id,
-                user_id: OWN_REQUESTS,
-                upstream_request_id: request.upstream_request_id,
-                created_at: request.created_at,
-            })
-            .collect();
-        save(store, &own).await?;
+        let mut unsaved = self.reading_attempts.lock().await;
+        unsaved.extend(
+            hooks
+                .own_requests()
+                .into_iter()
+                .map(|request: OwnRequest| FailedAttempt {
+                    account_id: request.account_id,
+                    user_id: OWN_REQUESTS,
+                    upstream_request_id: request.upstream_request_id,
+                    created_at: request.created_at,
+                }),
+        );
+        save(store, &unsaved).await?;
+        unsaved.clear();
         let mut db = store.read().await?;
         let known = state(&mut db).await?;
         db.commit().await?;
