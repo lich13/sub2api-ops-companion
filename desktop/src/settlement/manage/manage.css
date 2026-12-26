@@ -1,0 +1,283 @@
+/* 管理 tab and the detail sheet. */
+.manage-list {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+.manage-row {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.manage-row:last-child {
+  border-bottom: 0;
+}
+.manage-row.selected {
+  background: var(--accent-bg);
+}
+.manage-row > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manage-title {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+.manage-title > strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.manage-title > small,
+.manage-note {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.manage-note.warn {
+  color: var(--warn);
+}
+.manage-note time {
+  color: inherit;
+}
+label.manage-title {
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  min-height: var(--control-h-touch);
+  cursor: pointer;
+}
+label.manage-title > input {
+  grid-row: 1 / span 2;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+}
+label.manage-title > :not(input) {
+  grid-column: 2;
+}
+.manage-amount {
+  display: grid;
+  flex-shrink: 0;
+  justify-items: end;
+  gap: 4px;
+}
+.manage-amount > strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.manage-actions > button {
+  flex: 1 1 auto;
+}
+.manage-selection {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow);
+}
+.manage-selection > span {
+  flex: 1;
+  min-width: 0;
+}
+.manage-fold {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+.manage-fold > summary,
+.manage-payload > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control-h-touch);
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+.manage-fold > summary {
+  padding: 0 14px;
+}
+.manage-fold > summary::-webkit-details-marker,
+.manage-payload > summary::-webkit-details-marker {
+  display: none;
+}
+.manage-fold > summary svg,
+.manage-payload > summary svg {
+  flex-shrink: 0;
+}
+.manage-fold[open] > summary svg,
+.manage-payload[open] > summary svg {
+  transform: rotate(180deg);
+}
+.manage-fold > .manage-list {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+/* A whole row that opens the order behind it. */
+.manage-list > button.manage-order {
+  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+.manage-list > button.manage-order:last-child {
+  border-bottom: 0;
+}
+.manage-payload > summary {
+  font-size: 12px;
+}
+.manage-payload > pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.manage-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.manage-filters > .settlement-field {
+  grid-column: 1 / -1;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+}
+.manage-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.manage-facts > dt {
+  color: var(--muted);
+}
+.manage-facts > dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.manage-facts > dd.bad {
+  color: var(--bad);
+}
+.manage-facts > dd.warn {
+  color: var(--warn);
+}
+.manage-panel {
+  padding: 14px;
+}
+.manage-panel > .manage-facts {
+  font-size: 13px;
+}
+.manage-panel > .manage-facts > dd {
+  text-align: right;
+}
+.manage-sources-heading {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+/* Statuses only this tab shows. */
+.settlement-status.failed,
+.settlement-status.error {
+  background: var(--bad-bg);
+  color: var(--bad);
+}
+.settlement-status.verify {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.settlement-status.running {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.settlement-status.ok {
+  background: var(--good-bg);
+  color: var(--good);
+}
+/* The header and the close button stay while the detail scrolls. */
+.manage-detail {
+  display: grid;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.manage-detail-order {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manage-totals {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.manage-totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.manage-totals dt {
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.manage-totals dd {
+  flex-shrink: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.manage-totals .final {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+}
+.manage-totals .final dt {
+  color: var(--ink);
+}
+.manage-direction {
+  display: grid;
+  gap: 8px;
+}
+.manage-direction .manage-order {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.manage-direction .manage-order:last-child {
+  border-bottom: 0;
+}
