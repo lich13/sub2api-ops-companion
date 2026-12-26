@@ -147,7 +147,7 @@ public struct MainShellView: View {
             .background(LinearWindowDragHandle())
 
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(AppPage.allCases) { item in
+                ForEach(AppPage.visible(settlement: store.state.settlement)) { item in
                     SidebarNavButton(
                         item: item,
                         active: store.page == item,

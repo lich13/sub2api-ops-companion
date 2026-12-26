@@ -128,11 +128,13 @@ public struct ViewState: Codable, Sendable, Equatable {
     public var preferences: Preferences
     public var key_quota_fast_read: Bool
     public var operation_long_poll: Bool
+    /// The server embeds the settlement center and exposes it under `/settlement`.
+    public var settlement: Bool
 
     private enum CodingKeys: String, CodingKey {
         case foreground, initializing, connection_revision, snapshot_revision
         case connected, online, error, snapshot, preferences
-        case key_quota_fast_read, operation_long_poll
+        case key_quota_fast_read, operation_long_poll, settlement
     }
 
     private enum WireExtraKeys: String, CodingKey {
@@ -150,7 +152,8 @@ public struct ViewState: Codable, Sendable, Equatable {
         snapshot: Snapshot? = nil,
         preferences: Preferences = Preferences(),
         key_quota_fast_read: Bool = false,
-        operation_long_poll: Bool = false
+        operation_long_poll: Bool = false,
+        settlement: Bool = false
     ) {
         self.foreground = foreground
         self.initializing = initializing
@@ -163,6 +166,7 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.preferences = preferences
         self.key_quota_fast_read = key_quota_fast_read
         self.operation_long_poll = operation_long_poll
+        self.settlement = settlement
     }
 
     public init(from decoder: Decoder) throws {
@@ -179,6 +183,7 @@ public struct ViewState: Codable, Sendable, Equatable {
         self.preferences = prefs
         self.key_quota_fast_read = try container.decodeIfPresent(Bool.self, forKey: .key_quota_fast_read) ?? false
         self.operation_long_poll = try container.decodeIfPresent(Bool.self, forKey: .operation_long_poll) ?? false
+        self.settlement = try container.decodeIfPresent(Bool.self, forKey: .settlement) ?? false
 
         let snapshot_unchanged = try extra.decodeIfPresent(Bool.self, forKey: .snapshot_unchanged)
         let snapshot_observed_at = try extra.decodeIfPresent(String.self, forKey: .snapshot_observed_at)
