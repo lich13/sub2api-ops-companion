@@ -8,7 +8,6 @@ import { errorMessage as errorText, ignoredFailure } from "./bridgeError";
 import { ConfirmDiscardDialog } from "./ConfirmDiscardDialog";
 import { NumberFieldInput } from "./NumberFieldInput";
 import { activePollDelay } from "./pollBackoff";
-import { engineName } from "./modelTestTypes";
 import { Sheet } from "./Sheet";
 import { fullTime, type Account } from "./types";
 import { useDocumentVisible } from "./useDocumentVisible";
@@ -448,10 +447,8 @@ export default function ModelDetectionDialog({
               <dl className="detection-meta">
                 <dt>状态</dt>
                 <dd>{status[value.status] || "等待核对"}</dd>
-                <dt>检测源</dt>
-                <dd>
-                  {engineName(value.engine)} · {value.sample_count ?? 3} 组
-                </dd>
+                <dt>采样组数</dt>
+                <dd>{value.sample_count ?? 1} 组</dd>
                 <dt>上次检测（开始）</dt>
                 <dd>{lastDetection}</dd>
                 {value.schedule_mode === "smart" && (

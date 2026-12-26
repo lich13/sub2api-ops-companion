@@ -1,201 +1,190 @@
 import { useEffectEvent } from "react";
 import { useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, RotateCcw } from "lucide-react";
 import { api } from "./bridge";
 import { errorMessage } from "./bridgeError";
+import { inCompatibleMode, shortRevision } from "./modelTestTypes";
 import { nextAdaptiveDelay } from "./pollBackoff";
-import type {
-  BankStatusReply,
-  BankVersionReply,
-  ModelTestJob,
-} from "./protocol";
-import { fullTime } from "./types";
+import type { BankModel, BankStatusReply, ModelTestJob } from "./protocol";
+import { fullTime, type WireNull } from "./types";
 import "./settings.css";
-type BankVersion = BankVersionReply<number | string> & {
-  built_at: string;
+
+type Bank = WireNull<
+  BankStatusReply,
+  never,
+  "checked_at" | "synced_at" | "result"
+>;
+const path = "/lm-detector/fingerprint-bank";
+const sources: Record<string, string> = { bundled: "内置", remote: "已更新" };
+const results: Record<string, string> = {
+  updated: "已更新",
+  "up-to-date": "已是最新",
+  failed: "检查失败",
 };
-type Bank = Omit<BankStatusReply<number | string>, "version"> & {
-  version: BankVersion;
-  result?: string;
-  checked_at?: number | string;
-  synced_at?: number | string;
-  cooldown_until?: number;
-  error?: string;
-};
-const errors: Record<string, string> = {
-  network: "网络失败",
-  timeout: "网络超时",
-  "rate-limit": "限流等待",
-  cache: "缓存保存失败",
-  incompatible: "需要升级应用",
-  "invalid-data": "指纹库校验失败",
-};
-const time = (value?: number | string) =>
-  value
-    ? fullTime(
-        typeof value === "number"
-          ? new Date(value * 1000).toISOString()
-          : value,
-      )
-    : "—";
+const time = (value?: string | null) => (value ? fullTime(value) : "—");
+
 export default function FingerprintBankStatus({
   online,
   taskVersion,
-  engine = "modeltrace",
+  onModels,
 }: {
   online: boolean;
   taskVersion?: NonNullable<ModelTestJob["bank_version"]> | null;
-  engine?: string;
+  onModels?: (models: BankModel[]) => void;
 }) {
-  const path =
-    engine === "lm_detector"
-      ? "/lm-detector/fingerprint-bank"
-      : "/modeltrace/fingerprint-bank";
-  const [value, setValue] = useState<Bank | null>(null),
-    [busy, setBusy] = useState(false),
+  const [bank, setBank] = useState<Bank | null>(null),
+    [busy, setBusy] = useState<"" | "sync" | "restore">(""),
     [error, setError] = useState("");
   const generation = useRef(0),
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  async function read(current: number, follow = false, step = 0) {
+  /** Takes over from any request or poll still under way, and follows an update to its end. */
+  async function load(action: "" | "sync" | "restore" = "", step = 0) {
+    const current = ++generation.current;
+    clearTimeout(timer.current);
+    setBusy(action);
+    setError("");
     try {
-      const next = await api<Bank>("GET", path);
-      if (generation.current !== current) return;
+      const next = await (action
+        ? api<Bank>("POST", `${path}/${action}`, {})
+        : api<Bank>("GET", path));
+      if (current !== generation.current) return;
       if (!next?.version) throw new Error("指纹库状态暂不可用");
-      setValue(next);
-      setError("");
-      if (["checking", "syncing"].includes(next.status) || follow)
+      setBank(next);
+      onModels?.(next.models ?? []);
+      if (next.status === "syncing")
         timer.current = setTimeout(
-          () => void read(current, false, step + 1),
+          () => void load("", step + 1),
           nextAdaptiveDelay(step),
         );
-      else setBusy(false);
     } catch (e) {
-      if (generation.current === current) {
-        setError(errorMessage(e) || "指纹库读取失败");
-        setBusy(false);
-      }
+      if (current === generation.current)
+        setError(
+          errorMessage(e) || (action ? "指纹库操作失败" : "指纹库读取失败"),
+        );
+    } finally {
+      if (current === generation.current) setBusy("");
     }
   }
-  const readOnChange = useEffectEvent(read);
+  const loadOnChange = useEffectEvent(load);
   useEffect(() => {
-    const current = ++generation.current;
-    if (online) void readOnChange(current);
+    if (online) void loadOnChange();
     return () => {
       generation.current = generation.current + 1;
       clearTimeout(timer.current);
     };
-  }, [online, path]);
-  async function sync() {
-    const current = ++generation.current;
-    clearTimeout(timer.current);
-    setBusy(true);
-    setError("");
-    try {
-      await api("POST", `${path}/sync`, {});
-      if (current === generation.current) await read(current, true);
-    } catch (e) {
-      if (current === generation.current) {
-        setBusy(false);
-        setError(errorMessage(e) || "检查失败");
-      }
-    }
-  }
-  const checking =
-    busy || (!error && ["checking", "syncing"].includes(value?.status ?? ""));
-  const result =
-    error ||
-    (checking
-      ? "检查中"
-      : value?.error
-        ? errors[value.error] ||
-          (engine === "lm_detector" ? value.error : "检查失败")
-        : value?.result === "updated"
-          ? "已更新"
-          : value?.result === "up-to-date"
-            ? "已是最新"
-            : "");
-  const compatible = value?.version.compat?.exact === false;
+  }, [online]);
+
+  const updating = busy === "sync" || (!error && bank?.status === "syncing");
+  const compat = bank?.version.compat;
+  const failure = error || (updating ? "" : bank?.error);
   return (
-    <div className="fingerprint-status">
+    <section className="fingerprint-status" aria-label="LM Detector 指纹库">
       <div className="fingerprint-status-row">
-        <details>
-          <summary>
-            {engine === "lm_detector"
-              ? "LM Detector 检测库"
-              : "ModelTrace 指纹库"}{" "}
-            {value?.version.revision.slice(0, 8) || "—"}
-            {compatible && " · 兼容模式"}
-          </summary>
-          {value && (
-            <dl>
-              <dt>来源</dt>
-              <dd>
-                {(
-                  {
-                    bundled: "内置库",
-                    cache: "有效缓存",
-                    remote: "官方远程库",
-                  } as Record<string, string>
-                )[value.source] || value.source}
-              </dd>
-              <dt>构建时间</dt>
-              <dd>{fullTime(value.version.built_at)}</dd>
-              <dt>最近检查</dt>
-              <dd>{time(value.checked_at)}</dd>
-              <dt>最近更新</dt>
-              <dd>{time(value.synced_at)}</dd>
-              <dt>下次重试</dt>
-              <dd>{time(value.cooldown_until)}</dd>
-              <dt>SHA-256</dt>
-              <dd>{value.version.sha256}</dd>
-              {value.version.compat && (
-                <>
-                  <dt>评分算法</dt>
-                  <dd>
-                    {value.version.compat.exact
-                      ? "与上游一致"
-                      : `兼容模式 · 上游 SDK ${value.version.compat.upstream_sdk ?? "未知"}，本版 SDK ${value.version.compat.sdk}`}
-                  </dd>
-                </>
-              )}
-              {taskVersion && (
-                <>
-                  <dt>本轮使用</dt>
-                  <dd>
-                    {taskVersion.revision.slice(0, 8)} · 分析器{" "}
-                    {taskVersion.analyzer_version}
-                    {taskVersion.compat?.exact === false && " · 兼容模式"}
-                    <br />
-                    {taskVersion.sha256}
-                  </dd>
-                </>
-              )}
-            </dl>
-          )}
-        </details>
-        <button
-          type="button"
-          className="text-button"
-          disabled={!online || checking}
-          onClick={() => void sync()}
-        >
-          <RefreshCw size={14} className={checking ? "spin" : ""} />
-          检查更新
-        </button>
+        <strong>LM Detector 指纹库</strong>
+        <div>
+          <button
+            type="button"
+            disabled={
+              !online || !!busy || updating || bank?.source !== "remote"
+            }
+            onClick={() => void load("restore")}
+          >
+            <RotateCcw size={14} />
+            恢复内置
+          </button>
+          <button
+            type="button"
+            disabled={!online || !!busy || updating}
+            onClick={() => void load("sync")}
+          >
+            <RefreshCw size={14} className={updating ? "spin" : ""} />
+            一键更新
+          </button>
+        </div>
       </div>
-      {result && (
-        <span
-          className={error || value?.error ? "bad-text" : "muted"}
-          role="status"
-        >
-          {result}
-        </span>
+      {bank ? (
+        <>
+          <dl>
+            <dt>来源</dt>
+            <dd>{sources[bank.source] ?? "—"}</dd>
+            <dt>版本</dt>
+            <dd>{shortRevision(bank.version.revision)}</dd>
+            <dt>检查时间</dt>
+            <dd>{time(bank.checked_at)}</dd>
+            <dt>更新结果</dt>
+            <dd role="status">
+              {updating
+                ? "检查中"
+                : bank.error
+                  ? "检查失败"
+                  : (results[bank.result ?? ""] ?? "—")}
+            </dd>
+            <dt>更新时间</dt>
+            <dd>{time(bank.synced_at)}</dd>
+            {compat && (
+              <>
+                <dt>评分算法</dt>
+                <dd>
+                  {compat.exact
+                    ? "与上游一致"
+                    : `兼容模式 · 上游 SDK ${compat.upstream_sdk ?? "未知"}，本版 SDK ${compat.sdk}`}
+                </dd>
+              </>
+            )}
+            {taskVersion && (
+              <>
+                <dt>本轮使用</dt>
+                <dd>
+                  {shortRevision(taskVersion.revision)}
+                  {inCompatibleMode(taskVersion) && " · 兼容模式"}
+                </dd>
+              </>
+            )}
+          </dl>
+          {inCompatibleMode(bank.version) && (
+            <p className="muted">
+              上游为这份指纹数据评分所用的算法文件或 SDK
+              版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动处置暂停；升级服务端后恢复。
+            </p>
+          )}
+        </>
+      ) : (
+        !error && (
+          <p className="muted" role="status">
+            {online ? "正在读取指纹库" : "连接离线，尚未读取指纹库"}
+          </p>
+        )
       )}
-      {compatible && (
-        <p className="muted">
-          检测与报告照常，自动处置暂停；升级服务端后恢复。
+      {failure && (
+        <p className="bad-text" role="alert">
+          {failure}
+          {!bank && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="link-button"
+                disabled={!online || !!busy}
+                onClick={() => void load()}
+              >
+                重试
+              </button>
+            </>
+          )}
         </p>
       )}
-    </div>
+      {!!bank?.models?.length && (
+        <details>
+          <summary>模型 · {bank.models.length}</summary>
+          <div className="fingerprint-models">
+            {bank.models.map((model) => (
+              <span key={model.id} title={model.id}>
+                {model.name}
+              </span>
+            ))}
+          </div>
+        </details>
+      )}
+    </section>
   );
 }

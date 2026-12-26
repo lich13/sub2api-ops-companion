@@ -241,16 +241,15 @@ beforeEach(() => {
         budget_used: 0,
         next_allowed_at: null,
       } as never;
-    if (path === "/modeltrace/fingerprint-bank")
+    if (path === "/lm-detector/fingerprint-bank")
       return {
         version: {
           revision: "fixture-revision",
           sha256: "fixture-hash",
-          built_at: "2026-10-01T00:00:00Z",
-          analyzer_version: 1,
+          analyzer_version: "lmfpd-0.4.0",
         },
         source: "bundled",
-        status: "ready",
+        status: "idle",
       } as never;
     if (path === "/account-templates")
       return {
@@ -737,7 +736,7 @@ describe("shared account actions", () => {
   });
 
   it.each(["openai", "grok"])(
-    "exposes settings entries for %s without adding ModelTrace actions",
+    "exposes settings entries for %s",
     async (platform) => {
       const settings = vi.fn();
       function Probe() {
@@ -780,11 +779,6 @@ describe("shared account actions", () => {
       expect(actions.every((item) => item.dataset.hasIcon === "true")).toBe(
         true,
       );
-      expect(
-        actions.some((item) =>
-          item.dataset.action?.toLowerCase().includes("modeltrace"),
-        ),
-      ).toBe(false);
       await act(async () =>
         actions
           .find((item) => item.dataset.action === "model_whitelist")!

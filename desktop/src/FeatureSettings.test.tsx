@@ -261,35 +261,19 @@ describe("feature settings drafts", () => {
     ]);
   });
 
-  it("saves the OpenAI engine and sample count together only on submit", async () => {
+  it("saves a platform's sample count only on submit", async () => {
     config.oauth.model_detection_platforms = {
-      openai: { engine: "modeltrace", sample_count: 1 },
+      openai: { sample_count: 1 },
     };
     await openFeatures();
     const target = form("恢复、测活与模型检测");
-    const source = target.querySelector<HTMLSelectElement>(
-      '[aria-label="OpenAI 定时检测源"]',
-    )!;
-    expect(source.value).toBe("modeltrace");
-    for (const platform of ["Claude", "Grok", "DeepSeek"]) {
-      const fixed = target.querySelector<HTMLSelectElement>(
-        `[aria-label="${platform} 定时检测源"]`,
-      )!;
-      expect(fixed.value).toBe("lm_detector");
-      expect(fixed.disabled).toBe(true);
+    expect(target.textContent).not.toContain("检测源");
+    for (const platform of ["Claude", "Grok", "DeepSeek"])
       expect(
         target.querySelector<HTMLSelectElement>(
           `[aria-label="${platform} 定时采样组数"]`,
         )!.value,
       ).toBe("1");
-    }
-    expect(
-      target.querySelector('[aria-label="OpenAI 定时采样组数"]'),
-    ).toBeNull();
-    await act(async () => {
-      source.value = "lm_detector";
-      source.dispatchEvent(new Event("change", { bubbles: true }));
-    });
     const count = target.querySelector<HTMLSelectElement>(
       '[aria-label="OpenAI 定时采样组数"]',
     )!;
@@ -306,7 +290,7 @@ describe("feature settings drafts", () => {
             ...config.oauth,
             revision: "oauth-r2",
             model_detection_platforms: {
-              openai: { engine: "lm_detector", sample_count: 3 },
+              openai: { sample_count: 3 },
             },
           } as never)
         : original(method, path, body),
@@ -320,7 +304,7 @@ describe("feature settings drafts", () => {
           expected_revision: "oauth-r1",
           changes: {
             model_detection_platforms: {
-              openai: { engine: "lm_detector", sample_count: 3 },
+              openai: { sample_count: 3 },
             },
           },
         },
