@@ -11,6 +11,11 @@ use crate::{
 use chrono::Duration;
 use serde_json::{json, Value};
 
+/// What a recovery comes to on a bank not scored as upstream did: it proves
+/// nothing, so neither a test nor a card is spent on it.
+pub(crate) fn compatible_bank_hold() -> Value {
+    json!({"success":false,"error":"指纹库处于兼容模式，已暂停恢复验证","error_code":"bank_unavailable"})
+}
 impl Detection {
     pub(crate) fn recovery_wait(
         &self,
@@ -307,10 +312,9 @@ impl Detection {
                 json!({"success":false,"error":"所选模型不在当前账号上游模型目录中","error_code":"model_unavailable"}),
             );
         }
-        // A compatible bank proves no recovery, so neither a test nor a card is spent on it.
         let blocked = match self.tests.lm_bank.active().await {
             Err(_) => "指纹库暂不可用",
-            Ok(bank) if !scored_as_upstream(&bank.version) => "指纹库处于兼容模式，已暂停恢复验证",
+            Ok(bank) if !scored_as_upstream(&bank.version) => return Ok(compatible_bank_hold()),
             Ok(bank) if relaxed(&value) && !lm_contains(&bank, &value) => "指纹库缺少降智判定模型",
             Ok(_) => "",
         };
@@ -326,6 +330,7 @@ impl Detection {
                     "model_id": model,
                     "expected_operation_version": operation_versions(&row)["model_test"],
                     "request_id": request,
+                    "sample_count": 1,
                     "concurrency": 1,
                 }),
                 Some(&json!({

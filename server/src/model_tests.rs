@@ -899,12 +899,21 @@ impl ModelTests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.into(), context.clone());
-        if job["recovery_context"]["consume"] == true {
-            let (result, row) = self
-                .hooks
-                .prepare_recovery(job.clone(), prepared_row.take().unwrap())
-                .await?;
-            prepared_row = row;
+        if job["recovery_context"].is_object() {
+            // The bank this job runs on may have come into use after the
+            // recovery looked at the one before it.
+            let result = if !crate::model_verdict::scored_as_upstream(&context.lm.version) {
+                crate::recovery_models::compatible_bank_hold()
+            } else if job["recovery_context"]["consume"] == true {
+                let (result, row) = self
+                    .hooks
+                    .prepare_recovery(job.clone(), prepared_row.take().unwrap())
+                    .await?;
+                prepared_row = row;
+                result
+            } else {
+                Value::Null
+            };
             if truthy(&result) {
                 self.update(id,json!({"status":"failed","preflight_result":result,"completed_at":crate::compat::datetime((self.clock)()),"error":result.get("error").unwrap_or(&json!("恢复条件未确认"))}))?;
                 return Ok(());
@@ -1132,10 +1141,15 @@ fn validate_request(payload: &Value, automatic: bool) -> Result<Value> {
     {
         return Err(Error::invalid());
     }
+    // Those that leave the count out had three groups before it could be chosen.
     let count = payload
         .get("sample_count")
         .map(Value::as_i64)
-        .unwrap_or(Some(1))
+        .unwrap_or(Some(if payload["engine"] == crate::lm_detector::ENGINE {
+            1
+        } else {
+            3
+        }))
         .filter(|n| matches!(n, 1 | 3))
         .ok_or_else(Error::invalid)?;
     let tokenizer = payload

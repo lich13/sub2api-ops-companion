@@ -1588,6 +1588,69 @@ async fn a_compatible_bank_holds_recovery_before_a_test_or_a_card_is_spent() {
     h.close().await;
 }
 
+#[tokio::test]
+async fn a_queued_recovery_is_held_when_a_compatible_bank_comes_into_use() {
+    for consume in [false, true] {
+        let h = Harness::new().await;
+        let slots = h
+            .runtime
+            .tests
+            .jobs
+            .clone()
+            .acquire_many_owned(2)
+            .await
+            .unwrap();
+        let (id, natural, mut job) = if consume {
+            let (id, _) = seed_credit(&h).await;
+            (id, None, queue_credit(&h, id).await.0)
+        } else {
+            let (row, usage, intent) = seed_recovery(&h, false).await;
+            let id = integer(&row["id"]).unwrap();
+            assert_eq!(
+                natural_cycle(&h, id, &intent, &usage).await["deferred"],
+                true
+            );
+            let job = h.runtime.tests.latest(id).unwrap();
+            prepare_loopback_worker(&h, &job).await;
+            let job = h.runtime.tests.data().unwrap()["jobs"][job["id"].as_str().unwrap()].clone();
+            (id, Some((intent, usage)), job)
+        };
+        assert_eq!(job["recovery_context"]["consume"], consume);
+        // As a version that ran another detector left it, before the update.
+        job["resource_revision"] = Value::Null;
+        use_compatible_bank(&h);
+        drop(slots);
+        h.runtime
+            .tests
+            .wait_and_run(&job, None, None)
+            .await
+            .unwrap();
+        let held = h.runtime.tests.get(job["id"].as_str().unwrap()).unwrap();
+        assert_eq!(held["status"], "failed", "{held}");
+        assert_eq!(held["preflight_result"]["error_code"], "bank_unavailable");
+        if let Some((intent, usage)) = natural {
+            let result = natural_cycle(&h, id, &intent, &usage).await;
+            assert_eq!(result["error_code"], "bank_unavailable", "{result}");
+        } else {
+            h.set_now(h.now() + Duration::seconds(30));
+            credit_cycle(&h, id).await;
+            let task = h.runtime.monitor.credits.state(id).unwrap();
+            assert_eq!(task["result_reason"], "bank_unavailable", "{task}");
+            assert_eq!(task["outcome"], "not_executed");
+        }
+        assert_eq!(h.runtime.detection.mark(id).unwrap()["marked"], false);
+        for path in [
+            "/v1/responses",
+            "/recover-state",
+            "/reset-quota",
+            "/schedulable",
+        ] {
+            assert_eq!(h.mock.count("POST", path), 0, "{path}");
+        }
+        h.close().await;
+    }
+}
+
 async fn manual_test(h: &Harness, id: i64, samples: usize) -> Value {
     let row = h.runtime.actions.account(id, None).await.unwrap();
     let job = h

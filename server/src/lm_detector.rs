@@ -420,7 +420,7 @@ impl Bank {
             return Ok(snapshot);
         }
         let path = self.root.join(revision);
-        let loaded = if revision == REVISION && !path.exists() {
+        let loaded = if revision == REVISION {
             Arc::new(Snapshot::bundled()?)
         } else {
             Arc::new(Snapshot::load(&path, &cached_meta(&path, revision)?)?)
@@ -446,7 +446,7 @@ impl Bank {
             }
         }
         let path = self.root.join(&revision);
-        if revision == REVISION && !path.exists() {
+        if revision == REVISION {
             return Ok((Snapshot::bundled_version(), manifest()["models"].take()));
         }
         crate::supervision::join(tokio::task::spawn_blocking(move || {
@@ -532,7 +532,7 @@ impl Bank {
             Ok(true)
         })?;
         if moved {
-            let mut keep: BTreeSet<String> = {
+            let keep = {
                 let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
                 cache.active = None;
                 cache.last_used = None;
@@ -541,7 +541,6 @@ impl Bank {
                     .retain(|_, snapshot| snapshot.strong_count() > 0);
                 cache.history.keys().cloned().collect()
             };
-            keep.insert(REVISION.into());
             if self.prune_revisions(keep).is_err() {
                 eprintln!("LM Detector 旧库清理失败");
             }
@@ -1552,6 +1551,22 @@ mod tests {
             assert_eq!(bank.active().await.unwrap().version["revision"], revision);
             assert!(!upstream.update(&bank).await.unwrap(), "{read}");
         }
+    }
+    #[tokio::test]
+    async fn the_bundled_revision_is_read_from_this_build_whatever_an_earlier_one_left() {
+        // Downloaded by a build that did not have it yet, and damaged since.
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let (stage, meta) = fixture();
+        std::fs::write(stage.path().join("shared_detector.bin"), b"damaged fixture").unwrap();
+        install_cache(&bank, stage, &meta);
+        bank.migrate_bundled().unwrap();
+        let status = bank.public().await.unwrap();
+        assert_eq!(status["version"], Snapshot::bundled_version());
+        assert_eq!(status["source"], "bundled");
+        assert_eq!(bank.active().await.unwrap().version, status["version"]);
+        bank.restore().await.unwrap();
+        assert!(!bank.root.join(REVISION).exists());
     }
     #[tokio::test]
     async fn restoring_drops_the_download_and_what_the_last_update_left_to_show() {

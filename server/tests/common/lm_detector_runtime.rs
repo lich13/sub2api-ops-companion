@@ -912,11 +912,12 @@ async fn api_key_platforms_use_their_protocol_auth_directory_and_scheduled_reche
                 .unwrap()
                 .is_null());
         }
-        // An older client names the detector that was removed.
+        // An older client names the detector that was removed, and leaves out
+        // the three groups it always ran.
         let row = h.runtime.actions.account(id, None).await.unwrap();
         let old = h.runtime.tests.start(id, &json!({"model_id":"gpt-6-luna","engine":"modeltrace","expected_version":account_version(&row),"request_id":uuid::Uuid::new_v4().simple().to_string()}), None).await.unwrap();
         assert_eq!(old["engine"], "lm_detector");
-        assert_eq!(old["planned_groups"], 1);
+        assert_eq!(old["planned_groups"], 3);
         let old = h.wait_for_terminal(old["id"].as_str().unwrap()).await;
         assert_eq!(old["status"], "completed");
         assert_eq!(old["report"]["prediction"], SAMPLED);

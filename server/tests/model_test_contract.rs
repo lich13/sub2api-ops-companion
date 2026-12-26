@@ -18,7 +18,13 @@ fn requests_and_platform_settings_name_one_detector_and_reject_invalid_options()
     let request = json!({"model_id":"gpt-6-sol","expected_version":"a".repeat(64),"request_id":"1".repeat(32)});
     let bare = model_request(&request).unwrap();
     assert_eq!(bare["engine"], "lm_detector");
-    assert_eq!(bare["sample_count"], 1);
+    // From before the count could be chosen, or left out with the engine named.
+    assert_eq!(bare["sample_count"], 3);
+    for (engine, count) in [("modeltrace", 3), ("lm_detector", 1)] {
+        let mut named = request.clone();
+        named["engine"] = engine.into();
+        assert_eq!(model_request(&named).unwrap()["sample_count"], count);
+    }
     assert_eq!(bare["tokenizer_probe"], false);
     let mut full = request.clone();
     full["sample_count"] = 3.into();
