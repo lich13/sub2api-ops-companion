@@ -23,6 +23,7 @@ pub fn install_panic_redaction() {
         .compact()
         .without_time()
         .with_target(false)
+        .with_ansi(false)
         .with_writer(std::io::stderr);
     let _ = tracing_subscriber::registry()
         .with(format)
