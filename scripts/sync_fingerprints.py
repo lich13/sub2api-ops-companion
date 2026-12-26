@@ -213,7 +213,7 @@ output[RESOURCES / "manifest.json"] = (
             "analyzer_version": f"lmfpd-{sdk}",
             "algorithm": algorithm,
             "built_at": bank["built_at"],
-            "models": len(models),
+            "models": [{"id": model["id"], "name": model["display_name"]} for model in models],
             "files": {
                 "LICENSE": identity(license),
                 **{f"data/{name}": identity(raw) for name, raw in data.items()},
@@ -256,7 +256,7 @@ changed = run(
 ).stdout.decode()
 print(f"revision  {old} -> {new}")
 print(f"SDK       {old_sdk} -> {sdk}")
-print(f"models    {manifest['models']} -> {len(models)}, built {bank['built_at']}")
+print(f"models    {len(manifest['models'])} -> {len(models)}, built {bank['built_at']}")
 print("data      " + ", ".join(f"{name} {len(raw)} bytes" for name, raw in data.items()))
 merged = [model["display_name"] for model in models if "/" in model["display_name"]]
 print("merged classes: " + (", ".join(merged) or "none"))

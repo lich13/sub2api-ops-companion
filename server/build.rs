@@ -54,11 +54,15 @@ fn main() {
                     Some(lm_built_at.as_str()),
                     "LM manifest built_at"
                 );
+                let models: Vec<Value> = parsed["models"]
+                    .as_array()
+                    .expect("LM models")
+                    .iter()
+                    .map(|model| serde_json::json!({"id":model["id"],"name":model["display_name"]}))
+                    .collect();
                 assert_eq!(
-                    manifest["models"].as_u64(),
-                    parsed["models"]
-                        .as_array()
-                        .map(|models| models.len() as u64),
+                    manifest["models"],
+                    Value::Array(models),
                     "LM manifest models"
                 );
             }

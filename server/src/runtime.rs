@@ -738,7 +738,10 @@ impl Runtime {
                             Ok(())
                         }
                         "bank" => {
-                            let lm = runtime.tests.lm_bank.sync_if_due();
+                            runtime
+                                .tests
+                                .lm_bank
+                                .evict_idle(crate::lm_detector::IDLE_TTL);
                             runtime.tests.bank.sync(false).await;
                             // Both calls evict idle banks; glibc keeps the freed pages in
                             // its arenas unless asked to hand them back to the kernel.
@@ -746,7 +749,7 @@ impl Runtime {
                             unsafe {
                                 libc::malloc_trim(0);
                             }
-                            lm
+                            Ok(())
                         }
                         _ => unreachable!(),
                     };
