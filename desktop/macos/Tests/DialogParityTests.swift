@@ -558,35 +558,46 @@ struct DialogParityTests {
         return try JSONDecoder().decode(ModelTestJob.self, from: Data(json.utf8))
     }
 
-    @Test("Model test result shows verdict mode, returned models, decision labels, diagnostics and candidate scores")
+    @Test("Model test result shows the conclusion, its basis, samples, group details and candidate scores")
     @MainActor
     func modelTestResultFields() throws {
-        let relaxed = try Self.modelTestJob(#","engine":"modeltrace","planned_groups":3,"verdict_mode":"relaxed","degraded_model_id":"gpt-mini","classification":{"outcome":"normal"},"returned_models":["gpt-a","gpt-b"]"#)
-        #expect(ModelFingerprintResultView.sourceLine(relaxed) == "ModelTrace · 3 组 · 宽松模式 · gpt-mini")
-        #expect(ModelFingerprintResultView.relaxedVerdict(relaxed) == "未命中降智模型")
+        let relaxed = try Self.modelTestJob(#","planned_groups":3,"valid_groups":3,"verdict_mode":"relaxed","degraded_model_id":"gpt-mini","classification":{"outcome":"normal","basis":"aggregate"},"returned_models":["gpt-a","gpt-b"]"#)
+        #expect(ModelFingerprintResultView.verdict(relaxed) == "未命中降智规则")
+        #expect(ModelFingerprintResultView.marks(relaxed).isEmpty)
+        #expect(ModelFingerprintResultView.facts(relaxed) == [
+            .init(label: "采样", value: "3 / 3 组有效"),
+            .init(label: "判定模式", value: "宽松模式 · 目标 gpt-mini"),
+            .init(label: "判定依据", value: "汇总"),
+        ])
         #expect(ModelFingerprintResultView.returnedModelsText(relaxed) == "gpt-a、gpt-b")
 
-        let strictLM = try Self.modelTestJob(#","engine":"lm_detector","planned_groups":1,"classification":{"outcome":"degraded"}"#)
-        #expect(ModelFingerprintResultView.sourceLine(strictLM) == "LM Detector · 1 组 · 严格模式")
-        #expect(ModelFingerprintResultView.relaxedVerdict(strictLM) == nil)
-        #expect(ModelFingerprintResultView.returnedModelsText(strictLM) == "—")
-        let runningRelaxed = try Self.modelTestJob(status: "running", #","verdict_mode":"relaxed","classification":{"outcome":"degraded"}"#)
-        #expect(ModelFingerprintResultView.relaxedVerdict(runningRelaxed) == nil)
+        let family = try Self.modelTestJob(#","planned_groups":3,"classification":{"outcome":"degraded","basis":"sample_family","group_indexes":[1,3]},"report":{"prediction":"gpt-5","used_outputs":2}"#)
+        #expect(ModelFingerprintResultView.verdict(family) == "判定降智")
+        #expect(ModelFingerprintResultView.facts(family).contains(.init(label: "判定依据", value: "第 1、3 组跨家族")))
+        #expect(ModelFingerprintResultView.facts(family).first == .init(label: "采样", value: "2 / 3 组有效", note: "样本不足，置信度低"))
+        #expect(ModelFingerprintResultView.returnedModelsText(family) == "—")
 
-        func report(_ json: String) throws -> ModelFingerprintReport {
-            try JSONDecoder().decode(ModelFingerprintReport.self, from: Data(json.utf8))
-        }
-        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"not_model","prediction_name":"X"}"#)) == "序列异常，无法分析")
-        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"unscorable"}"#)) == "有效样本不足，无法分析")
-        #expect(ModelFingerprintResultView.fingerprintLabel(try report(#"{"decision":"partial","prediction_name":"GPT-5"}"#)) == "GPT-5")
-        #expect(ModelFingerprintResultView.fingerprintLabel(nil) == "等待分析")
-        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"decision":"partial","merged_class":true}"#)) == "初步结果 · 合并类别，无法区分")
-        #expect(ModelFingerprintResultView.fingerprintQualifier(try report(#"{"results":[{"model":"m"}]}"#)) == "汇总结果")
-        #expect(ModelFingerprintResultView.fingerprintQualifier(nil) == "")
+        let merged = try Self.modelTestJob(#","classification":{"outcome":"unavailable","reason":"存在合并类别"},"report":{"prediction":"m","prediction_name":"GPT-A / GPT-B"}"#)
+        #expect(ModelFingerprintResultView.verdict(merged) == "无法确定")
+        #expect(ModelFingerprintResultView.verdict(try Self.modelTestJob(#","classification":{"outcome":"unavailable"}"#)) == "无法判定")
+        #expect(ModelFingerprintResultView.verdict(try Self.modelTestJob(status: "cancelled", "")) == "无法判定")
+        let running = try Self.modelTestJob(status: "running", #","classification":{"outcome":"degraded","basis":"aggregate"}"#)
+        #expect(ModelFingerprintResultView.verdict(running) == "检测中")
+
+        let group = try JSONDecoder().decode(ModelTestGroupStatus.self, from: Data(
+            #"{"index":1,"status":"completed","expected":300,"attempts":2,"ttft_ms":1234,"uncertain":false,"report":{"decision":"partial","diagnostics":[{"parsed_numbers":280,"minimum_numbers":200}]}}"#.utf8
+        ))
+        #expect(ModelFingerprintResultView.groupFacts(group) == [
+            .init(label: "评分状态", value: "初步排名"),
+            .init(label: "有效整数", value: "280 / 至少 200"),
+            .init(label: "目标整数", value: "300"),
+            .init(label: "已派发", value: "2 次"),
+            .init(label: "首字", value: "1.23 s"),
+        ])
         #expect(ModelFingerprintResultView.scoreText(0.12345) == "0.123")
         #expect(ModelFingerprintResultView.scoreText(nil) == "—")
-        #expect(ModelFingerprintResultView.confidenceText(0.98765) == "98.77%")
-        #expect(ModelFingerprintResultView.confidenceText(nil) == "—")
+        #expect(ModelTestWording.percent(0.98765) == "98.77%")
+        #expect(ModelTestWording.percent(nil) == "—")
 
         let diag = try JSONDecoder().decode(
             ModelTestGroupDiagnostics.self,
@@ -596,6 +607,34 @@ struct DialogParityTests {
             ModelFingerprintResultView.diagnosticsSummary(diag)
                 == "responses · HTTP 200 · text/event-stream · 首事件 response.created · 1.23s · 末事件 response.completed · 输出 Token 64 / 128 · 思考 Token 32 · 接收 2048 bytes · 结束 completed"
         )
+    }
+
+    @Test("A result from a bank in compatible mode keeps its conclusion and is marked")
+    @MainActor
+    func modelTestCompatibleModeKeepsConclusion() throws {
+        let job = try Self.modelTestJob(#","planned_groups":1,"classification":{"outcome":"degraded","basis":"aggregate"},"report":{"prediction":"gpt-5","used_outputs":1,"bank_version":{"revision":"567fb2bf8c381a30","compat":{"exact":false,"sdk":"0.4.0","upstream_sdk":"0.5.0"}}}"#)
+        #expect(ModelFingerprintResultView.verdict(job) == "判定降智")
+        #expect(ModelFingerprintResultView.marks(job) == ["初步判断", "兼容模式"])
+        #expect(ModelFingerprintResultView.facts(job).last == .init(label: "本轮指纹库", value: "567fb2b · 兼容模式"))
+    }
+
+    @Test("Tests from before conclusions were kept say so, unless they ended by marking the account")
+    @MainActor
+    func modelTestOlderRecords() throws {
+        let plain = try Self.modelTestJob(#","engine":"modeltrace","report":{"prediction":"gpt-6-luna","probability":0.9,"used_outputs":3}"#)
+        #expect(ModelFingerprintResultView.verdict(plain) == "未记录")
+        #expect(ModelFingerprintResultView.facts(plain).first == .init(label: "采样", value: "3 / 3 组有效"))
+        let marked = try Self.modelTestJob(#","engine":"modeltrace","completion_reason":"automatic_degradation","automatic_disposition":{"basis":"first_group","marked":true},"groups":[{"index":1,"status":"completed"},{"index":2,"status":"skipped"}]"#)
+        #expect(ModelFingerprintResultView.verdict(marked) == "判定降智")
+        #expect(ModelFingerprintResultView.facts(marked).contains(.init(label: "判定依据", value: "首组")))
+        #expect(ModelFingerprintResultView.earlyEnd(marked) == "首组命中降智规则，提前完成")
+    }
+
+    @Test("No more groups are sampled at once than there are")
+    func modelTestConcurrencyIsLimitedByGroups() {
+        #expect(ModelTestSheet.effectiveConcurrency(3, sampleCount: 1) == 1)
+        #expect(ModelTestSheet.effectiveConcurrency(3, sampleCount: 3) == 3)
+        #expect(ModelTestSheet.effectiveConcurrency(2, sampleCount: 3) == 2)
     }
 
     @Test("Model test keeps a running task's model and does not insert the global detection model")

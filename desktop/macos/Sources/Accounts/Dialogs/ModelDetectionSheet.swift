@@ -311,9 +311,7 @@ public struct ModelDetectionSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Rectangle().fill(DS.line).frame(height: 1).padding(.bottom, 4)
                     metaLine("状态", Self.statusLabels[rawStatus] ?? "等待核对")
-                    let eng = ModelTestEngine.name(for: serverState?.engine)
-                    let samples = serverState?.sample_count ?? 3
-                    metaLine("检测源", "\(eng) · \(samples) 组")
+                    metaLine("采样组数", serverState?.sample_count.map(ModelTestWording.sampleCount) ?? "—")
                     metaLine("上次检测（开始）", lastDetectionDisplay)
                     if serverState?.schedule_mode == .smart {
                         let reqCount = serverState?.recent_request_count

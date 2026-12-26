@@ -1,33 +1,47 @@
 import SwiftUI
 
-/// Matches `desktop/src/FingerprintBankStatus.tsx`.
+/// The LM Detector fingerprint bank: its state, its models, and updating it or going back to the
+/// bundled data. Matches `desktop/src/FingerprintBankStatus.tsx`.
 public struct FingerprintBankStatusView: View {
     public let online: Bool
     public let connectionKey: String
-    public var engines: [ModelTestEngine]
-    public var taskVersion: FingerprintBankVersion?
+    /// Whether the details are shown from the start or behind the title.
+    public var startsOpen: Bool
     public var pollInterval: Duration
+    /// Told the bank's state whenever it is read.
+    public var onStatus: ((BankStatusReply) -> Void)?
 
     public init(
         online: Bool,
         connectionKey: String,
-        engines: [ModelTestEngine] = ModelTestEngine.allCases,
-        taskVersion: FingerprintBankVersion? = nil,
-        pollInterval: Duration = .seconds(1)
+        startsOpen: Bool = true,
+        pollInterval: Duration = .seconds(1),
+        onStatus: ((BankStatusReply) -> Void)? = nil
     ) {
         self.online = online
         self.connectionKey = connectionKey
-        self.engines = engines
-        self.taskVersion = taskVersion
+        self.startsOpen = startsOpen
         self.pollInterval = pollInterval
+        self.onStatus = onStatus
     }
 
-    /// Title of a bank's row: engine, short revision, and the compatible-mode mark.
-    public nonisolated static func title(engine: ModelTestEngine, version: FingerprintBankVersion?) -> String {
-        let name = engine == .lm_detector ? "LM Detector 检测库" : "ModelTrace 指纹库"
-        let revision = version?.revision ?? ""
-        return "\(name) \(revision.isEmpty ? "—" : String(revision.prefix(8)))"
-            + (version?.isCompatible == true ? " · 兼容模式" : "")
+    public nonisolated static func sourceText(_ source: String) -> String {
+        switch source {
+        case "bundled": return "内置"
+        case "remote": return "已更新"
+        default: return "—"
+        }
+    }
+
+    public nonisolated static func resultText(updating: Bool, failed: Bool, result: String?) -> String {
+        if updating { return "检查中" }
+        if failed { return "检查失败" }
+        switch result {
+        case "updated": return "已更新"
+        case "up-to-date": return "已是最新"
+        case "failed": return "检查失败"
+        default: return "—"
+        }
     }
 
     /// How the bank's data was scored upstream against this build's SDK.
@@ -37,64 +51,38 @@ public struct FingerprintBankStatusView: View {
             : "兼容模式 · 上游 SDK \(compat.upstream_sdk ?? "未知")，本版 SDK \(compat.sdk)"
     }
 
-    /// The version a task ran with.
-    public nonisolated static func taskVersionText(_ version: FingerprintBankVersion) -> String {
-        "\(version.revision.prefix(8)) · 分析器 \(version.analyzer_version ?? "—")"
-            + (version.isCompatible ? " · 兼容模式" : "")
+    /// Only a downloaded bank has bundled data to go back to, and not while an update is under way.
+    public nonisolated static func canRestore(source: String?, updating: Bool) -> Bool {
+        source == "remote" && !updating
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(engines, id: \.rawValue) { engine in
-                FingerprintBankRow(engine: engine, online: online, taskVersion: taskVersion, pollInterval: pollInterval)
-                    .id("\(connectionKey):\(engine.rawValue):\(online)")
-            }
-        }
+        FingerprintBankPanel(online: online, isOpen: startsOpen, pollInterval: pollInterval, onStatus: onStatus)
+            .id("\(connectionKey):\(online)")
     }
 }
 
-private struct FingerprintBankRow: View {
-    let engine: ModelTestEngine
+private struct FingerprintBankPanel: View {
     let online: Bool
-    let taskVersion: FingerprintBankVersion?
+    @State var isOpen: Bool
     let pollInterval: Duration
-    @State private var info: FingerprintBankStatusInfo?
-    @State private var busy = false
-    @State private var isOpen = false
-    @State private var error = ""
-    @State private var manualCheck: Task<Void, Never>?
+    let onStatus: ((BankStatusReply) -> Void)?
 
-    private static let errorLabels: [String: String] = [
-        "network": "网络失败",
-        "timeout": "网络超时",
-        "rate-limit": "限流等待",
-        "cache": "缓存保存失败",
-        "incompatible": "需要升级应用",
-        "invalid-data": "指纹库校验失败",
-    ]
+    private enum Run { case read, update, restore }
 
-    private static let sourceLabels: [String: String] = [
-        "bundled": "内置库",
-        "cache": "有效缓存",
-        "remote": "官方远程库",
-    ]
+    private static let path = "/lm-detector/fingerprint-bank"
+
+    @State private var info: BankStatusReply?
+    /// What this panel is doing with the bank, and what of it last failed.
+    @State private var run: Run?
+    @State private var failure: (run: Run, text: String)?
+    @State private var restored = false
+    @State private var action: Task<Void, Never>?
 
     var body: some View {
-        let statusResult: (text: String, isBad: Bool) = {
-            if !error.isEmpty { return (error, true) }
-            if busy { return ("检查中", false) }
-            if let srvErr = info?.error, !srvErr.isEmpty {
-                let mapped = Self.errorLabels[srvErr] ?? (engine == .lm_detector ? srvErr : "检查失败")
-                return (mapped, true)
-            }
-            if info?.result == "updated" { return ("已更新", false) }
-            if info?.result == "up-to-date" { return ("已是最新", false) }
-            if let synced = info?.synced_at, !synced.isEmpty { return ("更新于 \(BeijingTime.fullTime(synced))", false) }
-            return ("", false)
-        }()
-
-        return VStack(alignment: .leading, spacing: 5) {
-            Rectangle().fill(DS.line).frame(height: 1).padding(.bottom, 3)
+        let updating = run == .update || info?.status == "syncing"
+        VStack(alignment: .leading, spacing: 8) {
+            Rectangle().fill(DS.line).frame(height: 1)
 
             HStack(spacing: 10) {
                 Button {
@@ -104,114 +92,177 @@ private struct FingerprintBankRow: View {
                         Image(systemName: isOpen ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
                             .font(DS.iconFont(8))
                             .foregroundStyle(DS.muted)
-                        Text(FingerprintBankStatusView.title(engine: engine, version: info?.version))
+                        Text("LM Detector 指纹库")
                             .font(DS.fontCompactMedium)
-                            .monospacedDigit()
                             .foregroundStyle(DS.ink)
+                        if !isOpen, let info {
+                            Text(verbatim: summary(info, updating: updating))
+                                .font(DS.fontCompact)
+                                .monospacedDigit()
+                                .foregroundStyle(DS.muted)
+                                .lineLimit(1)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.linearPlain)
+                .accessibilityValue(isOpen ? "已展开" : "已收起")
 
                 Spacer()
 
-                Button {
-                    manualCheck = Task { await check(manual: true) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(DS.iconFont(11, weight: .medium))
-                        Text("检查更新")
-                            .font(DS.fontCompact)
-                    }
-                    .foregroundStyle(DS.muted)
-                }
-                .buttonStyle(.linearPlain)
-                .disabled(!online || busy)
-            }
-
-            if !statusResult.text.isEmpty {
-                Text(statusResult.text)
-                    .font(DS.fontCompact)
-                    .foregroundStyle(statusResult.isBad ? DS.bad : DS.muted)
-            }
-
-            if info?.version?.isCompatible == true {
-                Text("检测与报告照常，自动处置暂停；升级服务端后恢复。")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
+                Button("恢复内置") { act(.restore) }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(!online || run != nil || !FingerprintBankStatusView.canRestore(source: info?.source, updating: updating))
+                Button("一键更新") { act(.update) }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(!online || run != nil || updating)
             }
 
             if isOpen, let info {
-                VStack(alignment: .leading, spacing: 4) {
-                    let src = info.source.flatMap { Self.sourceLabels[$0] ?? $0 } ?? "—"
-                    detailRow("来源", src)
-                    detailRow("构建时间", BeijingTime.fullTime(info.version?.built_at))
-                    detailRow("最近检查", info.checked_at.map { BeijingTime.fullTime($0) } ?? "—")
-                    detailRow("最近更新", info.synced_at.map { BeijingTime.fullTime($0) } ?? "—")
-                    detailRow("下次重试", info.cooldown_until.map { BeijingTime.fullTime($0) } ?? "—")
-                    if let sha = info.version?.sha256, !sha.isEmpty {
-                        detailRow("SHA-256", sha, mono: true)
-                    }
-                    if let compat = info.version?.compat {
-                        detailRow("评分算法", FingerprintBankStatusView.scoringText(compat))
-                    }
-                    if let tv = taskVersion, !tv.revision.isEmpty {
-                        detailRow("本轮使用", FingerprintBankStatusView.taskVersionText(tv), mono: true)
+                details(info, updating: updating)
+            }
+
+            if let text = failureText(updating: updating) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: text)
+                        .font(DS.fontCompact)
+                        .foregroundStyle(DS.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if failure?.run == .read {
+                        Button("重试") { act(.read) }
+                            .font(DS.fontCompactMedium)
+                            .foregroundStyle(DS.accent)
+                            .buttonStyle(.linearPlain)
+                            .disabled(!online || run != nil)
                     }
                 }
-                .padding(10)
-                .background(DS.surfaceSubtle)
-                .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+            } else if run == .read, info == nil {
+                Text("正在读取指纹库状态…")
+                    .font(DS.fontCompact)
+                    .foregroundStyle(DS.muted)
+            } else if restored {
+                Text("已恢复内置指纹库")
+                    .font(DS.fontCompact)
+                    .foregroundStyle(DS.muted)
             }
         }
-        .task { if online { await check(manual: false) } }
-        .onDisappear { manualCheck?.cancel() }
+        .task { if online { await perform(.read) } }
+        .onDisappear { action?.cancel() }
     }
 
-    private func detailRow(_ key: String, _ value: String, mono: Bool = false) -> some View {
+    @ViewBuilder
+    private func details(_ info: BankStatusReply, updating: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            detailRow("来源", FingerprintBankStatusView.sourceText(info.source))
+            detailRow("版本", ModelTestWording.bankRevision(info.version.revision))
+            detailRow("检查时间", info.checked_at.map { BeijingTime.fullTime($0) } ?? "—")
+            detailRow("更新结果", resultText(info, updating: updating))
+            detailRow("更新时间", info.synced_at.map { BeijingTime.fullTime($0) } ?? "—")
+            if let compat = info.version.compat {
+                detailRow("评分算法", FingerprintBankStatusView.scoringText(compat))
+                if !compat.exact {
+                    Text("上游为这份指纹数据评分所用的算法文件或 SDK 版本与本版不同，或版本无从确认；本版仍可读取并评分：检测与报告照常，结果标注“兼容模式”，自动处置暂停；升级服务端后恢复。")
+                        .font(DS.fontCompact)
+                        .foregroundStyle(DS.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DS.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+
+        if let models = info.models, !models.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("模型")
+                    .font(DS.fontCompactMedium)
+                    .foregroundStyle(DS.muted)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 4) {
+                    ForEach(models, id: \.id) { model in
+                        Text(verbatim: model.name)
+                            .font(DS.fontCompact)
+                            .monospacedDigit()
+                            .foregroundStyle(DS.ink)
+                            .lineLimit(1)
+                            .help(model.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resultText(_ info: BankStatusReply, updating: Bool) -> String {
+        FingerprintBankStatusView.resultText(
+            updating: updating,
+            failed: failure?.run == .update || info.error?.isEmpty == false,
+            result: info.result
+        )
+    }
+
+    /// The version and what became of the last update, for the closed panel.
+    private func summary(_ info: BankStatusReply, updating: Bool) -> String {
+        let result = resultText(info, updating: updating)
+        return [
+            ModelTestWording.bankRevision(info.version.revision),
+            info.version.compat?.exact == false ? "兼容模式" : "",
+            result == "—" ? "" : result,
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func detailRow(_ key: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(key)
                 .font(DS.fontCompact)
                 .foregroundStyle(DS.muted)
                 .frame(width: 68, alignment: .leading)
             Text(verbatim: value)
-                .font(mono ? DS.fontMono12 : DS.fontCompact)
+                .font(DS.fontCompact)
                 .monospacedDigit()
                 .foregroundStyle(DS.ink)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
     }
 
-    private func endpointPrefix(for engine: ModelTestEngine) -> String {
-        switch engine {
-        case .modeltrace: return "/modeltrace/fingerprint-bank"
-        case .lm_detector: return "/lm-detector/fingerprint-bank"
-        }
+    /// Why this panel's last request failed, or else what the last update failed on.
+    private func failureText(updating: Bool) -> String? {
+        if let failure { return failure.text }
+        guard !updating, let error = info?.error, !error.isEmpty else { return nil }
+        return error
     }
 
-    private func check(manual: Bool) async {
-        busy = true
-        error = ""
-        defer { busy = false }
-        let path = endpointPrefix(for: engine)
+    private func act(_ next: Run) {
+        action = Task { await perform(next) }
+    }
+
+    /// Reads, updates or restores the bank, and follows it for as long as an update is under way.
+    private func perform(_ next: Run) async {
+        run = next
+        failure = nil
+        restored = false
+        // A panel that comes back starts over, and owns the state by the time this one ends.
+        defer { if !Task.isCancelled { run = nil } }
+        var step = next
         do {
-            if manual {
-                try await RustBridge.shared.apiVoid("POST", "\(path)/sync", body: .object([:]))
+            var current: BankStatusReply = switch next {
+            case .read: try await RustBridge.shared.api("GET", Self.path)
+            case .update: try await RustBridge.shared.api("POST", "\(Self.path)/sync", body: .object([:]))
+            case .restore: try await RustBridge.shared.api("POST", "\(Self.path)/restore", body: .object([:]))
             }
-            var followStart = manual
-            while !Task.isCancelled {
-                let current: FingerprintBankStatusInfo = try await RustBridge.shared.api("GET", path)
+            step = .read
+            while true {
                 try Task.checkCancellation()
                 info = current
-                guard followStart || ["checking", "syncing"].contains(current.status ?? "") else { return }
-                followStart = false
+                onStatus?(current)
+                guard current.status == "syncing" else { break }
                 try await Task.sleep(for: pollInterval)
+                current = try await RustBridge.shared.api("GET", Self.path)
             }
+            restored = next == .restore
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled { failure = (step, error.localizedDescription) }
         }
     }
 }

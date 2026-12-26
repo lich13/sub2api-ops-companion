@@ -53,90 +53,85 @@ struct FeaturesAndSettingsTests {
         }
     }
 
-    @Test("FingerprintBankStatusInfo decodes nested server version object and Unix timestamps")
-    func fingerprintBankDecodesNestedServerPayloadAndUnixTimestamps() throws {
-        let serverJSON = Data("""
-        {
-          "version": {
-            "revision": "8f31c2a09b1e4d00",
-            "sha256": "0123456789abcdef",
-            "built_at": "2026-11-17T06:00:00Z",
-            "analyzer_version": "0.2.0"
-          },
-          "source": "remote",
-          "status": "idle",
-          "result": "updated",
-          "checked_at": 1794902400,
-          "synced_at": "2026-11-17T08:00:00Z"
-        }
-        """.utf8)
-        let info = try JSONDecoder().decode(FingerprintBankStatusInfo.self, from: serverJSON)
-        #expect(info.version?.revision == "8f31c2a09b1e4d00")
-        #expect(String((info.version?.revision ?? "").prefix(8)) == "8f31c2a0")
-        #expect(info.available)
-        #expect(info.result == "updated")
-        #expect(info.checked_at != nil && !(info.checked_at ?? "").isEmpty)
-        #expect(info.synced_at == "2026-11-17T08:00:00Z")
-
-        let reportJSON = Data("""
-        {
-          "engine": "modeltrace",
-          "prediction": "gpt-5.4",
-          "probability": 0.98,
-          "results": [
-            { "model": "gpt-5.4", "display_name": "GPT-5.4", "probability": 0.98 },
-            { "model": "gpt-5.4-mini", "display_name": "GPT-5.4 Mini", "probability": 0.02 }
-          ],
-          "bank_version": { "revision": "deadbeef12345678", "analyzer_version": 1 }
-        }
-        """.utf8)
-        let report = try JSONDecoder().decode(ModelFingerprintReport.self, from: reportJSON)
-        #expect(report.bank_version?.revision == "deadbeef12345678")
-        #expect(report.bank_version?.analyzer_version == "1")
-        #expect(report.results?.count == 2)
-        #expect(report.results?.first?.model == "gpt-5.4")
-    }
-
-    @Test("A bank upstream scored with other files is marked compatible mode on the bank and on a task's version")
-    func fingerprintBankCompatibleModeIsDecodedAndLabelled() throws {
-        let info = try JSONDecoder().decode(FingerprintBankStatusInfo.self, from: Data("""
+    @Test("The bank panel says where the bank came from, how it is scored and what the last update came to")
+    func fingerprintBankStatusLabels() throws {
+        let status = try JSONDecoder().decode(BankStatusReply.self, from: Data("""
         {
           "version": {
             "revision": "567fb2bf8c381a30",
             "sha256": "0123456789abcdef",
-            "built_at": "2026-12-22T07:32:45.044Z",
             "analyzer_version": "lmfpd-0.4.0",
+            "built_at": "2026-12-22T07:32:45.044Z",
             "compat": { "exact": false, "sdk": "0.4.0", "upstream_sdk": null }
           },
-          "source": "cache",
-          "status": "idle"
+          "source": "remote",
+          "status": "idle",
+          "checked_at": "2026-12-26T07:32:45.044Z",
+          "synced_at": null,
+          "result": "up-to-date",
+          "error": "",
+          "models": [{ "id": "gpt-6-luna", "name": "GPT-6 Luna" }, { "id": "gpt-a", "name": "GPT-A / GPT-B" }]
         }
         """.utf8))
-        let version = try #require(info.version)
-        #expect(version.isCompatible)
-        #expect(FingerprintBankStatusView.title(engine: .lm_detector, version: version) == "LM Detector 检测库 567fb2bf · 兼容模式")
-        #expect(FingerprintBankStatusView.scoringText(try #require(version.compat)) == "兼容模式 · 上游 SDK 未知，本版 SDK 0.4.0")
-        #expect(FingerprintBankStatusView.taskVersionText(version) == "567fb2bf · 分析器 lmfpd-0.4.0 · 兼容模式")
+        #expect(FingerprintBankStatusView.sourceText(status.source) == "已更新")
+        #expect(FingerprintBankStatusView.sourceText("bundled") == "内置")
+        #expect(ModelTestWording.bankRevision(status.version.revision) == "567fb2b")
+        #expect(FingerprintBankStatusView.scoringText(try #require(status.version.compat)) == "兼容模式 · 上游 SDK 未知，本版 SDK 0.4.0")
+        #expect(FingerprintBankStatusView.scoringText(BankCompat(exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0")) == "与上游一致")
+        #expect(ModelTestSheet.degradedCandidates(status.models ?? []).map(\.id) == ["gpt-6-luna"])
 
-        let report = try JSONDecoder().decode(ModelFingerprintReport.self, from: Data("""
-        { "bank_version": { "revision": "567fb2bf8c381a30", "analyzer_version": "lmfpd-0.4.0",
-                            "compat": { "exact": false, "sdk": "0.4.0", "upstream_sdk": "0.5.0" } } }
-        """.utf8))
-        #expect(FingerprintBankStatusView.scoringText(try #require(report.bank_version?.compat)) == "兼容模式 · 上游 SDK 0.5.0，本版 SDK 0.4.0")
+        #expect(FingerprintBankStatusView.resultText(updating: true, failed: true, result: "failed") == "检查中")
+        #expect(FingerprintBankStatusView.resultText(updating: false, failed: true, result: "updated") == "检查失败")
+        #expect(FingerprintBankStatusView.resultText(updating: false, failed: false, result: status.result) == "已是最新")
+        #expect(FingerprintBankStatusView.resultText(updating: false, failed: false, result: nil) == "—")
+    }
 
-        let exact = FingerprintBankVersion(
-            revision: "567fb2bf8c381a30", analyzer_version: "lmfpd-0.4.0",
-            compat: BankCompat(exact: true, sdk: "0.4.0", upstream_sdk: "0.4.0")
-        )
-        #expect(!exact.isCompatible)
-        #expect(FingerprintBankStatusView.title(engine: .lm_detector, version: exact) == "LM Detector 检测库 567fb2bf")
-        #expect(FingerprintBankStatusView.scoringText(try #require(exact.compat)) == "与上游一致")
-        #expect(FingerprintBankStatusView.taskVersionText(exact) == "567fb2bf · 分析器 lmfpd-0.4.0")
+    @Test("The bundled bank can only be restored over a downloaded one, and not during an update")
+    func fingerprintBankRestoreAvailability() {
+        #expect(FingerprintBankStatusView.canRestore(source: "remote", updating: false))
+        #expect(!FingerprintBankStatusView.canRestore(source: "remote", updating: true))
+        #expect(!FingerprintBankStatusView.canRestore(source: "bundled", updating: false))
+        #expect(!FingerprintBankStatusView.canRestore(source: nil, updating: false))
+    }
 
-        let unmarked = FingerprintBankVersion(revision: "", analyzer_version: nil)
-        #expect(!unmarked.isCompatible)
-        #expect(FingerprintBankStatusView.title(engine: .modeltrace, version: unmarked) == "ModelTrace 指纹库 —")
-        #expect(FingerprintBankStatusView.title(engine: .modeltrace, version: nil) == "ModelTrace 指纹库 —")
+    @Test("Platform settings hold and save group counts only, whatever engine the server's reply still names")
+    func detectionPlatformSettingsSaveGroupCounts() {
+        let saved: JSONValue = .object([
+            "openai": .object(["engine": .string("modeltrace"), "sample_count": .int(3)]),
+            "grok": .object(["engine": .string("lm_detector"), "sample_count": .int(1)]),
+        ])
+        let edited = DetectionPlatformSettingsView.settings(saved, changing: "grok", to: 3)
+        #expect(edited == .object([
+            "openai": .object(["sample_count": .int(3)]),
+            "anthropic": .object(["sample_count": .int(1)]),
+            "grok": .object(["sample_count": .int(3)]),
+            "deepseek": .object(["sample_count": .int(1)]),
+        ]))
+        let key = "model_detection_platforms"
+        #expect(!RecoveryDetectionTabView.isUnchanged(key: key, value: edited, original: saved))
+        let undone = DetectionPlatformSettingsView.settings(edited, changing: "grok", to: 1)
+        #expect(RecoveryDetectionTabView.isUnchanged(key: key, value: undone, original: saved))
+    }
+
+    @Test("A selection saved for another engine is kept as one for LM Detector, the only engine written back")
+    @MainActor
+    func modelTestPreferenceNamesOneEngine() async throws {
+        let sent = OSAllocatedUnfairLock(initialState: "")
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "preferences" { sent.withLock { $0 = payload } }
+            return "null"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let saved = try JSONDecoder().decode(Preferences.self, from: Data(
+            #"{"model_test_preferences":{"https://a.example.invalid:7":{"engine":"modeltrace","sample_count":3}}}"#.utf8
+        ))
+        let store = AppStore()
+        defer { store.stop() }
+        await store.updatePreferences(modelTestPreferences: saved.model_test_preferences)
+        let written = try JSONDecoder().decode(JSONValue.self, from: Data(sent.withLock { $0 }.utf8))
+        #expect(written.objectValue?["modelTestPreferences"] == .object([
+            "https://a.example.invalid:7": .object(["engine": .string("lm_detector"), "sample_count": .int(3)]),
+        ]))
     }
 
     @Test("Contract regressions: null remove_connection, float proxy metrics, model test classification/results, partial detection summary, and hex config revisions")
@@ -176,6 +171,8 @@ struct FeaturesAndSettingsTests {
           "id": "mt-101",
           "status": "completed",
           "engine": "modeltrace",
+          "planned_groups": 3,
+          "bank_version": { "revision": "deadbeef12345678", "analyzer_version": 1 },
           "classification": {
             "outcome": "degraded",
             "reason": "第 1 组命中 gpt-5.6-luna",
@@ -196,6 +193,10 @@ struct FeaturesAndSettingsTests {
         #expect(job.classification?.outcome == "degraded")
         #expect(job.classification?.reason == "第 1 组命中 gpt-5.6-luna")
         #expect(job.report?.results?.count == 2)
+        #expect(job.bank_version?.analyzer_version == "1")
+        #expect(ModelFingerprintResultView.verdict(job) == "判定降智")
+        #expect(ModelFingerprintResultView.facts(job).contains(.init(label: "判定依据", value: "首组")))
+        #expect(ModelFingerprintResultView.facts(job).contains(.init(label: "预测模型", value: "gpt-5.6-luna")))
 
         // Bug 4: Partial/error ModelDetectionSummary inside Snapshot does not break Snapshot decoding
         let snap = try JSONDecoder().decode(Snapshot.self, from: Data("""
