@@ -22,7 +22,7 @@
 - **Platform-Aware Refresh**: Supports single-account and concurrent batch OAuth refreshes; Grok refreshes official billing endpoints without consuming model inference tokens.
 
 ### 3. ModelTrace & LM Detector Authenticity & Degradation Detection
-- **Dual Detection Engines**: Combines tokenizer boundary probing (**LM Detector**) with behavioral reasoning fingerprint analysis (**ModelTrace**) to detect upstream model spoofing, silent substitution, and quality degradation.
+- **Dual Detection Engines**: **ModelTrace** and **LM Detector** both ask the model to write out patternless integers one at a time and compare its choices with a fingerprint bank of known models, inferring which model actually answered to detect upstream model spoofing, silent substitution, and quality degradation. ModelTrace serves OpenAI accounts; LM Detector works on every platform, and a manual test can add a tokenizer probe.
 - **Scheduled & On-Demand Runs**: Configure global detection models and scheduled inspection runs with real-time in-memory progress streaming and automated scheduling actions on anomalies.
 
 ### 4. Batch Account Operations, `schema=2` Priority Orchestration & Host Config
