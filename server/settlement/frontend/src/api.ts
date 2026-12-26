@@ -1,0 +1,183 @@
+import { costInput, errorMessage } from "./format";
+import type { Cycle } from "./types";
+
+export {
+  APP_VERSION,
+  amountPattern,
+  billedMoney,
+  consumption,
+  costInput,
+  date,
+  errorMessage,
+  formatVersion,
+  fromInput,
+  inputDate,
+  isAbortError,
+  money,
+  percentPattern,
+  ratePattern,
+} from "./format";
+
+let csrf = "";
+let currentUser: number | undefined;
+const pending = new Map<string, string>();
+const INVALID_JSON = Symbol("invalid-json");
+const MAX_CSV_BYTES = 10 * 1024 * 1024;
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+export function setCsrf(value: string, userId?: number) {
+  if (!value || (userId !== undefined && userId !== currentUser)) {
+    pending.clear();
+  }
+  csrf = value;
+  currentUser = userId;
+}
+
+export async function api<T = unknown>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const isRead = method === "GET";
+  const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+  let signature = "";
+  let key = "";
+  if (!isRead) {
+    signature = `${currentUser ?? ""}:${method}:${path}:${serialized ?? ""}`;
+    key = pending.get(signature) || crypto.randomUUID();
+    pending.set(signature, key);
+  }
+  const response = await fetch("/settlement/api/v1" + path, {
+    method,
+    credentials: "same-origin",
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+    headers: {
+      ...(isRead && serialized === undefined
+        ? {}
+        : { "Content-Type": "application/json" }),
+      ...(currentUser ? { "X-Settlement-User": String(currentUser) } : {}),
+      ...(isRead ? {} : { "X-CSRF-Token": csrf, "Idempotency-Key": key }),
+    },
+    ...(serialized !== undefined ? { body: serialized } : {}),
+  });
+  const data = await response.json().catch(() => INVALID_JSON);
+  // Kept while the outcome is unknown, and on 429: the limit is checked before
+  // an earlier attempt can be replayed.
+  const settled = response.ok
+    ? data !== INVALID_JSON
+    : response.status < 500 && response.status !== 429;
+  if (signature && settled) pending.delete(signature);
+  if (!response.ok) {
+    if (response.status === 401)
+      window.dispatchEvent(new Event("settlement:expired"));
+    const detail =
+      data !== INVALID_JSON && data && typeof data.detail === "string"
+        ? data.detail
+        : response.status >= 500
+          ? "服务暂时不可用，请稍后重试"
+          : "输入格式不正确，请检查金额和时间";
+    throw new ApiError(detail, response.status);
+  }
+  if (data === INVALID_JSON) {
+    throw new ApiError("服务器返回格式异常，请稍后重试", response.status);
+  }
+  return data as T;
+}
+
+/** "manual" drops a CSV bill or switches an upstream-feed cycle to local consumption; "upstream_feed" restores the upstream basis. */
+export type CycleCostSource = "manual" | "upstream_feed";
+
+export function setCycleCostSource(cycle: Cycle, costSource: CycleCostSource) {
+  return api(`/cycles/${cycle.id}`, "PATCH", {
+    account_id: cycle.account_id,
+    version: cycle.version,
+    name: cycle.name,
+    cost: costInput(cycle.cost_fen),
+    creditor_id: cycle.creditor_id,
+    start: cycle.start,
+    start_mode: cycle.start_mode || "exact",
+    cost_kind: "exact",
+    cost_source: costSource,
+  });
+}
+
+export async function downloadCsv(
+  path: string,
+  filename: string,
+  signal?: AbortSignal,
+) {
+  const response = await fetch("/settlement/api/v1" + path, {
+    credentials: "same-origin",
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+    headers: currentUser ? { "X-Settlement-User": String(currentUser) } : {},
+  });
+  if (!response.ok) {
+    if (response.status === 401)
+      window.dispatchEvent(new Event("settlement:expired"));
+    const data = await response.json().catch(() => null);
+    throw new ApiError(
+      data && typeof data.detail === "string" ? data.detail : "导出失败，请重试",
+      response.status,
+    );
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type CsvFileResult =
+  | { readonly status: "empty" }
+  | { readonly status: "too_large"; readonly error: string }
+  | { readonly status: "stale" }
+  | { readonly status: "ok"; readonly name: string; readonly content: string };
+
+export async function readCsvFile(
+  file: File | undefined,
+  counter: { current: number },
+  onReset?: () => void,
+): Promise<CsvFileResult> {
+  const token = ++counter.current;
+  onReset?.();
+  if (!file) return { status: "empty" };
+  if (file.size > MAX_CSV_BYTES) {
+    return { status: "too_large", error: "CSV 不能超过 10 MB" };
+  }
+  const content = await file.text();
+  if (token !== counter.current) return { status: "stale" };
+  return { status: "ok", name: file.name, content };
+}
+
+export async function exportUnmatchedCsv(
+  path: string,
+  filename: string,
+  versionRef: { current: number },
+  setBusy: (busy: boolean) => void,
+  setError: (error: string) => void,
+) {
+  const token = versionRef.current;
+  setBusy(true);
+  setError("");
+  try {
+    await downloadCsv(path, filename);
+  } catch (e) {
+    if (token === versionRef.current) setError(errorMessage(e));
+  } finally {
+    if (token === versionRef.current) setBusy(false);
+  }
+}

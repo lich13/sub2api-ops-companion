@@ -1,0 +1,134 @@
+.account-costs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.account-costs > li {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.account-cost-head {
+  display: flex;
+  align-items: flex-start;
+}
+/* Opens the cycle details: the whole heading is the button. */
+.account-cost-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+.account-cost-name > span {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  min-width: 0;
+}
+.account-cost-name > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.account-cost-name strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.account-cost-name small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.account-cost-name .settlement-status {
+  margin-top: 3px;
+  white-space: normal;
+}
+.account-cost-name .settlement-status svg {
+  flex-shrink: 0;
+}
+/* The touch area reaches into the card padding, so the box lines up with the text. */
+.account-cost-check {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: var(--control-h-touch);
+  height: var(--control-h-touch);
+  margin: -12px 0 -12px -12px;
+}
+.account-cost-warning {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.account-costs .account-cost-note {
+  color: var(--warn);
+}
+.account-cost-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 0;
+}
+.account-cost-facts > div {
+  min-width: 0;
+}
+.account-cost-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.account-cost-facts dd {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.account-cost-facts dd small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+}
+.account-cost-facts .account-cost-upstream {
+  grid-column: 1 / -1;
+}
+.account-cost-upstream dd {
+  font-size: 12px;
+  font-weight: 500;
+}
+.account-cost-meter {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--usage-track-bg);
+}
+.account-cost-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.start-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.start-confirm-result {
+  margin: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}

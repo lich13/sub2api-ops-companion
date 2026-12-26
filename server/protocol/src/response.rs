@@ -279,7 +279,28 @@ pub fn client_response(method: &str, path: &str, data: Value) -> Option<Value> {
             }
             _ => None,
         },
+        Reply::Settlement => Some(data),
+        Reply::SettlementFile => settlement_file(data),
     }
+}
+
+/// A plain `.csv` file name (no directory or control characters) with text content.
+fn settlement_file(mut data: Value) -> Option<Value> {
+    let name = data["file_name"].as_str()?;
+    let named = name.len() <= 200
+        && !name.starts_with('.')
+        && name
+            .strip_suffix(".csv")
+            .is_some_and(|stem| !stem.is_empty())
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'));
+    if !named || data["content"].as_str()?.is_empty() {
+        return None;
+    }
+    data.as_object_mut()?
+        .retain(|key, _| matches!(key.as_str(), "file_name" | "content"));
+    Some(data)
 }
 pub fn connection(data: &Value) -> Option<Value> {
     let reply = ConnectionReply::deserialize(data).ok()?;

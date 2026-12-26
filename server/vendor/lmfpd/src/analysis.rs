@@ -4,83 +4,57 @@ use crate::data::ReferenceData;
 use crate::features::{minimum_numbers, parse_numbers, raw_out_of_range_count, requested_numbers};
 use crate::ranker::{calibrate, sequence_shape};
 use crate::{
-    Analysis, AnalysisResult, Decision, Diagnostic, Error, Evidence, ModelVersion, Output,
-    ProbabilityStatus,
+    Analysis, AnalysisResult, Decision, Diagnostic, Error, Evidence, ModelVersion, Output, ProbabilityStatus,
 };
 
-pub(crate) const SCORING_FAILED: &str =
-    "Scoring failed. Check that the reference bank and detector files are valid.";
+pub(crate) const SCORING_FAILED: &str = "Scoring failed. Check that the reference bank and detector files are valid.";
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 fn evidence(label: &str, reason: String, method: &str) -> Evidence {
-    Evidence {
-        insufficient: true,
-        label: label.into(),
-        reason,
-        threshold: None,
-        method: method.into(),
-    }
+    Evidence { insufficient: true, label: label.into(), reason, threshold: None, method: method.into() }
 }
 
 /// Scores saved replies like `fpd --input`: extra numbers are cut in relaxed mode, short replies count as missing.
-pub(crate) fn analyze_outputs(
-    outputs: &[Output],
-    data: &ReferenceData,
-    strict: bool,
-) -> Result<Analysis, Error> {
+pub(crate) fn analyze_outputs(outputs: &[Output], data: &ReferenceData, strict: bool) -> Result<Analysis, Error> {
     if outputs.is_empty()
         || outputs.len() > 3
-        || outputs
-            .iter()
-            .any(|o| o.expected_count == 0 || o.expected_count > MAX_SAFE_INTEGER)
+        || outputs.iter().any(|o| o.expected_count == 0 || o.expected_count > MAX_SAFE_INTEGER)
     {
         return Err(Error::new(
             "Each input round must contain one to three outputs with text and a positive integer expected_count.",
         ));
     }
-    let prepared: Vec<(String, u64, Vec<u32>)> = outputs
+    let prepared: Vec<(String, u64)> = outputs
         .iter()
         .map(|output| {
-            let mut numbers = parse_numbers(&output.text);
+            let numbers = parse_numbers(&output.text);
             let expected = output.expected_count;
             let text = if (numbers.len() as u64) < minimum_numbers(expected) {
-                numbers.clear();
                 String::new()
             } else if !strict && numbers.len() as u64 > expected {
-                numbers.truncate(expected as usize);
-                join(&numbers)
+                join(&numbers[..expected as usize])
             } else {
                 output.text.clone()
             };
-            (text, expected, numbers)
+            (text, expected)
         })
         .collect();
-    score_parsed(&prepared, data, strict)
+    let prepared: Vec<(&str, u64)> = prepared.iter().map(|(text, expected)| (text.as_str(), *expected)).collect();
+    score(&prepared, data, strict)
 }
 
 pub(crate) fn join(numbers: &[u32]) -> String {
-    let mut out = String::with_capacity(numbers.len() * 5);
-    for (i, n) in numbers.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{n}");
-    }
-    out
+    numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// Scores `(text, expected_count, parsed_numbers)` replies as they are. Fails only when the ranking is not finite.
-pub(crate) fn score_parsed(
-    outputs: &[(String, u64, Vec<u32>)],
-    data: &ReferenceData,
-    strict: bool,
-) -> Result<Analysis, Error> {
-    let parsed: Vec<Vec<u32>> = outputs.iter().map(|(_, _, n)| n.clone()).collect();
+/// Scores `(text, expected_count)` replies; numbers past the requested count are not ranked. Fails only when the ranking is not finite.
+pub(crate) fn score(outputs: &[(&str, u64)], data: &ReferenceData, strict: bool) -> Result<Analysis, Error> {
+    let parsed: Vec<Vec<u32>> = outputs.iter().map(|(text, _)| parse_numbers(text)).collect();
     let diagnostics: Vec<Diagnostic> = outputs
         .iter()
+        .zip(&parsed)
         .enumerate()
-        .map(|(index, (text, expected, numbers))| {
+        .map(|(index, ((text, expected), numbers))| {
             let minimum = minimum_numbers(*expected);
             Diagnostic {
                 index,
@@ -92,19 +66,12 @@ pub(crate) fn score_parsed(
         })
         .collect();
     // Diagnostics count what was written; the ranking sees what enrollment kept of every reference answer.
-    let scored: Vec<Vec<u32>> = parsed
-        .iter()
-        .zip(outputs)
-        .map(|(numbers, (_, expected, _))| requested_numbers(numbers, *expected).to_vec())
-        .collect();
-    let accepted: Vec<Vec<u32>> = scored
-        .iter()
-        .zip(&diagnostics)
-        .filter(|(_, d)| d.accepted)
-        .map(|(n, _)| n.clone())
-        .collect();
+    let scored: Vec<Vec<u32>> =
+        parsed.iter().zip(outputs).map(|(numbers, (_, expected))| requested_numbers(numbers, *expected).to_vec()).collect();
+    let accepted: Vec<Vec<u32>> =
+        scored.iter().zip(&diagnostics).filter(|(_, d)| d.accepted).map(|(n, _)| n.clone()).collect();
     let used = accepted.len();
-    let sequence = (used > 0).then(|| sequence_shape(&accepted));
+    let sequence = (used > 0).then(|| sequence_shape(&accepted, data.rerank.is_some()));
     let model_like = sequence.as_ref().is_some_and(|s| s.model_like);
     let mut analysis = Analysis {
         decision: Decision::Unscorable,
@@ -122,9 +89,7 @@ pub(crate) fn score_parsed(
         diagnostics,
         sequence,
         method: "shared-detector-v2".into(),
-        model_version: ModelVersion {
-            base_sha256: data.base_sha256.clone(),
-        },
+        model_version: ModelVersion { base_sha256: data.base_sha256.clone() },
         evidence: evidence(
             "Not enough valid samples",
             format!("Received {used}/3 valid samples. Three valid samples are required."),
@@ -148,15 +113,27 @@ pub(crate) fn score_parsed(
         not_model(&mut analysis);
         return Ok(analysis);
     }
-    let ranking = data
-        .ranker
-        .rank(if partial { &accepted } else { &scored })
-        .ok_or_else(|| Error::new(SCORING_FAILED))?;
-    let calibration = if partial {
-        None
-    } else {
-        data.calibration.as_ref()
-    };
+    let mut ranking = data.ranker.rank(if partial { &accepted } else { &scored }).ok_or_else(|| Error::new(SCORING_FAILED))?;
+    if let Some(references) = &data.rerank {
+        if !partial && scored.iter().all(|x| x.len() >= 80) {
+            let mut top: Vec<usize> = (0..ranking.len()).collect();
+            top.sort_by(|&a, &b| ranking[b].total_cmp(&ranking[a]));
+            top.truncate(4);
+            let mut words = vec![top.len() as u32];
+            for &id in &top {
+                words.extend_from_slice(&references[id]);
+            }
+            for answer in &scored {
+                words.push(answer.len() as u32);
+                words.extend_from_slice(answer);
+            }
+            let delta = crate::rerank::score(&words, data.transitions).ok_or_else(|| Error::new(SCORING_FAILED))?;
+            for (id, change) in top.into_iter().zip(delta) {
+                ranking[id] += change;
+            }
+        }
+    }
+    let calibration = if partial { None } else { data.calibration.as_ref() };
     let probabilities = calibration.map(|(_, tau)| calibrate(&ranking, *tau));
     // Stable: ties keep bank order.
     let mut order: Vec<usize> = (0..ranking.len()).collect();
@@ -207,8 +184,7 @@ pub(crate) fn score_parsed(
         }
         None => evidence(
             "Uncalibrated ranking",
-            "The confidence calibration does not match this detector. Confidence is unavailable."
-                .into(),
+            "The confidence calibration does not match this detector. Confidence is unavailable.".into(),
             "uncalibrated-ranking",
         ),
     };

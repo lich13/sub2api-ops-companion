@@ -1,47 +1,15 @@
 #!/usr/bin/env python3
-"""Audit both lockfiles, verifying the exact webpki-roots compatibility re-export."""
+"""Audit both lockfiles; every reported vulnerability blocks."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import subprocess
-import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-FORWARDER_SHA = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-PATCHED_ROOTS_SHA = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 
 
-def verified_forwarder(finding: dict, packages: list[dict]) -> bool:
-    """0.26.11 contains only `pub use parent::TLS_SERVER_ROOTS`, not root data.
-
-    Source: https://docs.rs/webpki-roots/0.26.11/src/webpki_roots/lib.rs.html
-    Fix: https://github.com/rustls/webpki-roots/pull/133
-    Match exact registry archives and the locked forwarding edge. Other versions,
-    sources, advisories or dependency changes require a new review; fail closed.
-    """
-    if finding["advisory"]["id"] != "RUSTSEC-2026-0381":
-        return False
-    package = finding["package"]
-    if (package["name"], package["version"], package.get("source"), package.get("checksum")) != (
-        "webpki-roots", "0.26.11", REGISTRY, FORWARDER_SHA
-    ):
-        return False
-    forwarders = [p for p in packages if p["name"] == "webpki-roots" and p["version"] == "0.26.11"]
-    roots = [p for p in packages if p["name"] == "webpki-roots" and p["version"] == "1.0.12"]
-    return (
-        len(forwarders) == len(roots) == 1
-        and forwarders[0].get("source") == REGISTRY
-        and forwarders[0].get("checksum") == FORWARDER_SHA
-        and forwarders[0].get("dependencies") == ["webpki-roots 1.0.12"]
-        and roots[0].get("source") == REGISTRY
-        and roots[0].get("checksum") == PATCHED_ROOTS_SHA
-        and package.get("dependencies") == [{"name": "webpki-roots", "version": "1.0.12", "source": REGISTRY}]
-    )
-
-
-def review(report: dict, packages: list[dict], exit_code: int) -> tuple[list[dict], int]:
+def review(report: dict, exit_code: int) -> list[dict]:
     settings = report["settings"]
     if any(settings.get(key) for key in ("ignore", "target_arch", "target_os", "severity")):
         raise ValueError("audit must not ignore advisories or filter findings")
@@ -51,29 +19,24 @@ def review(report: dict, packages: list[dict], exit_code: int) -> tuple[list[dic
         raise ValueError("invalid audit finding count")
     if vulnerabilities["found"] != bool(findings) or exit_code != int(bool(findings)):
         raise ValueError("audit execution did not complete normally")
-    blocked = [finding for finding in findings if not verified_forwarder(finding, packages)]
-    return blocked, len(findings) - len(blocked)
+    return findings
 
 
 def main() -> int:
     failed = False
     for relative in ("server/Cargo.lock", "desktop/src-tauri/Cargo.lock"):
         try:
-            lockfile = ROOT / relative
-            packages = tomllib.loads(lockfile.read_text())["package"]
             result = subprocess.run(
-                ["cargo", "audit", "--file", str(lockfile), "--json"],
+                ["cargo", "audit", "--file", str(ROOT / relative), "--json"],
                 cwd=ROOT, capture_output=True, text=True, check=False,
             )
             report = json.loads(result.stdout)
-            blocked, forwarders = review(report, packages, result.returncode)
+            blocked = review(report, result.returncode)
             for finding in blocked:
                 print(f"FAIL {relative}: {finding['advisory']['id']} {finding['package']['name']} {finding['package']['version']}")
             for warnings in report.get("warnings", {}).values():
                 for warning in warnings:
                     print(f"WARN {relative}: {warning.get('kind', 'advisory')} {warning['package']['name']} {warning['package']['version']}")
-            if forwarders:
-                print(f"VERIFIED {relative}: RUSTSEC-2026-0381 reports the 0.26.11 re-export; its exact locked root data is patched 1.0.12")
             if not blocked:
                 print(f"PASS {relative}: no unresolved vulnerable dependencies")
             failed |= bool(blocked)

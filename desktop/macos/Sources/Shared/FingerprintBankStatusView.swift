@@ -22,6 +22,27 @@ public struct FingerprintBankStatusView: View {
         self.pollInterval = pollInterval
     }
 
+    /// Title of a bank's row: engine, short revision, and the compatible-mode mark.
+    public nonisolated static func title(engine: ModelTestEngine, version: FingerprintBankVersion?) -> String {
+        let name = engine == .lm_detector ? "LM Detector 检测库" : "ModelTrace 指纹库"
+        let revision = version?.revision ?? ""
+        return "\(name) \(revision.isEmpty ? "—" : String(revision.prefix(8)))"
+            + (version?.isCompatible == true ? " · 兼容模式" : "")
+    }
+
+    /// How the bank's data was scored upstream against this build's SDK.
+    public nonisolated static func scoringText(_ compat: BankCompat) -> String {
+        compat.exact
+            ? "与上游一致"
+            : "兼容模式 · 上游 SDK \(compat.upstream_sdk ?? "未知")，本版 SDK \(compat.sdk)"
+    }
+
+    /// The version a task ran with.
+    public nonisolated static func taskVersionText(_ version: FingerprintBankVersion) -> String {
+        "\(version.revision.prefix(8)) · 分析器 \(version.analyzer_version ?? "—")"
+            + (version.isCompatible ? " · 兼容模式" : "")
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(engines, id: \.rawValue) { engine in
@@ -59,13 +80,6 @@ private struct FingerprintBankRow: View {
     ]
 
     var body: some View {
-        let revShort: String = {
-            if let r = info?.version?.revision, !r.isEmpty {
-                return String(r.prefix(8))
-            }
-            return "—"
-        }()
-        let titlePrefix = (engine == .lm_detector) ? "LM Detector 检测库" : "ModelTrace 指纹库"
         let statusResult: (text: String, isBad: Bool) = {
             if !error.isEmpty { return (error, true) }
             if busy { return ("检查中", false) }
@@ -90,7 +104,7 @@ private struct FingerprintBankRow: View {
                         Image(systemName: isOpen ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
                             .font(DS.iconFont(8))
                             .foregroundStyle(DS.muted)
-                        Text("\(titlePrefix) \(revShort)")
+                        Text(FingerprintBankStatusView.title(engine: engine, version: info?.version))
                             .font(DS.fontCompactMedium)
                             .monospacedDigit()
                             .foregroundStyle(DS.ink)
@@ -122,6 +136,12 @@ private struct FingerprintBankRow: View {
                     .foregroundStyle(statusResult.isBad ? DS.bad : DS.muted)
             }
 
+            if info?.version?.isCompatible == true {
+                Text("检测与报告照常，自动处置暂停；升级服务端后恢复。")
+                    .font(DS.fontCompact)
+                    .foregroundStyle(DS.muted)
+            }
+
             if isOpen, let info {
                 VStack(alignment: .leading, spacing: 4) {
                     let src = info.source.flatMap { Self.sourceLabels[$0] ?? $0 } ?? "—"
@@ -133,8 +153,11 @@ private struct FingerprintBankRow: View {
                     if let sha = info.version?.sha256, !sha.isEmpty {
                         detailRow("SHA-256", sha, mono: true)
                     }
+                    if let compat = info.version?.compat {
+                        detailRow("评分算法", FingerprintBankStatusView.scoringText(compat))
+                    }
                     if let tv = taskVersion, !tv.revision.isEmpty {
-                        detailRow("本轮使用", "\(tv.revision.prefix(8)) · 分析器 \(tv.analyzer_version ?? "—")", mono: true)
+                        detailRow("本轮使用", FingerprintBankStatusView.taskVersionText(tv), mono: true)
                     }
                 }
                 .padding(10)

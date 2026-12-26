@@ -1,6 +1,6 @@
 import type { Account } from "./types";
 import { templateBatchPreview } from "./operationPreview";
-import { modelTestCandidates } from "./modelTestPreview";
+import { lmCompatPreview, modelTestCandidates } from "./modelTestPreview";
 const version = () => crypto.randomUUID().replaceAll("-", "").repeat(2);
 const values = {
   full: {
@@ -170,7 +170,11 @@ export function detectionPreview(
       path.startsWith("/lm-detector/")
         ? {
             ...bank,
-            version: { ...bank.version, analyzer_version: "lmfpd-0.2.0" },
+            version: {
+              ...bank.version,
+              analyzer_version: "lmfpd-0.4.0",
+              compat: lmCompatPreview(),
+            },
           }
         : bank,
     );

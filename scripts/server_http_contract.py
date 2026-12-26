@@ -62,10 +62,6 @@ PRIVATE_ERROR = "fixture-error-token"
 PRIVATE_ERROR_HEADER = "fixture-error-header"
 PRIVATE_ERROR_BODY = "fixture-error-request-body"
 PRIVATE_PASSWORD = "fixture-password-not-for-response"
-SETTLEMENT_PATH = "/api/internal/v1/settlement/upstream-credentials"
-SETTLEMENT_TOKEN = "fixture-settlement-token-040-0123456789abcdef"
-SETTLEMENT_API_KEY = "sk-fixture-settlement-key-040"
-SETTLEMENT_ACCESS_TOKEN = "nap_fixture_settlement_access_040"
 
 
 class CheckFailure(RuntimeError):
@@ -463,6 +459,64 @@ ROUTE_PROBES = [
     RouteProbe("POST", API + "/actions/bark-test"),
 ]
 
+# The settlement admin API as the desktop route table declares it: the member
+# inbox is absent and the three CSV downloads carry dot-free names.
+SETTLEMENT_PREVIEW = "0123456789abcdef0123456789abcdef"
+SETTLEMENT_ROUTES = [
+    ("GET", "/me"),
+    ("GET", "/bootstrap"),
+    ("GET", "/overview"),
+    ("GET", "/catalog"),
+    ("GET", "/history"),
+    ("GET", "/audit"),
+    ("GET", "/audit-export"),
+    ("GET", "/operations/status"),
+    ("GET", "/accounts/state"),
+    ("PUT", "/accounts/4001/free"),
+    ("POST", "/accounts/4001/upgrade-paid"),
+    ("GET", "/account-deletions"),
+    ("POST", "/account-deletions/1/retry"),
+    ("POST", "/account-deletions/1/cancel"),
+    ("GET", "/vendors"),
+    ("POST", "/vendors"),
+    ("POST", "/vendors/1/members"),
+    ("POST", "/vendors/1/renew"),
+    ("POST", "/vendors/1/archive"),
+    ("PATCH", "/vendor-periods/1"),
+    ("POST", "/vendor-periods/1/start-confirm"),
+    ("POST", "/vendor-periods/1/bill-previews"),
+    ("POST", "/vendor-periods/1/bill-confirm"),
+    ("POST", "/vendor-periods/1/void"),
+    ("GET", f"/vendor-periods/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
+    ("POST", "/cycles"),
+    ("GET", "/cycles/1"),
+    ("PATCH", "/cycles/1"),
+    ("GET", "/cycles/1/start-candidate"),
+    ("POST", "/cycles/1/start-confirm"),
+    ("POST", "/cycles/1/bill-previews"),
+    ("POST", "/cycles/1/bill-confirm"),
+    ("GET", f"/cycles/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
+    ("POST", "/previews"),
+    ("GET", "/expenses"),
+    ("POST", "/expenses"),
+    ("GET", "/expenses/1"),
+    ("PATCH", "/expenses/1"),
+    ("POST", "/settlements"),
+    ("POST", "/settlements/1/void"),
+    ("GET", "/netting/balances"),
+    ("GET", "/netting/balances/1/2"),
+    ("GET", "/netting/payments"),
+    ("POST", "/netting/payments"),
+    ("GET", "/netting/payments/1"),
+    ("GET", "/orders"),
+    ("GET", "/orders/1"),
+    ("POST", "/orders/1/actions"),
+]
+ROUTE_PROBES += [
+    RouteProbe(method, API + "/settlement" + path, None if method == "GET" else {})
+    for method, path in SETTLEMENT_ROUTES
+]
+
 
 NOT_COVERED = [
     "manual_operation_queue_completion_and_idempotent_replay",
@@ -479,14 +533,9 @@ class ContractSuite:
         self,
         client: HttpClient,
         mocks: ExternalMocks | None = None,
-        *,
-        database_url: str | None = None,
-        service_log: Path | None = None,
     ) -> None:
         self.client = client
         self.mocks = mocks
-        self.database_url = database_url
-        self.service_log = service_log
         self.cases: list[dict[str, object]] = []
         self.request_ids: set[str] = set()
 
@@ -537,7 +586,8 @@ class ContractSuite:
         self.case("unknown_route_semantics", self._unknown_route)
         self.case("retired_routes_remain_unavailable", self._retired_routes)
         self.case("all_declared_http_routes_resolve", self._route_inventory)
-        self.case("settlement_credentials_internal_route", self._settlement_credentials)
+        self.case("settlement_admin_routes_report_disabled", self._settlement_admin_disabled)
+        self.case("settlement_web_and_internal_routes_absent", self._settlement_absent)
         self.case("external_calls_are_measured", self._external_calls)
 
     def _health(self) -> dict[str, object]:
@@ -831,46 +881,31 @@ class ContractSuite:
         require(not missing, f"{len(missing)} declared routes did not resolve under unauthenticated probes")
         return {"declared_routes": len(ROUTE_PROBES), "missing_routes": 0}
 
-    def _settlement_credentials(self) -> dict[str, object]:
-        require(self.database_url is not None and self.service_log is not None,
-                "command mode has no database or service log")
-        import psycopg
+    def _settlement_admin_disabled(self) -> dict[str, object]:
+        # This service runs without settlement, so each route answers after authentication.
+        capabilities = self.expect_status("GET", API + "/capabilities", (200,), headers=self.admin_headers())
+        require(capabilities.body.get("settlement") is False,
+                "capabilities must report settlement as disabled")
+        disabled = {"detail": {"code": "settlement_disabled", "message": "结算中心未启用"}}
+        for method, path in SETTLEMENT_ROUTES:
+            response = self.expect_status(method, API + "/settlement" + path, (503,),
+                                          body=None if method == "GET" else {}, headers=self.admin_headers())
+            require(response.body == disabled, f"{method} /settlement{path} lacks the disabled error")
+        for path in ("/inbox", "/inbox/read", "/audit.csv", "/healthz"):
+            self.expect_status("GET", API + "/settlement" + path, (404,), headers=self.admin_headers())
+        refused = self.expect_status("POST", API + "/settlement/previews", (422,), body=[],
+                                     headers=self.admin_headers())
+        require(response_detail_shape(refused.body), "non-object settlement body lacks a structured error")
+        return {"routes": len(SETTLEMENT_ROUTES), "disabled_status": 503, "capability": False}
 
-        insert = ("INSERT INTO accounts (id, name, platform, type, credentials, parent_account_id) "
-                  "VALUES (%s, %s, 'openai', 'apikey', %s::jsonb, %s)")
-        with psycopg.connect(self.database_url, autocommit=True) as connection:
-            connection.execute(insert, (4952, "fixture-settlement-child-040", "{}", 4951))
-            connection.execute(insert, (4951, "fixture-settlement-parent-040", json.dumps(
-                {"base_url": "http://127.0.0.1:9/", "api_key": SETTLEMENT_API_KEY}), None))
-        try:
-            bearer = {"Authorization": "Bearer " + SETTLEMENT_TOKEN}
-            for headers in (None, self.admin_headers(), {"Authorization": "Bearer " + WRONG_ADMIN_KEY},
-                            {"x-api-key": SETTLEMENT_TOKEN}):
-                denied = self.expect_status("GET", SETTLEMENT_PATH, (401,), headers=headers)
-                require(denied.body == {"detail": "Unauthorized"}, "settlement 401 carries details")
-                require(denied.headers.get("cache-control") == "no-store", "settlement 401 is cacheable")
-            for method in ("POST", "PUT", "DELETE"):
-                refused = self.expect_status(method, SETTLEMENT_PATH, (405,), headers=bearer)
-                require(refused.headers.get("allow") == "GET", "settlement 405 lacks Allow: GET")
-            listed = self.expect_status("GET", SETTLEMENT_PATH, (200,), headers=bearer)
-        finally:
-            with psycopg.connect(self.database_url, autocommit=True) as connection:
-                connection.execute("DELETE FROM accounts WHERE id IN (4951, 4952)")
-        require(listed.content_type == "application/json", "settlement list is not application/json")
-        require(listed.headers.get("cache-control") == "no-store", "settlement list is cacheable")
-        upstream = {"base_url": "http://127.0.0.1:9", "api_key": SETTLEMENT_API_KEY}
-        expected = {"accounts": [
-            {"account_id": 4951, "name": "fixture-settlement-parent-040", "platform": "openai",
-             "parent_account_id": None, **upstream, "access_token": SETTLEMENT_ACCESS_TOKEN},
-            {"account_id": 4952, "name": "fixture-settlement-child-040", "platform": "openai",
-             "parent_account_id": 4951, **upstream, "access_token": None},
-        ]}
-        require(listed.body == expected, "settlement list differs from the effective API Key credentials")
-        log = self.service_log.read_text(encoding="utf-8", errors="replace")
-        require(not any(secret in log for secret in (SETTLEMENT_TOKEN, SETTLEMENT_API_KEY, SETTLEMENT_ACCESS_TOKEN)),
-                "service log recorded a settlement credential")
-        return {"listed_accounts": 2, "oauth_account_listed": False, "denied_status": 401,
-                "other_methods_status": 405, "secrets_in_service_log": 0}
+    def _settlement_absent(self) -> dict[str, object]:
+        # The web app needs its own settings; the credential feed is an in-process call now.
+        paths = ("/settlement/", "/settlement/healthz", "/settlement/api/v1/me", "/metrics",
+                 "/api/internal/v1/settlement/upstream-credentials")
+        for path in paths:
+            absent = self.expect_status("GET", path, (404,), headers=self.admin_headers())
+            require(absent.body == {"detail": "Not Found"}, f"{path} differs from an unknown path")
+        return {"absent_paths": len(paths)}
 
     def _external_calls(self) -> dict[str, object]:
         require(self.mocks is not None, "command mode has no external mock recorder")
@@ -925,7 +960,8 @@ class ServiceProcess:
             if any(fragment in upper for fragment in (
                 "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY", "APIKEY",
                 "PRIVATE_KEY", "PRIVATEKEY", "COOKIE", "ACCESS_KEY", "ACCESSKEY",
-            )) or upper.startswith(("AWS_", "AZURE_", "GOOGLE_", "GITHUB_", "OPENAI_", "ANTHROPIC_", "SENTRY_")):
+            )) or upper.startswith(("AWS_", "AZURE_", "GOOGLE_", "GITHUB_", "OPENAI_", "ANTHROPIC_", "SENTRY_",
+                                  "SETTLEMENT_", "SOURCE_DATABASE_URL", "PUBLIC_ORIGIN")):
                 env.pop(name, None)
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             env.pop(name, None)
@@ -964,7 +1000,6 @@ class ServiceProcess:
             "BARK_ENABLED": "false",
             "BARK_DEVICE_KEY": "fixture-bark-device-key-040",
             "BARK_SERVER_URL": self.mocks.url,
-            "SUB2OPS_SETTLEMENT_TOKEN": SETTLEMENT_TOKEN,
         })
         (state / "bark-config.json").write_text(json.dumps({
             "enabled": False, "device_key": "fixture-bark-device-key-040", "server_url": self.mocks.url,
@@ -1073,8 +1108,6 @@ def run_owned(args: argparse.Namespace) -> dict[str, object]:
             state_dir = temporary_path / "state"
             state_dir.mkdir(mode=0o700)
             seed_fingerprint_cache(state_dir)
-            (state_dir / "api-key-quota-config.json").write_text(json.dumps(
-                {"seconds": 60, "accounts": {"4951": SETTLEMENT_ACCESS_TOKEN}}), encoding="utf-8")
             postgres = TemporaryPostgres(temporary_path, args.postgres_bin_dir)
             postgres.start()
             result["database"] = {
@@ -1091,8 +1124,7 @@ def run_owned(args: argparse.Namespace) -> dict[str, object]:
                 result["service"] = {"owned_by_runner": True, "host": "127.0.0.1", "pid": None}
                 service.start()
                 result["service"]["pid"] = service.process.pid if service.process else None
-                suite = ContractSuite(HttpClient(service.server_url), mocks,
-                                      database_url=postgres.url, service_log=service.log_path)
+                suite = ContractSuite(HttpClient(service.server_url), mocks)
                 suite.run_primary()
                 result["cases"] = suite.cases
                 failed = [case for case in suite.cases if case["status"] == "failed"]

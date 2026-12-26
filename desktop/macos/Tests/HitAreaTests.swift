@@ -125,9 +125,9 @@ struct HitAreaTests {
         for y in stride(from: CGFloat(400), through: 88, by: -8) {
             SyntheticClick.click(window, at: CGPoint(x: x, y: y))
             visited.insert(store.page)
-            if visited.count == AppPage.allCases.count { break }
+            if visited.count == AppPage.visible(settlement: false).count { break }
         }
-        #expect(visited == Set(AppPage.allCases))
+        #expect(visited == Set(AppPage.visible(settlement: false)))
     }
 
     @Test("SchedulingParametersView editable value slot responds in left whitespace away from right-aligned digits")
@@ -197,9 +197,9 @@ struct HitAreaTests {
         for y in stride(from: CGFloat(400), through: 88, by: -8) {
             SyntheticClick.click(window, at: CGPoint(x: x, y: y))
             visited.insert(store.page)
-            if visited.count == AppPage.allCases.count { break }
+            if visited.count == AppPage.visible(settlement: false).count { break }
         }
-        #expect(visited == Set(AppPage.allCases))
+        #expect(visited == Set(AppPage.visible(settlement: false)))
     }
 
     @Test("LinearSearchField placeholder/warn tokens meet 4.5:1 contrast, clear button has 24pt hit area, and TextField exposes accessibility label")

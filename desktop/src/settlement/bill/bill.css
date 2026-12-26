@@ -1,0 +1,127 @@
+.bill-panel {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+.bill-panel summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: var(--control-h-touch);
+  list-style: none;
+  cursor: pointer;
+}
+.bill-panel summary::-webkit-details-marker {
+  display: none;
+}
+.bill-panel summary > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bill-panel summary small {
+  font-size: 11px;
+}
+.bill-panel summary svg {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+.bill-panel[open] > summary svg,
+.manual-ambiguous[open] > summary svg {
+  transform: rotate(180deg);
+}
+.bill-panel > summary {
+  padding: 8px 12px;
+}
+.bill-body,
+.bill-preview,
+.manual-billing {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.bill-body {
+  padding: 4px 12px 12px;
+}
+.bill-body > p,
+.bill-preview > p {
+  margin: 0;
+  font-size: 12px;
+}
+.bill-preview {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.bill-ask {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+}
+.bill-ask p {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bill-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bill-file > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.manual-rate {
+  display: grid;
+  gap: 4px;
+}
+.manual-rate > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.manual-rate > label > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.manual-rate input {
+  flex: 0 0 112px;
+  width: 112px;
+  text-align: right;
+}
+.manual-rate small,
+.manual-request small {
+  font-size: 11px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.manual-ambiguous {
+  border-top: 1px solid var(--line);
+}
+.manual-request {
+  padding: 8px 0;
+  border-top: 1px solid var(--hairline);
+}
+.manual-ambiguous > .settlement-actions {
+  margin-bottom: 8px;
+}
+.manual-ambiguous > button {
+  width: 100%;
+}
+.manual-request > span {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

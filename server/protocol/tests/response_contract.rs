@@ -272,6 +272,44 @@ fn detection_platforms_and_templates_and_bank_response_guards() {
 }
 
 #[test]
+fn the_compatible_mode_marker_reaches_the_client_on_the_bank_and_on_a_task() {
+    for compat in [
+        json!({"exact":true,"sdk":"0.4.0","upstream_sdk":"0.4.0"}),
+        json!({"exact":false,"sdk":"0.4.0","upstream_sdk":null}),
+    ] {
+        let version = json!({"revision":"fixture","sha256":"fixture","built_at":"2026-12-22T07:32:45.044Z","analyzer_version":"lmfpd-0.4.0","compat":compat});
+        let bank = json!({"version":version,"source":"cache","status":"idle"});
+        assert_eq!(
+            client_response("GET", "/lm-detector/fingerprint-bank", bank).unwrap()["version"],
+            version
+        );
+        let job = json!({
+            "id":"0123456789abcdef0123456789abcdef",
+            "account_id":7,
+            "status":"completed",
+            "engine":"lm_detector",
+            "bank_version":version,
+            "report":{"prediction":"fixture","bank_version":version}
+        });
+        let reply =
+            client_response("GET", "/model-tests/0123456789abcdef0123456789abcdef", job).unwrap();
+        assert_eq!(reply["bank_version"], version);
+        assert_eq!(reply["report"]["bank_version"], version);
+    }
+    let unmarked = json!({"id":"0123456789abcdef0123456789abcdef","account_id":7,"status":"completed","bank_version":{"revision":"fixture","analyzer_version":1}});
+    assert_eq!(
+        client_response(
+            "GET",
+            "/model-tests/0123456789abcdef0123456789abcdef",
+            unmarked.clone()
+        ),
+        Some(unmarked)
+    );
+    let malformed = json!({"version":{"revision":"fixture","sha256":"fixture","analyzer_version":"lmfpd-0.4.0","compat":{"exact":"no"}},"source":"cache","status":"idle"});
+    assert!(!accepts_reply("/lm-detector/fingerprint-bank", &malformed));
+}
+
+#[test]
 fn detection_log_and_system_update_and_reauthorization_and_keepalive_guards() {
     let valid_log = json!({
         "items":[{
@@ -559,4 +597,99 @@ fn connection_operations_settings_proxies_batches_and_snapshot_guards() {
     assert!(accepts_reply("/snapshot", &snapshot));
     snapshot["accounts"][0]["recovery_monitor"] = json!(3600);
     assert!(!accepts_reply("/snapshot", &snapshot));
+}
+
+#[test]
+fn settlement_replies_pass_through_and_files_need_a_plain_csv_name() {
+    for (method, path, value) in [
+        (
+            "GET",
+            "/settlement/overview?scope=all",
+            json!({"cycles":[{"id":12,"cost_fen":"1200","unknown_field":{"kept":true}}],"version":"1.2.3"}),
+        ),
+        (
+            "GET",
+            "/settlement/netting/balances",
+            json!({"balances":[]}),
+        ),
+        (
+            "POST",
+            "/settlement/cycles/12/bill-previews",
+            json!({"id":"0123456789abcdef0123456789abcdef","matched":[],"unmatched":[{"line":2}]}),
+        ),
+        (
+            "PATCH",
+            "/settlement/expenses/9",
+            json!({"id":9,"version":3}),
+        ),
+        ("PUT", "/settlement/accounts/7/free", json!({"ok":true})),
+    ] {
+        assert_eq!(
+            client_response(method, path, value.clone()),
+            Some(value),
+            "{method} {path}"
+        );
+    }
+    assert!(client_response("DELETE", "/settlement/overview", json!({})).is_none());
+
+    let exports = [
+        "/settlement/audit-export?from=2026-01-01",
+        "/settlement/cycles/12/bill-previews/0123456789abcdef0123456789abcdef/unmatched-export",
+        "/settlement/vendor-periods/5/bill-previews/0123456789abcdef0123456789abcdef/unmatched-export",
+    ];
+    let content = "\u{feff}记录编号,时间（UTC）\r\n1,2026-01-01T00:00:00Z\r\n";
+    for path in exports {
+        for name in ["settlement-audit.csv", "未匹配账单.csv"] {
+            assert_eq!(
+                client_response(
+                    "GET",
+                    path,
+                    json!({"file_name":name,"content":content,"debug_field":"hidden"})
+                ),
+                Some(json!({"file_name":name,"content":content})),
+                "{path} {name}"
+            );
+        }
+        for invalid in [
+            json!({"file_name":"settlement-audit.csv"}),
+            json!({"file_name":"settlement-audit.csv","content":""}),
+            json!({"file_name":"settlement-audit.csv","content":7}),
+            json!({"content":content}),
+            json!({"file_name":"","content":content}),
+            json!({"file_name":".csv","content":content}),
+            json!({"file_name":"settlement-audit.txt","content":content}),
+            json!({"file_name":"../settlement-audit.csv","content":content}),
+            json!({"file_name":"dir\\settlement-audit.csv","content":content}),
+            json!({"file_name":"settlement\n-audit.csv","content":content}),
+            json!({"file_name":format!("{}.csv", "a".repeat(200)),"content":content}),
+            json!([]),
+        ] {
+            assert!(
+                client_response("GET", path, invalid.clone()).is_none(),
+                "{path} {invalid}"
+            );
+        }
+    }
+
+    let mut capabilities = json!({
+        "api_version": 1,
+        "platforms": ["macos", "android"],
+        "service": "Sub2API Ops Companion",
+        "version": "0.2.0",
+        "implementation": "rust",
+        "build_revision": "fixture",
+        "upstream_connection": {
+            "state": "ok", "endpoint": "verify", "http_status": 200,
+            "message": "fixture", "retryable": false, "checked_at": null
+        },
+    });
+    let absent = client_response("GET", "/capabilities", capabilities.clone()).unwrap();
+    assert!(absent.get("settlement").is_none());
+    for enabled in [true, false] {
+        capabilities["settlement"] = json!(enabled);
+        assert_eq!(
+            client_response("GET", "/capabilities", capabilities.clone()).unwrap()["settlement"],
+            enabled
+        );
+    }
 }

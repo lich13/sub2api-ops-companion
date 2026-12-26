@@ -142,6 +142,20 @@ public final class RustBridge: Sendable {
         let method: String
         let path: String
         let body: B
+        /// Synthesized `Encodable` omits the key when nil.
+        let idempotency_key: String?
+    }
+
+    private static func apiArgs(_ method: String, _ path: String, body: JSONValue, idempotencyKey: String?) -> JSONValue {
+        var args: [String: JSONValue] = [
+            "method": .string(method),
+            "path": .string(path),
+            "body": body,
+        ]
+        if let idempotencyKey {
+            args["idempotency_key"] = .string(idempotencyKey)
+        }
+        return .object(args)
     }
 
     private static let encoderThreadKey = "com.lich13.sub2ops.bridge.jsonEncoder"
@@ -257,28 +271,28 @@ public final class RustBridge: Sendable {
         _ = try await rawCommand(name, payloadData: payloadData)
     }
 
+    /// `idempotencyKey`, when set, travels as `idempotency_key` and becomes the
+    /// `Idempotency-Key` request header on the Rust side.
     public func api<T: Decodable & Sendable>(
         _ method: String,
         _ path: String,
-        body: JSONValue = .null
+        body: JSONValue = .null,
+        idempotencyKey: String? = nil
     ) async throws -> T {
         try await command(
             "api_request",
-            args: .object([
-                "method": .string(method),
-                "path": .string(path),
-                "body": body,
-            ])
+            args: Self.apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
         )
     }
 
     public func api<T: Decodable & Sendable, B: Encodable & Sendable>(
         _ method: String,
         _ path: String,
-        encodable body: B
+        encodable body: B,
+        idempotencyKey: String? = nil
     ) async throws -> T {
         let payloadData = try Self.threadJSONEncoder().encode(
-            ApiEncodableEnvelope(method: method, path: path, body: body)
+            ApiEncodableEnvelope(method: method, path: path, body: body, idempotency_key: idempotencyKey)
         )
         let responseData = try await rawCommand("api_request", payloadData: payloadData)
         return try decodeCommandResponse(responseData)
@@ -287,15 +301,12 @@ public final class RustBridge: Sendable {
     public func apiVoid(
         _ method: String,
         _ path: String,
-        body: JSONValue = .null
+        body: JSONValue = .null,
+        idempotencyKey: String? = nil
     ) async throws {
         try await commandVoid(
             "api_request",
-            args: .object([
-                "method": .string(method),
-                "path": .string(path),
-                "body": body,
-            ])
+            args: Self.apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
         )
     }
 

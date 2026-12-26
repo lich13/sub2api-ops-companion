@@ -261,9 +261,9 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         assert_eq!(fields.len(), 1);
         let (field, value) = fields.iter().next().unwrap();
         assert!(["priority", "concurrency", "load_factor"].contains(&field.as_str()));
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE accounts SET {field}=$1,updated_at=$2 WHERE id=$3"
-        ))
+        )))
         .bind(integer(value).map(|v| v as i32))
         .bind(state.now())
         .bind(id)
@@ -1327,9 +1327,9 @@ async fn parameter_recovery_conflicting_manual_or_account_changes_never_resume_h
                 "concurrency" => "concurrency=99",
                 _ => unreachable!(),
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE accounts SET {clause},updated_at=$2 WHERE id=$1"
-            ))
+            )))
             .bind(id)
             .bind(h.controller.now())
             .execute(&h.db.pool)

@@ -130,6 +130,7 @@ CREATE TABLE usage_logs (
 
 CREATE TABLE ops_error_logs (
     id bigint PRIMARY KEY,
+    user_id bigint,
     account_id bigint,
     group_id bigint,
     created_at timestamptz,

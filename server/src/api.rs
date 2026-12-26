@@ -118,8 +118,9 @@ impl QueryParams {
 
 // Ordinary JSON routes cap inbound payloads at 2 MiB. Routes that legitimately
 // carry test media (two 16 MiB fields), bulk account imports (e.g. grok-sso),
-// or bulk proxy imports (up to 8 MiB / 1000 proxies) get 36 MiB, and only
-// after authenticating with the upstream before buffering beyond 2 MiB.
+// bulk proxy imports (up to 8 MiB / 1000 proxies), or a settlement bill CSV
+// (settlement accepts 20 MiB) get 36 MiB, and only after authenticating with
+// the upstream before buffering beyond 2 MiB.
 const NORMAL_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
 const LARGE_REQUEST_BODY_BYTES: usize = 36 * 1024 * 1024;
 const GZIP_MIN_BYTES: usize = 4096;
@@ -131,7 +132,33 @@ fn is_large_body_route(route: Route<&str, i64>, method: &Method) -> bool {
         (Route::SubmitOperation(_), &Method::POST)
             | (Route::CreationImport(_), &Method::POST)
             | (Route::ProxyData, &Method::POST)
+            | (Route::SettlementCycleBillPreviews(_), &Method::POST)
+            | (Route::SettlementVendorBillPreviews(_), &Method::POST)
     )
+}
+
+// Writes whose effects reach the snapshot. Settlement keeps its own ledger.
+fn mutates_snapshot(route: Route<&str, i64>, method: &Method, body: RequestBody) -> bool {
+    method != Method::GET
+        && body != RequestBody::Settlement
+        && !matches!(
+            route,
+            Route::ProbeProxy(_, _)
+                | Route::CreationAuth(_, _)
+                | Route::CreationCheck
+                | Route::CreationModels
+                | Route::CreationGroupPreview
+                | Route::BarkTest
+                | Route::ValidateHost
+                | Route::SubmitOperation(_)
+                | Route::SubmitBatch
+                | Route::CancelOperation(_)
+                | Route::CancelBatch(_)
+                | Route::ApplyTemplate
+                | Route::StartModelTest(_)
+                | Route::CancelModelTest(_)
+                | Route::RetryModelTest(_)
+        )
 }
 
 async fn read_json_payload_with_gate<F, Fut>(
@@ -228,20 +255,20 @@ pub(super) async fn json_response<T: serde::Serialize>(
 }
 
 pub fn router(runtime: Arc<Runtime>) -> Router {
-    let mut router = Router::new()
+    // Settlement's web app sets its own headers, outside the desktop layer. Until
+    // it runs its paths answer like any unknown path.
+    let settlement = runtime
+        .settlement
+        .get()
+        .map(|service| service.router())
+        .unwrap_or_default();
+    Router::new()
         .route("/healthz", get(health))
-        .route("/api/desktop/v1/{*path}", any(desktop));
-    // Without a token the route is absent and answers like any unknown path.
-    if runtime.settings.settlement_token.is_some() {
-        router = router.route(
-            crate::settlement::PATH,
-            any(crate::settlement::upstream_credentials),
-        );
-    }
-    router
+        .route("/api/desktop/v1/{*path}", any(desktop))
         .fallback(|| async { Error::new(404, "Not Found") })
         .layer(from_fn(desktop_response))
         .with_state(runtime)
+        .merge(settlement)
 }
 
 async fn desktop_response(request: Request, next: Next) -> Response {
@@ -351,6 +378,11 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    let idempotency_key = request
+        .headers()
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let content_length = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -362,7 +394,8 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         std::sync::Mutex::new(None);
     let (mut payload, authenticated) = match endpoint.body {
         RequestBody::None => (Value::Null, false),
-        RequestBody::CancelOrder => {
+        // Like settlement's own API, an empty body is an empty object.
+        RequestBody::CancelOrder | RequestBody::Settlement => {
             read_json_payload_with_gate(
                 request.into_body(),
                 true,
@@ -397,6 +430,8 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
         key: &key,
         path: &path,
         query: &query,
+        raw_query: uri.query(),
+        idempotency_key: idempotency_key.as_deref(),
         method: &method,
         payload: &payload,
         accepts_gzip,
@@ -420,26 +455,7 @@ async fn desktop(State(runtime): State<Arc<Runtime>>, request: Request) -> Resul
     if method != Method::GET {
         runtime.writable()?;
     }
-    let mutates_snapshot = method != Method::GET
-        && !matches!(
-            route,
-            Route::ProbeProxy(_, _)
-                | Route::CreationAuth(_, _)
-                | Route::CreationCheck
-                | Route::CreationModels
-                | Route::CreationGroupPreview
-                | Route::BarkTest
-                | Route::ValidateHost
-                | Route::SubmitOperation(_)
-                | Route::SubmitBatch
-                | Route::CancelOperation(_)
-                | Route::CancelBatch(_)
-                | Route::ApplyTemplate
-                | Route::StartModelTest(_)
-                | Route::CancelModelTest(_)
-                | Route::RetryModelTest(_)
-        );
-    let invalidate_guard = mutates_snapshot.then(|| {
+    let invalidate_guard = mutates_snapshot(route, &method, endpoint.body).then(|| {
         let rt = runtime.clone();
         crate::supervision::on_drop(move || rt.invalidate_snapshot())
     });
@@ -533,6 +549,22 @@ mod response_tests {
         ));
         assert!(is_large_body_route(Route::ProxyData, &Method::POST));
         assert!(!is_large_body_route(Route::ProxyData, &Method::GET));
+        assert!(is_large_body_route(
+            Route::SettlementCycleBillPreviews(1),
+            &Method::POST
+        ));
+        assert!(is_large_body_route(
+            Route::SettlementVendorBillPreviews(1),
+            &Method::POST
+        ));
+        assert!(!is_large_body_route(
+            Route::SettlementCycleBillConfirm(1),
+            &Method::POST
+        ));
+        assert!(!is_large_body_route(
+            Route::SettlementPreviews,
+            &Method::POST
+        ));
         assert!(!is_large_body_route(
             Route::EditConfig("bark"),
             &Method::PUT
@@ -553,6 +585,44 @@ mod response_tests {
             .unwrap_err();
             assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(error.detail["code"], "invalid_request");
+        }
+    }
+
+    #[test]
+    fn settlement_writes_leave_the_snapshot_valid() {
+        for (route, method, body, mutates) in [
+            (Route::Config, Method::GET, RequestBody::None, false),
+            (
+                Route::EditConfig("bark"),
+                Method::PUT,
+                RequestBody::Config,
+                true,
+            ),
+            (Route::BarkTest, Method::POST, RequestBody::None, false),
+            (
+                Route::SettlementSettlements,
+                Method::POST,
+                RequestBody::Settlement,
+                false,
+            ),
+            (
+                Route::SettlementCycle(1),
+                Method::PATCH,
+                RequestBody::Settlement,
+                false,
+            ),
+            (
+                Route::SettlementAccountFree(1),
+                Method::PUT,
+                RequestBody::Settlement,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                mutates_snapshot(route, &method, body),
+                mutates,
+                "{method} {route:?}"
+            );
         }
     }
 

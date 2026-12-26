@@ -434,6 +434,7 @@ let state: ViewState = {
   online: true,
   key_quota_fast_read: true,
   operation_long_poll: true,
+  settlement: true,
   error: "",
   preferences: {
     base_url: previewBaseUrl,
@@ -886,6 +887,12 @@ export async function run(
     return structuredClone(previewUpdateState);
   }
   if (name === "api_request") {
+    if (String(args.path).startsWith("/settlement/"))
+      return (await import("./settlement/settlementPreview")).settlementPreview(
+        String(args.method),
+        String(args.path),
+        (args.body || {}) as Record<string, unknown>,
+      );
     if (String(args.path).startsWith("/sub2api-system/"))
       return (await import("./sub2apiConfigPreview")).systemPreview(
         String(args.path),

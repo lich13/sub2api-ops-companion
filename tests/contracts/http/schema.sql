@@ -155,6 +155,7 @@ CREATE TABLE usage_logs (
 
 CREATE TABLE ops_error_logs (
     id bigint PRIMARY KEY,
+    user_id bigint,
     account_id bigint REFERENCES accounts(id),
     group_id bigint REFERENCES groups(id),
     created_at timestamptz NOT NULL DEFAULT now(),

@@ -533,15 +533,34 @@ public struct AccountTokenReply: Codable, Sendable, Equatable {
 	}
 }
 
+/// How this build's scoring stands to the files upstream scored a bank's data
+/// with: `exact` when they are the pinned ones in the pinned SDK version
+/// (`sdk`). Otherwise the data is read and scored all the same, and decides
+/// nothing automatically. `upstream_sdk` is absent where upstream's version
+/// was not recorded.
+public struct BankCompat: Codable, Sendable, Equatable {
+	public let exact: Bool
+	public let sdk: String
+	public let upstream_sdk: String?
+
+	public init(exact: Bool, sdk: String, upstream_sdk: String?) {
+		self.exact = exact
+		self.sdk = sdk
+		self.upstream_sdk = upstream_sdk
+	}
+}
+
 public struct BankVersionReply<AnalyzerVersion: Codable & Equatable & Sendable>: Codable, Sendable, Equatable {
 	public let revision: String
 	public let sha256: String
 	public let analyzer_version: AnalyzerVersion
+	public let compat: BankCompat?
 
-	public init(revision: String, sha256: String, analyzer_version: AnalyzerVersion) {
+	public init(revision: String, sha256: String, analyzer_version: AnalyzerVersion, compat: BankCompat?) {
 		self.revision = revision
 		self.sha256 = sha256
 		self.analyzer_version = analyzer_version
+		self.compat = compat
 	}
 }
 
@@ -881,8 +900,9 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 	public let upstream_connection: ConnectionReply
 	public let key_quota_fast_read: Bool?
 	public let operation_long_poll: Bool?
+	public let settlement: Bool?
 
-	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?) {
+	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?, settlement: Bool?) {
 		self.api_version = api_version
 		self.platforms = platforms
 		self.service = service
@@ -892,6 +912,7 @@ public struct CapabilitiesReply: Codable, Sendable, Equatable {
 		self.upstream_connection = upstream_connection
 		self.key_quota_fast_read = key_quota_fast_read
 		self.operation_long_poll = operation_long_poll
+		self.settlement = settlement
 	}
 }
 
@@ -2336,6 +2357,17 @@ public struct SessionImportReply: Codable, Sendable, Equatable {
 		self.failed = failed
 		self.errors = errors
 		self.warnings = warnings
+	}
+}
+
+/// A settlement CSV download, carried as JSON text.
+public struct SettlementFileReply: Codable, Sendable, Equatable {
+	public let file_name: String
+	public let content: String
+
+	public init(file_name: String, content: String) {
+		self.file_name = file_name
+		self.content = content
 	}
 }
 

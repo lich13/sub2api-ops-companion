@@ -65,7 +65,7 @@ pub fn runtime_settings(
         bark_valid: true,
         base_url: base_url.into(),
         verify_url: String::new(),
-        settlement_token: None,
+        settlement: None,
     }
 }
 
@@ -88,7 +88,7 @@ pub fn operation_settings(
         bark_valid: true,
         base_url: base_url.into(),
         verify_url: String::new(),
-        settlement_token: None,
+        settlement: None,
     }
 }
 
@@ -107,7 +107,7 @@ pub fn offline_bank_settings(root: &Path) -> Settings {
         bark_valid: false,
         base_url: String::new(),
         verify_url: String::new(),
-        settlement_token: None,
+        settlement: None,
     }
 }
 
@@ -379,7 +379,7 @@ impl IsolatedSchema {
             .await
             .expect("open owner PostgreSQL connection");
         let schema = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&owner.pool)
             .await
             .expect("create isolated fixture schema");
@@ -398,7 +398,7 @@ impl IsolatedSchema {
             .await
             .expect("initialize isolated fixture schema DDL");
         if let Some(extra_sql) = seed_sql {
-            sqlx::raw_sql(extra_sql)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(extra_sql))
                 .execute(&scoped.pool)
                 .await
                 .expect("seed isolated fixture schema");
@@ -412,10 +412,13 @@ impl IsolatedSchema {
     }
 
     pub async fn close(self) {
-        sqlx::query(&format!("DROP SCHEMA {} CASCADE", self.schema))
-            .execute(&self.owner.pool)
-            .await
-            .expect("drop isolated fixture schema");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA {} CASCADE",
+            self.schema
+        )))
+        .execute(&self.owner.pool)
+        .await
+        .expect("drop isolated fixture schema");
         self.owner.close().await;
     }
 }
@@ -441,10 +444,12 @@ impl IsolatedDatabase {
             .await
             .expect("connect to runner-owned temporary PostgreSQL");
         let database_name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
-        sqlx::raw_sql(&format!("CREATE DATABASE {database_name}"))
-            .execute(&mut admin_connection)
-            .await
-            .expect("create isolated fixture database");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {database_name}"
+        )))
+        .execute(&mut admin_connection)
+        .await
+        .expect("create isolated fixture database");
         database_url.set_path(&format!("/{database_name}"));
         let mut seed_url = database_url.clone();
         if let Some(app) = seed_app {
@@ -460,7 +465,7 @@ impl IsolatedDatabase {
             .await
             .expect("initialize complete HTTP-contract schema and seed rows");
         if let Some(sql) = post_seed_sql {
-            sqlx::raw_sql(sql)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
                 .execute(&mut seed)
                 .await
                 .expect("apply post-seed SQL to isolated fixture database");
@@ -509,10 +514,13 @@ impl IsolatedDatabase {
                 "isolated fixture database still has {remaining_count} session(s) after pool closure (application/state counts: {remaining_sessions:?})"
             );
         }
-        sqlx::raw_sql(&format!("DROP DATABASE {}", self.database_name))
-            .execute(&mut *admin)
-            .await
-            .expect("drop isolated fixture database");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {}",
+            self.database_name
+        )))
+        .execute(&mut *admin)
+        .await
+        .expect("drop isolated fixture database");
         if verify_sessions_empty {
             let database_exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")

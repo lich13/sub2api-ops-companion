@@ -62,6 +62,10 @@ pub struct Runtime {
     pub(crate) proxies: ProxyDiagnostics,
     pub(crate) sub2api_config: crate::sub2api_config::service::Service,
     pub(crate) key_quota: crate::key_quota::Service,
+    /// Set by `serve` when settlement is enabled.
+    pub(crate) settlement: OnceLock<Arc<::settlement::Embedded>>,
+    /// Set with it when the App has an administrator; see `settlement_admin`.
+    pub settlement_admin: OnceLock<Arc<dyn crate::settlement_admin::Admin>>,
     pub slots: TestSlots,
     pub budget: Arc<Semaphore>,
     pub(crate) closing: AtomicBool,
@@ -338,6 +342,8 @@ impl Runtime {
             proxies,
             sub2api_config: Default::default(),
             key_quota,
+            settlement: OnceLock::new(),
+            settlement_admin: OnceLock::new(),
             slots,
             budget,
             closing: AtomicBool::new(false),
@@ -842,7 +848,11 @@ impl Runtime {
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()>,
     ) -> Result<()> {
-        if let Err(error) = self.start().await {
+        let started = async {
+            self.start().await?;
+            self.start_settlement().await
+        };
+        if let Err(error) = started.await {
             self.close().await;
             return Err(error);
         }
@@ -852,7 +862,8 @@ impl Runtime {
             listener.tap_io(|tcp_stream| {
                 let _ = tcp_stream.set_nodelay(true);
             }),
-            crate::api::router(self.clone()),
+            crate::api::router(self.clone())
+                .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .with_graceful_shutdown(async {
             let _ = receive.await;
@@ -879,6 +890,22 @@ impl Runtime {
         } else {
             Ok(())
         }
+    }
+
+    async fn start_settlement(self: &Arc<Self>) -> Result<()> {
+        let Some(settings) = &self.settings.settlement else {
+            return Ok(());
+        };
+        let service = crate::settlement::start(self, settings).await?;
+        if let Some(admin_id) = settings.app_admin_id {
+            let admin = crate::settlement::AppAdmin {
+                service: service.clone(),
+                admin_id,
+            };
+            let _ = self.settlement_admin.set(Arc::new(admin));
+        }
+        let _ = self.settlement.set(service);
+        Ok(())
     }
 
     async fn refresh_route(&self) {
@@ -936,7 +963,13 @@ impl Runtime {
                 abort.abort();
             }
         };
+        let settlement = async {
+            if let Some(service) = self.settlement.get() {
+                let _ = tokio::time::timeout(Duration::from_secs(55), service.shutdown()).await;
+            }
+        };
         tokio::join!(
+            settlement,
             self.operations.close(),
             self.priorities.close(55),
             self.monitor.drain(55),
@@ -1027,7 +1060,7 @@ mod tests {
             bark_valid: true,
             base_url: "http://127.0.0.1:9".into(),
             verify_url: String::new(),
-            settlement_token: None,
+            settlement: None,
         };
         let runtime = super::Runtime::new(settings).await.unwrap();
 

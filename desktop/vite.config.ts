@@ -32,7 +32,7 @@ export default defineConfig({
             {
               // The entry imports this chunk before its own body runs, so nothing here may import from the entry.
               name: "app-shared",
-              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities|types|Sheet|mobile)\./,
+              test: /desktop[\\/]src[\\/](bridge|protocol|pollBackoff|bridgeError|dialogFocus|priorities|types|Sheet|ConfirmDiscardDialog|useDocumentVisible|useCursorFeed|mobile)\.|vite[\\/]preload-helper/,
               includeDependenciesRecursively: false,
               priority: 5,
             },

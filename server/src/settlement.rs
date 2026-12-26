@@ -1,79 +1,197 @@
-//! Internal read-only feed for the settlement service (sub2api-settlement).
-//! It lists each API Key account's effective upstream (base URL and key, a
-//! child account inheriting its parent's) with the saved new-api account
-//! access token, so settlement can split costs by what upstreams charged.
+//! The settlement service inside this process: its settings, what it asks of
+//! the runtime, and the handler behind the desktop settlement routes.
 //!
-//! The route exists only when `SUB2OPS_SETTLEMENT_TOKEN` is set, is not part
-//! of the desktop route table, writes no audit, and never logs, caches or
-//! echoes the credentials it returns.
+//! Settlement keeps its own ledger, background jobs and web sign-in. A failure
+//! there never stops the Sub2Ops supervisor.
 use crate::{
-    compat::{integer, string},
+    compat::{account_version, integer},
     db::OptionalColumns,
     error::{Error, Result},
     runtime::Runtime,
+    settlement_admin::{Admin, AdminCall, AdminReply},
 };
-use axum::{
-    extract::State,
-    http::{header, HeaderMap, HeaderValue, Method},
-    response::{IntoResponse, Response},
+use ::settlement::{
+    config::Config, Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, Reply,
+    UpstreamAccount,
 };
-use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::{borrow::Cow, sync::Arc};
+use futures_util::future::BoxFuture;
+use serde_json::json;
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Weak},
+};
 
-pub const PATH: &str = "/api/internal/v1/settlement/upstream-credentials";
-pub const TOKEN_ENV: &str = "SUB2OPS_SETTLEMENT_TOKEN";
+pub const SOURCE_ENV: &str = "SOURCE_DATABASE_URL";
+pub const ORIGIN_ENV: &str = "PUBLIC_ORIGIN";
+pub const APP_ADMIN_ENV: &str = "SETTLEMENT_APP_ADMIN_ID";
 
-/// The shared bearer token, kept only as its SHA-256 digest.
 #[derive(Clone)]
-pub struct Token([u8; 32]);
+pub struct Settings {
+    pub config: Config,
+    /// The Sub2API administrator the App acts as; without it the App has no
+    /// settlement entry.
+    pub app_admin_id: Option<i64>,
+}
 
-impl Token {
-    /// `None` when unset or blank, which leaves the route undefined.
-    pub fn parse(value: Option<&str>) -> Result<Option<Self>> {
-        let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
-            return Ok(None);
+impl Settings {
+    /// `None` unless both the source database and the public address are set.
+    /// `sub2api_url` is where Sub2Ops reaches Sub2API.
+    pub(crate) fn from_env(
+        env: &BTreeMap<String, String>,
+        data_dir: &Path,
+        sub2api_url: &str,
+    ) -> Result<Option<Self>> {
+        let get = |key: &str| env.get(key).filter(|v| !v.trim().is_empty());
+        let missing = match (get(SOURCE_ENV), get(ORIGIN_ENV)) {
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) => None,
+            (None, _) => Some(SOURCE_ENV),
+            (_, None) => Some(ORIGIN_ENV),
         };
-        if !(32..=256).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Error::new(503, "结算服务令牌格式无效"));
+        if let Some(missing) = missing {
+            eprintln!(
+                "startup_diagnostic resource=settlement error_code=incomplete_config missing={missing}"
+            );
+            return Err(Error::new(503, "结算中心配置不完整"));
         }
-        Ok(Some(Self(Sha256::digest(value.as_bytes()).into())))
-    }
-
-    /// Exactly one `Authorization: Bearer <token>` header. Comparing digests
-    /// keeps the time taken independent of the configured token.
-    fn accepts(&self, headers: &HeaderMap) -> bool {
-        let mut values = headers.get_all(header::AUTHORIZATION).iter();
-        let (Some(value), None) = (values.next(), values.next()) else {
-            return false;
-        };
-        let value = value.as_bytes();
-        if value.len() < 7 || !value[..7].eq_ignore_ascii_case(b"bearer ") {
-            return false;
-        }
-        let digest: [u8; 32] = Sha256::digest(value[7..].trim_ascii()).into();
-        digest
-            .iter()
-            .zip(self.0)
-            .fold(0, |diff, (left, right)| diff | (left ^ right))
-            == 0
+        let app_admin_id = get(APP_ADMIN_ENV)
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| {
+                        eprintln!("startup_diagnostic resource=settlement_app_admin_id error_code=invalid_format");
+                        Error::new(503, "结算中心管理员编号无效")
+                    })
+            })
+            .transpose()?;
+        let config = config(env, data_dir, sub2api_url).map_err(|error| {
+            eprintln!("startup_diagnostic resource=settlement error_code=invalid_config");
+            Error::new(error.status, error.message)
+        })?;
+        Ok(Some(Self {
+            config,
+            app_admin_id,
+        }))
     }
 }
 
-#[derive(Serialize)]
-struct Account {
-    account_id: i64,
-    name: String,
-    platform: String,
-    parent_account_id: Option<i64>,
-    base_url: String,
-    api_key: String,
-    access_token: Option<String>,
+/// Settlement reads its usual variables, except those this process decides: the
+/// ledger lives in the Sub2Ops data directory and there is no listener.
+fn config(
+    env: &BTreeMap<String, String>,
+    data_dir: &Path,
+    sub2api_url: &str,
+) -> ::settlement::error::Result<Config> {
+    let get = |key: &str| env.get(key).filter(|v| !v.trim().is_empty()).cloned();
+    let mut config = Config::from_vars(|key| match key {
+        "DATA_DIR" | "SETTLEMENT_BIND" => None,
+        "APP_REVISION" => Some(crate::BUILD_REVISION.to_owned()),
+        "SUB2API_VERIFY_URL" => {
+            get(key).or_else(|| (!sub2api_url.is_empty()).then(|| sub2api_url.to_owned()))
+        }
+        _ => get(key),
+    })?;
+    config.data_dir = data_dir.join("settlement");
+    Ok(config)
 }
 
-#[derive(Serialize)]
-struct Reply {
-    accounts: Vec<Account>,
+/// `sub2ops-server settlement …`: ledger commands that need neither the Sub2Ops
+/// database nor the settlement settings.
+pub async fn cli(arguments: &[String]) -> ::settlement::error::Result<()> {
+    let env = crate::settings::env_map();
+    let config = config(&env, &crate::settings::data_dir(&env), "")?;
+    ::settlement::cli(&config, arguments).await
+}
+
+/// Open the ledger and start the background jobs.
+pub(crate) async fn start(runtime: &Arc<Runtime>, settings: &Settings) -> Result<Arc<Embedded>> {
+    let host = Arc::new(Host(Arc::downgrade(runtime)));
+    ::settlement::start(settings.config.clone(), Some(host))
+        .await
+        .map(Arc::new)
+        .map_err(|error| {
+            // Settlement's messages are written for its users and name no address.
+            eprintln!(
+                "startup_diagnostic resource=settlement error_code=start_failed status={} reason={}",
+                error.status, error.message
+            );
+            Error::new(503, "结算中心启动失败")
+        })
+}
+
+/// The desktop settlement routes, answered as one Sub2API administrator.
+pub(crate) struct AppAdmin {
+    pub service: Arc<Embedded>,
+    pub admin_id: i64,
+}
+
+impl Admin for AppAdmin {
+    fn call(&self, call: AdminCall) -> BoxFuture<'_, AdminReply> {
+        Box::pin(async move {
+            let request = Call {
+                method: &call.method,
+                path: &call.path,
+                query: call.query.as_deref(),
+                idempotency_key: call.idempotency_key.as_deref(),
+                body: call.body,
+            };
+            match self.service.call(self.admin_id, request).await {
+                Ok(Reply::Json(body)) => AdminReply::Json { status: 200, body },
+                Ok(Reply::File { name, content }) => AdminReply::File {
+                    file_name: name.to_owned(),
+                    content,
+                },
+                Err(error) => AdminReply::Json {
+                    status: error.status,
+                    body: json!({"detail": error.message}),
+                },
+            }
+        })
+    }
+}
+
+/// The runtime as settlement sees it. Weak, because the runtime owns settlement.
+struct Host(Weak<Runtime>);
+
+impl Hooks for Host {
+    fn upstream_accounts(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<Vec<UpstreamAccount>, &'static str>> {
+        Box::pin(async move {
+            let runtime = self.0.upgrade().ok_or("stopped")?;
+            runtime.settlement_accounts().await.map_err(|error| {
+                if error.status == 503 {
+                    "quota_config"
+                } else {
+                    "database"
+                }
+            })
+        })
+    }
+
+    fn failed_attempts(
+        &self,
+        after: i64,
+    ) -> BoxFuture<'_, std::result::Result<FailedAttempts, &'static str>> {
+        Box::pin(async move {
+            let runtime = self.0.upgrade().ok_or("stopped")?;
+            runtime.failed_attempts(after).await.map_err(|_| "database")
+        })
+    }
+
+    fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(runtime) => runtime.settlement_delete(account_id).await,
+                None => Deletion::Unknown,
+            }
+        })
+    }
 }
 
 fn accounts_sql(cols: OptionalColumns) -> Cow<'static, str> {
@@ -90,15 +208,71 @@ fn accounts_sql(cols: OptionalColumns) -> Cow<'static, str> {
         ("NULL::bigint".to_owned(), extra.to_owned())
     };
     Cow::Owned(format!(
-        "SELECT a.id,a.name,a.platform,a.extra,a.credentials,{declared} AS parent_account_id, \
+        "SELECT a.id,a.extra,a.credentials,{declared} AS parent_account_id, \
          p.id AS effective_parent_id,p.credentials AS parent_credentials \
          FROM accounts a LEFT JOIN accounts p ON p.id={parent} AND p.deleted_at IS NULL \
          WHERE a.deleted_at IS NULL AND a.type='apikey' ORDER BY a.id"
     ))
 }
 
+/// Error-log rows looked at in one page of failed attempts.
+const ATTEMPT_PAGE: i64 = 2000;
+
+/// One page of the error log after row `$1`: only who made a failed request, when,
+/// through which account and under which upstream request ID. Always answers at
+/// least one row, which says how far the page reached.
+fn attempts_sql(cols: OptionalColumns) -> Cow<'static, str> {
+    if !(cols.error_user_id && cols.error_upstream_errors) {
+        return "SELECT FALSE AS supported WHERE $1::bigint IS NOT NULL".into();
+    }
+    format!(
+        "WITH page AS (SELECT id,created_at,user_id,to_jsonb(upstream_errors) AS events \
+           FROM ops_error_logs WHERE id>$1::bigint ORDER BY id LIMIT {ATTEMPT_PAGE}) \
+         SELECT TRUE AS supported,scan.count,scan.last_id,found.* \
+         FROM (SELECT count(*) AS count,max(id) AS last_id FROM page) scan \
+         LEFT JOIN (SELECT p.id,p.created_at,p.user_id,e.event->>'account_id' AS account_id, \
+             btrim(e.event->>'upstream_request_id') AS upstream_request_id \
+           FROM page p CROSS JOIN LATERAL jsonb_array_elements( \
+             CASE WHEN jsonb_typeof(p.events)='array' THEN p.events ELSE '[]'::jsonb END) AS e(event) \
+           WHERE p.user_id>0 AND btrim(e.event->>'upstream_request_id')<>'') found ON TRUE \
+         ORDER BY found.id"
+    )
+    .into()
+}
+
 impl Runtime {
-    async fn settlement_accounts(&self) -> Result<Vec<Account>> {
+    /// The upstream request IDs that failed requests recorded, one page of the
+    /// error log at a time. Reads no message, body or response.
+    pub async fn failed_attempts(&self, after: i64) -> Result<FailedAttempts> {
+        let rows = self
+            .db
+            .all_with_columns(attempts_sql, &[after.into()])
+            .await?;
+        let scan = rows.first().ok_or_else(Error::internal)?;
+        if scan["supported"] != true {
+            return Ok(FailedAttempts::Unsupported);
+        }
+        let attempts = rows
+            .iter()
+            .filter_map(|row| {
+                Some(FailedAttempt {
+                    account_id: integer(&row["account_id"])?,
+                    user_id: integer(&row["user_id"])?,
+                    upstream_request_id: row["upstream_request_id"].as_str()?.to_owned(),
+                    created_at: row["created_at"].as_str()?.to_owned(),
+                })
+            })
+            .collect();
+        Ok(FailedAttempts::Page {
+            attempts,
+            last_id: integer(&scan["last_id"]).unwrap_or(after),
+            more: integer(&scan["count"]) == Some(ATTEMPT_PAGE),
+        })
+    }
+
+    /// Each live API Key account's effective upstream (a child account inherits
+    /// its parent's) with its saved new-api access token. Never logged or cached.
+    pub async fn settlement_accounts(&self) -> Result<Vec<UpstreamAccount>> {
         let rows = self.db.all_with_columns(accounts_sql, &[]).await?;
         let access_token = self.key_quota.access_tokens()?;
         let mut accounts = Vec::new();
@@ -112,19 +286,15 @@ impl Runtime {
                 continue; // malformed parent reference: upstream unknown
             }
             // A child whose parent is gone has no effective upstream.
-            let Ok((parent_account_id, credentials)) = crate::key_quota::effective_credentials(row)
-            else {
+            let Ok((_, credentials)) = crate::key_quota::effective_credentials(row) else {
                 continue;
             };
             let (base_url, api_key) = crate::key_quota::upstream(credentials);
             if base_url.trim().is_empty() || api_key.trim().is_empty() {
                 continue;
             }
-            accounts.push(Account {
+            accounts.push(UpstreamAccount {
                 account_id,
-                name: string(&row["name"]).to_owned(),
-                platform: string(&row["platform"]).to_owned(),
-                parent_account_id,
                 base_url,
                 api_key,
                 access_token: access_token(account_id)?,
@@ -132,126 +302,50 @@ impl Runtime {
         }
         Ok(accounts)
     }
+
+    /// Delete an account the way the desktop clients do, with the saved
+    /// administrator key and the account's current version.
+    async fn settlement_delete(&self, id: i64) -> Deletion {
+        let key = match self.actions.queries.oauth.admin_token() {
+            Ok(key) if !key.is_empty() => key,
+            _ => {
+                return Deletion::Failed(
+                    "Sub2Ops 没有已保存的管理员密钥，请重新连接后重试删除".into(),
+                )
+            }
+        };
+        // Nothing is sent before the account has been read.
+        let row = match self.actions.account_metadata(id, None).await {
+            Ok(row) => row,
+            Err(_) => return Deletion::Failed("无法读取账号当前状态，请稍后重试删除".into()),
+        };
+        let payload = json!({"expected_version": account_version(&row)});
+        match self.delete_account(id, &payload, &key).await {
+            Ok(_) => Deletion::Confirmed,
+            Err(error) => refused(&error).map_or(Deletion::Unknown, Deletion::Failed),
+        }
+    }
 }
 
-/// GET only. Other methods are refused before authentication, like the
-/// desktop routes; every answer is uncacheable.
-pub(crate) async fn upstream_credentials(
-    State(runtime): State<Arc<Runtime>>,
-    method: Method,
-    headers: HeaderMap,
-) -> Response {
-    let mut response = reply(&runtime, &method, &headers)
-        .await
-        .unwrap_or_else(IntoResponse::into_response);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
-async fn reply(runtime: &Runtime, method: &Method, headers: &HeaderMap) -> Result<Response> {
-    if method != Method::GET {
-        let mut response = Error::new(405, "Method Not Allowed").into_response();
-        response
-            .headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET"));
-        return Ok(response);
+/// Why a deletion certainly did not happen; `None` when it may have. Every 4xx
+/// comes from a check made before the request is sent.
+fn refused(error: &Error) -> Option<String> {
+    if error.status.is_client_error() {
+        let message = error.detail.as_str().or(error.detail["message"].as_str());
+        return Some(message.unwrap_or("删除未执行，请稍后重试").to_owned());
     }
-    // The router only adds this route with a token; stay closed regardless.
-    let token = runtime
-        .settings
-        .settlement_token
-        .as_ref()
-        .ok_or_else(|| Error::new(404, "Not Found"))?;
-    if !token.accepts(headers) {
-        let mut response = Error::new(401, "Unauthorized").into_response();
-        response
-            .headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return Ok(response);
+    match error.detail["code"].as_str()? {
+        "http_401" | "http_403" => Some("管理员密钥已失效，请重新连接后重试删除".into()),
+        code if code.starts_with("http_4") || code == "upstream_rejected" => {
+            Some("Sub2API 拒绝删除，请核对账号状态后重试".into())
+        }
+        _ => None,
     }
-    let accounts = runtime.settlement_accounts().await?;
-    let body = serde_json::to_vec(&Reply { accounts })?;
-    Ok((
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        )],
-        body,
-    )
-        .into_response())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn headers(values: &[&str]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for value in values {
-            headers.append(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
-        }
-        headers
-    }
-
-    #[test]
-    fn token_format_is_checked_and_blank_disables_the_route() {
-        for blank in [None, Some(""), Some("   ")] {
-            assert!(Token::parse(blank).unwrap().is_none());
-        }
-        for valid in [
-            "a".repeat(32),
-            "~".repeat(256),
-            "fixture!#$%&'()*+,-./0123456789:;<=>?@".into(),
-        ] {
-            assert!(Token::parse(Some(&valid)).unwrap().is_some());
-        }
-        let invalid = [
-            "a".repeat(31),
-            "a".repeat(257),
-            format!("{} b", "a".repeat(32)),
-            format!("{}\t", "a".repeat(32)),
-            format!("{}é", "a".repeat(32)),
-        ];
-        for value in invalid {
-            let error = Token::parse(Some(&value)).err().unwrap();
-            assert_eq!(error.status.as_u16(), 503);
-            assert!(!error.detail.to_string().contains("aaaa"));
-        }
-    }
-
-    #[test]
-    fn only_one_exact_bearer_header_is_accepted() {
-        let secret = "fixture-settlement-token-unit-0123456789";
-        let token = Token::parse(Some(secret)).unwrap().unwrap();
-        for accepted in [
-            format!("Bearer {secret}"),
-            format!("bearer {secret}"),
-            format!("BEARER  {secret} "),
-        ] {
-            assert!(token.accepts(&headers(&[&accepted])), "{accepted:?}");
-        }
-        let rejected = [
-            String::new(),
-            secret.to_owned(),
-            "Bearer".to_owned(),
-            "Bearer ".to_owned(),
-            format!("Basic {secret}"),
-            format!("Bearer{secret}"),
-            format!("Bearer {secret}x"),
-            format!("Bearer {}", &secret[1..]),
-        ];
-        for value in rejected {
-            assert!(!token.accepts(&headers(&[&value])), "{value:?}");
-        }
-        assert!(!token.accepts(&HeaderMap::new()));
-        let valid = format!("Bearer {secret}");
-        assert!(!token.accepts(&headers(&[&valid, &valid])));
-        let mut api_key = HeaderMap::new();
-        api_key.insert("x-api-key", HeaderValue::from_str(secret).unwrap());
-        assert!(!token.accepts(&api_key));
-    }
 
     #[test]
     fn listing_sql_reads_only_live_api_key_accounts_in_id_order() {
@@ -267,5 +361,32 @@ mod tests {
             assert!(sql.contains("p.deleted_at IS NULL"));
             assert_eq!(sql.contains("a.parent_account_id"), parent_column);
         }
+    }
+
+    #[test]
+    fn only_answers_that_rule_a_deletion_out_count_as_refused() {
+        let upstream = |code: &str| {
+            refused(&Error::new(
+                502,
+                json!({"message": "删除未确认，请刷新核对实际状态", "code": code}),
+            ))
+        };
+        for code in ["http_400", "http_403", "http_409", "upstream_rejected"] {
+            assert!(upstream(code).is_some(), "{code}");
+        }
+        for code in [
+            "http_500",
+            "http_502",
+            "result_uncertain",
+            "readback_mismatch",
+        ] {
+            assert!(upstream(code).is_none(), "{code}");
+        }
+        assert_eq!(
+            refused(&Error::new(409, "账号已变化，请刷新后重试")).as_deref(),
+            Some("账号已变化，请刷新后重试")
+        );
+        assert!(refused(&Error::new(503, "服务正在停止")).is_none());
+        assert!(refused(&Error::internal()).is_none());
     }
 }

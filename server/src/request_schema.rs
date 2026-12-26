@@ -215,6 +215,8 @@ pub fn submission(value: &Value) -> Result<Submission<'_>> {
 pub fn validate(kind: RequestBody, path: &[&str], method: &str, value: &mut Value) -> Result<()> {
     match kind {
         RequestBody::None => {}
+        // Settlement validates its own fields.
+        RequestBody::Settlement => object(value)?,
         RequestBody::HostConfig => crate::sub2api_config::validate_request(value)?,
         RequestBody::Creation => crate::account_creation::validate(path, value)?,
         RequestBody::Proxy => crate::proxy_management::validate_body(path, method, value)?,

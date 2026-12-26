@@ -1,0 +1,38 @@
+[package]
+name = "settlement"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.94"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "signal"] }
+tower-http = { version = "0.7", features = ["fs", "compression-gzip"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "sqlite-bundled", "postgres", "time", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_urlencoded = "0.7"
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+sha2 = { version = "0.11", default-features = false }
+hmac = "0.13"
+hex = "0.4"
+base64 = "0.23"
+fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] }
+rand = "0.10"
+subtle = "2"
+uuid = { version = "1", features = ["v4"] }
+csv = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libsqlite3-sys = "0.39.1"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["process"] }

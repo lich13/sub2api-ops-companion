@@ -81,6 +81,7 @@ export function noteIncomingState(next: ViewState) {
     next.connected,
     next.key_quota_fast_read,
     next.operation_long_poll,
+    next.settlement,
   );
 }
 

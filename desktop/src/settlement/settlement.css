@@ -1,0 +1,227 @@
+/* Shell of the settlement page. Each block keeps its own rules in its own file. */
+.settlement-center,
+.settlement-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.settlement-center button,
+.settlement-center input,
+.settlement-center select,
+.settlement-sheet button,
+.settlement-sheet input,
+.settlement-sheet select {
+  min-height: var(--control-h-touch);
+}
+/* The label around it is the touch target. */
+.settlement-center input[type="checkbox"],
+.settlement-sheet input[type="checkbox"] {
+  flex-shrink: 0;
+  min-height: 0;
+  margin: 0;
+}
+.settlement-center .icon-button,
+.settlement-sheet .icon-button {
+  min-width: var(--control-h-touch);
+}
+.settlement-center > p {
+  margin: 0;
+  font-size: 12px;
+}
+.settlement-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settlement-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 3px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.settlement-tabs button {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 8px 10px;
+  color: var(--muted);
+}
+.settlement-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.settlement-segments {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.settlement-segments button {
+  /* Five labels fit a 320px screen side by side. */
+  flex: 1 0 auto;
+  min-width: var(--control-h-touch);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 5px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.settlement-segments button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+@media (hover: hover) and (pointer: fine) {
+  .settlement-tabs button:hover:not(:disabled),
+  .settlement-segments button:hover:not(:disabled) {
+    color: var(--ink);
+    border-color: transparent;
+  }
+}
+.settlement-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.settlement-search {
+  display: flex;
+  flex: 1 1 180px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+}
+.settlement-search input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+}
+.settlement-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+}
+.settlement-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+.settlement-actions button {
+  flex: 1 1 auto;
+  gap: 6px;
+}
+.settlement-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bad-bg);
+  font-size: 12px;
+}
+.settlement-error svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.settlement-error span {
+  flex: 1;
+  min-width: 0;
+}
+.settlement-error button {
+  flex-shrink: 0;
+}
+.settlement-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--badge-neutral-bg);
+  color: var(--badge-neutral);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.settlement-status.open {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.settlement-status.pending,
+.settlement-status.submitted {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.settlement-status.paid,
+.settlement-status.settled {
+  background: var(--good-bg);
+  color: var(--good);
+}
+.settlement-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-height: 92vh;
+  max-height: 92dvh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-sheet);
+  padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+}
+.settlement-sheet > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settlement-sheet h2 {
+  margin: 3px 0 0;
+  font-size: 18px;
+}
+.settlement-sheet > form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settlement-sheet footer {
+  display: flex;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.settlement-sheet footer > button {
+  flex: 1;
+}
+.settlement-field {
+  display: grid;
+  gap: 6px;
+}
+.settlement-field > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.settlement-field input,
+.settlement-field select,
+.settlement-field textarea {
+  width: 100%;
+  min-width: 0;
+  font-size: 16px;
+}
+.settlement-confirm-text {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}

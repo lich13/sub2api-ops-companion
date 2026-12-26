@@ -171,6 +171,7 @@ struct LightweightViewState<'a> {
     online: bool,
     key_quota_fast_read: bool,
     operation_long_poll: bool,
+    settlement: bool,
     error: &'a str,
     upstream_connection: &'a Option<Value>,
     snapshot_unchanged: bool,
@@ -206,6 +207,7 @@ fn serialize_ops_state_event(
             online: value.online,
             key_quota_fast_read: value.key_quota_fast_read,
             operation_long_poll: value.operation_long_poll,
+            settlement: value.settlement,
             error: &value.error,
             upstream_connection: &value.upstream_connection,
             snapshot_unchanged: true,
@@ -323,6 +325,8 @@ struct ApiRequestArgs {
     path: String,
     #[serde(default)]
     body: Option<Value>,
+    #[serde(default, alias = "idempotencyKey")]
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -407,6 +411,7 @@ async fn dispatch_command(
                 args.method,
                 args.path,
                 args.body,
+                args.idempotency_key,
             )
             .await?;
             Ok(String::from(Box::<str>::from(value)))
@@ -580,6 +585,24 @@ mod tests {
     }
 
     #[test]
+    fn api_request_arguments_take_an_optional_idempotency_key() {
+        for (payload, key) in [
+            (
+                r#"{"method":"POST","path":"/settlement/settlements","body":{},"idempotency_key":"fixture-key"}"#,
+                Some("fixture-key"),
+            ),
+            (
+                r#"{"method":"POST","path":"/settlement/settlements","idempotencyKey":"fixture-key"}"#,
+                Some("fixture-key"),
+            ),
+            (r#"{"method":"GET","path":"/snapshot"}"#, None),
+        ] {
+            let args: ApiRequestArgs = parse_args(payload).unwrap();
+            assert_eq!(args.idempotency_key.as_deref(), key, "{payload}");
+        }
+    }
+
+    #[test]
     fn tooltip_reflects_online_and_upstream_diagnostic_states() {
         let mut view = ViewState::default();
         assert_eq!(tray_tooltip_text(&view), "Sub2Ops · 离线");
@@ -630,6 +653,7 @@ mod tests {
         view.online = false;
         view.key_quota_fast_read = true;
         view.operation_long_poll = true;
+        view.settlement = true;
         view.error = "网关暂不可用 [502]".into();
         let light: Value =
             serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())
@@ -638,6 +662,7 @@ mod tests {
         assert_eq!(light["snapshot_observed_at"], "2026-09-25T10:00:04Z");
         assert_eq!(light["key_quota_fast_read"], true);
         assert_eq!(light["operation_long_poll"], true);
+        assert_eq!(light["settlement"], true);
         assert!(light.get("snapshot").is_none());
         assert_eq!(light["online"], false);
 

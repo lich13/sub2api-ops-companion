@@ -1,6 +1,6 @@
 # Companion 服务
 
-Axum／Tokio 提供 HTTP 服务，Reqwest／Rustls 连接 Sub2API 和通知服务，SQLx 使用现有 PostgreSQL 业务表。生产不加载 Python、不转发至旧 Companion，也不创建替代业务表。
+Axum／Tokio 提供 HTTP 服务，Reqwest／Rustls 连接 Sub2API 和通知服务，SQLx 使用现有 PostgreSQL 业务表。生产不加载 Python，也不在 Sub2API 数据库中建表。结算中心（`settlement/`，独立 crate）编入同一进程，账本为数据目录内的 SQLite，说明见 [docs/settlement](../docs/settlement/deploy.md)。
 
 ## 构建与运行
 
@@ -21,6 +21,8 @@ server/target/release/sub2ops-server serve
 
 接口保持 `api_version=1`，0.1.84 及以后的客户端可继续连接；账号写操作统一经操作队列（`POST /accounts/{id}/operations` 与 `/account-operations/batch`）提交。`capabilities` 的 `implementation` 和 `build_revision` 用于核对实际服务；正式构建通过 `SUB2OPS_BUILD_REVISION` 注入提交。
 
+账本的离线命令为 `sub2ops-server settlement backup|migrate|rotate-session-key|upstream-import|verify-digests`，用法见 `--help`；数据目录与服务一致，不需要 `DATABASE_URL`。
+
 ## 验证
 
 Python 仅用于测试驱动，需要项目的 Python 测试依赖及 PostgreSQL 的 `initdb`／`pg_ctl`。测试使用回环模拟上游与临时数据库，不读取生产配置。
@@ -30,7 +32,9 @@ cargo fetch --locked --manifest-path server/Cargo.toml
 python scripts/check_release_versions.py
 cargo fmt --check --manifest-path server/Cargo.toml
 python scripts/server_test.py
+cargo test --locked --manifest-path server/Cargo.toml -p sub2ops-protocol
 cargo clippy --locked --manifest-path server/Cargo.toml --all-targets --features test-fixtures -- -D warnings
+cargo clippy --locked --manifest-path server/Cargo.toml -p settlement -p settlement-tools --all-targets -- -D warnings
 cargo build --locked --manifest-path server/Cargo.toml
 python -m unittest discover -s scripts -p test_dependency_audit.py
 python scripts/server_dependency_audit.py
@@ -39,9 +43,9 @@ python scripts/server_http_contract.py --command-json '["server/target/debug/sub
 python scripts/server_mutation_contract.py --command-json '["server/target/debug/sub2ops-server"]'
 ```
 
-`scripts/server_test.py` 支持 `--test <套件>`、`--lib` 和 `--filter <名称>` 缩小范围。`tests/contracts/` 下的固定数据向量覆盖哈希、时间和数值序列化；进程测试覆盖接口、请求次数和未知结果恢复。
+`scripts/server_test.py` 支持 `--test <套件>`、`--lib`、`--settlement` 和 `--filter <名称>` 缩小范围。`tests/contracts/` 下的固定数据向量覆盖哈希、时间和数值序列化；进程测试覆盖接口、请求次数和未知结果恢复。
 
-依赖审计完整扫描两个锁文件，不忽略通告或限定平台。SQLx 0.8 使用的 `webpki-roots 0.26.11` 仅重新导出 1.x 证书数据；针对 `RUSTSEC-2026-0381`，脚本只接受该兼容包与已修复的 `1.0.12` 的精确注册源、校验和及依赖关系。旧根证书、关系变化或其他漏洞仍阻断发布。依据为[兼容包源码](https://docs.rs/webpki-roots/0.26.11/src/webpki_roots/lib.rs.html)和[上游证书修复](https://github.com/rustls/webpki-roots/pull/133)。
+依赖审计完整扫描两个锁文件，不忽略通告或限定平台，任何漏洞通告都会阻断发布。
 
 测试驱动启用 `test-fixtures`，允许将模型请求的最终地址指向回环模拟服务，保持原有鉴权、账号与配置校验、请求正文和 SSE 处理。正式构建不启用此功能，也不提供运行时覆盖上游地址的配置。
 

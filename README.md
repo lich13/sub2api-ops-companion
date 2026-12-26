@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**ModelTrace / LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**以及 **Bark 实时事件推送**。
+**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**ModelTrace / LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**、**结算中心**以及 **Bark 实时事件推送**。
 
 > 客户端下载与使用说明见 [desktop/README.md](desktop/README.md)，版本演进记录见 [desktop/CHANGELOG.md](desktop/CHANGELOG.md)，升级与回退指南见 [UPGRADING.md](UPGRADING.md)。
 
@@ -22,7 +22,7 @@
 - **平台定制刷新**：支持单账号与全量 OAuth 并发刷新；Grok 仅刷新官方账单接口，不消耗模型请求额度。
 
 ### 3. ModelTrace 与 LM Detector 模型验真与降智检测
-- **双重检测引擎**：结合分词器边界探测（LM Detector）与多维推理指纹分析（ModelTrace），识别渠道模型伪装、偷换与降智。
+- **双重检测引擎**：ModelTrace 与 LM Detector 都让模型逐项写出无规律的整数，再与已知模型的取数指纹库比对，推测实际作答的模型，识别渠道模型伪装、偷换与降智。ModelTrace 用于 OpenAI 账号，LM Detector 适用于各平台，手动检测还可附加分词器探测。
 - **定时与手动巡检**：支持配置全局自动检测模型与定时巡检计划，实时展示接收与分析进度，异常结果自动记录并可联动调度处置。
 
 ### 4. 批量账号运维、优先级编排（`schema=2`）与宿主机配置管理
@@ -32,6 +32,11 @@
 ### 5. 原生跨端体验与 Bark 实时推送
 - **macOS & Android 原生客户端**：共用 Rust 核心层；macOS 14+ 采用纯原生 Swift 6 + SwiftUI / AppKit（提供无抢焦点 `NSPanel` 常驻菜单栏快捷面板、置顶、分组概览、实例速切与全功能主窗口），Android 12+ 采用 Tauri v2 适配原生手势与安全存储。
 - **Bark 告警通知**：实时推送 OAuth 额度恢复、每日测活失败、自动恢复失败、保活频率达限暂停及 401/402 认证异常。
+
+### 6. 结算中心（可选）
+- **共享账号分摊与对账**：按上游实际扣费或本地消费比例分摊账号成本与固定费用，账号可组成账号组共用一份总成本，双方账单自动对冲为一次付款；金额以整数分保存，结算后冻结账目，不接入支付渠道。
+- **与服务端同进程**：账本是数据目录内的独立 SQLite，不在 Sub2API 数据库建表；设置只读数据库连接与主站地址后启用，未启用时不影响其他功能。
+- **网页与客户端各司其职**：成员在主站菜单内的网页查看账单、付款与通知；管理员在网页或 macOS／Android 客户端管理周期、账号组、固定费用、账单导入、出单、订单与上游来源。
 
 ---
 
@@ -46,7 +51,7 @@
 | 自动用卡机制 | [docs/automatic-credit.md](docs/automatic-credit.md) |
 | 账号测试与操作 | [docs/account-operations.md](docs/account-operations.md) |
 | Sub2API 宿主配置 | [docs/sub2api-config.md](docs/sub2api-config.md) |
-| 结算服务凭据接口 | [docs/settlement-credentials.md](docs/settlement-credentials.md) |
+| 结算中心 | [docs/settlement/deploy.md](docs/settlement/deploy.md) |
 | 升级与回退指南 | [UPGRADING.md](UPGRADING.md) |
 
 ---
@@ -101,7 +106,8 @@ docker compose up -d --build
 | `OAUTH_USAGE_REFRESH_CONCURRENCY` | 活跃额度查询并发数，默认 `4`。 |
 | `OAUTH_RECOVERY_TEST_CONCURRENCY` | 账号恢复测活并发数，默认 `2`。 |
 | `OAUTH_RECOVERY_TEST_MODEL_ID` | 恢复测活模型，默认 `gpt-5.6-luna`。 |
-| `SUB2OPS_SETTLEMENT_TOKEN` | 结算服务内部只读接口的 Bearer 令牌（32–256 位可见 ASCII），与结算服务的 `SETTLEMENT_COMPANION_TOKEN` 设为同一值；留空则接口不存在，格式不符时拒绝启动。见 [docs/settlement-credentials.md](docs/settlement-credentials.md)。 |
+| `SOURCE_DATABASE_URL` / `PUBLIC_ORIGIN` | 结算中心的只读数据库连接与主站来源地址；同时设置才启用，只设置一个时拒绝启动。其余 `SETTLEMENT_*` 见 [docs/settlement/deploy.md](docs/settlement/deploy.md)。 |
+| `SETTLEMENT_APP_ADMIN_ID` | App 结算操作所用的 Sub2API 管理员用户 ID；留空时只有网页可用。 |
 
 ---
 
@@ -119,6 +125,5 @@ API 路由和传输类型定义在 `server/protocol`。修改类型后运行 `sh
 ## 安全规范
 
 - **最小暴露面**：Companion 具备账号调度与配置写权限，切勿直接暴露于公网。请仅绑定回环地址或受控容器内网，并通过 TLS 反向代理向客户端提供服务。
-- **结算内部接口**：设置 `SUB2OPS_SETTLEMENT_TOKEN` 后，`/api/internal/v1/settlement/upstream-credentials` 向持有同一令牌的结算服务返回 API Key 账号的明文上游密钥；仅供同一容器网络访问，Nginx 片段不转发该路径，不要另行暴露。
 - **凭据文件权限**：服务端管理员 API Key 与 Bark Device Key 写入时强制设置文件及锁权限为 `0600`，密钥绝不进入 URL、日志、审计输出或前端回显；客户端各实例的管理员 API Key 在 macOS 端以 `0600` 权限独立保存在应用专属目录 `credentials.json` 中，在 Android 端保存在系统 Keystore 加密私有目录中。
 - **Bark SSRF 防护**：Bark HTTPS 目标严格拒绝非公网字面 IP（含 IPv4 映射及特殊进制写法），支持官方 `api.day.app` 与公网自建域名（保留本地测试所需的 HTTP loopback）。

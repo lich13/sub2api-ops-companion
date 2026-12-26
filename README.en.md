@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **ModelTrace / LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, and **real-time Bark push notifications**.
+**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **ModelTrace / LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, a **settlement center**, and **real-time Bark push notifications**.
 
 > See [desktop/README.md](desktop/README.md) for client downloads and usage, [desktop/CHANGELOG.md](desktop/CHANGELOG.md) for release notes, and [UPGRADING.md](UPGRADING.md) for upgrade and rollback procedures.
 
@@ -22,7 +22,7 @@
 - **Platform-Aware Refresh**: Supports single-account and concurrent batch OAuth refreshes; Grok refreshes official billing endpoints without consuming model inference tokens.
 
 ### 3. ModelTrace & LM Detector Authenticity & Degradation Detection
-- **Dual Detection Engines**: Combines tokenizer boundary probing (**LM Detector**) with behavioral reasoning fingerprint analysis (**ModelTrace**) to detect upstream model spoofing, silent substitution, and quality degradation.
+- **Dual Detection Engines**: **ModelTrace** and **LM Detector** both ask the model to write out patternless integers one at a time and compare its choices with a fingerprint bank of known models, inferring which model actually answered to detect upstream model spoofing, silent substitution, and quality degradation. ModelTrace serves OpenAI accounts; LM Detector works on every platform, and a manual test can add a tokenizer probe.
 - **Scheduled & On-Demand Runs**: Configure global detection models and scheduled inspection runs with real-time in-memory progress streaming and automated scheduling actions on anomalies.
 
 ### 4. Batch Account Operations, `schema=2` Priority Orchestration & Host Config
@@ -32,6 +32,11 @@
 ### 5. Native Cross-Platform Clients & Bark Push Alerts
 - **macOS & Android Native Apps**: Powered by a shared Rust core; macOS 14+ uses pure native Swift 6 + SwiftUI / AppKit (non-activating `NSPanel` resident menu bar quick panel, pinning, group summaries, instant instance switching, and full main console), while Android 12+ ARM64 uses Tauri v2.
 - **Real-Time Bark Notifications**: Instant push alerts for OAuth recovery, daily health check failures, auto-recovery failures, keepalive rate-limit pauses, and HTTP 401/402 authentication errors.
+
+### 6. Settlement Center (Optional)
+- **Shared Account Costs**: Split account costs and fixed expenses by actual upstream charges or local consumption, let a group of accounts share one exact total, and net reciprocal debts into a single payment. Amounts are integer cents, settled records are frozen, and no payment channel is involved.
+- **Same Process as the Server**: The ledger is a separate SQLite file in the data directory; no tables are added to the Sub2API database. It starts once a read-only database connection and the main site origin are set, and leaves everything else untouched when off.
+- **Web for Members, Web or App for Administrators**: Members view bills, payments and notifications on a page inside the Sub2API menu; administrators manage cycles, account groups, fixed expenses, bill imports, settlements, orders and upstream sources there or in the macOS and Android clients.
 
 ---
 
@@ -46,6 +51,7 @@
 | Automatic Credit Reset | [docs/automatic-credit.md](docs/automatic-credit.md) |
 | Account Testing & Operations | [docs/account-operations.md](docs/account-operations.md) |
 | Sub2API Host Configuration | [docs/sub2api-config.md](docs/sub2api-config.md) |
+| Settlement Center | [docs/settlement/deploy.md](docs/settlement/deploy.md) |
 | Upgrade & Rollback Guide | [UPGRADING.md](UPGRADING.md) |
 
 ---
@@ -99,7 +105,8 @@ docker compose up -d --build
 | `OAUTH_USAGE_REFRESH_CONCURRENCY` | Concurrency limit for active usage refreshes (default `4`). |
 | `OAUTH_RECOVERY_TEST_CONCURRENCY` | Concurrency limit for account recovery tests (default `2`). |
 | `OAUTH_RECOVERY_TEST_MODEL_ID` | Model ID used for recovery health checks (default `gpt-5.6-luna`). |
-| `SUB2OPS_SETTLEMENT_TOKEN` | Bearer token for the internal read-only settlement feed (32–256 visible ASCII characters); set the same value as the settlement service's `SETTLEMENT_COMPANION_TOKEN`. Empty leaves the route undefined; an invalid value stops startup. See [docs/settlement-credentials.md](docs/settlement-credentials.md). |
+| `SOURCE_DATABASE_URL` / `PUBLIC_ORIGIN` | Read-only database connection and main site origin for the settlement center. Setting both enables it; setting only one stops startup. For the other `SETTLEMENT_*` variables see [docs/settlement/deploy.md](docs/settlement/deploy.md). |
+| `SETTLEMENT_APP_ADMIN_ID` | Sub2API administrator user ID the App's settlement actions run as. Empty leaves settlement web-only. |
 
 ---
 
@@ -115,6 +122,5 @@ docker compose up -d --build
 ## Security
 
 - **Minimal Exposure**: Sub2Ops holds administrative scheduling privileges and must never be exposed directly to the public internet. Bind only to loopback or internal container networks behind a TLS reverse proxy.
-- **Internal Settlement Feed**: With `SUB2OPS_SETTLEMENT_TOKEN` set, `/api/internal/v1/settlement/upstream-credentials` returns API Key accounts' plaintext upstream keys to the settlement service holding the same token. Reach it only from the shared container network; the Nginx snippet does not forward this path, and it must not be exposed elsewhere.
 - **Credential Protection**: Server state and config files (`USAGE_QUERY_STATE_PATH`, `BARK_CONFIG_PATH`) and their lockfiles are written atomically with `0600` permissions. Secrets are never logged or echoed. Client instance API Keys are stored per `base_url` in `0600`-protected `credentials.json` on macOS and in Android Keystore-backed private storage on Android.
 - **Bark SSRF Guards**: Bark HTTPS targets reject non-public literal IP addresses (including IPv4-mapped IPv6 and alternate numeric forms), supporting `api.day.app` and public self-hosted domains while preserving HTTP loopback for local testing.

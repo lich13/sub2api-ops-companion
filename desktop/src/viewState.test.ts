@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mergeIncomingState } from "./viewState";
+import { serverCapabilities } from "./capabilities";
+import { mergeIncomingState, noteIncomingState } from "./viewState";
 import type { Account, ViewState } from "./types";
 
 const account = (id: number): Account => ({
@@ -78,5 +79,17 @@ describe("mergeIncomingState", () => {
     const prev = view(7, [account(1)]);
     const next = { ...view(7, [account(1)]), connection_revision: 2 };
     expect(mergeIncomingState(prev, next)).toBe(next);
+  });
+});
+
+describe("noteIncomingState", () => {
+  it("negotiates the settlement capability from the view state and drops it when disconnected", () => {
+    noteIncomingState({ ...view(1, []), settlement: true });
+    expect(serverCapabilities().settlement).toBe(true);
+    noteIncomingState(view(2, []));
+    expect(serverCapabilities().settlement).toBe(false);
+    noteIncomingState({ ...view(3, []), settlement: true });
+    noteIncomingState({ ...view(3, []), settlement: true, connected: false });
+    expect(serverCapabilities().settlement).toBe(false);
   });
 });

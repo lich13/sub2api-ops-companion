@@ -78,6 +78,11 @@ def main():
                 forbidden = [name for name in names if name == "workspace" or name.startswith("workspace/")
                     or name.startswith(("usr/bin/python", "usr/local/bin/python", "usr/lib/python", "usr/local/lib/python"))]
                 require(not forbidden, "runtime image contains Python or a workspace source mount")
+                web = "usr/local/share/sub2ops/settlement/"
+                require(web + "index.html" in names, "settlement web page missing")
+                for suffix in (".js", ".js.br", ".js.gz", ".css"):
+                    require(any(name.startswith(web + "assets/") and name.endswith(suffix) for name in names),
+                            "settlement web assets missing: " + suffix)
                 binary = filesystem.extractfile("usr/local/bin/sub2ops-server")
                 require(binary is not None, "runtime executable missing")
                 raw = binary.read()

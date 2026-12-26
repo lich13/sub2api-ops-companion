@@ -1,0 +1,4 @@
+Ikaleio/dubias
+567fb2bf8c381a30f5871a7311babc1530cb7492
+Offline scoring/challenges subset: removed SDK transport and remote loading; added load_bytes.
+Scoring, challenge, codec and tokenizer algorithms checked by server/resources/lm-detector/manifest.json.

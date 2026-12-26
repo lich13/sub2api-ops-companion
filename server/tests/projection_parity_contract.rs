@@ -1087,9 +1087,9 @@ async fn desktop_runtime_snapshot_reuses_shared_stats_without_upstream_io() {
         })
         .collect::<Vec<_>>()
         .join(",");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE VIEW usage_logs AS SELECT {projection} FROM projection_stats_usage_logs_base u"
-    ))
+    )))
     .execute(&seed.pool)
     .await
     .expect("publish a compatible synthetic usage view with a stats-only gate");

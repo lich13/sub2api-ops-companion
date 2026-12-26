@@ -48,6 +48,19 @@ fn main() {
                 let parsed: Value =
                     serde_json::from_slice(&compact_bank_bytes).expect("LM compact bank JSON");
                 lm_built_at = parsed["built_at"].as_str().expect("LM built_at").to_owned();
+                // What the manifest says of the data is what the data says of itself.
+                assert_eq!(
+                    manifest["built_at"].as_str(),
+                    Some(lm_built_at.as_str()),
+                    "LM manifest built_at"
+                );
+                assert_eq!(
+                    manifest["models"].as_u64(),
+                    parsed["models"]
+                        .as_array()
+                        .map(|models| models.len() as u64),
+                    "LM manifest models"
+                );
             }
             "shared_detector.bin" => {
                 fs::write(output.join("shared_detector.bin.gz"), gzip_bytes(&bytes))
@@ -78,7 +91,8 @@ fn main() {
     fs::write(
         output.join("lm-detector-meta.rs"),
         format!(
-            "const BUNDLED_LM_BUILT_AT: &str = {lm_built_at:?};\nconst BUNDLED_LM_TOKENIZER_BUILT_AT: &str = {lm_tokenizer_built_at:?};\n"
+            "const REVISION: &str = {:?};\nconst BUNDLED_LM_BUILT_AT: &str = {lm_built_at:?};\nconst BUNDLED_LM_TOKENIZER_BUILT_AT: &str = {lm_tokenizer_built_at:?};\n",
+            manifest["revision"].as_str().expect("LM revision")
         ),
     )
     .expect("lm-detector-meta.rs output");

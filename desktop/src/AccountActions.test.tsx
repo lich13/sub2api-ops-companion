@@ -154,6 +154,12 @@ async function openGroupMenu(name = "Fixture 1") {
 
 async function openGroups() {
   await act(async () => navigation("分组").click());
+  // The page is lazy: a busy machine needs more than the click's own ticks.
+  await act(() =>
+    vi.waitFor(() =>
+      expect(container.querySelector(".group-manager")).not.toBeNull(),
+    ),
+  );
 }
 
 async function moveTo(name: string, destination: string) {
@@ -441,7 +447,7 @@ describe("shared account actions", () => {
 
   it("provides the complete group menu on Android and gives it first ownership of Back", async () => {
     await render(state());
-    await act(async () => button("分组管理").click());
+    await openGroups();
     await openGroupMenu();
     expect(labels(menu()!)).toEqual(openAILabels);
     const fallback = vi.fn();

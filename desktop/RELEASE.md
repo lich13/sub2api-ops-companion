@@ -1,5 +1,10 @@
-# Sub2Ops 0.1.115
+# Sub2Ops 0.2.0
 
-- 服务端新增结算服务（sub2api-settlement）使用的内部只读接口 `GET /api/internal/v1/settlement/upstream-credentials`：按账号 ID 升序列出未删除的 API Key 账号及其生效上游地址与密钥（子账号沿用父账号凭据，空凭据不列出），并附上客户端保存的账户访问令牌，供结算服务按上游实扣金额分摊费用。接口仅在设置 `SUB2OPS_SETTLEMENT_TOKEN`（32–256 位可见 ASCII）后存在，只接受 `Authorization: Bearer` 令牌，响应禁止缓存，不写审计与日志；未设置时返回 404，与 0.1.114 一致。该路径不属于桌面接口，Nginx 片段不转发。
-- 吸收容器基础镜像（`rust:slim-bookworm`、`debian:bookworm-slim` 摘要）、Rust 依赖（含 `rustls` 0.23.48）与前端依赖更新，并把前端开发工具链间接依赖 `cross-spawn`、`ws`、`minimatch` 升到已修复版本，消除 `pnpm audit` 报告的安全公告。
-- macOS 与 Android 客户端功能、桌面接口及数据格式没有变化，客户端只有版本号与依赖更新，可随下次更新一并安装。启用接口时在 `/srv/sub2api-ops-companion/.env` 加入 `SUB2OPS_SETTLEMENT_TOKEN` 后部署 Companion，并在结算服务设置同值的 `SETTLEMENT_COMPANION_TOKEN`（详见 `docs/settlement-credentials.md`、`UPGRADING.md`）；回退可直接使用 `rollback-0.1.114`。
+- 新增结算中心：原独立部署的 sub2api-settlement 并入同一个服务端进程，一个容器、一份 `.env`，账本位于 `data/settlement/`。成员仍用原网址登录网页查看账单与确认转账；同时设置 `SOURCE_DATABASE_URL` 与 `PUBLIC_ORIGIN` 才启用，不设置时其他功能不受影响。
+- 新增 App 内的结算管理：macOS 侧栏“结算”、Android 账号页“结算中心”入口。涵盖运行状态与上游来源、周期历史、全部订单与对冲、操作记录与导出、账号删除任务，开/改周期与起点确认、预览与出单、作废、固定费用、账号组、账单 CSV 导入与人工补计。操作记在 `SETTLEMENT_APP_ADMIN_ID` 指定的管理员名下，操作记录标注“经 App”。
+- 新增失败请求归属：本地失败但上游已计费的请求，按上游请求 ID 与 Sub2API 错误日志精确对应后，计入发起请求的用户，不再参与模型与 Token 匹配，也不再混在“仅在上游（不计入）”里。网页与 App 单独列出“推定归属”的条数、总额和每位用户的金额。只影响未结算周期，已出单金额不变。
+- 修复“管理 → 上游来源”的过期信息：只列出有未结算周期的账号，已删除或不再使用的账号不再出现；不支持与已停用的账号收进“未启用”分组，不再显示旧地址、旧倍率和旧错误；覆盖起点不再显示为 1970-01-01，错误代码改为中文说明。
+- 修复 LM Detector 指纹库无法更新（“上游 SDK 已变化，请升级服务端”）：内置库与离线 SDK 升级到上游 `567fb2bf`（`lmfpd-0.4.0`，83 → 89 个模型）；上游再更换 SDK 时，数据仍可读取就照常更新并标为“兼容模式”，此时结果只供参考，不触发自动停用或恢复。
+- 移除内部接口 `GET /api/internal/v1/settlement/upstream-credentials` 与 `SUB2OPS_SETTLEMENT_TOKEN`，凭据改为进程内读取。
+- 合并依赖更新，服务端数据库驱动升级到 `sqlx` 0.9。
+- 请先升级 Companion 与配置宿主，再更新 macOS 和 Android 客户端。正在运行独立 sub2api-settlement 的，按 `docs/settlement/upgrade.md` 迁入账本；账本首次启动时自动备份并升级到 schema 12，未结算周期的旧预览需重新预览。回退 `rollback-0.1.115` 前先看 `UPGRADING.md`。

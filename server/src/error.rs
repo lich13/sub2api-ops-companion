@@ -23,12 +23,14 @@ pub fn install_panic_redaction() {
         .compact()
         .without_time()
         .with_target(false)
+        .with_ansi(false)
         .with_writer(std::io::stderr);
     let _ = tracing_subscriber::registry()
         .with(format)
         .with(
             tracing_subscriber::filter::Targets::new()
-                .with_target("sub2ops_server", tracing::Level::INFO),
+                .with_target("sub2ops_server", tracing::Level::INFO)
+                .with_target("settlement", tracing::Level::INFO),
         )
         .try_init();
     std::panic::set_hook(Box::new(|info| {

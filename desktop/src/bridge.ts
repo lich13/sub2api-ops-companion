@@ -27,7 +27,10 @@ type Commands = {
   ];
   open_authorization_url: [[{ url: string }], void];
   open_sub2api_release: [[{ url: string }], void];
-  api_request: [[{ method: string; path: string; body: unknown }], unknown];
+  api_request: [
+    [{ method: string; path: string; body: unknown; idempotencyKey?: string }],
+    unknown,
+  ];
 };
 export type CommandName = keyof Commands;
 
@@ -61,10 +64,16 @@ export async function subscribe(
   }
   return () => {};
 }
-export function api<T>(method: string, path: string, body?: unknown) {
+export function api<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  idempotencyKey?: string,
+) {
   return command("api_request", {
     method,
     path,
     body: body ?? null,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
   }) as Promise<T>;
 }
