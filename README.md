@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**ModelTrace / LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**、**结算中心**以及 **Bark 实时事件推送**。
+**Sub2Ops** 是面向 Sub2API 的高性能 Rust 旁路运维服务与原生跨端客户端（macOS Apple Silicon & Android ARM64），提供**多 Sub2API 实例一键切换**、**OAuth / API Key 全周期额度监控**、**LM Detector 模型验真与降智检测**、**7d 满额自动用卡**、**批量账号与代理运维**、**结算中心**以及 **Bark 实时事件推送**。
 
 > 客户端下载与使用说明见 [desktop/README.md](desktop/README.md)，版本演进记录见 [desktop/CHANGELOG.md](desktop/CHANGELOG.md)，升级与回退指南见 [UPGRADING.md](UPGRADING.md)。
 
@@ -21,8 +21,8 @@
 - **按账号精细保活**：支持按账号独立开关临时不可调度清除策略（默认关闭），严格保留人工调度、降智标记与恢复限额。
 - **平台定制刷新**：支持单账号与全量 OAuth 并发刷新；Grok 仅刷新官方账单接口，不消耗模型请求额度。
 
-### 3. ModelTrace 与 LM Detector 模型验真与降智检测
-- **双重检测引擎**：ModelTrace 与 LM Detector 都让模型逐项写出无规律的整数，再与已知模型的取数指纹库比对，推测实际作答的模型，识别渠道模型伪装、偷换与降智。ModelTrace 用于 OpenAI 账号，LM Detector 适用于各平台，手动检测还可附加分词器探测。
+### 3. LM Detector 模型验真与降智检测
+- **取数指纹比对**：让模型逐项写出无规律的整数，再与已知模型的取数指纹库比对，推测实际作答的模型，识别渠道模型伪装、偷换与降智。适用于各平台，手动检测还可附加分词器探测；指纹库可手动更新或恢复内置。
 - **定时与手动巡检**：支持配置全局自动检测模型与定时巡检计划，实时展示接收与分析进度，异常结果自动记录并可联动调度处置。
 
 ### 4. 批量账号运维、优先级编排（`schema=2`）与宿主机配置管理
@@ -66,7 +66,7 @@ docker compose up -d --build
 ```
 
 - `.env.example` 仅提供本地开发占位值；生产部署前请替换数据库连接、Sub2API 地址和 Bark 配置，切勿将 `.env` 或 `data/` 纳入公开仓库或发布产物。
-- 服务端源码位于 [`server/`](server/README.md)，正式生产镜像包含编译好的 Rust 二进制、CA 根证书与检测库许可文件，不含 Python 运行时。
+- 服务端源码位于 [`server/`](server/README.md)，正式生产镜像包含编译好的 Rust 二进制、CA 根证书与指纹库许可文件，不含 Python 运行时。
 - 生产部署优先加载对应提交的 `Companion-linux-amd64` CI 成品镜像并设置 `OPS_IMAGE`；容器仅挂载 `/data` 目录。
 
 ### 网络与反向代理

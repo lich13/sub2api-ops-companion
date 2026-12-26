@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **ModelTrace / LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, a **settlement center**, and **real-time Bark push notifications**.
+**Sub2Ops** is a high-performance Rust sidecar operations service and native cross-platform client (**macOS Apple Silicon** & **Android ARM64**) for Sub2API. It delivers **multi-Sub2API instance management with one-click switching**, **OAuth & API Key quota lifecycle monitoring**, **LM Detector model authenticity & degradation detection**, **7-day 100% + 429 automatic credit reset**, **batch account & proxy operations**, a **settlement center**, and **real-time Bark push notifications**.
 
 > See [desktop/README.md](desktop/README.md) for client downloads and usage, [desktop/CHANGELOG.md](desktop/CHANGELOG.md) for release notes, and [UPGRADING.md](UPGRADING.md) for upgrade and rollback procedures.
 
@@ -21,8 +21,8 @@
 - **Per-Account Keepalive Controls**: Opt-in per-account keepalive clears eligible temporary unschedulable states while preserving manual scheduling locks, degradation flags, and recovery budgets.
 - **Platform-Aware Refresh**: Supports single-account and concurrent batch OAuth refreshes; Grok refreshes official billing endpoints without consuming model inference tokens.
 
-### 3. ModelTrace & LM Detector Authenticity & Degradation Detection
-- **Dual Detection Engines**: **ModelTrace** and **LM Detector** both ask the model to write out patternless integers one at a time and compare its choices with a fingerprint bank of known models, inferring which model actually answered to detect upstream model spoofing, silent substitution, and quality degradation. ModelTrace serves OpenAI accounts; LM Detector works on every platform, and a manual test can add a tokenizer probe.
+### 3. LM Detector Authenticity & Degradation Detection
+- **Number-Choice Fingerprints**: Asks the model to write out patternless integers one at a time and compares its choices with a fingerprint bank of known models, inferring which model actually answered to detect upstream model spoofing, silent substitution, and quality degradation. It works on every platform, and a manual test can add a tokenizer probe. The bank is updated on request and can go back to the bundled one.
 - **Scheduled & On-Demand Runs**: Configure global detection models and scheduled inspection runs with real-time in-memory progress streaming and automated scheduling actions on anomalies.
 
 ### 4. Batch Account Operations, `schema=2` Priority Orchestration & Host Config
@@ -46,7 +46,7 @@
 |---|---|
 | Desktop & Mobile Client Guide | [desktop/README.md](desktop/README.md) |
 | OAuth Quota Monitoring | [docs/oauth-monitoring.md](docs/oauth-monitoring.md) |
-| Model Detection (ModelTrace / LM Detector) | [docs/model-detection.md](docs/model-detection.md) |
+| Model Detection (LM Detector) | [docs/model-detection.md](docs/model-detection.md) |
 | Account Keepalive | [docs/keepalive.md](docs/keepalive.md) |
 | Automatic Credit Reset | [docs/automatic-credit.md](docs/automatic-credit.md) |
 | Account Testing & Operations | [docs/account-operations.md](docs/account-operations.md) |
@@ -98,7 +98,7 @@ docker compose up -d --build
 | `BARK_DEVICE_KEY` | Bark Device Key (recommended to configure via client Settings, written with `0600` permissions). |
 | `BARK_SERVER_URL` | Bark server base URL (default `https://api.day.app`; HTTP allowed only for loopback). |
 | `OAUTH_RECOVERY_MONITOR_ENABLED` | Monitor expired quota windows for recovery (default `true`). |
-| `MODEL_DETECTION_MODEL_ID` | Global model ID for automated ModelTrace detection (default `gpt-6-luna`). |
+| `MODEL_DETECTION_MODEL_ID` | Global model ID for automated detection (default `gpt-6-luna`). |
 | `OAUTH_AUTO_RESET_CREDIT_ENABLED` | Auto-reset credit when 7d usage hits 100% with active 429 rate limits (default `false`). |
 | `OAUTH_DAILY_TEST_ENABLED` | Enable daily OpenAI OAuth health checks (default `true`; pushes Bark alerts on failure only). |
 | `OAUTH_DAILY_TEST_TIME` | Daily test time in `HH:MM` Asia/Shanghai (default `05:00`). Waits for the next future occurrence. |
