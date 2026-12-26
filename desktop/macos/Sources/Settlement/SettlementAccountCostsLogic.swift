@@ -90,9 +90,9 @@ enum SettlementAccountCosts {
         return hasGroups ? "暂无独立账号" : "暂无账号成本"
     }
 
-    /// Two text lines fit the base height; an interval and a deleted account take one more each.
+    /// Two text lines fit the base height; every further line of the period and 主站已删除 add to it.
     nonisolated static func rowHeight(_ account: SettlementAccount) -> CGFloat {
-        let extra = (periodText(account).contains("\n") ? 1 : 0) + (account.deleted ? 1 : 0)
+        let extra = periodText(account).count { $0 == "\n" } + (account.deleted ? 1 : 0)
         return 52 + CGFloat(extra) * 15
     }
 
