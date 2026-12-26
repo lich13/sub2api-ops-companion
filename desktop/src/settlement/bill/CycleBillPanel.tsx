@@ -139,7 +139,7 @@ export function CycleBillPanel({
       open={open}
       setOpen={setOpen}
     >
-      <div className="bill-actions">
+      <div className="settlement-actions">
         <UseLocalBasis
           disabled={
             busy ||
@@ -196,7 +196,7 @@ export function CycleBillPanel({
       {!startConfirmed && (
         <p className="settle-notice">请先确认周期起点后再匹配账单</p>
       )}
-      <div className="bill-actions">
+      <div className="settlement-actions">
         <button
           type="button"
           disabled={busy || !ready || !bill.file}
@@ -246,7 +246,7 @@ export function CycleBillPanel({
           {!preview.can_confirm && (
             <FormError error="请确认起点、消费覆盖及正金额计费依据" />
           )}
-          <div className="bill-actions">
+          <div className="settlement-actions">
             {(preview.unmatched_count > 0 || preview.outside_count > 0) && (
               <button
                 type="button"

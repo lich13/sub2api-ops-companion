@@ -55,22 +55,6 @@ export function Loading({ text = "正在读取" }: { text?: string }) {
   );
 }
 
-/** Stands in for a block that is not built yet; `children` is what the shell already hands it. */
-export function Placeholder({
-  title,
-  children,
-}: {
-  title: string;
-  children?: ReactNode;
-}) {
-  return (
-    <section className="settlement-placeholder" aria-label={title}>
-      <strong>{title}</strong>
-      <span>{children ?? "尚未实现"}</span>
-    </section>
-  );
-}
-
 /** An error shown where it happened; `retry` adds a 重试 button beside it. */
 export function FormError({
   error,

@@ -224,7 +224,7 @@ export function AccountCostSection() {
             {paid && (
               <Costs account={a} cycle={paid} syncError={overview.sync_error} />
             )}
-            <div className="account-cost-actions">
+            <div className="settlement-actions">
               {open && !a.start_confirmed && (
                 <button
                   type="button"

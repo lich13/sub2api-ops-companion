@@ -2,11 +2,10 @@ import { useRef, useState, type FormEvent } from "react";
 import { errorMessage } from "../../bridgeError";
 import { api, failureStatus } from "../api";
 import { useSettlement } from "../context";
-import { amountPattern } from "../format";
+import { CostInput, CreditorSelect } from "../fields";
 import { SettlementSheet } from "../SettlementSheet";
 import type { Catalog, ExpenseCalculation } from "../types";
 import { FormError } from "../ui";
-import { CreditorField } from "./CreditorField";
 import {
   equalPercents,
   expenseBody,
@@ -108,21 +107,13 @@ export function ExpenseFormSheet({
           />
         </label>
         <div className="expense-columns">
-          <label className="settlement-field">
-            <span>金额（元）</span>
-            <input
-              required
-              inputMode="decimal"
-              placeholder="0.00"
-              disabled={busy}
-              value={cost}
-              onChange={(e) => set({ cost: e.target.value })}
-              onBlur={() => {
-                if (amountPattern.test(cost))
-                  set({ cost: Number(cost).toFixed(2) });
-              }}
-            />
-          </label>
+          <CostInput
+            label="金额（元）"
+            required
+            disabled={busy}
+            value={cost}
+            onChange={(cost) => set({ cost })}
+          />
           <label className="settlement-field">
             <span>日期</span>
             <input
@@ -134,11 +125,10 @@ export function ExpenseFormSheet({
             />
           </label>
         </div>
-        <CreditorField
-          label="垫付人"
+        <CreditorSelect
           value={values.creditor}
           users={payers}
-          saved={
+          current={
             source && { id: source.creditor_id, name: expense?.creditor_name }
           }
           disabled={busy}

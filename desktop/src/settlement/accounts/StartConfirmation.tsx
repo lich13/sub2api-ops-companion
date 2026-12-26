@@ -133,7 +133,7 @@ export function StartConfirmation({
         </p>
       )}
       <FormError error={error || found?.error || ""} />
-      <div className="start-confirm-actions">
+      <div className="settlement-actions">
         {byUsage && (
           <button
             type="button"

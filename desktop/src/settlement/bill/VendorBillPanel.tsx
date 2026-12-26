@@ -270,7 +270,7 @@ export function VendorBillPanel({
           }}
         />
       )}
-      <div className="bill-actions">
+      <div className="settlement-actions">
         <button
           type="button"
           disabled={busy || !ready || (!localOnly && !bill.file)}
@@ -339,7 +339,7 @@ export function VendorBillPanel({
               }
             />
           )}
-          <div className="bill-actions">
+          <div className="settlement-actions">
             {preview.exportable && (
               <button
                 type="button"

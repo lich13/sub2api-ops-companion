@@ -1,17 +1,11 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { errorMessage } from "../../bridgeError";
 import { api, failureStatus } from "../api";
 import { useSettlement } from "../context";
-import { CreditorField } from "../expenses/CreditorField";
-import { amountPattern, date, money } from "../format";
+import { CostInput, CreditorSelect } from "../fields";
+import { date, money } from "../format";
 import { SettlementSheet } from "../SettlementSheet";
+import { Fact, Facts } from "../settle/Facts";
 import type { Account, Catalog, StartMode, Vendor } from "../types";
 import { FormError } from "../ui";
 import { groupCandidates } from "../vendors";
@@ -46,15 +40,6 @@ const savedMessages: Record<DraftAction, string> = {
 
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
-
-function Fact({ name, children }: { name: string; children: ReactNode }) {
-  return (
-    <div>
-      <dt>{name}</dt>
-      <dd>{children}</dd>
-    </div>
-  );
-}
 
 /** One account-group form: 新建、整组配置、添加账号、整组续费 or 确认共同起点. */
 export function GroupFormSheet({
@@ -189,42 +174,34 @@ export function GroupFormSheet({
           </label>
         )}
         {action === "renew" && last && (
-          <dl className="group-facts">
-            <Fact name="上期总成本">{money(last.cost_fen)}</Fact>
-            {last.end && <Fact name="下期起点">{date(last.end)}</Fact>}
+          <Facts>
+            <Fact label="上期总成本">{money(last.cost_fen)}</Fact>
+            {last.end && <Fact label="下期起点">{date(last.end)}</Fact>}
             {renewing && (
-              <Fact name={`续费账号 ${renewing.length} 个`}>
+              <Fact label={`续费账号 ${renewing.length} 个`}>
                 {renewing.map((m) => m.name).join("、") || "无存续成员"}
               </Fact>
             )}
-          </dl>
+          </Facts>
         )}
         {costed && (
           <>
-            <label className="settlement-field">
-              <span>
-                {action === "renew"
+            <CostInput
+              label={
+                action === "renew"
                   ? "下期准确总成本（元）"
-                  : "本期准确总成本（元）"}
-              </span>
-              <input
-                required
-                inputMode="decimal"
-                placeholder="0.00"
-                disabled={busy}
-                value={values.cost}
-                onChange={(e) => set({ cost: e.target.value })}
-                onBlur={() => {
-                  if (amountPattern.test(values.cost))
-                    set({ cost: Number(values.cost).toFixed(2) });
-                }}
-              />
-            </label>
-            <CreditorField
+                  : "本期准确总成本（元）"
+              }
+              required
+              disabled={busy}
+              value={values.cost}
+              onChange={(cost) => set({ cost })}
+            />
+            <CreditorSelect
               label="统一垫付人"
               value={values.creditor}
               users={catalog.users}
-              saved={{
+              current={{
                 id: draft.initial.creditor,
                 name:
                   period?.creditor_name ||
@@ -325,19 +302,19 @@ export function GroupFormSheet({
           <p className="muted">新增成员从下一期生效，已结算账期保持不变。</p>
         )}
         {(action === "edit" || action === "confirm-start") && period && (
-          <dl className="group-facts">
+          <Facts>
             {action === "confirm-start" && (
-              <Fact name="当期总成本">{money(period.cost_fen)}</Fact>
+              <Fact label="当期总成本">{money(period.cost_fen)}</Fact>
             )}
-            <Fact name={`组内账号 ${period.members?.length ?? 0} 个`}>
+            <Fact label={`组内账号 ${period.members?.length ?? 0} 个`}>
               {(period.members ?? []).map((c) => (
-                <span key={c.id}>
+                <div key={c.id}>
                   {c.current_name || c.name}
                   {c.account_deleted ? " · 已删除，保留本期账务" : ""}
-                </span>
+                </div>
               ))}
             </Fact>
-          </dl>
+          </Facts>
         )}
         {(action === "edit" || action === "add") &&
           period?.status === "open" &&

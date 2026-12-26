@@ -32,12 +32,6 @@
   padding-left: 14px;
   box-sizing: content-box;
 }
-.group-check input,
-.group-candidates input[type="checkbox"] {
-  flex-shrink: 0;
-  min-height: 0;
-  margin: 0;
-}
 .group-card .group-toggle {
   display: flex;
   flex: 1;
@@ -110,28 +104,6 @@
   min-width: 0;
   padding-top: 12px;
   border-top: 1px solid var(--line);
-}
-.group-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.group-facts > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-}
-.group-facts dt {
-  flex-shrink: 0;
-  color: var(--muted);
-}
-.group-facts dd {
-  display: grid;
-  min-width: 0;
-  margin: 0;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
 }
 .group-member {
   display: grid;
