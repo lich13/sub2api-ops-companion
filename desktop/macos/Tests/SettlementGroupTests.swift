@@ -101,7 +101,7 @@ struct SettlementGroupTests {
         #expect(SettlementGroupRules.archiveBlock(vendor) == "账号组已归档")
         #expect(SettlementGroupRules.editBlock(vendor, period: vendor.periods[0]) == "账号组已归档")
         #expect(SettlementGroupRules.voidBlock(vendor.periods[0]) == nil)
-        #expect(SettlementGroupRules.items(vendors: [vendor], accounts: [], query: "", openOnly: false).isEmpty)
+        #expect(SettlementGroupRules.items(vendors: [vendor], accounts: []).isEmpty)
     }
 
     // MARK: - Members
@@ -139,7 +139,7 @@ struct SettlementGroupTests {
     @Test("Deleted members are hidden and a pending split is never shown as an amount")
     func memberRowsPending() throws {
         let overview = try overview()
-        let items = SettlementGroupRules.items(vendors: [try vendor()], accounts: overview.accounts, query: "", openOnly: true)
+        let items = SettlementGroupRules.items(vendors: [try vendor()], accounts: overview.accounts)
         let item = try #require(items.first)
         #expect(item.members.map(\.account_id) == [104] && item.cycleIds == [2004])
         let rows = SettlementGroupRules.memberRows(item, accounts: overview.accounts, totals: overview.vendor_totals)
@@ -168,9 +168,7 @@ struct SettlementGroupTests {
             SettlementVendorMember(account_id: 101, name: "示例账号 A", renewal_excluded: true),
         ]
         func rows() throws -> [SettlementGroupMemberRow] {
-            let item = try #require(SettlementGroupRules.items(
-                vendors: [vendor], accounts: overview.accounts, query: "", openOnly: false
-            ).first)
+            let item = try #require(SettlementGroupRules.items(vendors: [vendor], accounts: overview.accounts).first)
             return SettlementGroupRules.memberRows(item, accounts: overview.accounts, totals: overview.vendor_totals)
         }
         #expect(try rows().map(\.cost) == ["下期生效", "¥123.45", "已选择删除，不续费"])
@@ -189,25 +187,61 @@ struct SettlementGroupTests {
     func search() throws {
         let accounts = try overview().accounts
         let vendors = [try vendor(), try settledVendor()]
-        func count(_ query: String, openOnly: Bool = false) -> Int {
-            SettlementGroupRules.items(vendors: vendors, accounts: accounts, query: query, openOnly: openOnly).count
+        func count(_ query: String, _ filter: SettlementAccountCosts.Filter = .all) -> Int {
+            SettlementGroupRules.items(vendors: vendors, accounts: accounts, query: query, filter: filter).count
         }
         #expect(count("示例账号组") == 2 && count("账号 d") == 2 && count("没有") == 0)
         // 106 is deleted, so its name no longer finds the group.
         #expect(count("账号 F") == 0)
-        #expect(count("", openOnly: true) == 1)
+        #expect(count("", .open) == 1 && count("", .unconfigured) == 0 && count("", .free) == 0)
     }
 
-    @Test("The server's reason for a blocked split is passed on")
+    @Test("A group that cannot be settled or renewed says why, the server's reason first")
     func warnings() throws {
         var accounts = try overview().accounts
-        let item = try #require(SettlementGroupRules.items(vendors: [try vendor()], accounts: accounts, query: "", openOnly: false).first)
+        let item = try #require(SettlementGroupRules.items(vendors: [try vendor()], accounts: accounts).first)
         #expect(SettlementGroupRules.warning(item, accounts: accounts) == nil)
         let index = try #require(accounts.firstIndex { $0.id == 104 })
         accounts[index].cost_warning = "请先确认账号组起点"
         #expect(SettlementGroupRules.warning(item, accounts: accounts) == "请先确认账号组起点")
         accounts[index].data_error = "消费记录暂不可用"
         #expect(SettlementGroupRules.warning(item, accounts: accounts) == "消费记录暂不可用")
+
+        var unconfirmed = item
+        unconfirmed.period?.start_confirmed = false
+        #expect(SettlementGroupRules.warning(unconfirmed, accounts: []) == "请先确认账号组起点")
+        var settled = try settledVendor()
+        func warning() -> String? {
+            SettlementGroupRules.items(vendors: [settled], accounts: []).first.flatMap {
+                SettlementGroupRules.warning($0, accounts: [])
+            }
+        }
+        #expect(warning() == nil)
+        settled.current_members = []
+        #expect(warning() == "没有可续费成员")
+    }
+
+    @Test("One selection covers groups, always whole, and the accounts outside them")
+    func mixedSelection() throws {
+        typealias Costs = SettlementAccountCosts
+        let accounts = try overview().accounts
+        var vendor = try vendor()
+        var second = try #require(vendor.periods[0].members?.first)
+        second.id = 2006
+        vendor.periods[0].members?.append(second)
+        let rows = Costs.rows(accounts, query: "", filter: .all)
+        var groups = SettlementGroupRules.items(vendors: [vendor], accounts: accounts)
+        #expect(Costs.selectable(groups: groups, rows: rows) == [2004, 2006, 2001, 2005])
+        // 1990 is no longer settleable; one member brings in its group.
+        #expect(Costs.selection([2004, 2001, 1990], groups: groups, rows: rows) == [2001, 2004, 2006])
+        #expect(Costs.selection([2005], groups: groups, rows: rows) == [2005])
+        #expect(Costs.selection([], groups: groups, rows: rows).isEmpty)
+
+        // A group without a confirmed start cannot be ticked, and drops out when it was.
+        vendor.periods[0].start_confirmed = false
+        groups = SettlementGroupRules.items(vendors: [vendor], accounts: accounts)
+        #expect(Costs.selectable(groups: groups, rows: rows) == [2001, 2005])
+        #expect(Costs.selection([2004, 2001], groups: groups, rows: rows) == [2001])
     }
 
     // MARK: - Requests
@@ -352,7 +386,7 @@ struct SettlementGroupTests {
             paths.withLock { $0 = [] }
             let window = SyntheticClick.host(
                 VStack {
-                    SettlementAccountGroupsView(store: store, settlement: settlement, active: true)
+                    SettlementAccountCostsView(store: store, settlement: settlement, active: true)
                     SettlementGroupManagerSheet(store: store, settlement: settlement, vendorId: nil, entry: step, onClose: {})
                 },
                 size: CGSize(width: 720, height: 900)

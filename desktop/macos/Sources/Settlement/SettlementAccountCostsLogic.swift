@@ -74,6 +74,25 @@ enum SettlementAccountCosts {
         accounts.compactMap { isSettleable($0) ? $0.cycle?.id : nil }
     }
 
+    // MARK: - Batch selection
+
+    /// Cycles that can be ticked for 批量结算: the members of every group that can be settled,
+    /// and the open cycles of the accounts outside groups.
+    nonisolated static func selectable(groups: [SettlementGroupItem], rows: [SettlementAccount]) -> [Int] {
+        groups.filter { SettlementGroupRules.settleBlock($0.period) == nil }.flatMap(\.cycleIds)
+            + settleableCycleIds(rows)
+    }
+
+    /// The ticked cycles that can still be settled; an account group always counts as a whole.
+    nonisolated static func selection(
+        _ ticked: Set<Int>,
+        groups: [SettlementGroupItem],
+        rows: [SettlementAccount]
+    ) -> Set<Int> {
+        Set(SettlementSettleScope.expand(Array(ticked), periods: groups.compactMap(\.period)))
+            .intersection(selectable(groups: groups, rows: rows))
+    }
+
     // MARK: - Page texts
 
     /// Sync problems that make the figures below outdated.

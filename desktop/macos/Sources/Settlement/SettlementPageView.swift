@@ -87,7 +87,7 @@ public struct SettlementPageView: View {
         case .costs:
             switch costTab {
             case .accounts:
-                return SettlementAccountCostsView.resources.union(SettlementAccountGroupsView.resources)
+                return SettlementAccountCostsView.resources
             case .expenses:
                 return SettlementExpensesView.resources
             }
@@ -186,12 +186,6 @@ public struct SettlementPageView: View {
                 if visitedCostTabs.contains(.accounts) {
                     LinearRetainedTabSlot(isActive: costTab == .accounts) {
                         scrollBody {
-                            // As on the web, account groups sit above the accounts that are not in a group.
-                            SettlementAccountGroupsView(
-                                store: store,
-                                settlement: settlement,
-                                active: shown && costTab == .accounts
-                            )
                             SettlementAccountCostsView(
                                 store: store,
                                 settlement: settlement,
