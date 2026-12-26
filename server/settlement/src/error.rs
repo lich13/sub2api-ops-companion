@@ -36,19 +36,32 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl From<sqlx::Error> for Error {
     fn from(err: sqlx::Error) -> Self {
-        tracing::error!(error = %err, "database operation failed");
+        // The message may name hosts, users or stored values.
+        let category = match &err {
+            sqlx::Error::PoolTimedOut => "timeout",
+            sqlx::Error::PoolClosed => "closed",
+            sqlx::Error::Io(_) | sqlx::Error::Tls(_) => "connection",
+            sqlx::Error::Database(_) => "query",
+            _ => "other",
+        };
+        let code = err.as_database_error().and_then(|e| e.code());
+        tracing::error!(
+            category,
+            code = code.as_deref(),
+            "database operation failed"
+        );
         Self::unavailable()
     }
 }
 impl From<std::io::Error> for Error {
     fn from(err: std::io::Error) -> Self {
-        tracing::error!(error = %err, "filesystem operation failed");
+        tracing::error!(kind = ?err.kind(), "filesystem operation failed");
         Self::unavailable()
     }
 }
 impl From<serde_json::Error> for Error {
     fn from(err: serde_json::Error) -> Self {
-        tracing::error!(error = %err, "json serialization failed");
+        tracing::error!(kind = ?err.classify(), "json serialization failed");
         Self::unavailable()
     }
 }

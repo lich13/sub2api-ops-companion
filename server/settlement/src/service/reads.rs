@@ -48,7 +48,7 @@ impl Service {
         let mut account_state = state;
         Self::filter_account_state(&mut db, actor, &mut account_state).await?;
         Ok(json!({
-            "me": merge(actor.clone(), json!({"version": crate::VERSION})),
+            "me": me(actor),
             "overview": overview,
             "vendors": vendors,
             "account_state": account_state,

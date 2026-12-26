@@ -1,6 +1,6 @@
 //! Upstream deduction feeds: new-api request logs and sub2api rate observations.
 //!
-//! Sources are discovered automatically from the companion service (see
+//! Sources are discovered automatically from the host's credential list (see
 //! `discovery`) and kept in the ledger (`upstream_sources`); credentials are
 //! stored as keyring ciphertext and decrypted only to build an outgoing request.
 //! Failures are recorded as short codes. Response bodies and credentials never
@@ -9,6 +9,7 @@ mod discovery;
 
 use crate::{
     billing::{self, BillRow, RequestDetail, UsageRow},
+    embedded::{Hooks, UpstreamAccount},
     error::{Error, Result},
     json::{array, digest, text},
     keys::Keyring,
@@ -16,7 +17,6 @@ use crate::{
     store::Store,
     time,
 };
-pub use discovery::Companion;
 pub(crate) use discovery::status_list;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -1038,7 +1038,7 @@ pub struct Upstream {
     cipher: Arc<Keyring>,
     client: reqwest::Client,
     allow_loopback: bool,
-    companion: Option<Companion>,
+    discovery: Option<Arc<dyn Hooks>>,
     locks: std::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     schedule: std::sync::Mutex<HashMap<i64, Due>>,
     permits: Arc<tokio::sync::Semaphore>,
@@ -1084,7 +1084,7 @@ impl Upstream {
     pub fn new(
         cipher: Arc<Keyring>,
         allow_loopback: bool,
-        companion: Option<Companion>,
+        discovery: Option<Arc<dyn Hooks>>,
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -1099,7 +1099,7 @@ impl Upstream {
             cipher,
             client,
             allow_loopback,
-            companion,
+            discovery,
             locks: std::sync::Mutex::new(HashMap::new()),
             schedule: std::sync::Mutex::new(HashMap::new()),
             permits: Arc::new(tokio::sync::Semaphore::new(POLL_CONCURRENCY)),
@@ -1113,8 +1113,8 @@ impl Upstream {
         self.allow_loopback
     }
     /// Whether automatic discovery is configured for this instance.
-    pub fn companion(&self) -> Option<&Companion> {
-        self.companion.as_ref()
+    pub(crate) fn discovers(&self) -> bool {
+        self.discovery.is_some()
     }
     pub(crate) fn seal(&self, credential: &str) -> String {
         self.cipher.encrypt(credential.as_bytes())
@@ -1387,7 +1387,7 @@ impl Upstream {
     /// bare 429) pauses every request to this source for that long.
     async fn send(
         &self,
-        account: Option<i64>,
+        account_id: i64,
         request: reqwest::RequestBuilder,
     ) -> std::result::Result<Value, Code> {
         let failure = |err: reqwest::Error| {
@@ -1398,18 +1398,14 @@ impl Upstream {
             }
         };
         // Every request to an account honours its `Retry-After` pause.
-        if let Some(id) = account
-            && self.paused_until(id).is_some()
-        {
+        if self.paused_until(account_id).is_some() {
             return Err("http_429");
         }
         let mut response = request.send().await.map_err(failure)?;
         let status = response.status();
         if !status.is_success() {
-            if let (Some(id), Some(pause)) =
-                (account, retry_after(response.headers(), status.as_u16()))
-            {
-                self.with_pace(id, |p| {
+            if let Some(pause) = retry_after(response.headers(), status.as_u16()) {
+                self.with_pace(account_id, |p| {
                     p.retry_until = Some(std::time::Instant::now() + pause);
                 });
             }
@@ -1441,10 +1437,7 @@ impl Upstream {
 
     async fn quota_per_unit(&self, source: &SourceRow) -> std::result::Result<BigInt, Code> {
         let body = self
-            .send(
-                Some(source.account_id),
-                self.get(source, "/api/status", None),
-            )
+            .send(source.account_id, self.get(source, "/api/status", None))
             .await?;
         parse_quota_per_unit(&body)
     }
@@ -1473,7 +1466,7 @@ impl Upstream {
             }
             let body = self
                 .send(
-                    Some(source.account_id),
+                    source.account_id,
                     self.get(source, "/api/log/self", Some(token)).query(&query),
                 )
                 .await
@@ -1697,7 +1690,7 @@ impl Upstream {
         self.sent(source.account_id, slot);
         let body = match self
             .send(
-                Some(source.account_id),
+                source.account_id,
                 self.get(source, "/api/log/token", Some(key)),
             )
             .await
@@ -1750,7 +1743,7 @@ impl Upstream {
         }
         let body = match self
             .send(
-                Some(source.account_id),
+                source.account_id,
                 self.get(source, "/v1/sub2api/billing", Some(token)),
             )
             .await
@@ -1815,10 +1808,7 @@ impl Upstream {
         }
         self.sent(source.account_id, slot);
         let body = match self
-            .send(
-                Some(source.account_id),
-                self.get(source, "/v1/usage", Some(key)),
-            )
+            .send(source.account_id, self.get(source, "/v1/usage", Some(key)))
             .await
         {
             Ok(body) => body,

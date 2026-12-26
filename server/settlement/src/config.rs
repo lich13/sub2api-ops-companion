@@ -17,10 +17,14 @@ pub struct Config {
 }
 impl Config {
     pub fn env() -> Result<Self> {
-        let get = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_owned());
+        Self::from_vars(|key| std::env::var(key).ok())
+    }
+    /// The same variables from another place, e.g. a host that decides some of
+    /// them itself.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let get = |k: &str, d: &str| var(k).unwrap_or_else(|| d.to_owned());
         let test = get("SETTLEMENT_ENV", "production") == "test";
-        let fixture = std::env::var("SOURCE_FIXTURE")
-            .ok()
+        let fixture = var("SOURCE_FIXTURE")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         if fixture.is_some() && !test {

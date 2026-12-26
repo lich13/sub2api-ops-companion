@@ -1,7 +1,7 @@
 //! Automatic upstream discovery.
 //!
-//! The companion service (Sub2Ops) lists every API-key account with its effective
-//! base URL, API key and, when stored there, the new-api access token. Accounts in
+//! Sub2Ops, the host, lists every API-key account with its effective base URL,
+//! API key and, when stored there, the new-api access token. Accounts in
 //! scope (root accounts with an open cycle, and accounts that already have a source)
 //! are identified by probing the upstream: `/api/status` with a positive
 //! `quota_per_unit` means new-api, a numeric `effective_rate_multiplier` from
@@ -21,93 +21,9 @@ use super::*;
 use futures_util::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 
-const COMPANION_PATH: &str = "/api/internal/v1/settlement/upstream-credentials";
 const IDENTITY_TTL: Duration = Duration::from_secs(6 * 3600);
 /// Accounts probed at the same time in one discovery round.
 const DISCOVERY_CONCURRENCY: usize = 4;
-
-/// Where to read upstream credentials from: `SETTLEMENT_COMPANION_URL` (the
-/// companion's root including its base path) and `SETTLEMENT_COMPANION_TOKEN`.
-#[derive(Clone)]
-pub struct Companion {
-    url: String,
-    token: String,
-}
-
-impl std::fmt::Debug for Companion {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Companion")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Plain HTTP is accepted only inside a private network: loopback or private
-/// addresses, or a single-label host such as a container name.
-fn private_host(url: &reqwest::Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    match host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<std::net::IpAddr>()
-    {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00,
-        Err(_) => !host.is_empty() && !host.contains('.'),
-    }
-}
-
-impl Companion {
-    pub fn new(url: &str, token: &str) -> Result<Self> {
-        let invalid_url = || {
-            Error::invalid(
-                "SETTLEMENT_COMPANION_URL 须为 HTTPS 地址（内网主机可用 HTTP），且不含登录凭据、查询参数",
-            )
-        };
-        let parsed = reqwest::Url::parse(url.trim()).map_err(|_| invalid_url())?;
-        if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && private_host(&parsed)))
-            || parsed.host_str().is_none_or(str::is_empty)
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-        {
-            return Err(invalid_url());
-        }
-        let token = token.trim();
-        if token.is_empty()
-            || token.len() > 4096
-            || token.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(Error::invalid("SETTLEMENT_COMPANION_TOKEN 无效"));
-        }
-        Ok(Self {
-            url: parsed.as_str().trim_end_matches('/').to_owned(),
-            token: token.to_owned(),
-        })
-    }
-
-    /// Both variables or neither; discovery stays off in read-only and test instances.
-    pub fn environment(test: bool, read_only: bool) -> Result<Option<Self>> {
-        let get = |key: &str| std::env::var(key).unwrap_or_default();
-        let (url, token) = (
-            get("SETTLEMENT_COMPANION_URL"),
-            get("SETTLEMENT_COMPANION_TOKEN"),
-        );
-        match (url.trim().is_empty(), token.trim().is_empty()) {
-            (true, true) => Ok(None),
-            (false, false) => {
-                let companion = Self::new(&url, &token)?;
-                Ok((!test && !read_only).then_some(companion))
-            }
-            _ => Err(Error::invalid(
-                "SETTLEMENT_COMPANION_URL 与 SETTLEMENT_COMPANION_TOKEN 须同时设置",
-            )),
-        }
-    }
-}
 
 /// Cached identification of one account.
 pub(crate) struct Identity {
@@ -117,7 +33,7 @@ pub(crate) struct Identity {
     checked: std::time::Instant,
 }
 
-/// Outcome of the latest companion request, for the operations page.
+/// Outcome of the latest credential listing, for the operations page.
 #[derive(Default)]
 pub(crate) struct CompanionState {
     last_attempt_at: Option<String>,
@@ -126,14 +42,7 @@ pub(crate) struct CompanionState {
     accounts: Option<usize>,
 }
 
-/// One API-key account as listed by the companion.
-struct Listed {
-    base_url: String,
-    api_key: String,
-    access_token: Option<String>,
-}
-
-fn fingerprint(listed: &Listed) -> [u8; 32] {
+fn fingerprint(listed: &UpstreamAccount) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(listed.api_key.as_bytes());
     hasher.update([0]);
@@ -159,29 +68,6 @@ fn inconclusive(result: &std::result::Result<Value, Code>) -> Option<Code> {
     }
 }
 
-fn parse_listing(body: &Value) -> std::result::Result<BTreeMap<i64, Listed>, Code> {
-    let accounts = body["accounts"].as_array().ok_or("bad_json")?;
-    let mut out = BTreeMap::new();
-    for account in accounts {
-        let (Some(id), Some(base_url), Some(api_key)) = (
-            integer(&account["account_id"]).filter(|id| *id > 0),
-            nonempty(&account["base_url"]),
-            nonempty(&account["api_key"]),
-        ) else {
-            continue;
-        };
-        out.insert(
-            id,
-            Listed {
-                base_url: base_url.to_owned(),
-                api_key: api_key.to_owned(),
-                access_token: nonempty(&account["access_token"]).map(str::to_owned),
-            },
-        );
-    }
-    Ok(out)
-}
-
 type ExistingSource = (
     String,
     String,
@@ -196,29 +82,25 @@ type ExistingSource = (
 );
 
 impl Upstream {
-    /// Run discovery with the configured companion; nothing to do without one.
+    /// Run discovery with the host's credential list; nothing to do without one.
     pub async fn discover_configured(&self, store: &Store) -> Result<()> {
-        match self.companion.clone() {
-            Some(companion) => self.discover(store, &companion).await.map(drop),
+        match &self.discovery {
+            Some(hooks) => self.discover(store, hooks.as_ref()).await.map(drop),
             None => Ok(()),
         }
     }
 
-    /// Read the companion's credential list and bring every in-scope account's
+    /// Read the host's credential list and bring every in-scope account's
     /// source up to date. Returns per-status counts.
-    pub async fn discover(&self, store: &Store, companion: &Companion) -> Result<Value> {
+    pub async fn discover(&self, store: &Store, hooks: &dyn Hooks) -> Result<Value> {
         let _running = self.discovering.lock().await;
         let started = time::now();
-        let listing = self
-            .send(
-                None,
-                self.client
-                    .get(format!("{}{COMPANION_PATH}", companion.url))
-                    .header("Accept", "application/json")
-                    .bearer_auth(&companion.token),
-            )
-            .await
-            .and_then(|body| parse_listing(&body));
+        let listing = hooks.upstream_accounts().await.map(|accounts| {
+            accounts
+                .into_iter()
+                .map(|account| (account.account_id, account))
+                .collect::<BTreeMap<_, _>>()
+        });
         {
             let mut state = self
                 .companion_state
@@ -301,7 +183,7 @@ impl Upstream {
     ) -> std::result::Result<Option<Kind>, Code> {
         let status = self
             .send(
-                Some(account_id),
+                account_id,
                 self.request(base_url, "/api/status", None, None),
             )
             .await;
@@ -313,7 +195,7 @@ impl Upstream {
         }
         let billing = self
             .send(
-                Some(account_id),
+                account_id,
                 self.request(base_url, "/v1/sub2api/billing", Some(key), None),
             )
             .await;
@@ -332,7 +214,7 @@ impl Upstream {
         &self,
         store: &Store,
         account_id: i64,
-        listed: &Listed,
+        listed: &UpstreamAccount,
     ) -> Result<Option<&'static str>> {
         let Ok(base_url) = normalize_base_url(&listed.base_url, self.allow_loopback) else {
             self.note(
@@ -475,7 +357,7 @@ impl Upstream {
         Ok(disabled)
     }
 
-    /// An in-scope account missing from the companion list (deleted, no longer an
+    /// An in-scope account missing from the host's list (deleted, no longer an
     /// API-key account, or without a usable address or key).
     async fn retire(&self, store: &Store, account_id: i64) -> Result<Option<&'static str>> {
         self.disable(store, account_id).await?;
@@ -515,7 +397,7 @@ impl Upstream {
         kind: Kind,
         base_url: &str,
         origin: Option<&str>,
-        listed: &Listed,
+        listed: &UpstreamAccount,
         fresh: bool,
     ) -> Result<()> {
         let now = time::now();
@@ -686,14 +568,14 @@ impl Upstream {
         Ok(())
     }
 
-    /// Companion reachability for the operations page.
+    /// The latest credential listing for the operations page.
     pub(crate) fn companion_status(&self) -> Value {
         let state = self
             .companion_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         json!({
-            "enabled": self.companion.is_some(),
+            "enabled": self.discovery.is_some(),
             "last_attempt_at": state.last_attempt_at,
             "last_success_at": state.last_success_at,
             "last_error_code": state.last_error_code,
@@ -860,54 +742,4 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
         }));
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn companion_addresses_allow_plain_http_only_inside_private_networks() {
-        for url in [
-            "https://example.invalid",
-            "https://example.invalid/ops/",
-            "http://sub2api-ops-companion:18081",
-            "http://127.0.0.1:18081/ops",
-            "http://10.0.0.5:18081",
-            "http://192.168.1.2",
-            "http://[::1]:18081",
-        ] {
-            assert!(Companion::new(url, "token-1").is_ok(), "{url}");
-        }
-        for url in [
-            "http://example.invalid",
-            "http://8.8.8.8",
-            "https://user:pass@example.invalid",
-            "https://example.invalid/?a=1",
-            "ftp://example.invalid",
-            "",
-        ] {
-            assert!(Companion::new(url, "token-1").is_err(), "{url}");
-        }
-        assert!(Companion::new("https://example.invalid", " ").is_err());
-        assert!(Companion::new("https://example.invalid", "a b").is_err());
-        let companion = Companion::new("https://example.invalid/ops/", "token-1").unwrap();
-        assert_eq!(companion.url, "https://example.invalid/ops");
-        assert!(!format!("{companion:?}").contains("token-1"));
-    }
-
-    #[test]
-    fn listings_skip_incomplete_accounts() {
-        let listed = parse_listing(&json!({"accounts": [
-            {"account_id": 1, "base_url": "https://example.invalid", "api_key": "sk-1", "access_token": null},
-            {"account_id": 2, "base_url": "", "api_key": "sk-2"},
-            {"account_id": 3, "base_url": "https://example.invalid", "api_key": "sk-3", "access_token": "nap-3"},
-            {"account_id": "x", "base_url": "https://example.invalid", "api_key": "sk-4"},
-        ]}))
-        .unwrap();
-        assert_eq!(listed.keys().copied().collect::<Vec<_>>(), [1, 3]);
-        assert!(listed[&1].access_token.is_none());
-        assert_eq!(listed[&3].access_token.as_deref(), Some("nap-3"));
-        assert_eq!(parse_listing(&json!({})).err(), Some("bad_json"));
-    }
 }

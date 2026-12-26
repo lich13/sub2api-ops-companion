@@ -4,7 +4,10 @@ use crate::{
     store::read_config,
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub const BUSINESS_TZ: chrono_tz::Tz = chrono_tz::Asia::Shanghai;
 
@@ -41,8 +44,8 @@ pub struct Settings {
     pub bark_valid: bool,
     pub base_url: String,
     pub verify_url: String,
-    /// Enables the internal settlement route; see `crate::settlement`.
-    pub settlement_token: Option<crate::settlement::Token>,
+    /// The embedded settlement service, when enabled.
+    pub settlement: Option<crate::settlement::Settings>,
 }
 
 const USAGE_CONCURRENCY: (&str, i64, i64, i64) = ("oauth_usage_refresh_concurrency", 4, 1, 16);
@@ -144,18 +147,42 @@ pub fn normalize_url(value: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
-fn env_map() -> BTreeMap<String, String> {
+pub(crate) fn env_map() -> BTreeMap<String, String> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
         .collect()
 }
 
+fn usage_path(env: &BTreeMap<String, String>) -> PathBuf {
+    env.get("USAGE_QUERY_STATE_PATH")
+        .filter(|v| !v.trim().is_empty())
+        .map_or("/data/usage-query-state.json", String::as_str)
+        .into()
+}
+
+/// The data directory a server started with `env` uses.
+pub(crate) fn data_dir(env: &BTreeMap<String, String>) -> PathBuf {
+    directory_of(&usage_path(env))
+}
+
+fn directory_of(path: &Path) -> PathBuf {
+    path.parent().unwrap_or(Path::new(".")).to_owned()
+}
+
 impl Settings {
     pub fn load() -> Result<Self> {
-        // `env_map` drops non-UTF-8 values; this one must not silently disable its route.
-        if std::env::var_os(crate::settlement::TOKEN_ENV).is_some_and(|v| v.to_str().is_none()) {
-            eprintln!("startup_diagnostic resource=settlement_token error_code=invalid_format");
-            return Err(Error::new(503, "结算服务令牌格式无效"));
+        // `env_map` drops non-UTF-8 values; these must not silently disable settlement.
+        for key in [
+            crate::settlement::SOURCE_ENV,
+            crate::settlement::ORIGIN_ENV,
+            crate::settlement::APP_ADMIN_ENV,
+        ] {
+            if std::env::var_os(key).is_some_and(|v| v.to_str().is_none()) {
+                eprintln!(
+                    "startup_diagnostic resource=settlement error_code=invalid_format variable={key}"
+                );
+                return Err(Error::new(503, "结算中心配置无效"));
+            }
         }
         Self::from_env(&env_map())
     }
@@ -272,13 +299,7 @@ impl Settings {
             eprintln!("startup_diagnostic resource=bark_config error_code=optional_config_invalid");
         }
         let bark = json!({"enabled":enabled,"device_key":key,"server_url":url});
-        let settlement_token = crate::settlement::Token::parse(
-            env.get(crate::settlement::TOKEN_ENV).map(String::as_str),
-        )
-        .inspect_err(|_| {
-            eprintln!("startup_diagnostic resource=settlement_token error_code=invalid_format");
-        })?;
-        Ok(Self {
+        let mut settings = Self {
             database_url: env
                 .get("DATABASE_URL")
                 .map(|v| v.trim())
@@ -298,7 +319,7 @@ impl Settings {
                     )
                 }),
             audit_path: get("AUDIT_PATH", "/data/audit.jsonl").into(),
-            usage_path: get("USAGE_QUERY_STATE_PATH", "/data/usage-query-state.json").into(),
+            usage_path: usage_path(env),
             oauth_path,
             bark_path,
             connection_path: get("SUB2API_CONFIG_PATH", "/data/sub2api-config.json").into(),
@@ -310,15 +331,22 @@ impl Settings {
             verify_url: get("SUB2API_VERIFY_BASE_URL", "")
                 .trim_end_matches('/')
                 .to_owned(),
-            settlement_token,
-        })
+            settlement: None,
+        };
+        // The address saved in the app wins, as for every other Sub2API request.
+        let connection = settings.connection_config().unwrap_or_default();
+        let sub2api_url = [&connection["verify_base_url"], &connection["base_url"]]
+            .into_iter()
+            .map(string)
+            .find(|url| !url.is_empty())
+            .unwrap_or("");
+        settings.settlement =
+            crate::settlement::Settings::from_env(env, &settings.data_dir(), sub2api_url)?;
+        Ok(settings)
     }
 
     pub fn data_dir(&self) -> PathBuf {
-        self.usage_path
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .to_owned()
+        directory_of(&self.usage_path)
     }
 
     pub fn connection_config(&self) -> Result<Value> {

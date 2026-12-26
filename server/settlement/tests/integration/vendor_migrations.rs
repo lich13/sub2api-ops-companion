@@ -20,7 +20,7 @@ const PUBLISHED_MIGRATION_CHECKSUMS: [&str; 7] = [
     "8c11465571dfeb251884247febafc2852b4a292364e496afe69393a9caebec54",
     "f6a9788b9fb5818fef31c4866aa8716d43f9d2ecd637c09129658a45c5efb53b",
 ];
-const CURRENT_MIGRATION_VERSION: i64 = 11;
+const CURRENT_MIGRATION_VERSION: i64 = 12;
 
 #[derive(Debug, PartialEq)]
 struct EstimatedCycle {
@@ -332,7 +332,7 @@ async fn published_v7_upgrade_preserves_estimated_rows_issued_snapshots_and_amou
         .expect("inspect v7 ledger");
     assert_eq!(inspection.schema_version, 7);
     assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
-    assert_eq!(inspection.pending, vec![8, 9, 10, 11]);
+    assert_eq!(inspection.pending, vec![8, 9, 10, 11, 12]);
 
     let store = Store::open(&ledger).await.expect("upgrade v7 ledger");
     store.close().await;
@@ -417,7 +417,7 @@ async fn published_v8_upgrade_to_manual_billing_preserves_history() {
         .expect("inspect v8 ledger");
     assert_eq!(inspection.schema_version, 8);
     assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
-    assert_eq!(inspection.pending, vec![9, 10, 11]);
+    assert_eq!(inspection.pending, vec![9, 10, 11, 12]);
 
     let store = Store::open(&ledger).await.expect("upgrade v8 ledger");
     store.close().await;
@@ -479,7 +479,7 @@ async fn published_v9_upgrade_adds_upstream_tables_without_touching_history() {
         .expect("inspect v9 ledger");
     assert_eq!(inspection.schema_version, 9);
     assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
-    assert_eq!(inspection.pending, vec![10, 11]);
+    assert_eq!(inspection.pending, vec![10, 11, 12]);
 
     let store = Store::open(&ledger).await.expect("upgrade v9 ledger");
     store.close().await;
@@ -519,9 +519,7 @@ async fn published_v9_upgrade_adds_upstream_tables_without_touching_history() {
     assert_eq!(migrations[9].0, 10);
     assert_eq!(migrations[10].0, 11);
 
-    let store = Store::open(&ledger)
-        .await
-        .expect("reopen upgraded v11 ledger");
+    let store = Store::open(&ledger).await.expect("reopen upgraded ledger");
     store.close().await;
     assert_eq!(migration_pairs(&ledger).await, migrations);
 }
@@ -578,7 +576,7 @@ async fn published_v10_upgrade_moves_access_tokens_and_adds_discovery_tables() {
         .expect("inspect v10 ledger");
     assert_eq!(inspection.schema_version, 10);
     assert_eq!(inspection.target_version, CURRENT_MIGRATION_VERSION);
-    assert_eq!(inspection.pending, vec![11]);
+    assert_eq!(inspection.pending, vec![11, 12]);
 
     let store = Store::open(&ledger).await.expect("upgrade v10 ledger");
     store.close().await;
@@ -658,9 +656,76 @@ async fn published_v10_upgrade_moves_access_tokens_and_adds_discovery_tables() {
     assert_eq!(&migrations[..10], before_migrations.as_slice());
     assert_eq!(migrations[10].0, 11);
 
+    let store = Store::open(&ledger).await.expect("reopen upgraded ledger");
+    store.close().await;
+    assert_eq!(migration_pairs(&ledger).await, migrations);
+}
+
+async fn create_published_v11_ledger(path: &Path) {
+    create_published_v10_ledger(path).await;
+    let mut db = connect(path).await;
+    let discovery_schema = migrations::UPSTREAM_AUTO_SCHEMA;
+    sqlx::raw_sql(discovery_schema)
+        .execute(&mut db)
+        .await
+        .expect("apply published discovery schema");
+    sqlx::query("INSERT INTO rust_schema_migrations(version,checksum,applied_at) VALUES(11,?,?)")
+        .bind(settlement::json::hash(discovery_schema.as_bytes()))
+        .bind("published-v0.1.115")
+        .execute(&mut db)
+        .await
+        .expect("record published v11 migration");
+    sqlx::query(
+        "INSERT INTO account_deletions(id,account_id,settlement_id,account_name,account_created_at,actor_id,session_id,status,created_at,updated_at) \
+         VALUES(7,100,900,'Fixture root 100','2024-12-01T00:00:00.000000+00:00',1,'fixture-session','queued','2026-12-18T00:00:00.000000+00:00','2026-12-18T00:00:00.000000+00:00')",
+    )
+    .execute(&mut db)
+    .await
+    .expect("seed a queued web deletion");
+    db.close().await.expect("close published v11 ledger");
+}
+
+#[tokio::test]
+async fn published_v11_upgrade_keeps_existing_deletions_as_web_tasks() {
+    let temporary = TempDir::new().unwrap();
+    let ledger = temporary.path().join("settlement.sqlite3");
+    create_published_v11_ledger(&ledger).await;
+    let before_settlements = settlement_snapshots(&ledger).await;
+    let before_migrations = migration_pairs(&ledger).await;
+    let inspection = migrations::inspect(&ledger)
+        .await
+        .expect("inspect v11 ledger");
+    assert_eq!(inspection.schema_version, 11);
+    assert_eq!(inspection.pending, vec![12]);
+
+    let store = Store::open(&ledger).await.expect("upgrade v11 ledger");
+    store.close().await;
+
+    assert_eq!(settlement_snapshots(&ledger).await, before_settlements);
+    assert_eq!(foreign_key_check(&ledger).await, 0);
+    let mut db = connect(&ledger).await;
+    let tasks: Vec<(i64, String, Option<String>, String)> =
+        sqlx::query_as("SELECT id,status,session_id,origin FROM account_deletions")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        tasks,
+        vec![(
+            7,
+            "queued".to_owned(),
+            Some("fixture-session".to_owned()),
+            "web".to_owned()
+        )]
+    );
+    db.close().await.unwrap();
+    let migrations = migration_pairs(&ledger).await;
+    assert_eq!(migrations.len(), CURRENT_MIGRATION_VERSION as usize);
+    assert_eq!(&migrations[..11], before_migrations.as_slice());
+
     let store = Store::open(&ledger)
         .await
-        .expect("reopen upgraded v11 ledger");
+        .expect("reopen upgraded v12 ledger");
     store.close().await;
     assert_eq!(migration_pairs(&ledger).await, migrations);
 }

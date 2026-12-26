@@ -3,7 +3,7 @@ use crate::{backup, json::hash, time};
 use serde::Serialize;
 
 const HISTORY: &str = "CREATE TABLE IF NOT EXISTS rust_schema_migrations(version INTEGER PRIMARY KEY,checksum TEXT NOT NULL,applied_at TEXT NOT NULL)";
-const LATEST: i64 = 11;
+const LATEST: i64 = 12;
 
 const SYNC_SCHEMA: &str = r#"CREATE TABLE IF NOT EXISTS rust_sync_state (
     id INTEGER PRIMARY KEY CHECK(id=1),
@@ -223,7 +223,7 @@ CREATE INDEX upstream_rate_span_time ON upstream_rate_spans(generation,start_at)
 ALTER TABLE cycles ADD COLUMN upstream_basis TEXT NOT NULL DEFAULT 'auto' CHECK(upstream_basis IN ('auto','local'));
 "#;
 
-/// Automatic upstream discovery: credentials from the companion service, new-api
+/// Automatic upstream discovery: credentials from Sub2Ops, new-api
 /// key-mode logs, sub2api daily rates and tool-call surcharges. Earlier new-api
 /// rows stored the access token as `credential`; it moves to `access_token`.
 pub const UPSTREAM_AUTO_SCHEMA: &str = r#"ALTER TABLE upstream_sources ADD COLUMN access_token TEXT;
@@ -257,6 +257,12 @@ CREATE TABLE upstream_discovery (
     checked_at TEXT,
     updated_at TEXT NOT NULL
 );
+"#;
+
+/// Settlement inside Sub2Ops. Append further statements for 0.2.0 here; the
+/// checksum is only frozen (see the tests) once the version is released.
+/// `account_deletions.origin` is the entry point that queued or retried a task.
+const EMBEDDED_SCHEMA: &str = r#"ALTER TABLE account_deletions ADD COLUMN origin TEXT NOT NULL DEFAULT 'web' CHECK(origin IN ('web','app'));
 "#;
 
 const INDEX_CONVERGENCE: &str = r#"
@@ -335,6 +341,7 @@ fn checksum(version: i64) -> String {
         9 => MANUAL_BILLING_SCHEMA,
         10 => UPSTREAM_SCHEMA,
         11 => UPSTREAM_AUTO_SCHEMA,
+        12 => EMBEDDED_SCHEMA,
         _ => "",
     };
     hash(bytes.as_bytes())
@@ -500,6 +507,9 @@ pub(super) async fn apply(db: &mut SqliteConnection) -> Result<()> {
                     .execute(&mut *db)
                     .await?;
             }
+            12 => {
+                sqlx::raw_sql(EMBEDDED_SCHEMA).execute(&mut *db).await?;
+            }
             _ => unreachable!(),
         }
         exec(
@@ -537,6 +547,7 @@ mod tests {
 
     #[test]
     fn inlined_migration_checksums_remain_byte_identical() {
+        // Released versions only.
         let expected = [
             "2f7d2bb503201536c4f0b51471b56dec24fa3e4a43eee98f777ef55e6f2ee176",
             "30d331e26fec4786252dbd5ba5353b477002a943ba971c3eb7765f2a36e46ac0",

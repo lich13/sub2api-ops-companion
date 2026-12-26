@@ -30,7 +30,6 @@ csv = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-mimalloc = { version = "0.1.52", features = ["secure"] }
 libsqlite3-sys = "0.39.1"
 
 [dev-dependencies]

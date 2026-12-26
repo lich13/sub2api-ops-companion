@@ -658,7 +658,7 @@ impl Service {
                         let stamp = time::now();
                         let jid = exec(
                             db,
-                            "INSERT INTO account_deletions(account_id,settlement_id,account_name,account_created_at,actor_id,session_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                            "INSERT INTO account_deletions(account_id,settlement_id,account_name,account_created_at,actor_id,session_id,origin,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
                             &[
                                 account["id"].clone(),
                                 json!(sid),
@@ -666,6 +666,7 @@ impl Service {
                                 account["created_at"].clone(),
                                 actor["id"].clone(),
                                 json!(session_id),
+                                json!(crate::deletions::origin(actor)),
                                 json!(stamp),
                                 json!(stamp),
                             ],
@@ -686,7 +687,7 @@ impl Service {
                             &[json!(jid)],
                         )
                         .await?;
-                        jobs.push(without(saved_job, &["session_id", "account_created_at"]));
+                        jobs.push(crate::deletions::public_job(saved_job));
                         audit(
                             db,
                             actor,

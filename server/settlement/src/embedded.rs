@@ -1,0 +1,219 @@
+//! The settlement service inside a host process (`sub2ops-server`): background
+//! jobs, the web routes and the API calls the host makes for the App.
+use crate::{
+    config::Config,
+    error::{Error, Result},
+    http::{App, Reply},
+};
+use futures_util::{FutureExt, future::BoxFuture};
+use serde_json::Value;
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use tokio::{sync::watch, task::JoinSet};
+
+/// What the settlement service asks of its host.
+pub trait Hooks: Send + Sync {
+    /// Every API Key account that has an upstream address and key, or a short
+    /// error code for the operations page.
+    fn upstream_accounts(
+        &self,
+    ) -> BoxFuture<'_, std::result::Result<Vec<UpstreamAccount>, &'static str>>;
+    /// Delete a Sub2API account for the App's administrator.
+    fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion>;
+}
+
+/// An API Key account with its effective upstream credentials.
+#[derive(Clone)]
+pub struct UpstreamAccount {
+    pub account_id: i64,
+    pub base_url: String,
+    pub api_key: String,
+    /// The saved new-api access token.
+    pub access_token: Option<String>,
+}
+
+/// Outcome of a deletion request. The source database decides either way; this
+/// tells what to record while it still lists the account.
+pub enum Deletion {
+    Confirmed,
+    /// The account was not deleted, for this reason.
+    Failed(String),
+    /// The request may have taken effect: the task waits for a later check.
+    Unknown,
+}
+
+/// One settlement API request made by the host for its App administrator.
+pub struct Call<'a> {
+    pub method: &'a str,
+    /// The API path without a leading slash, e.g. `cycles/12/bill-previews`.
+    pub path: &'a str,
+    /// The raw query string, without the `?`.
+    pub query: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    /// The JSON body of a write.
+    pub body: Option<Value>,
+}
+
+/// A running settlement service; see [`start`].
+pub struct Embedded {
+    pub app: App,
+    cancel: watch::Sender<bool>,
+    tasks: tokio::sync::Mutex<JoinSet<()>>,
+}
+
+async fn wait_stop(mut rx: watch::Receiver<bool>) {
+    let _ = rx.wait_for(|stopped| *stopped).await;
+}
+
+/// Open the ledger, check the source database, recover interrupted work and
+/// start the background jobs. The first full sync runs in the background, so
+/// the host can listen at once; `/settlement/healthz` reports when it is done.
+/// Without hooks there is no upstream discovery and no deletion for the App.
+pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embedded> {
+    let app = App::with_hooks(config, hooks).await?;
+    app.recover_deletions().await?;
+    app.reminders.recover(&app).await?;
+    let (cancel, cancelled) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    if app.config.background {
+        app.service.inventory.set_background_running(true);
+    }
+    for kind in [
+        "sync",
+        "accounts",
+        "deletions",
+        "reminders",
+        "upstream",
+        "discovery",
+    ] {
+        if kind == "reminders" && !app.reminders.enabled() {
+            continue;
+        }
+        if matches!(kind, "upstream" | "discovery") && (app.config.read_only || app.config.test) {
+            continue;
+        }
+        if kind == "discovery" && !app.service.upstream.discovers() {
+            continue;
+        }
+        // Without background jobs the ledger still gets its first full sync.
+        if !matches!(kind, "sync" | "deletions") && !app.config.background {
+            continue;
+        }
+        tasks.spawn(run(kind, app.clone(), cancelled.clone()));
+    }
+    Ok(Embedded {
+        app,
+        cancel,
+        tasks: tokio::sync::Mutex::new(tasks),
+    })
+}
+
+async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
+    if kind == "sync" {
+        // A full sync can take minutes; stopping it only rolls its transaction back.
+        tokio::select! {
+            _ = wait_stop(cancel.clone()) => return,
+            result = AssertUnwindSafe(app.service.sync(true)).catch_unwind() => {
+                if result.is_err() {
+                    tracing::error!(task = kind, status = "restarting");
+                }
+            }
+        }
+        if !app.config.background {
+            return;
+        }
+    }
+    let mut failures = 0;
+    loop {
+        if kind == "deletions" {
+            tokio::select! {
+                _ = wait_stop(cancel.clone()) => break,
+                _ = app.deletion_wake.notified() => {},
+                _ = tokio::time::sleep(Duration::from_secs(60)), if app.config.background => {},
+            }
+        }
+        let began = std::time::Instant::now();
+        let tick = AssertUnwindSafe(async {
+            match kind {
+                "sync" => app.service.sync(false).await,
+                "accounts" => {
+                    if app.service.inventory.refresh_background().await["error"].is_null() {
+                        Ok(())
+                    } else {
+                        Err(Error::unavailable())
+                    }
+                }
+                "reminders" => app.reminders.tick(&app).await,
+                "upstream" => app.service.upstream_tick().await,
+                "discovery" => app.service.upstream_discover().await,
+                _ => app.pending_deletions().await,
+            }
+        })
+        .catch_unwind()
+        .await;
+        let ok = matches!(tick, Ok(Ok(())));
+        if tick.is_err() {
+            tracing::error!(task = kind, status = "restarting");
+            if kind == "deletions"
+                && let Err(err) = app.recover_deletions().await
+            {
+                tracing::warn!(error = %err, "recover_deletions after panic failed");
+            }
+        }
+        failures = if ok { 0 } else { (failures + 1).min(4) };
+        tracing::debug!(
+            task = kind,
+            failures,
+            request_capacity = app.requests.available_permits(),
+            calculation_capacity = app.service.cpu.available_permits()
+        );
+        if kind != "deletions" {
+            let delay = match kind {
+                "sync" | "reminders" => 60 + failures * 5,
+                // Sources keep their own schedules and backoff.
+                "upstream" => 10,
+                // Upstream credentials are read at start-up and then every five
+                // minutes counted from each start (a long probing round does not
+                // push the next one back); a failed read is retried sooner.
+                "discovery" => {
+                    if failures == 0 {
+                        300_u64.saturating_sub(began.elapsed().as_secs()).max(1)
+                    } else {
+                        30 * failures
+                    }
+                }
+                _ => 5,
+            };
+            tokio::select! {
+                _ = wait_stop(cancel.clone()) => break,
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
+            }
+        }
+    }
+}
+
+impl Embedded {
+    /// The web app and its API under `/settlement/`, without `/metrics`. Serve
+    /// it with `ConnectInfo<SocketAddr>`: the sign-in limit counts client
+    /// addresses.
+    pub fn router(&self) -> axum::Router {
+        self.app.web_router()
+    }
+
+    /// Run one API request as the Sub2API administrator `admin_id`.
+    pub async fn call(&self, admin_id: i64, call: Call<'_>) -> Result<Reply> {
+        self.app.call(admin_id, call).await
+    }
+
+    /// Stop the background jobs, let running API requests finish, save the sync
+    /// state and release the ledger.
+    pub async fn shutdown(&self) {
+        self.cancel.send_replace(true);
+        let mut tasks = self.tasks.lock().await;
+        while let Some(result) = tasks.join_next().await {
+            if result.is_err() {
+                tracing::error!(task = "background", status = "stopped");
+            }
+        }
+        self.app.close().await;
+    }
+}

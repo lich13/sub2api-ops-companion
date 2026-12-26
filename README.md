@@ -46,7 +46,7 @@
 | 自动用卡机制 | [docs/automatic-credit.md](docs/automatic-credit.md) |
 | 账号测试与操作 | [docs/account-operations.md](docs/account-operations.md) |
 | Sub2API 宿主配置 | [docs/sub2api-config.md](docs/sub2api-config.md) |
-| 结算服务凭据接口 | [docs/settlement-credentials.md](docs/settlement-credentials.md) |
+| 结算中心 | [docs/settlement/deploy.md](docs/settlement/deploy.md) |
 | 升级与回退指南 | [UPGRADING.md](UPGRADING.md) |
 
 ---
@@ -101,7 +101,8 @@ docker compose up -d --build
 | `OAUTH_USAGE_REFRESH_CONCURRENCY` | 活跃额度查询并发数，默认 `4`。 |
 | `OAUTH_RECOVERY_TEST_CONCURRENCY` | 账号恢复测活并发数，默认 `2`。 |
 | `OAUTH_RECOVERY_TEST_MODEL_ID` | 恢复测活模型，默认 `gpt-5.6-luna`。 |
-| `SUB2OPS_SETTLEMENT_TOKEN` | 结算服务内部只读接口的 Bearer 令牌（32–256 位可见 ASCII），与结算服务的 `SETTLEMENT_COMPANION_TOKEN` 设为同一值；留空则接口不存在，格式不符时拒绝启动。见 [docs/settlement-credentials.md](docs/settlement-credentials.md)。 |
+| `SOURCE_DATABASE_URL` / `PUBLIC_ORIGIN` | 结算中心的只读数据库连接与主站来源地址；同时设置才启用，只设置一个时拒绝启动。其余 `SETTLEMENT_*` 见 [docs/settlement/deploy.md](docs/settlement/deploy.md)。 |
+| `SETTLEMENT_APP_ADMIN_ID` | App 结算操作所用的 Sub2API 管理员用户 ID；留空时只有网页可用。 |
 
 ---
 
@@ -119,6 +120,5 @@ API 路由和传输类型定义在 `server/protocol`。修改类型后运行 `sh
 ## 安全规范
 
 - **最小暴露面**：Companion 具备账号调度与配置写权限，切勿直接暴露于公网。请仅绑定回环地址或受控容器内网，并通过 TLS 反向代理向客户端提供服务。
-- **结算内部接口**：设置 `SUB2OPS_SETTLEMENT_TOKEN` 后，`/api/internal/v1/settlement/upstream-credentials` 向持有同一令牌的结算服务返回 API Key 账号的明文上游密钥；仅供同一容器网络访问，Nginx 片段不转发该路径，不要另行暴露。
 - **凭据文件权限**：服务端管理员 API Key 与 Bark Device Key 写入时强制设置文件及锁权限为 `0600`，密钥绝不进入 URL、日志、审计输出或前端回显；客户端各实例的管理员 API Key 在 macOS 端以 `0600` 权限独立保存在应用专属目录 `credentials.json` 中，在 Android 端保存在系统 Keystore 加密私有目录中。
 - **Bark SSRF 防护**：Bark HTTPS 目标严格拒绝非公网字面 IP（含 IPv4 映射及特殊进制写法），支持官方 `api.day.app` 与公网自建域名（保留本地测试所需的 HTTP loopback）。

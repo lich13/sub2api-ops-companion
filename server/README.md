@@ -21,6 +21,8 @@ server/target/release/sub2ops-server serve
 
 接口保持 `api_version=1`，0.1.84 及以后的客户端可继续连接；账号写操作统一经操作队列（`POST /accounts/{id}/operations` 与 `/account-operations/batch`）提交。`capabilities` 的 `implementation` 和 `build_revision` 用于核对实际服务；正式构建通过 `SUB2OPS_BUILD_REVISION` 注入提交。
 
+账本的离线命令为 `sub2ops-server settlement backup|migrate|rotate-session-key|upstream-import|verify-digests`，用法见 `--help`；数据目录与服务一致，不需要 `DATABASE_URL`。
+
 ## 验证
 
 Python 仅用于测试驱动，需要项目的 Python 测试依赖及 PostgreSQL 的 `initdb`／`pg_ctl`。测试使用回环模拟上游与临时数据库，不读取生产配置。

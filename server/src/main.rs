@@ -24,6 +24,13 @@ async fn run() -> Result<()> {
     if args.first().is_some_and(|s| s == "healthcheck") {
         return run_healthcheck(&args[1..]).await;
     }
+    if args.first().is_some_and(|s| s == "settlement") {
+        if let Err(error) = sub2ops_server::settlement::cli(&args[1..]).await {
+            eprintln!("{}", error.message);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.iter().any(|arg| arg == "--version") {
         println!(
             "Sub2Ops {} rust {}",
@@ -35,6 +42,11 @@ async fn run() -> Result<()> {
     if args.iter().any(|arg| arg == "--help") {
         println!("sub2ops-server [serve] [--host ADDRESS] [--port PORT]");
         println!("sub2ops-server healthcheck [--url URL] [--timeout SECONDS]");
+        println!("sub2ops-server settlement backup --output FILE");
+        println!("sub2ops-server settlement migrate [--check]");
+        println!("sub2ops-server settlement rotate-session-key --id KEY_ID");
+        println!("sub2ops-server settlement verify-digests LEDGER");
+        println!("sub2ops-server settlement upstream-import --account-id ID --file PATH [--utc-offset +08:00] [--covered-from TIME] [--covered-until TIME]");
         return Ok(());
     }
     let mut settings = Settings::load()?;
