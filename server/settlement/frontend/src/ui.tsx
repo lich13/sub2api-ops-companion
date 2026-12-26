@@ -208,6 +208,17 @@ function UpstreamFacts({ value }: { value: UpstreamSummary }) {
             </b>
           </span>
         )}
+        {!!value.attributed_count && (
+          <span title="本地失败但上游已计费的请求，按上游请求 ID 计入发起请求的使用者">
+            推定归属{" "}
+            <b>
+              {value.attributed_count} 条
+              {value.attributed_amount != null &&
+                ` · ${usd(value.attributed_amount)}`}
+              {value.attributed_applied === false && "（未采用）"}
+            </b>
+          </span>
+        )}
         {!!value.upstream_only_count && (
           <span>
             仅在上游（不计入）{" "}
@@ -348,6 +359,12 @@ export function Allocation({
   );
 }
 
+function attributedText(share: Share, upstream: UpstreamSummary) {
+  return Number(share.attributed_amount) > 0
+    ? `推定归属 ${usd(share.attributed_amount!)}${upstream.attributed_applied === false ? "（未采用）" : ""}`
+    : null;
+}
+
 function UpstreamRowDetail({
   share,
   upstream,
@@ -361,6 +378,7 @@ function UpstreamRowDetail({
   const local = Number(share.consumption);
   const tool = Number(share.tool_amount ?? 0);
   const toolCount = share.tool_count ?? 0;
+  const attributed = attributedText(share, upstream);
   // Tool-call fees are included in upstream_amount but are not part of the token multiplier.
   const weight =
     Number(share.upstream_amount ?? 0) +
@@ -377,6 +395,7 @@ function UpstreamRowDetail({
       {share.estimated_amount != null &&
         Number(share.estimated_amount) !== 0 &&
         ` · 估算 ${usd(share.estimated_amount)}`}
+      {attributed && ` · ${attributed}`}
       {local > 0 &&
         !pendingShare(share) &&
         ` · 等效倍率 ${ratio(weight / local)}`}
@@ -397,7 +416,8 @@ export function AllocationRows({
       pendingShare(a) ||
       a.amount_fen !== 0 ||
       Number(a.share) !== 0 ||
-      (!!upstream && Number(a.consumption) > 0),
+      (!!upstream &&
+        (Number(a.consumption) > 0 || Number(a.attributed_amount) > 0)),
   );
   if (!visible.length) return null;
   const detail = upstream && upstreamWeighted(upstream) ? upstream : undefined;
@@ -408,7 +428,16 @@ export function AllocationRows({
           <span>
             {a.user_name}
             {a.self_covered && <small className="self">自行承担</small>}
-            {detail && <UpstreamRowDetail share={a} upstream={detail} />}
+            {detail ? (
+              <UpstreamRowDetail share={a} upstream={detail} />
+            ) : (
+              upstream &&
+              attributedText(a, upstream) && (
+                <small className="upstream-detail">
+                  {attributedText(a, upstream)}
+                </small>
+              )
+            )}
           </span>
           <span>{sharePercent(a)}</span>
           <b className="amount">{shareMoney(a)}</b>

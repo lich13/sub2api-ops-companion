@@ -208,6 +208,54 @@ describe("Allocation with an upstream basis", () => {
     expect(dom.host!.textContent).not.toContain("未含退款");
   });
 
+  it("separates attributed failed requests from upstream-only records and marks unused ones", async () => {
+    const share = (userId: number, name: string, consumption: string, upstream: string, attributed: string, fen: number): Share => ({
+      user_id: userId, user_name: name, consumption, amount_fen: fen, share: String(fen / 10_000), self_covered: false,
+      upstream_amount: upstream, estimated_amount: "0", tool_amount: "0", tool_count: 0, attributed_amount: attributed,
+    });
+    const applied: Calculation = {
+      cycle,
+      end: "2026-12-18T00:00:00Z",
+      total_consumption: "4.00",
+      record_count: 1,
+      allocations: [
+        share(1, "Matched user", "4.00", "0.40", "0.10", 8_000),
+        share(2, "Failed user", "0", "0", "0.10", 2_000),
+      ],
+      upstream: {
+        kind: "new_api", label: "上游实扣", status: "ok", basis: "auto", covered_until: null, available: true,
+        matched_count: 1, upstream_only_count: 3, upstream_only_amount: "0.30",
+        attributed_count: 2, attributed_amount: "0.20", attributed_applied: true,
+      },
+    };
+    const details = () => Array.from(dom.host!.querySelectorAll(".upstream-detail")).map(el => el.textContent);
+
+    await dom.render(<Allocation value={applied} />);
+    let text = dom.host!.textContent ?? "";
+    expect(text).toContain("推定归属 2 条 · $0.20");
+    expect(text).toContain("仅在上游（不计入） 3 条 · $0.30");
+    expect(text).not.toContain("未采用");
+    expect(details()).toEqual([
+      "本地 $4.00 · 上游实扣 $0.40 · 推定归属 $0.10 · 等效倍率 0.1×",
+      "本地 $0.00 · 上游实扣 $0.00 · 推定归属 $0.10",
+    ]);
+
+    // The fallback to local consumption keeps the user and says the amount is unused.
+    await dom.render(
+      <Allocation
+        value={{
+          ...applied,
+          allocations: [share(1, "Local user", "4.00", "0", "0", 10_000), share(2, "Failed user", "0", "0", "0.20", 0)],
+          upstream: { ...applied.upstream!, status: "no_match", matched_count: 0, attributed_applied: false },
+        }}
+      />,
+    );
+    text = dom.host!.textContent ?? "";
+    expect(text).toContain("推定归属 2 条 · $0.20（未采用）");
+    expect(text).toContain("Failed user");
+    expect(details()).toEqual(["推定归属 $0.20（未采用）"]);
+  });
+
   it("renders a local-basis cycle of a CSV-only source with null auth and null tool/daily fields", async () => {
     const local: Calculation = {
       cycle: { ...cycle, upstream_basis: "local" },
