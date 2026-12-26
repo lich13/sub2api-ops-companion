@@ -227,7 +227,7 @@ public struct SettlementCyclesView: View {
         case .manageGroup:
             SettlementGroupDialogs.presentManager(
                 vendorId: cycle.vendor_id,
-                action: .edit,
+                action: .manage,
                 store: store,
                 settlement: settlement
             )
