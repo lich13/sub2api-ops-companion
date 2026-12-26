@@ -663,14 +663,7 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
         "db_query"
     );
     // Nothing is known about any account in scope yet.
-    for (row, account) in status_view["upstream_sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip([600, 700, 800, 900])
-    {
-        assert_eq!(*row, unused(account, "idle"));
-    }
+    assert_eq!(status_view["upstream_sources"], json!([]));
 
     *s.host.listing_error.lock().unwrap() = None;
     let counts = s.discover().await;
@@ -687,7 +680,8 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
             .iter()
             .map(|r| r["account_id"].as_i64().unwrap())
             .collect::<Vec<_>>(),
-        [600, 700, 800, 900]
+        // 700 is no API key account: it never has a source.
+        [600, 800, 900]
     );
     for row in sources {
         let mut keys: Vec<&str> = row
@@ -732,13 +726,12 @@ async fn discovery_identifies_upstreams_and_never_exposes_credentials() {
     assert!(found["daily_days"].is_null());
     assert!(found["generation"].is_i64());
     assert!(!found["checked_at"].is_null());
-    assert_eq!(sources[1], unused(700, "idle"));
-    let rated = &sources[2];
+    let rated = &sources[1];
     assert_eq!(rated["kind"], "sub2api_rate");
     assert_eq!(rated["auth"], "api_key");
     assert_eq!(rated["refunds_available"], false);
     assert_eq!(rated["daily_days"], 0);
-    let unsupported = &sources[3];
+    let unsupported = &sources[2];
     assert_eq!(unsupported["discovery"], "unsupported");
     assert!(unsupported["kind"].is_null() && unsupported["auth"].is_null());
     assert!(unsupported["generation"].is_null());

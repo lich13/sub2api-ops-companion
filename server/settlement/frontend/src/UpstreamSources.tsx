@@ -21,7 +21,6 @@ const discoveryNames: Record<string, string> = {
   error: "识别失败",
   unsupported: "不支持",
   disabled: "已停用",
-  idle: "暂无来源",
 };
 /** Error codes of the upstream reads, of discovery and of the credential listing. */
 const errorNames: Record<string, string> = {

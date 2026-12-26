@@ -65,7 +65,7 @@
 - 代次：只有来源类型或站点（协议、主机、端口）变化时开始新的抓取代次（`generation`），覆盖范围从周期起点重新开始，计算与导入只使用当前代次的记录，旧代次的记录、退款、倍率区段与每日倍率保留备查。更换密钥或令牌、在令牌模式与密钥模式之间切换都不换代次。换站点后同一个访问令牌不会用于新站点（见上文 `token_origin_changed`）。来源版本与代次取自同一递增序列，不会复用；抓取途中来源换代时，该次结果整批作废。
 - 停用：账号从列表中消失（被删除、不再是 API Key 账号或缺少地址与密钥）、地址无效，或重新识别为 `unsupported` 时停用来源，已抓取记录保留，相关周期回到本地消费比例；再次出现并识别成功时恢复同一代次。
 - 凭据只用会话密钥加密保存在账本中，在发请求时解密；更换时才重新加密。凭据不进入日志、审计、快照或接口响应。
-- `GET /operations/status` 的 `upstream_sources` 列出范围内的每个账号，`discovery` 为：
+- `GET /operations/status` 的 `upstream_sources` 列出范围内识别过的账号；OAuth 等没有上游地址的账号从不列出。`discovery` 为：
 
   | 取值 | 含义 | 来源 |
   | --- | --- | --- |
@@ -74,10 +74,9 @@
   | `error`（识别失败） | 最近一次识别失败，原因见 `discovery_error`。暂时性错误不影响已有来源；地址无效时来源已停用 | 可能启用 |
   | `unsupported`（不支持） | 上游不是 new-api 或 sub2api | 未启用 |
   | `disabled`（已停用） | 曾经识别过的账号已不在 Sub2Ops 列表中（`not_listed`） | 未启用 |
-  | `idle`（暂无来源） | 没有启用的来源，也没有错误：尚未识别，或不是 API Key 账号 | 未启用 |
 
   每项另含 `account_id`、`account_name`、`kind`、`auth`、`discovery_error`（如 `token_rejected:http_401`、`token_rejected:denied`、`token_origin_changed`）、`origin`、`generation`、`covered_from`、`covered_until`、`covered_all`、`last_success_at`、`last_error_code`（含 `daily:<错误码>`）、`latest_rate`、`latest_record_at`、`refunds_available`、`daily_days`（sub2api 已保存的每日倍率天数）与 `checked_at`。覆盖没有下限（密钥模式读到全部历史）时 `covered_all` 为 `true`、`covered_from` 为空。
-  - 来源未启用时不返回它以前的任何内容：`kind`、`auth`、`generation`、`covered_from`、`covered_until`、`last_success_at`、`last_error_code`、`latest_rate`、`latest_record_at`、`daily_days` 为空，`covered_all` 与 `refunds_available` 为 `false`。`origin` 与 `checked_at` 只在 `error`、`unsupported` 时给出最近一次识别的地址与时间（地址无效时 `origin` 为空），`disabled`、`idle` 时为空。
+  - 来源未启用时不返回它以前的任何内容：`kind`、`auth`、`generation`、`covered_from`、`covered_until`、`last_success_at`、`last_error_code`、`latest_rate`、`latest_record_at`、`daily_days` 为空，`covered_all` 与 `refunds_available` 为 `false`。`origin` 与 `checked_at` 只在 `error`、`unsupported` 时给出最近一次识别的地址与时间（地址无效时 `origin` 为空），`disabled` 时为空。
   - `upstream_companion` 是最近一轮自动识别读取凭据的时间、错误码与账号数。
   - 网页把 `ok`、`pending`、`error` 列为“使用中”，其余收在默认折叠的“未启用”；错误码显示为中文，未知的错误码显示原值。
 - App 发起的操作与网页共用管理员身份，审计记录的 `payload` 带 `"via": "app"`（网页操作没有这个字段）；CSV 导出的“内容”列同样包含，网页在操作人旁显示“经 App”。

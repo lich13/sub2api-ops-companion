@@ -36,8 +36,7 @@ export type UpstreamDiscovery =
   | "unsupported"
   | "error"
   | "pending"
-  | "disabled"
-  | "idle";
+  | "disabled";
 export type UpstreamBasis = "auto" | "local";
 export type UpstreamStatus =
   | "ok"

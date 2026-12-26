@@ -622,8 +622,9 @@ type CoverageValues = (
     i64,
 );
 
-/// Every account in scope with the state of its source. Only an enabled source
-/// contributes: nothing a disabled one read or reported is returned.
+/// Accounts in scope that discovery has an outcome for or that have an enabled
+/// source; an OAuth account has neither. Nothing a disabled source read or
+/// reported is returned.
 pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
     let rows = sqlx::query_as::<_, StatusValues>(
         "SELECT ids.value,a.name,d.status,d.error,d.origin,d.checked_at,s.kind,s.base_url,s.generation,s.auth, \
@@ -632,6 +633,7 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
          LEFT JOIN accounts a ON a.id=ids.value \
          LEFT JOIN upstream_discovery d ON d.account_id=ids.value \
          LEFT JOIN upstream_sources s ON s.account_id=ids.value AND s.enabled=1 \
+         WHERE d.account_id IS NOT NULL OR s.account_id IS NOT NULL \
          ORDER BY ids.value",
     )
     .bind(serde_json::to_string(&scope(db).await?)?)
@@ -710,12 +712,11 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             (true, _) if until.is_some() => "ok",
             (true, _) => "pending",
             (false, Some("unsupported")) => "unsupported",
-            (false, Some("disabled")) => "disabled",
-            (false, _) => "idle",
+            (false, _) => "disabled",
         };
         // Address and time of the latest identification, where there is one.
         let (origin, checked_at) = match state {
-            "disabled" | "idle" => (None, None),
+            "disabled" => (None, None),
             _ => (found_origin.or(source_origin), checked_at),
         };
         // The rate request's error first; a failing daily summary shows otherwise.
@@ -735,7 +736,7 @@ pub(crate) async fn status_list(db: &mut Db) -> Result<Vec<Value>> {
             "kind": kind.map(Kind::as_str),
             "auth": mode.map(Auth::as_str),
             "discovery": state,
-            "discovery_error": found_error.filter(|_| state != "idle"),
+            "discovery_error": found_error,
             "origin": origin,
             "generation": generation,
             "covered_from": from.filter(|_| !covered_all),

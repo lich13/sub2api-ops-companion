@@ -35,7 +35,7 @@ const source = (overrides: Partial<UpstreamSource>): UpstreamSource => ({
   account_name: null,
   kind: null,
   auth: null,
-  discovery: "idle",
+  discovery: "disabled",
   discovery_error: null,
   origin: null,
   generation: null,
@@ -223,7 +223,6 @@ describe("OperationStatus", () => {
       source({ account_id: 501, discovery: "error", discovery_error: "brand_new_code" }),
       source({ account_id: 500, account_name: "Other", discovery: "unsupported" }),
       source({ account_id: 503, account_name: "Gone", discovery: "disabled", discovery_error: "not_listed" }),
-      source({ account_id: 504, account_name: "Login" }),
     ]);
     const section = dom.host!.querySelector(".upstream-sources")!;
     expect(section.querySelector(".upstream-sources-head")?.textContent).toContain(
@@ -268,11 +267,10 @@ describe("OperationStatus", () => {
 
     const unused = section.querySelector<HTMLDetailsElement>("details.upstream-unused")!;
     expect(unused.open).toBe(false);
-    expect(unused.querySelector("summary")?.textContent).toBe("未启用 · 3 个");
+    expect(unused.querySelector("summary")?.textContent).toBe("未启用 · 2 个");
     expect(Array.from(unused.querySelectorAll("div"), (row) => row.textContent)).toEqual([
       "Other不支持",
       "Gone已停用 · 账号已删除或缺少可用的地址与密钥",
-      "Login暂无来源",
     ]);
     expect(unused.querySelector(".is-warning")).toBeNull();
 
