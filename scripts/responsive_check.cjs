@@ -1541,11 +1541,11 @@ async function settlementChecks(h) {
     return sheet;
   }
   /** The bar of a settlement sticks over its content, so a control is moved to the middle before it is used. */
-  async function press(root, name, kind) {
-    const button = root.getByRole("button", { name, exact: true });
-    await button.evaluate((element) => element.scrollIntoView({ block: "center" }));
-    await h.click(button, kind);
+  async function tap(control, kind) {
+    await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await h.click(control, kind);
   }
+  const press = (root, name, kind) => tap(root.getByRole("button", { name, exact: true }), kind);
   async function closed(sheet, name) {
     await press(sheet, name, "settlement-sheet-close");
     await sheet.waitFor({ state: "hidden" });
@@ -1581,7 +1581,7 @@ async function settlementChecks(h) {
   h.phase = "settlement/account-settlement";
   await press(account, "结算", "settlement-entry");
   let sheet = await opened("结算预览 · 1 项", "周期总消费");
-  await h.click(sheet.locator(".bill-panel > summary"), "settlement-bill-toggle");
+  await tap(sheet.locator(".bill-panel > summary"), "settlement-bill-toggle");
   const chosen = page.waitForEvent("filechooser");
   await press(sheet, "选择文件", "settlement-bill-file");
   await (await chosen).setFiles({ name: "usage-2026-10-claude-max.csv", mimeType: "text/csv", buffer: Buffer.from("time,model,cost\n") });
