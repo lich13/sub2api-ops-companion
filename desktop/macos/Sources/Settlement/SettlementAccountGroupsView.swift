@@ -137,12 +137,8 @@ public struct SettlementAccountGroupsView: View {
             .padding(.vertical, 10)
 
             if let warning = SettlementGroupRules.warning(item, accounts: accounts) {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle").font(DS.iconFont(11, weight: .medium))
-                    Text(warning).font(DS.fontCompact)
-                }
-                .foregroundStyle(DS.warn)
-                .padding(.horizontal, 14)
+                SettlementNotice(warning, tone: .warning)
+                    .padding(.horizontal, 14)
                 .padding(.bottom, 10)
             }
 
@@ -267,11 +263,7 @@ public struct SettlementAccountGroupsView: View {
         let rows = SettlementGroupRules.memberRows(item, accounts: accounts, totals: settlement.overview?.vendor_totals)
         return VStack(alignment: .leading, spacing: 0) {
             if let basis = SettlementGroupRules.basis(item, accounts: accounts) {
-                HStack(spacing: 14) {
-                    fact("分摊依据", SettlementGroupRules.basisLabel(basis.basis))
-                    fact("上游账单", item.period.map(SettlementGroupRules.hasSavedBasis) == true ? "已设账单依据" : "未导入")
-                    if let end = basis.bill_end { fact("账单截止", SettlementFormat.time(end)) }
-                }
+                SettlementFactsView(facts: SettlementGroupRules.basisFacts(basis, period: item.period))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
@@ -290,14 +282,6 @@ public struct SettlementAccountGroupsView: View {
         }
         .background(DS.surfaceSubtle)
         .overlay(alignment: .top) { Rectangle().fill(DS.hairline).frame(height: 1) }
-    }
-
-    private func fact(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label).font(DS.fontCompact).foregroundStyle(DS.muted)
-            Text(value).font(DS.fontCompactMedium).monospacedDigit().foregroundStyle(DS.ink)
-        }
-        .lineLimit(1)
     }
 
     private func memberColumns<Name: View, Cost: View, Personal: View, Consumption: View, Multiplier: View, Detail: View>(
@@ -405,20 +389,15 @@ public enum SettlementGroupDialogs {
         store: AppStore,
         settlement: SettlementStore
     ) {
-        let backdropGuard = ModalBackdropGuard()
-        store.presentWindowModal(onBackdrop: { backdropGuard.attemptDismiss(defaultClose: {}) }) {
-            // A late reply must not close a dialog that was opened after this one.
-            let token = store.windowModalToken
+        SettlementModal.present(store: store) { dismiss in
             SettlementGroupManagerSheet(
                 store: store,
                 settlement: settlement,
                 vendorId: vendorId,
                 entry: step,
                 shownVersion: version,
-                onClose: { store.dismissWindowModal(matching: token) }
+                onClose: dismiss
             )
-            .environment(\.modalBackdropGuard, backdropGuard)
-            .id(token)
         }
     }
 }

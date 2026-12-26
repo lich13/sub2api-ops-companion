@@ -47,7 +47,6 @@ enum SettlementGroupRules {
         openOnly: Bool
     ) -> [SettlementGroupItem] {
         let byId = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return vendors.compactMap { vendor in
             guard vendor.archived_at == nil else { return nil }
             let period = currentPeriod(vendor)
@@ -56,10 +55,8 @@ enum SettlementGroupRules {
             let members = (vendor.current_members ?? periodMembers(last)).filter {
                 !$0.isAccountDeleted && byId[$0.account_id]?.deleted != true
             }
-            if !query.isEmpty {
-                let names = members.map { byId[$0.account_id]?.name ?? $0.name }
-                guard ([vendor.name] + names).joined(separator: " ").lowercased().contains(query) else { return nil }
-            }
+            let names = members.map { byId[$0.account_id]?.name ?? $0.name }
+            guard SettlementSearch.matches(([vendor.name] + names).joined(separator: " "), query: query) else { return nil }
             return SettlementGroupItem(vendor: vendor, period: period, last: last, members: members)
         }
     }
@@ -136,6 +133,15 @@ enum SettlementGroupRules {
         }
     }
 
+    static func basisFacts(_ basis: SettlementVendorPeriod, period: SettlementVendorPeriod?) -> [SettlementFact] {
+        var facts = [
+            SettlementFact(label: "分摊依据", value: basisLabel(basis.basis)),
+            SettlementFact(label: "上游账单", value: period.map(hasSavedBasis) == true ? "已设账单依据" : "未导入"),
+        ]
+        if let end = basis.bill_end { facts.append(SettlementFact(label: "账单截止", value: SettlementFormat.time(end))) }
+        return facts
+    }
+
     static func hasSavedBasis(_ period: SettlementVendorPeriod) -> Bool {
         period.bill_import_id != nil || period.manual_basis != nil || period.manual_basis_id != nil
     }
@@ -152,10 +158,9 @@ enum SettlementGroupRules {
 
     /// Accounts that may join a group: not configured, still existing and without an open cycle.
     static func candidates(_ accounts: [SettlementAccount], query: String = "") -> [SettlementAccount] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return accounts.filter {
+        accounts.filter {
             $0.kind == "unconfigured" && !$0.deleted && $0.vendor_id == nil && $0.cycle?.status != "open"
-                && (query.isEmpty || "\($0.name) \($0.id)".lowercased().contains(query))
+                && SettlementSearch.matches("\($0.name) \($0.id)", query: query)
         }
     }
 

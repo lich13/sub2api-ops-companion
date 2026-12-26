@@ -12,8 +12,8 @@ struct SettlementManageTests {
         try JSONDecoder().decode(type, from: Data(json.utf8))
     }
 
-    private func fact(_ label: String, _ value: String, warns: Bool = false) -> SettlementManageFact {
-        SettlementManageFact(label: label, value: value, warns: warns)
+    private func fact(_ label: String, _ value: String, warns: Bool = false) -> SettlementFact {
+        SettlementFact(label: label, value: value, warns: warns)
     }
 
     /// Polls `condition` for up to three seconds.
@@ -119,7 +119,7 @@ struct SettlementManageTests {
     func nettingRequest() throws {
         let balances = try decode(SettlementNetBalanceList.self, SettlementFixtures.netBalances).balances
         let digest = "a74072bc37a877e903764208b30056f8a33d9f13a6dbaf60a8fe94214234c2bc"
-        #expect(SettlementOrdersView.paymentRequest(balances[0]) == SettlementManageRequest(
+        #expect(SettlementOrdersView.paymentRequest(balances[0]) == SettlementConfirmRequest(
             message: "当前用户 二 向 当前用户 十 转账 ¥3.00，结清双方 3 张订单",
             facts: [
                 fact("当前用户 二 应付 当前用户 十", "¥4.01"),
@@ -149,7 +149,7 @@ struct SettlementManageTests {
         var orders = try decode(SettlementOrderList.self, SettlementFixtures.orders).orders
         #expect(orders.map(SettlementOrdersView.canMarkPaid) == [false, true, false])
         let single = SettlementOrdersView.markPaidRequest(orderId: 9002, in: orders)
-        #expect(single == SettlementManageRequest(
+        #expect(single == SettlementConfirmRequest(
             message: "标记 1 张历史待处理订单已结清 ¥62.50",
             facts: [fact("成员乙 → 成员甲 · 示例账号 A · 订单 #9002", "¥62.50")],
             path: "/orders/9002/actions",
@@ -173,7 +173,7 @@ struct SettlementManageTests {
     @Test("Note and reference are optional and limited like on the server")
     func paymentMemo() {
         func error(_ note: Int, _ reference: Int) -> String? {
-            SettlementManageConfirmSheet.memoError(
+            SettlementConfirmSheet.memoError(
                 note: String(repeating: "注", count: note), reference: String(repeating: "x", count: reference)
             )
         }
@@ -182,8 +182,8 @@ struct SettlementManageTests {
         #expect(error(0, 129) == "转账凭证编号不能超过 128 个字符")
 
         let base: [String: JSONValue] = ["user_a": .int(2)]
-        #expect(SettlementManageConfirmSheet.body(base, note: "", reference: "") == .object(base))
-        #expect(SettlementManageConfirmSheet.body(base, note: "线下已转账", reference: "TX-1") == .object([
+        #expect(SettlementConfirmSheet.body(base, note: "", reference: "") == .object(base))
+        #expect(SettlementConfirmSheet.body(base, note: "线下已转账", reference: "TX-1") == .object([
             "user_a": .int(2), "note": .string("线下已转账"), "reference": .string("TX-1"),
         ]))
     }
@@ -225,7 +225,7 @@ struct SettlementManageTests {
         #expect(settlement.netBalances.first?.order_count == 3)
 
         let closed = OSAllocatedUnfairLock(initialState: false)
-        let sheet = SettlementManageConfirmSheet(
+        let sheet = SettlementConfirmSheet(
             store: store,
             settlement: settlement,
             title: "标记已结清",
@@ -253,74 +253,6 @@ struct SettlementManageTests {
         let digests = calls.withLock { $0.map { $0.body["digest"]?.stringValue?.prefix(8) } }
         #expect(digests == ["a74072bc", "b74072bc"])
         #expect(calls.withLock { $0.allSatisfy { $0.path == "/settlement/netting/payments" } })
-    }
-
-    // MARK: - Order detail
-
-    @Test("An order explains its split from the bill or the upstream records frozen with it")
-    func orderAllocation() throws {
-        var value = try decode(SettlementCalculation.self, SettlementFixtures.calculation)
-        #expect(SettlementOrderAllocation.amount(value) == "¥98.00")
-        #expect(SettlementOrderAllocation.cycleFacts(value) == [
-            fact("周期总消费", "$20.00"), fact("调用", "42"), fact("预估倍率", "4.90×"),
-        ])
-        #expect(SettlementOrderAllocation.billFacts(value) == [
-            fact("分摊方式", "上游扣费分摊"), fact("上游总扣费", "¥100.00"), fact("本次计费", "¥98.00"),
-            fact("已匹配", "40 条"), fact("未匹配", "2 条 · ¥2.00"),
-        ])
-        // A bill decides the split, so the upstream figures would not explain it.
-        #expect(SettlementOrderAllocation.upstream(value) == nil)
-
-        value.bill = nil
-        value.display?.settled = true
-        #expect(SettlementOrderAllocation.billFacts(value).isEmpty)
-        #expect(SettlementOrderAllocation.amount(value) == "¥100.00")
-        #expect(SettlementOrderAllocation.cycleFacts(value)[2].label == "结算倍率")
-        let upstream = try #require(SettlementOrderAllocation.upstream(value))
-        #expect(SettlementOrderAllocation.upstreamFacts(upstream) == [
-            fact("分摊依据", "上游甲"),
-            fact("上游状态", "部分按平均倍率估算"),
-            fact("上游覆盖至", "2026-03-01 08:00:00"),
-            fact("上游平均倍率", "0.5333×"),
-            fact("已匹配", "40 条 · 本地 $18.00 → 上游甲 $9.60"),
-            fact("未匹配本地（按平均倍率估算）", "2 条 · $2.00"),
-            fact("仅在上游（不计入）", "1 条 · $0.30"),
-            fact("工具调用", "2 笔，$0.10（计入发起人）"),
-            fact("上游退款", "$0.20"),
-        ])
-        #expect(SettlementOrderAllocation.upstreamNotes(upstream).isEmpty)
-        let shares = value.allocations
-        #expect(SettlementOrderAllocation.shareDetail(shares[0], upstream: upstream)
-            == "本地 $12.50 · 上游甲 $10.20（含工具调用 2 笔 $0.10） · 估算 $0.50 · 等效倍率 0.848×")
-        #expect(SettlementOrderAllocation.shareDetail(shares[1], upstream: upstream) == nil)
-        #expect(SettlementOrderAllocation.shareDetail(shares[0], upstream: nil) == nil)
-
-        // No upstream record matched: the split followed local consumption and says so.
-        var fallback = upstream
-        fallback.status = "no_match"
-        fallback.auth = "api_key"
-        #expect(SettlementOrderAllocation.upstreamFacts(fallback)[0] == fact("分摊依据", "本地消费比例"))
-        #expect(SettlementOrderAllocation.upstreamFacts(fallback)[1].warns)
-        #expect(SettlementOrderAllocation.upstreamNotes(fallback) == ["上游无覆盖，按本地消费比例分摊", "此来源只取得消耗记录，未含退款"])
-        #expect(SettlementOrderAllocation.shareDetail(shares[0], upstream: fallback) == nil)
-        fallback.basis = "local"
-        #expect(SettlementOrderAllocation.upstreamFacts(fallback)[0] == fact("分摊依据", "本地消费比例（已手动切换）"))
-        #expect(SettlementOrderAllocation.upstreamNotes(fallback).isEmpty)
-
-        value.allocation_pending = true
-        #expect(SettlementOrderAllocation.amount(value) == "待账单拆分")
-    }
-
-    @Test("Users without a part are hidden unless upstream refunded their consumption")
-    func visibleShares() throws {
-        let value = try decode(SettlementCalculation.self, SettlementFixtures.calculation)
-        var empty = value.allocations[1]
-        empty.user_id = 4
-        empty.amount_fen = 0
-        empty.share = "0"
-        let shares = value.allocations + [empty]
-        #expect(SettlementOrderAllocation.visibleShares(shares, upstream: nil).map(\.user_id) == [2, 10, 3])
-        #expect(SettlementOrderAllocation.visibleShares(shares, upstream: value.upstream).map(\.user_id) == [2, 10, 3, 4])
     }
 
     // MARK: - Audit log
@@ -410,7 +342,7 @@ struct SettlementManageTests {
         } == [true, true, true, false, false, false])
         #expect(!SettlementDeletionsView.inProgress([]))
 
-        #expect(SettlementDeletionsView.request(.retry, jobId: 5, in: jobs) == SettlementManageRequest(
+        #expect(SettlementDeletionsView.request(.retry, jobId: 5, in: jobs) == SettlementConfirmRequest(
             message: "重新删除账号「示例账号 F」？删除后无法恢复。",
             facts: [fact("账号编号", "#106"), fact("当前状态", "删除未完成")],
             path: "/account-deletions/5/retry",

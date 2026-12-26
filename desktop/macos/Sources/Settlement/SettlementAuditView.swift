@@ -75,8 +75,8 @@ public struct SettlementAuditView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             toolbar
-            if !filterError.isEmpty { SettlementManageNotice(text: filterError) }
-            if !exportError.isEmpty { SettlementManageNotice(text: exportError) }
+            if !filterError.isEmpty { SettlementNotice(filterError, tone: .error) }
+            if !exportError.isEmpty { SettlementNotice(exportError, tone: .error) }
             if let feed { rows(feed) }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -140,16 +140,11 @@ public struct SettlementAuditView: View {
     @ViewBuilder
     private func rows(_ feed: Feed) -> some View {
         if !feed.error.isEmpty {
-            HStack(spacing: 8) {
-                SettlementManageNotice(text: feed.error)
-                Button("重试") {
-                    Task { await feed.load(replace: feed.items.isEmpty, online: true) }
-                }
-                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!active || feed.loading)
+            SettlementRetryNotice(feed.error, disabled: !active || feed.loading) {
+                Task { await feed.load(replace: feed.items.isEmpty, online: true) }
             }
         }
-        SettlementManageList(
+        SettlementList(
             items: feed.items,
             emptyText: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无操作记录" : "数据暂不可用")
         ) { entryRow($0) }
@@ -163,7 +158,10 @@ public struct SettlementAuditView: View {
     }
 
     private func entryRow(_ entry: SettlementAuditEntry) -> some View {
-        let isExpanded = expanded.contains(entry.id)
+        let isExpanded = Binding(
+            get: { expanded.contains(entry.id) },
+            set: { if $0 { expanded.insert(entry.id) } else { expanded.remove(entry.id) } }
+        )
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(verbatim: SettlementAuditLabels.label(entry.action))
@@ -183,20 +181,9 @@ public struct SettlementAuditView: View {
                     .font(DS.fontCompact)
                     .monospacedDigit()
                     .foregroundStyle(DS.muted)
-                Button {
-                    if isExpanded { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("记录内容").font(DS.fontCompact)
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(DS.iconFont(10, weight: .semibold))
-                    }
-                    .foregroundStyle(DS.muted)
-                }
-                .buttonStyle(.linearPlain)
-                .accessibilityValue(isExpanded ? "已展开" : "已折叠")
+                SettlementDisclosureButton(title: "记录内容", expanded: isExpanded)
             }
-            if isExpanded {
+            if isExpanded.wrappedValue {
                 Text(verbatim: Self.payloadText(entry.payload))
                     .font(DS.fontMono11)
                     .foregroundStyle(DS.ink)

@@ -41,7 +41,7 @@ public struct SettlementAccountCostsView: View {
             let independent = SettlementAccountCosts.rows(accounts, query: "", filter: .all)
             let rows = SettlementAccountCosts.rows(accounts, query: query, filter: filter)
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(alerts, id: \.self) { SettlementCycleNotice($0, tone: .error) }
+                ForEach(alerts, id: \.self) { SettlementNotice($0, tone: .error) }
                 toolbar(
                     selected: SettlementAccountCosts.settleableCycleIds(independent).filter(ticked.contains),
                     visible: SettlementAccountCosts.settleableCycleIds(rows)
@@ -289,13 +289,14 @@ public struct SettlementAccountCostsView: View {
     }
 
     private func statusCell(_ status: SettlementAccountCosts.Status, detail: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Image(systemName: status.symbol).font(DS.iconFont(10, weight: .semibold))
-            Text(status.label).font(DS.fontCompactMedium).lineLimit(3)
-        }
-        .foregroundStyle(status.warning ? DS.warn : SettlementStatusLabel.tone(status.status))
+        SettlementStatusLabel(
+            status.status,
+            label: status.label,
+            symbol: status.symbol,
+            tone: status.warning ? DS.warn : nil
+        )
+        .lineLimit(3)
         .help(detail ?? status.label)
-        .accessibilityElement(children: .combine)
         .frame(width: width(5), alignment: .leading)
     }
 
@@ -371,7 +372,7 @@ public enum SettlementCycleDialogs {
         store: AppStore,
         settlement: SettlementStore
     ) {
-        SettlementCycleModal.present(
+        SettlementModal.present(
             cycle == nil ? "开周期" : "修改周期",
             needs: [.catalog, .overview, .accountState],
             store: store,
@@ -397,7 +398,7 @@ public enum SettlementCycleDialogs {
     ) {
         var needs: Set<SettlementStore.Resource> = [.catalog, .overview, .vendors, .accountState]
         if !expenseIds.isEmpty { needs.insert(.expenses) }
-        SettlementCycleModal.present("结算预览", needs: needs, store: store, settlement: settlement) { dismiss in
+        SettlementModal.present("结算预览", needs: needs, store: store, settlement: settlement) { dismiss in
             SettlementSettleSheet(
                 cycleIds: cycleIds,
                 expenseIds: expenseIds,
@@ -415,7 +416,7 @@ public enum SettlementCycleDialogs {
         store: AppStore,
         settlement: SettlementStore
     ) {
-        SettlementCycleModal.present(store: store) { dismiss in
+        SettlementModal.present(store: store) { dismiss in
             SettlementStartSheet(
                 cycle: cycle,
                 startLower: startLower,
@@ -428,8 +429,8 @@ public enum SettlementCycleDialogs {
 
     /// 分摊明细 of one cycle (`GET cycle`).
     public static func presentDetail(cycleId: Int, store: AppStore, settlement: SettlementStore) {
-        SettlementCycleModal.present(store: store) { dismiss in
-            SettlementCycleDetailSheet(store: store, cycleId: cycleId, settlement: settlement, dismiss: dismiss)
+        SettlementModal.present(store: store) { dismiss in
+            SettlementCycleDetailSheet(cycleId: cycleId, settlement: settlement, dismiss: dismiss)
         }
     }
 
@@ -448,8 +449,39 @@ public enum SettlementCycleDialogs {
                 return
             }
         }
-        SettlementCycleModal.present(store: store) { dismiss in
-            SettlementCycleVoidSheet(store: store, cycle: cycle, settlement: settlement, dismiss: dismiss)
+        SettlementModal.present(store: store) { dismiss in
+            SettlementConfirmSheet(
+                store: store,
+                settlement: settlement,
+                title: "作废结算",
+                confirmLabel: "确认作废",
+                destructive: true,
+                refreshing: settlement.ledgerResources,
+                doneMessage: "已作废",
+                request: { voidRequest(settlement.currentCycle(cycle.id) ?? cycle) },
+                onClose: dismiss
+            )
         }
+    }
+
+    /// Reopens a settled cycle; nil once it is no longer settled. The server refuses after any
+    /// of its orders was reported or paid.
+    nonisolated static func voidRequest(_ cycle: SettlementCycle) -> SettlementConfirmRequest? {
+        guard cycle.status == "settled", let settlementId = cycle.settlement_id else { return nil }
+        return SettlementConfirmRequest(
+            message: "作废「\(cycle.name)」本次结算，并恢复为待重算周期",
+            facts: [
+                SettlementFact(
+                    label: "周期",
+                    value: "\(SettlementFormat.time(cycle.start)) — \(SettlementFormat.time(cycle.end))"
+                ),
+                SettlementFact(
+                    label: "成本",
+                    value: SettlementFormat.money(cycle.billable_cost_fen ?? cycle.cost_fen)
+                ),
+            ],
+            path: SettlementPath.settlementVoid(settlementId),
+            body: [:]
+        )
     }
 }

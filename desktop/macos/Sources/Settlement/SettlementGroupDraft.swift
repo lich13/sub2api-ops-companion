@@ -12,18 +12,13 @@ struct SettlementGroupRequest: Equatable, Sendable {
 struct SettlementGroupDraft: Equatable, Sendable {
     typealias Action = SettlementGroupDialogs.Action
 
-    struct MemberVersion: Equatable, Sendable {
-        var cycleId: Int
-        var version: Int
-    }
-
     let action: Action
     var vendorId: Int?
     var vendorVersion: Int?
     var periodId: Int?
     /// Nil when added accounts join with the next period.
     var periodVersion: Int?
-    var members: [MemberVersion] = []
+    var members: [SettlementCycle] = []
 
     var name: String = ""
     var cost: String = "0.00"
@@ -60,7 +55,7 @@ struct SettlementGroupDraft: Equatable, Sendable {
         case .edit:
             draft.periodId = current?.id
             draft.periodVersion = current?.version
-            draft.members = versions(current)
+            draft.members = current?.members ?? []
             draft.savedStart = current?.start
             draft.start = SettlementFormat.inputTime(current?.start)
             draft.startMode = current?.start_mode ?? "exact"
@@ -74,13 +69,6 @@ struct SettlementGroupDraft: Equatable, Sendable {
             break
         }
         return draft
-    }
-
-    /// Starting modes the form offers; `date_estimate` only for a period that already has it.
-    static func startModes(current: String) -> [(value: String, label: String)] {
-        var modes = [(value: "exact", label: "精确时间"), (value: "minute_estimate", label: "按分钟估算")]
-        if current == "date_estimate" { modes.append((value: "date_estimate", label: "按日期估算")) }
-        return modes
     }
 
     /// The request this form becomes, or an error naming what is missing.
@@ -127,7 +115,7 @@ struct SettlementGroupDraft: Equatable, Sendable {
                 "creditor_id": .int(Int64(creditorId)),
                 "start": .string(try Self.instant(start, saved: savedStart)),
                 "start_mode": .string(startMode),
-                "members": Self.memberField(members),
+                "members": SettlementCycleRequests.groupMembers(members),
             ]))
         case .manage:
             throw Self.changed
@@ -149,14 +137,6 @@ struct SettlementGroupDraft: Equatable, Sendable {
         return .array(accountIds.sorted().map { .int(Int64($0)) })
     }
 
-    private static func versions(_ period: SettlementVendorPeriod?) -> [MemberVersion] {
-        (period?.members ?? []).map { MemberVersion(cycleId: $0.id, version: $0.version) }
-    }
-
-    private static func memberField(_ members: [MemberVersion]) -> JSONValue {
-        .array(members.map { .object(["cycle_id": .int(Int64($0.cycleId)), "version": .int(Int64($0.version))]) })
-    }
-
     /// Reads a time field, keeping the exact saved instant while its text is unchanged.
     static func instant(_ text: String, saved: String?) throws -> String {
         if let saved, text.trimmingCharacters(in: .whitespaces) == SettlementFormat.inputTime(saved) { return saved }
@@ -169,11 +149,11 @@ struct SettlementGroupDraft: Equatable, Sendable {
         SettlementGroupRequest(
             method: .post,
             path: SettlementPath.vendorPeriodStartConfirm(period.id),
-            body: .object([
-                "version": .int(Int64(period.version)),
-                "start": .string(try instant(start, saved: period.start)),
-                "members": memberField(versions(period)),
-            ])
+            body: SettlementCycleRequests.groupStartConfirm(
+                version: period.version,
+                start: try instant(start, saved: period.start),
+                members: period.members ?? []
+            )
         )
     }
 

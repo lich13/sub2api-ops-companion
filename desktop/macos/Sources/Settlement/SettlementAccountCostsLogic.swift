@@ -52,10 +52,9 @@ enum SettlementAccountCosts {
         query: String,
         filter: Filter
     ) -> [SettlementAccount] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return accounts.filter { account in
+        accounts.filter { account in
             guard account.vendor_id == nil, !account.deleted || isOpen(account) else { return false }
-            guard needle.isEmpty || "\(account.name) \(account.id)".lowercased().contains(needle) else { return false }
+            guard SettlementSearch.matches("\(account.name) \(account.id)", query: query) else { return false }
             switch filter {
             case .all: return true
             case .open: return isSettleable(account)

@@ -71,7 +71,7 @@ public struct SettlementCyclesView: View {
     nonisolated static func filtered(_ cycles: [SettlementCycle], query: String, filter: String) -> [SettlementCycle] {
         cycles.filter { cycle in
             (filter == "all" || cycle.status == filter)
-                && SettlementManageToolbar.matches(
+                && SettlementSearch.matches(
                     "\(cycle.name) \(cycle.vendor_period_name ?? "") \(cycle.creditor_name ?? "") \(cycle.id)",
                     query: query
                 )
@@ -107,14 +107,14 @@ public struct SettlementCyclesView: View {
             let rows = Self.filtered(cycles, query: query, filter: filter)
             let archived = Set(settlement.vendors.filter { $0.archived_at != nil }.map(\.id))
             VStack(alignment: .leading, spacing: 12) {
-                SettlementManageToolbar(
+                SettlementToolbar(
                     query: $query,
                     prompt: "搜索周期或账号",
                     filter: $filter,
                     filters: [("all", "全部周期"), ("open", "进行中"), ("settled", "已结算")],
-                    summary: "\(rows.count) 个周期"
+                    count: "\(rows.count) 个周期"
                 )
-                SettlementManageList(items: rows, emptyText: "暂无周期") {
+                SettlementList(items: rows, emptyText: "暂无周期") {
                     header
                 } row: { cycle in
                     row(cycle, actions: Self.actions(for: cycle, archivedVendorIds: archived))
@@ -199,7 +199,7 @@ public struct SettlementCyclesView: View {
 
     private static func variant(_ action: Action) -> LinearButtonStyle.Variant {
         switch action {
-        case .settle, .settleGroup: return .selectedGhost
+        case .settle, .settleGroup: return .secondary
         case .void, .voidGroup: return .danger
         case .detail, .manageGroup, .edit: return .ghost
         }

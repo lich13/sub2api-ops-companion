@@ -175,30 +175,6 @@ private struct GroupBillHost: View {
 
 // MARK: - Panels
 
-/// Label and value lines of a bill preview.
-private struct SettlementBillStat: View {
-    var label: String
-    var value: String
-
-    init(_ label: String, _ value: String) {
-        self.label = label
-        self.value = value
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(DS.muted)
-            Spacer(minLength: 8)
-            Text(value)
-                .fontWeight(.medium)
-                .foregroundStyle(DS.ink)
-                .multilineTextAlignment(.trailing)
-        }
-        .font(DS.fontCompact)
-        .monospacedDigit()
-    }
-}
-
 private struct SettlementBillFrame<Content: View>: View {
     var title: String
     var detail: String
@@ -225,7 +201,7 @@ private struct SettlementBillFileRow: View {
     var onError: @MainActor (String) -> Void
 
     var body: some View {
-        SettlementCycleField("CSV 文件") {
+        SettlementField("CSV 文件") {
             HStack(spacing: 10) {
                 Button("选择 CSV") { pick() }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
@@ -276,10 +252,10 @@ struct SettlementCycleBillPanel: View {
                 }
             }
             if estimated {
-                SettlementCycleNotice("成本待重新配置，请先修改成本", tone: .hint)
+                SettlementNotice("成本待重新配置，请先修改成本", tone: .hint)
             }
             HStack(alignment: .top, spacing: 12) {
-                SettlementCycleField("分摊方式") {
+                SettlementField("分摊方式") {
                     LinearSelect(
                         label: Self.modeLabel(model.mode),
                         accessibilityTitle: "分摊方式",
@@ -315,13 +291,13 @@ struct SettlementCycleBillPanel: View {
                 }
             }
             if !model.startConfirmed {
-                SettlementCycleNotice("请先确认周期起点后再匹配账单", tone: .hint)
+                SettlementNotice("请先确认周期起点后再匹配账单", tone: .hint)
             }
             if let preview = model.preview {
                 stats(preview, locked: locked)
             }
             if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
+                SettlementNotice(model.error, tone: .error)
             }
         }
     }
@@ -343,41 +319,34 @@ struct SettlementCycleBillPanel: View {
         let matchedOnly = preview.allocation_mode == "matched_only"
         let billable = preview.billable_cost_fen ?? preview.cost_fen
         VStack(alignment: .leading, spacing: 8) {
-            if let file = preview.file_name, !file.isEmpty { SettlementBillStat("文件", file) }
-            SettlementBillStat("上游总扣费", SettlementFormat.money(preview.cost_fen))
-            SettlementBillStat("本次计费", SettlementFormat.money(billable))
-            SettlementBillStat(
+            if let file = preview.file_name, !file.isEmpty { SettlementFactRow("文件", file) }
+            SettlementFactRow("上游总扣费", SettlementFormat.money(preview.cost_fen))
+            SettlementFactRow("本次计费", SettlementFormat.money(billable))
+            SettlementFactRow(
                 "已匹配",
                 "\(preview.matched_count) 条 · \(SettlementFormat.billedMoney(preview.matched_amount))"
             )
-            SettlementBillStat(
+            SettlementFactRow(
                 matchedOnly ? "未匹配不计费" : "未匹配",
                 "\(preview.unmatched_count) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))"
             )
             if preview.local_unmatched_count > 0 {
-                SettlementBillStat("本地未列入账单", "\(preview.local_unmatched_count) 条")
+                SettlementFactRow("本地未列入账单", "\(preview.local_unmatched_count) 条")
             }
             if preview.outside_count > 0 {
-                SettlementBillStat(
+                SettlementFactRow(
                     "范围外（已自动排除）",
                     "\(preview.outside_count) 条 · \(SettlementFormat.billedMoney(preview.outside_amount))"
                 )
             }
             if let warning = preview.coverage_warning {
-                SettlementCycleNotice(warning, tone: .warning)
+                SettlementNotice(warning, tone: .warning)
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text("上游账单分摊").font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
-                Spacer()
-                Text(SettlementFormat.money(billable))
-                    .font(DS.fontBodySemibold)
-                    .monospacedDigit()
-                    .foregroundStyle(DS.ink)
-            }
-            .padding(.top, 4)
+            Rectangle().fill(DS.hairline).frame(height: 1)
+            SettlementFactRow("上游账单分摊", SettlementFormat.money(billable), total: true)
             SettlementSharesView(shares: preview.allocations, upstream: nil)
             if !preview.can_confirm {
-                SettlementCycleNotice("请确认起点、消费覆盖及正金额计费依据", tone: .error)
+                SettlementNotice("请确认起点、消费覆盖及正金额计费依据", tone: .error)
             }
             HStack(spacing: 8) {
                 if preview.unmatched_count > 0 || preview.outside_count > 0 {
@@ -434,7 +403,7 @@ struct SettlementGroupBillPanel: View {
         ) {
             if !model.startConfirmed {
                 HStack(alignment: .bottom, spacing: 10) {
-                    SettlementCycleField("确认共同起点（北京时间）") {
+                    SettlementField("确认共同起点（北京时间）") {
                         TrimmedEntryField(
                             value: model.start,
                             prompt: "YYYY-MM-DD HH:mm:ss",
@@ -482,7 +451,7 @@ struct SettlementGroupBillPanel: View {
                 stats(preview, locked: locked)
             }
             if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
+                SettlementNotice(model.error, tone: .error)
             }
         }
     }
@@ -512,29 +481,29 @@ struct SettlementGroupBillPanel: View {
         let unmatched = preview.unmatched_count ?? 0
         let outside = preview.outside_count ?? 0
         VStack(alignment: .leading, spacing: 8) {
-            SettlementBillStat("组准确成本", SettlementFormat.money(preview.cost_fen))
-            SettlementBillStat("账单总额", preview.bill_total_fen.map { SettlementFormat.money($0) } ?? "未提供")
-            if let difference = Self.differenceText(preview) { SettlementBillStat("差额", difference) }
+            SettlementFactRow("组准确成本", SettlementFormat.money(preview.cost_fen))
+            SettlementFactRow("账单总额", preview.bill_total_fen.map { SettlementFormat.money($0) } ?? "未提供")
+            if let difference = Self.differenceText(preview) { SettlementFactRow("差额", difference) }
             if let manual = preview.manual_summary {
-                SettlementBillStat("手动补计权重", SettlementFormat.billedMoney(manual.amount))
+                SettlementFactRow("手动补计权重", SettlementFormat.billedMoney(manual.amount))
             }
-            SettlementBillStat("未匹配上游", "\(unmatched) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))")
+            SettlementFactRow("未匹配上游", "\(unmatched) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))")
             if outside > 0 {
-                SettlementBillStat(
+                SettlementFactRow(
                     "范围外（已自动排除）",
                     "\(outside) 条 · \(SettlementFormat.billedMoney(preview.outside_amount))"
                 )
             }
-            SettlementCycleNotice(Self.basisText(preview.basis), tone: .hint)
+            SettlementNotice(Self.basisText(preview.basis), tone: .hint)
             ForEach(Array((preview.coverage_warnings ?? []).enumerated()), id: \.offset) { _, warning in
-                SettlementCycleNotice(warning.warning, tone: .warning)
+                SettlementNotice(warning.warning, tone: .warning)
             }
             Rectangle().fill(DS.hairline).frame(height: 1)
             ForEach(preview.accounts) { account in
-                SettlementBillStat(account.name, SettlementFormat.money(account.amount_fen))
+                SettlementFactRow(account.name, SettlementFormat.money(account.amount_fen))
             }
             if !preview.can_confirm {
-                SettlementCycleNotice(
+                SettlementNotice(
                     preview.manual_basis == nil
                         ? "没有正金额匹配或本地消费依据，无法分摊"
                         : "请确认本地消费覆盖及正金额分摊依据",

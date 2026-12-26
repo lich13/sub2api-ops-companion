@@ -79,7 +79,7 @@ struct SettlementManualBillingEditor: View {
     var body: some View {
         let manual = model.manual
         VStack(alignment: .leading, spacing: 12) {
-            SettlementCycleField("账单来源") {
+            SettlementField("账单来源") {
                 LinearSelect(
                     label: Self.sourceLabel(manual.source),
                     accessibilityTitle: "账单来源",
@@ -92,7 +92,7 @@ struct SettlementManualBillingEditor: View {
                     }
                 )
             }
-            SettlementCycleField("补计倍率") {
+            SettlementField("补计倍率") {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(model.cycles) { cycle in
                         rateRow(cycle)
@@ -100,7 +100,7 @@ struct SettlementManualBillingEditor: View {
                 }
             }
             if !manual.isValid {
-                SettlementCycleNotice("倍率须为非负数，最多六位小数", tone: .error)
+                SettlementNotice("倍率须为非负数，最多六位小数", tone: .error)
             }
             if !model.ambiguous.isEmpty {
                 ambiguousRows

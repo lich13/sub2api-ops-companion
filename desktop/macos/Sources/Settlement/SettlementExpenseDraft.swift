@@ -169,11 +169,26 @@ enum SettlementExpenseRules {
     }
 
     static func filter(_ items: [SettlementExpenseCalculation], query: String) -> [SettlementExpenseCalculation] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return items }
-        return items.filter {
-            "\($0.expense.name) \($0.expense.id) \($0.creditor_name ?? "")".lowercased().contains(query)
+        items.filter {
+            SettlementSearch.matches("\($0.expense.name) \($0.expense.id) \($0.creditor_name ?? "")", query: query)
         }
+    }
+
+    /// Nil once the expense can no longer be voided.
+    static func voidRequest(expenseId: Int, in items: [SettlementExpenseCalculation]) -> SettlementConfirmRequest? {
+        guard let item = items.first(where: { $0.id == expenseId }), actions(item).contains(.void),
+              let settlementId = item.expense.settlement_id
+        else { return nil }
+        return SettlementConfirmRequest(
+            message: "作废「\(item.expense.name)」本次结算？已报已付或结清的账目无法作废。",
+            facts: [
+                SettlementFact(label: "金额", value: SettlementFormat.money(item.expense.cost_fen)),
+                SettlementFact(label: "垫付人", value: item.creditor_name ?? SettlementFormat.placeholder),
+                SettlementFact(label: "参与人", value: "\(item.allocations.count) 人"),
+            ],
+            path: SettlementPath.settlementVoid(settlementId),
+            body: [:]
+        )
     }
 
     /// Other loaded reads that change with a settlement; the visible tab re-reads its own on entry.

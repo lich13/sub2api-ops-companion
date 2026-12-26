@@ -23,39 +23,17 @@ public struct SettlementExpensesView: View {
 
     public var body: some View {
         SettlementResourceView(settlement: settlement, resources: Self.resources, active: active) {
-            let items = SettlementExpenseRules.filter(settlement.expenses, query: query)
-            HStack(spacing: 8) {
-                LinearSearchField(
-                    text: $query,
-                    prompt: "搜索固定费用",
-                    height: DS.controlHeightCompact,
-                    width: 240,
-                    compactFont: true
-                )
-                Spacer(minLength: 8)
+            SettlementToolbar(query: $query, prompt: "搜索固定费用") {
                 Button("新增固定费用") {
                     SettlementExpenseDialogs.presentForm(nil, store: store, settlement: settlement)
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
                 .disabled(!active)
             }
-
-            if items.isEmpty {
-                LinearEmptyState(
-                    icon: "doc.text",
-                    message: settlement.expenses.isEmpty ? "暂无固定费用" : "没有匹配的固定费用"
-                )
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        row(item)
-                        if index < items.count - 1 {
-                            Rectangle().fill(DS.hairline).frame(height: 1)
-                        }
-                    }
-                }
-                .linearSurface(.card)
-            }
+            SettlementList(
+                items: SettlementExpenseRules.filter(settlement.expenses, query: query),
+                emptyText: settlement.expenses.isEmpty ? "暂无固定费用" : "没有匹配的固定费用"
+            ) { row($0) }
         }
     }
 
@@ -96,8 +74,6 @@ public struct SettlementExpensesView: View {
             }
             .frame(width: 150, alignment: .trailing)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 
     @ViewBuilder
@@ -123,7 +99,7 @@ public struct SettlementExpensesView: View {
             .disabled(!active)
         case .void:
             Button("作废重算") { SettlementExpenseDialogs.presentVoid(item, store: store, settlement: settlement) }
-                .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
+                .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
                 .disabled(!active)
         }
     }

@@ -94,6 +94,15 @@ struct SettlementCycleDraft: Equatable {
         baseline = next
     }
 
+    /// Start modes a form offers. 按日期估算 stays available only where it is already used, and
+    /// only an account of its own can start with its earliest usage.
+    nonisolated static func startModes(current: String?, earliestUsage: Bool) -> [(value: String, label: String)] {
+        var modes = [(value: "exact", label: "精确时间"), (value: "minute_estimate", label: "按分钟估算")]
+        if current == "date_estimate" { modes.append((value: "date_estimate", label: "按日期估算")) }
+        if earliestUsage { modes.append((value: "earliest_usage", label: "从最早使用开始")) }
+        return modes
+    }
+
     nonisolated static func startText(_ raw: String, mode: String) -> String {
         switch mode {
         case "date_estimate": return String(raw.prefix(10))
@@ -168,12 +177,13 @@ struct SettlementCycleFormSheet: View {
     }
 
     var body: some View {
-        SettlementCycleSheet(
+        SettlementSheet(
             title: draft.title,
             subtitle: "\(draft.name) · #\(draft.accountId)",
             width: 500,
             busy: busy,
             dirty: draft.isDirty,
+            error: error,
             onClose: dismiss
         ) {
             if !draft.isUpgrade, draft.cycle == nil {
@@ -183,10 +193,10 @@ struct SettlementCycleFormSheet: View {
             }
             if draft.needsCost {
                 HStack(alignment: .top, spacing: 12) {
-                    SettlementCycleField("成本（元）") {
+                    SettlementField("成本（元）") {
                         LinearTextField(text: $draft.fields.cost, prompt: "0.00", disabled: busy)
                     }
-                    SettlementCycleField("垫付人") {
+                    SettlementField("垫付人") {
                         SettlementCreditorSelect(
                             selection: draft.fields.creditorId,
                             users: settlement.catalog?.users ?? [],
@@ -200,14 +210,7 @@ struct SettlementCycleFormSheet: View {
                     startFields
                 }
             }
-        } footer: {
-            if !error.isEmpty {
-                SettlementCycleNotice(error, tone: .error)
-            }
-            Spacer(minLength: 0)
-            Button("取消", action: dismiss)
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(busy)
+        } actions: {
             Button(busy ? "保存中…" : (draft.isUpgrade ? "升级付费" : "保存")) {
                 Task { await save() }
             }
@@ -219,27 +222,23 @@ struct SettlementCycleFormSheet: View {
     @ViewBuilder
     private var startFields: some View {
         let mode = draft.fields.startMode
-        SettlementCycleField("起点方式") {
+        SettlementField("起点方式") {
             LinearSelect(
-                label: Self.startModeLabel(mode),
+                selection: Binding(get: { mode }, set: { draft.setStartMode($0) }),
+                options: SettlementCycleDraft.startModes(current: draft.cycle?.start_mode, earliestUsage: true),
                 accessibilityTitle: "起点方式",
                 expandWidth: true,
-                disabled: busy || draft.isStartLocked,
-                entries: Self.startModes(current: draft.cycle?.start_mode).map { value in
-                    LinearMenuEntry(id: value, title: Self.startModeLabel(value), checked: value == mode) {
-                        draft.setStartMode(value)
-                    }
-                }
+                disabled: busy || draft.isStartLocked
             )
         }
         if mode == "earliest_usage" {
             let earliest = settlement.catalog?.accounts.first { $0.id == draft.accountId }?.earliest_usage_at
-            Text("最早已采集使用：\(SettlementFormat.time(earliest, empty: SettlementFormat.placeholder))")
-                .font(DS.fontCompact)
-                .monospacedDigit()
-                .foregroundStyle(DS.muted)
+            SettlementNotice(
+                "最早已采集使用 \(SettlementFormat.time(earliest, empty: SettlementFormat.placeholder))",
+                tone: .hint
+            )
         } else {
-            SettlementCycleField(mode == "date_estimate" ? "周期日期（北京时间）" : "周期开始（北京时间）") {
+            SettlementField(mode == "date_estimate" ? "周期日期（北京时间）" : "周期开始（北京时间）") {
                 LinearTextField(
                     text: $draft.fields.start,
                     prompt: Self.startPrompt(mode),
@@ -248,27 +247,8 @@ struct SettlementCycleFormSheet: View {
             }
         }
         if draft.isStartLocked {
-            Text("付费起点已锁定")
-                .font(DS.fontCompact)
-                .foregroundStyle(DS.muted)
+            SettlementNotice("付费起点已锁定", tone: .hint)
         }
-    }
-
-    nonisolated static func startModeLabel(_ mode: String) -> String {
-        switch mode {
-        case "exact": return "精确时间"
-        case "minute_estimate": return "按分钟估算"
-        case "date_estimate": return "按日期估算"
-        case "earliest_usage": return "从最早使用开始"
-        default: return mode
-        }
-    }
-
-    /// 按日期估算 stays available only to cycles that already use it.
-    nonisolated static func startModes(current: String?) -> [String] {
-        current == "date_estimate"
-            ? ["exact", "minute_estimate", "date_estimate", "earliest_usage"]
-            : ["exact", "minute_estimate", "earliest_usage"]
     }
 
     private static func startPrompt(_ mode: String) -> String {

@@ -95,19 +95,18 @@ struct SettlementGroupManagerSheet: View {
                 onClose: { leave(closing: true) }
             ) {
                 if !entered {
-                    LinearEmptyState(
-                        icon: loadError.isEmpty ? "doc.text.magnifyingglass" : "exclamationmark.triangle",
-                        message: loadError.isEmpty ? "正在读取…" : loadError,
-                        retryLabel: loadError.isEmpty ? nil : "重试",
-                        onRetry: { Task { await prepare() } }
+                    SettlementReadState(
+                        error: loadError,
+                        loading: loadError.isEmpty,
+                        retry: { Task { await prepare() } }
                     )
                 } else {
                     content.disabled(busy)
                     if !loadError.isEmpty {
-                        errorLine("账号组读取失败：\(loadError)")
+                        SettlementNotice("账号组读取失败：\(loadError)", tone: .error)
                     }
                 }
-                if !errorText.isEmpty { errorLine(errorText) }
+                if !errorText.isEmpty { SettlementNotice(errorText, tone: .error) }
             } footer: {
                 footer
             }
@@ -256,21 +255,6 @@ struct SettlementGroupManagerSheet: View {
         Button(busy ? busyLabel : label) { Task { await send(request) } }
             .buttonStyle(LinearButtonStyle(variant: danger ? .solidDanger : .primary))
             .disabled(busy || !online || !allowed)
-    }
-
-    private func errorLine(_ message: String) -> some View {
-        Text(message)
-            .font(DS.fontCompact)
-            .foregroundStyle(DS.bad)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func hint(_ message: String, tone: Color = DS.muted) -> some View {
-        Text(message)
-            .font(DS.fontCompact)
-            .monospacedDigit()
-            .foregroundStyle(tone)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Navigation and requests
@@ -477,7 +461,7 @@ struct SettlementGroupManagerSheet: View {
             .padding(.leading, 12)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
-            hint("当前成员：\(memberNames(vendor))")
+            SettlementNotice("当前成员：\(memberNames(vendor))", tone: .hint)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
             ForEach(vendor.periods) { item in
@@ -510,7 +494,7 @@ struct SettlementGroupManagerSheet: View {
                     .padding(.trailing, 8)
             }
             HStack(spacing: 2) {
-                hint(facts(item))
+                SettlementNotice(facts(item), tone: .hint)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if open {
@@ -563,27 +547,38 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func form(_ action: SettlementGroupDialogs.Action, vendor: SettlementVendor?) -> some View {
         if action == .create {
-            labeled("账号组名称") {
+            SettlementField("账号组名称") {
                 LinearTextField(text: $draft.name, prompt: "账号组名称")
             }
         }
         if action != .addMembers {
-            HStack(alignment: .top, spacing: 10) {
-                labeled(action == .renew ? "下期准确总成本（元）" : "本期准确总成本（元）") {
+            HStack(alignment: .top, spacing: 12) {
+                SettlementField(action == .renew ? "下期准确总成本（元）" : "本期准确总成本（元）") {
                     LinearTextField(text: $draft.cost, prompt: "0.00")
                 }
-                labeled("统一垫付人") { creditorSelect(vendor) }
+                SettlementField("统一垫付人") {
+                    let users = settlement.catalog?.users ?? []
+                    let saved = vendor?.periods.first { $0.creditor_id == baseline.creditorId }
+                    SettlementCreditorSelect(
+                        selection: draft.creditorId,
+                        users: users,
+                        recordedId: baseline.creditorId > 0 ? baseline.creditorId : nil,
+                        recordedName: saved?.creditor_name ?? vendor?.creditor_name
+                    ) { draft.creditorId = $0 }
+                    let error = settlement.error([.catalog])
+                    if users.isEmpty, !error.isEmpty { retryNotice(error, resources: [.catalog]) }
+                }
             }
         }
         if action == .create || action == .edit {
-            HStack(alignment: .top, spacing: 10) {
-                labeled("共同起点（北京时间）") {
+            HStack(alignment: .top, spacing: 12) {
+                SettlementField("共同起点（北京时间）") {
                     LinearTextField(text: $draft.start, prompt: "YYYY-MM-DD HH:mm:ss")
                 }
-                labeled("起点方式") {
+                SettlementField("起点方式") {
                     LinearSelect(
                         selection: $draft.startMode,
-                        options: SettlementGroupDraft.startModes(current: baseline.startMode),
+                        options: SettlementCycleDraft.startModes(current: baseline.startMode, earliestUsage: false),
                         accessibilityTitle: "起点方式",
                         expandWidth: true
                     )
@@ -592,113 +587,60 @@ struct SettlementGroupManagerSheet: View {
         }
         if action == .create || action == .addMembers { candidatePicker }
         if action == .addMembers, draft.periodVersion == nil {
-            hint("新增成员从下一期生效，已结算账期保持不变。")
+            SettlementNotice("新增成员从下一期生效，已结算账期保持不变。", tone: .hint)
         }
         if let editing = draft.periodId.flatMap({ id in vendor?.periods.first { $0.id == id } }) {
             if action == .edit {
-                hint(
-                    "组内账号：" + (editing.members ?? []).map {
-                        ($0.current_name ?? $0.name) + ($0.isAccountDeleted ? "（已删除，保留本期账务）" : "")
-                    }.joined(separator: "、")
-                )
+                let names = (editing.members ?? []).map {
+                    ($0.current_name ?? $0.name) + ($0.isAccountDeleted ? "（已删除，保留本期账务）" : "")
+                }
+                SettlementNotice("组内账号：" + names.joined(separator: "、"), tone: .hint)
             }
             if action == .edit || (action == .addMembers && draft.periodVersion != nil),
                SettlementGroupRules.hasSavedBasis(editing)
             {
-                hint("保存后需重新确认账单依据。", tone: DS.warn)
+                SettlementNotice("保存后需重新确认账单依据。", tone: .warning)
             }
-        }
-    }
-
-    private func labeled<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(DS.fontCompactMedium).foregroundStyle(DS.muted)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func creditorSelect(_ vendor: SettlementVendor?) -> some View {
-        let users = settlement.catalog?.users ?? []
-        var options = users.map { (id: $0.id, name: $0.name) }
-        // The saved creditor stays selectable after leaving the active users.
-        let saved = baseline.creditorId
-        if saved > 0, !users.contains(where: { $0.id == saved }) {
-            let name = vendor?.periods.first { $0.creditor_id == saved }?.creditor_name
-                ?? vendor?.creditor_name ?? "用户 #\(saved)"
-            options.insert((id: saved, name: "\(name)（历史用户）"), at: 0)
-        }
-        let current = options.first { $0.id == draft.creditorId }?.name
-        let error = settlement.error([.catalog])
-        return VStack(alignment: .leading, spacing: 4) {
-            LinearSelect(
-                label: current ?? "请选择垫付人",
-                accessibilityTitle: "统一垫付人",
-                expandWidth: true,
-                mutedLabel: current == nil,
-                entries: options.map { option in
-                    LinearMenuEntry(id: "\(option.id)", title: option.name, checked: option.id == draft.creditorId) {
-                        draft.creditorId = option.id
-                    }
-                }
-            )
-            if users.isEmpty, !error.isEmpty { retryLine(error, resources: [.catalog]) }
-        }
-    }
-
-    private func retryLine(_ error: String, resources: Set<SettlementStore.Resource>) -> some View {
-        HStack(spacing: 8) {
-            errorLine(error)
-            Button("重试") { Task { await settlement.refresh(resources) } }
-                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!online || settlement.isLoading(resources))
         }
     }
 
     private var candidatePicker: some View {
         let available = SettlementGroupRules.candidates(accounts, query: search)
-        let error = settlement.error([.overview])
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text("待配置账号 · 已选 \(draft.accountIds.count)")
-                    .font(DS.fontCompactMedium)
-                    .foregroundStyle(DS.muted)
-                Spacer()
-                Button("全选") { draft.accountIds.formUnion(available.map(\.id)) }
-                    .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                    .disabled(available.allSatisfy { draft.accountIds.contains($0.id) })
-                Button("清空") { draft.accountIds = [] }
-                    .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                    .disabled(draft.accountIds.isEmpty)
-            }
+        let error = settlement.hasLoaded([.overview]) ? "" : settlement.error([.overview])
+        return SettlementPicker(
+            "待配置账号",
+            picked: draft.accountIds.count,
+            allPicked: available.allSatisfy { draft.accountIds.contains($0.id) },
+            height: CGFloat(available.count) * 34,
+            onPickAll: { draft.accountIds.formUnion(available.map(\.id)) },
+            onClear: { draft.accountIds = [] }
+        ) {
             LinearSearchField(text: $search, prompt: "搜索待配置账号", height: DS.controlHeightCompact, compactFont: true)
-            if !settlement.hasLoaded([.overview]), !error.isEmpty {
-                retryLine(error, resources: [.overview])
+            if !error.isEmpty {
+                retryNotice(error, resources: [.overview])
             } else if available.isEmpty {
-                hint("暂无可选的待配置账号").padding(.vertical, 6)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(available) { account in
-                            HStack(spacing: 8) {
-                                LinearCheckbox(isChecked: draft.accountIds.contains(account.id), label: account.name) {
-                                    if draft.accountIds.remove(account.id) == nil { draft.accountIds.insert(account.id) }
-                                }
-                                Spacer(minLength: 8)
-                                Text("#\(account.id)")
-                                    .font(DS.fontPriorityMeta)
-                                    .monospacedDigit()
-                                    .foregroundStyle(DS.muted)
-                            }
-                            .frame(height: 30)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                }
-                .frame(height: min(CGFloat(available.count) * 30 + 8, 188))
-                .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
+                SettlementNotice("暂无可选的待配置账号", tone: .hint).padding(.vertical, 6)
             }
+        } rows: {
+            ForEach(available) { account in
+                HStack(spacing: 8) {
+                    LinearCheckbox(isChecked: draft.accountIds.contains(account.id), label: account.name) {
+                        if draft.accountIds.remove(account.id) == nil { draft.accountIds.insert(account.id) }
+                    }
+                    Spacer(minLength: 8)
+                    Text("#\(account.id)")
+                        .font(DS.fontPriorityMeta)
+                        .monospacedDigit()
+                        .foregroundStyle(DS.muted)
+                }
+                .frame(height: 34)
+            }
+        }
+    }
+
+    private func retryNotice(_ error: String, resources: Set<SettlementStore.Resource>) -> some View {
+        SettlementRetryNotice(error, disabled: !online || settlement.isLoading(resources)) {
+            Task { await settlement.refresh(resources) }
         }
     }
 
@@ -707,11 +649,11 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func startStep(_ target: SettlementVendorPeriod?) -> some View {
         if let target {
-            hint("当前估算 \(SettlementFormat.time(target.start)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))")
-            labeled("确认共同起点（北京时间）") {
+            SettlementNotice("当前估算 \(SettlementFormat.time(target.start)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))", tone: .hint)
+            SettlementField("确认共同起点（北京时间）") {
                 LinearTextField(text: $timeText, prompt: "YYYY-MM-DD HH:mm:ss")
             }
-            hint("起点对组内全部账号生效，确认后从该时间开始计入消费。")
+            SettlementNotice("起点对组内全部账号生效，确认后从该时间开始计入消费。", tone: .hint)
         }
         blockLine(SettlementGroupRules.startConfirmBlock(target))
     }
@@ -719,8 +661,8 @@ struct SettlementGroupManagerSheet: View {
     @ViewBuilder
     private func billStep(_ target: SettlementVendorPeriod?) -> some View {
         if let target {
-            hint("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))")
-            labeled("结束时间（北京时间）") {
+            SettlementNotice("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))", tone: .hint)
+            SettlementField("结束时间（北京时间）") {
                 LinearTextField(
                     text: $timeText,
                     prompt: "YYYY-MM-DD HH:mm:ss",
@@ -756,10 +698,10 @@ struct SettlementGroupManagerSheet: View {
                 .font(DS.fontBody)
                 .foregroundStyle(DS.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            hint("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))")
-            hint("已报已付或结清的账目无法作废。")
+            SettlementNotice("\(range(target)) · \(SettlementFormat.money(target.cost_fen)) · \(facts(target))", tone: .hint)
+            SettlementNotice("已报已付或结清的账目无法作废。", tone: .hint)
             if let shownVersion, shownVersion != target.version {
-                hint("账期已更新，请核对后再确认。", tone: DS.warn)
+                SettlementNotice("账期已更新，请核对后再确认。", tone: .warning)
             }
         }
         blockLine(SettlementGroupRules.voidBlock(target))
@@ -772,14 +714,14 @@ struct SettlementGroupManagerSheet: View {
                 .font(DS.fontBody)
                 .foregroundStyle(DS.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            hint("释放成员：\(memberNames(target))")
-            hint("上期总成本 \(SettlementFormat.money(target.periods.first?.cost_fen ?? target.cost_fen)) · 共 \(target.periods.count) 期账目")
+            SettlementNotice("释放成员：\(memberNames(target))", tone: .hint)
+            SettlementNotice("上期总成本 \(SettlementFormat.money(target.periods.first?.cost_fen ?? target.cost_fen)) · 共 \(target.periods.count) 期账目", tone: .hint)
         }
         blockLine(target.map { SettlementGroupRules.archiveBlock($0) } ?? "账号组状态已变化，请刷新重试")
     }
 
     @ViewBuilder
     private func blockLine(_ block: String?) -> some View {
-        if let block { hint(block, tone: DS.warn) }
+        if let block { SettlementNotice(block, tone: .warning) }
     }
 }

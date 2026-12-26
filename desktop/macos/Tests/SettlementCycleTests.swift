@@ -258,6 +258,17 @@ struct SettlementCycleTests {
         #expect(throws: RustBridgeError.self) { try form.request() }
     }
 
+    @Test("A form offers the start modes its record can use")
+    func startModes() {
+        func modes(_ current: String?, earliestUsage: Bool) -> [String] {
+            SettlementCycleDraft.startModes(current: current, earliestUsage: earliestUsage).map(\.value)
+        }
+        #expect(modes(nil, earliestUsage: true) == ["exact", "minute_estimate", "earliest_usage"])
+        #expect(modes("date_estimate", earliestUsage: true) == ["exact", "minute_estimate", "date_estimate", "earliest_usage"])
+        #expect(modes("exact", earliestUsage: false) == ["exact", "minute_estimate"])
+        #expect(modes("date_estimate", earliestUsage: false) == ["exact", "minute_estimate", "date_estimate"])
+    }
+
     @Test("Editing keeps the stored start instant, patches by version and leaves the cost source alone")
     func editBody() throws {
         let cycle = try Kit.cycle(replacing: ["2026-02-01T00:00:00.000000": "2026-02-01T00:00:00.123456"])
@@ -386,32 +397,58 @@ struct SettlementCycleTests {
 
     // MARK: - Allocation texts
 
-    @Test("Bill facts come from the calculation and name what was billed")
-    func billFacts() throws {
-        let calculation: SettlementCalculation = try Kit.decode(SettlementFixtures.calculation)
-        #expect(SettlementAllocationText.amount(calculation) == "¥98.00")
-        let facts = SettlementAllocationText.billFacts(calculation)
-        #expect(facts.map(\.label) == ["计费依据", "账单文件", "上游总扣费", "本次计费", "已匹配", "未匹配"])
-        #expect(facts.map(\.value) == ["上游扣费分摊", "usage.csv", "¥100.00", "¥98.00", "40 条", "2 条 · ¥2.00"])
-        #expect(SettlementAllocationText.upstream(of: calculation) == nil, "a bill replaces upstream records")
-        #expect(SettlementAllocationText.usageFacts(calculation).map(\.value) == ["$20.00", "42", "4.90×"])
+    private typealias Texts = SettlementAllocationText
+
+    private func lines(_ facts: [SettlementFact]) -> [String] { facts.map { "\($0.label) \($0.value)" } }
+
+    @Test("A split is explained by its bill, or else by the upstream records behind it")
+    func allocationFacts() throws {
+        var value: SettlementCalculation = try Kit.decode(SettlementFixtures.calculation)
+        #expect(Texts.amount(value) == "¥98.00")
+        #expect(lines(Texts.usageFacts(value)) == ["周期总消费 $20.00", "调用 42", "预估倍率 4.90×"])
+        #expect(lines(Texts.billFacts(value)) == [
+            "分摊方式 上游扣费分摊", "账单文件 usage.csv", "上游总扣费 ¥100.00", "本次计费 ¥98.00", "已匹配 40 条", "未匹配 2 条 · ¥2.00",
+        ])
+        #expect(Texts.upstream(of: value) == nil, "a bill replaces upstream records")
+
+        value.bill = nil
+        value.display?.settled = true
+        #expect(Texts.billFacts(value).isEmpty && Texts.amount(value) == "¥100.00")
+        #expect(Texts.usageFacts(value)[2].label == "结算倍率")
+        let upstream = try #require(Texts.upstream(of: value))
+        #expect(lines(Texts.upstreamFacts(upstream)) == [
+            "分摊依据 上游甲",
+            "上游状态 部分按平均倍率估算",
+            "上游覆盖至 2026-03-01 08:00:00",
+            "上游平均倍率 0.5333×",
+            "已匹配 40 条 · 本地 $18.00 → 上游甲 $9.60",
+            "未匹配本地（按平均倍率估算） 2 条 · $2.00",
+            "仅在上游（不计入） 1 条 · $0.30",
+            "工具调用 2 笔，$0.10（计入发起人）",
+            "上游退款 $0.20",
+        ])
+        #expect(Texts.upstreamNotices(upstream).isEmpty)
+        value.allocation_pending = true
+        #expect(Texts.amount(value) == "待账单拆分")
     }
 
-    @Test("Upstream facts and per-user detail explain the split")
-    func upstreamFacts() throws {
-        let upstream: SettlementUpstreamSummary = try Kit.decode(SettlementFixtures.upstream)
-        let facts = SettlementAllocationText.upstreamFacts(upstream)
-        #expect(facts.first?.value == "上游甲" && facts.first { $0.label == "上游平均倍率" }?.value == "0.5333×")
-        #expect(facts.first { $0.label == "已匹配" }?.value == "40 条 · 本地 $18.00 → 上游甲 $9.60")
-        #expect(facts.first { $0.label == "上游退款" }?.value == "$0.20")
+    @Test("Without usable upstream records the split follows local consumption and says so")
+    func allocationFallback() throws {
+        var upstream: SettlementUpstreamSummary = try Kit.decode(SettlementFixtures.upstream)
         let share: SettlementShare = try Kit.decode(SettlementFixtures.shareUpstream)
-        #expect(SettlementAllocationText.shareDetail(share, upstream: upstream)
+        #expect(Texts.shareDetail(share, upstream: upstream)
             == "本地 $12.50 · 上游甲 $10.20（含工具调用 2 笔 $0.10） · 估算 $0.50 · 等效倍率 0.848×")
-        var unmatched = upstream
-        unmatched.status = "no_match"
-        #expect(SettlementAllocationText.upstreamFacts(unmatched).first?.value == "本地消费比例")
-        #expect(SettlementAllocationText.upstreamNotices(unmatched) == ["上游无覆盖，按本地消费比例分摊"])
-        #expect(SettlementAllocationText.shareDetail(share, upstream: unmatched) == nil)
+        #expect(Texts.shareDetail(try Kit.decode(SettlementFixtures.shareSelf), upstream: upstream) == nil)
+        #expect(Texts.shareDetail(share, upstream: nil) == nil)
+
+        upstream.status = "no_match"
+        upstream.auth = "api_key"
+        #expect(Texts.upstreamFacts(upstream)[0].value == "本地消费比例" && Texts.upstreamFacts(upstream)[1].warns)
+        #expect(Texts.upstreamNotices(upstream) == ["上游无覆盖，按本地消费比例分摊", "此来源只取得消耗记录，未含退款"])
+        #expect(Texts.shareDetail(share, upstream: upstream) == nil)
+        upstream.basis = "local"
+        #expect(Texts.upstreamFacts(upstream)[0].value == "本地消费比例（已手动切换）")
+        #expect(Texts.upstreamNotices(upstream).isEmpty)
     }
 
     @Test("Users without anything to pay are hidden, pending ones are not")
@@ -421,8 +458,24 @@ struct SettlementCycleTests {
         )
         let pending: SettlementShare = try Kit.decode(SettlementFixtures.sharePending)
         let upstream: SettlementUpstreamSummary = try Kit.decode(SettlementFixtures.upstream)
-        #expect(SettlementAllocationText.visibleShares([zero, pending], upstream: nil) == [pending])
-        #expect(SettlementAllocationText.visibleShares([zero, pending], upstream: upstream) == [zero, pending])
+        #expect(Texts.visibleShares([zero, pending], upstream: nil) == [pending])
+        #expect(Texts.visibleShares([zero, pending], upstream: upstream) == [zero, pending])
+    }
+
+    // MARK: - Voiding
+
+    @Test("Only a settled cycle can be voided, with the figures it was settled with")
+    func voidRequest() throws {
+        var cycle = try Kit.cycle()
+        #expect(SettlementCycleDialogs.voidRequest(cycle) == nil)
+        cycle.status = "settled"
+        cycle.settlement_id = 501
+        cycle.end = "2026-03-01T00:00:00.000000+00:00"
+        cycle.billable_cost_fen = 9_800
+        let request = try #require(SettlementCycleDialogs.voidRequest(cycle))
+        #expect(request.message == "作废「示例账号 101」本次结算，并恢复为待重算周期")
+        #expect(lines(request.facts) == ["周期 2026-02-01 08:00:00 — 2026-03-01 08:00:00", "成本 ¥98.00"])
+        #expect(request.path == "/settlements/501/void" && request.body.isEmpty)
     }
 }
 }

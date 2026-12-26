@@ -267,8 +267,6 @@ struct SettlementGroupTests {
 
         let blocked = SettlementGroupDraft.editing(try settledVendor(), action: .edit, fallbackCreditor: 2)
         #expect(throws: RustBridgeError("当前没有开放账期，请使用整组续费入口")) { try blocked.request() }
-        #expect(SettlementGroupDraft.startModes(current: "exact").map(\.value) == ["exact", "minute_estimate"])
-        #expect(SettlementGroupDraft.startModes(current: "date_estimate").map(\.value) == ["exact", "minute_estimate", "date_estimate"])
     }
 
     @Test("Added members join the open period, or the next one when it is settled")

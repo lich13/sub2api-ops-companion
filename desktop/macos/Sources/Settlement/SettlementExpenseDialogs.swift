@@ -4,34 +4,32 @@ import SwiftUI
 @MainActor
 enum SettlementExpenseDialogs {
     static func presentForm(_ item: SettlementExpenseCalculation?, store: AppStore, settlement: SettlementStore) {
-        present(store: store) { close in
-            SettlementExpenseFormSheet(item: item, store: store, settlement: settlement, onClose: close)
+        SettlementModal.present(store: store) { dismiss in
+            SettlementExpenseFormSheet(item: item, store: store, settlement: settlement, onClose: dismiss)
         }
     }
 
     static func presentDetail(_ item: SettlementExpenseCalculation, store: AppStore) {
-        present(store: store) { close in
-            SettlementExpenseDetailSheet(item: item, onClose: close)
+        SettlementModal.present(store: store) { dismiss in
+            SettlementSheet(title: "固定费用明细", width: 680, closeLabel: "关闭", onClose: dismiss) {
+                SettlementSnapshotView(source: .expense(item))
+            }
         }
     }
 
     static func presentVoid(_ item: SettlementExpenseCalculation, store: AppStore, settlement: SettlementStore) {
-        present(store: store) { close in
-            SettlementExpenseVoidSheet(item: item, store: store, settlement: settlement, onClose: close)
-        }
-    }
-
-    private static func present<Content: View>(
-        store: AppStore,
-        @ViewBuilder content: (@escaping () -> Void) -> Content
-    ) {
-        let backdropGuard = ModalBackdropGuard()
-        store.presentWindowModal(onBackdrop: { backdropGuard.attemptDismiss(defaultClose: {}) }) {
-            // A late reply must not close a dialog that was opened after this one.
-            let token = store.windowModalToken
-            content { store.dismissWindowModal(matching: token) }
-                .environment(\.modalBackdropGuard, backdropGuard)
-                .id(token)
+        SettlementModal.present(store: store) { dismiss in
+            SettlementConfirmSheet(
+                store: store,
+                settlement: settlement,
+                title: "作废重算",
+                confirmLabel: "确认作废",
+                destructive: true,
+                refreshing: SettlementExpenseRules.voidResources(loaded: settlement.loaded),
+                doneMessage: "「\(item.expense.name)」已作废，可重新结算",
+                request: { SettlementExpenseRules.voidRequest(expenseId: item.id, in: settlement.expenses) },
+                onClose: dismiss
+            )
         }
     }
 }
@@ -53,89 +51,58 @@ struct SettlementExpenseFormSheet: View {
     @State private var conflict: Bool = false
     @State private var busy: Bool = false
     @State private var errorText: String = ""
-    @State private var confirmDiscard: Bool = false
 
     private var editing: Bool { item != nil }
-    private var isDirty: Bool { draft != baseline }
-
-    private func requestDismiss() {
-        switch LinearModalDismissPolicy.resolve(busy: busy, confirmDiscard: confirmDiscard, isDirty: isDirty) {
-        case .ignore: return
-        case .cancelConfirmOverlay: confirmDiscard = false
-        case .showConfirmOverlay: confirmDiscard = true
-        case .close: onClose()
-        }
-    }
 
     var body: some View {
         let users = SettlementExpenseDraft.users(catalog: settlement.catalog?.users ?? [], editing: source)
-        ZStack {
-            LinearModalCard(
-                title: editing ? "修改固定费用" : "新增固定费用",
-                width: 500,
-                closeDisabled: busy,
-                onClose: requestDismiss
-            ) {
-                if ready {
-                    form(users: users)
-                        .disabled(busy)
-                } else {
-                    let error = settlement.error([.catalog])
-                    LinearEmptyState(
-                        icon: error.isEmpty ? "doc.text.magnifyingglass" : "exclamationmark.triangle",
-                        message: error.isEmpty ? "正在读取…" : error,
-                        retryLabel: error.isEmpty ? nil : "重试",
-                        onRetry: { Task { await prepare() } }
-                    )
-                }
-                if !errorText.isEmpty {
-                    Text(errorText)
-                        .font(DS.fontCompact)
-                        .foregroundStyle(DS.bad)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } footer: {
-                Spacer()
-                Button("取消", action: requestDismiss)
+        SettlementSheet(
+            title: editing ? "修改固定费用" : "新增固定费用",
+            width: 500,
+            busy: busy,
+            dirty: draft != baseline,
+            error: errorText,
+            onClose: onClose
+        ) {
+            if ready {
+                form(users: users).disabled(busy)
+            } else {
+                let error = settlement.error([.catalog])
+                SettlementReadState(error: error, loading: error.isEmpty, retry: { Task { await prepare() } })
+            }
+        } actions: {
+            if conflict {
+                Button("加载最新配置", action: loadLatest)
                     .buttonStyle(LinearButtonStyle(variant: .secondary))
                     .disabled(busy)
-                if conflict {
-                    Button("加载最新配置", action: loadLatest)
-                        .buttonStyle(LinearButtonStyle(variant: .secondary))
-                        .disabled(busy)
-                }
-                Button(busy ? "保存中…" : "保存") { Task { await submit() } }
-                    .buttonStyle(LinearButtonStyle(variant: .primary))
-                    .disabled(busy || !ready || !store.state.online)
             }
-
-            if confirmDiscard {
-                LinearDiscardConfirmOverlay(onKeep: { confirmDiscard = false }, onDiscard: onClose)
-            }
+            Button(busy ? "保存中…" : "保存") { Task { await submit() } }
+                .buttonStyle(LinearButtonStyle(variant: .primary))
+                .disabled(busy || !ready || !store.state.online)
         }
-        .sub2opsDialogFocus(
-            canBackdropDismiss: !busy && !isDirty && !confirmDiscard,
-            onBackdrop: requestDismiss,
-            onEscape: requestDismiss
-        )
         .task { await prepare() }
     }
 
     @ViewBuilder
     private func form(users: [SettlementNamedRef]) -> some View {
-        labeled("名称") {
+        SettlementField("名称") {
             LinearTextField(text: $draft.name, prompt: "费用名称")
         }
-        HStack(spacing: 10) {
-            labeled("金额（元）") {
+        HStack(alignment: .top, spacing: 12) {
+            SettlementField("金额（元）") {
                 LinearTextField(text: $draft.cost, prompt: "0.00")
             }
-            labeled("日期") {
+            SettlementField("日期") {
                 LinearTextField(text: $draft.incurredOn, prompt: "YYYY-MM-DD")
             }
         }
-        labeled("垫付人") {
-            creditorSelect
+        SettlementField("垫付人") {
+            SettlementCreditorSelect(
+                selection: draft.creditorId,
+                users: settlement.catalog?.users ?? [],
+                recordedId: source?.expense.creditor_id,
+                recordedName: source?.creditor_name
+            ) { draft.creditorId = $0 }
         }
         participants(users)
         HStack(spacing: 10) {
@@ -157,61 +124,16 @@ struct SettlementExpenseFormSheet: View {
         }
     }
 
-    private func labeled<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(DS.fontCompactMedium).foregroundStyle(DS.muted)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var creditorSelect: some View {
-        let catalog = settlement.catalog?.users ?? []
-        var options = catalog.map { (id: $0.id, name: $0.name) }
-        // A creditor who is no longer an active user stays selectable on the expense that has them.
-        if let source, !catalog.contains(where: { $0.id == source.expense.creditor_id }) {
-            let name = source.creditor_name ?? "用户 #\(source.expense.creditor_id)"
-            options.insert((id: source.expense.creditor_id, name: "\(name)（历史用户）"), at: 0)
-        }
-        let current = options.first { $0.id == draft.creditorId }?.name
-        return LinearSelect(
-            label: current ?? "请选择垫付人",
-            accessibilityTitle: "垫付人",
-            expandWidth: true,
-            mutedLabel: current == nil,
-            entries: options.map { option in
-                LinearMenuEntry(id: "\(option.id)", title: option.name, checked: option.id == draft.creditorId) {
-                    draft.creditorId = option.id
-                }
-            }
-        )
-    }
-
     private func participants(_ users: [SettlementNamedRef]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text("参与人 · 已选 \(draft.members.count)")
-                    .font(DS.fontCompactMedium)
-                    .foregroundStyle(DS.muted)
-                Spacer()
-                Button("全选") { draft.selectAll(users) }
-                    .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                    .disabled(users.allSatisfy { draft.members[$0.id] != nil })
-                Button("清空") { draft.members = [:] }
-                    .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                    .disabled(draft.members.isEmpty)
-            }
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(users) { user in
-                        participantRow(user)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-            }
-            .frame(height: min(CGFloat(max(users.count, 1)) * 34 + 8, 178))
-            .linearSurface(.flat, radius: DS.cornerRadius, background: DS.surface)
+        SettlementPicker(
+            "参与人",
+            picked: draft.members.count,
+            allPicked: users.allSatisfy { draft.members[$0.id] != nil },
+            height: CGFloat(users.count) * 34,
+            onPickAll: { draft.selectAll(users) },
+            onClear: { draft.members = [:] }
+        ) {
+            ForEach(users) { participantRow($0) }
         }
     }
 
@@ -291,156 +213,6 @@ struct SettlementExpenseFormSheet: View {
                 conflict = true
                 errorText += "。数据已更新，请加载最新配置后重试"
             }
-        }
-    }
-}
-
-// MARK: - 明细
-
-struct SettlementExpenseDetailSheet: View {
-    let item: SettlementExpenseCalculation
-    let onClose: () -> Void
-
-    var body: some View {
-        let expense = item.expense
-        LinearModalCard(title: "固定费用明细", width: 480, onClose: onClose) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(expense.name)
-                        .font(DS.fontSectionTitle)
-                        .foregroundStyle(DS.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(expense.incurred_on)
-                        .font(DS.fontCompact)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.muted)
-                }
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(SettlementFormat.money(expense.cost_fen))
-                        .font(DS.fontSectionTitle)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.ink)
-                    SettlementStatusLabel(expense.status ?? "open")
-                }
-            }
-            Text(
-                "垫付人 \(item.creditor_name ?? SettlementFormat.placeholder) · "
-                    + "分摊方式 \(SettlementExpenseRules.modeLabel(expense.allocation_mode)) · \(item.allocations.count) 人参与"
-            )
-            .font(DS.fontCompact)
-            .foregroundStyle(DS.muted)
-
-            LinearBoundedScrollView(maxHeight: 300) {
-                VStack(spacing: 0) {
-                    ForEach(Array(item.allocations.enumerated()), id: \.element.id) { index, share in
-                        HStack(spacing: 8) {
-                            Text(share.user_name ?? "用户 #\(share.user_id)")
-                                .font(DS.fontBody)
-                                .foregroundStyle(DS.ink)
-                                .lineLimit(1)
-                            if share.self_covered {
-                                Text("自行承担").font(DS.fontPriorityMeta).foregroundStyle(DS.muted)
-                            }
-                            Spacer(minLength: 8)
-                            Text(SettlementFormat.sharePercent(share))
-                                .font(DS.fontCompact)
-                                .monospacedDigit()
-                                .foregroundStyle(DS.muted)
-                            Text(SettlementFormat.shareMoney(share))
-                                .font(DS.fontBodySemibold)
-                                .monospacedDigit()
-                                .foregroundStyle(DS.ink)
-                                .frame(minWidth: 90, alignment: .trailing)
-                        }
-                        .padding(.vertical, 8)
-                        if index < item.allocations.count - 1 {
-                            Rectangle().fill(DS.hairline).frame(height: 1)
-                        }
-                    }
-                }
-            }
-        } footer: {
-            Spacer()
-            Button("关闭", action: onClose)
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-        }
-        .sub2opsDialogFocus(onBackdrop: onClose, onEscape: onClose)
-    }
-}
-
-// MARK: - 作废
-
-struct SettlementExpenseVoidSheet: View {
-    let item: SettlementExpenseCalculation
-    @Bindable var store: AppStore
-    let settlement: SettlementStore
-    let onClose: () -> Void
-
-    @State private var busy: Bool = false
-    @State private var errorText: String = ""
-
-    /// The list entry as last read, so a conflict shows what the expense has become.
-    private var current: SettlementExpenseCalculation {
-        settlement.expenses.first { $0.id == item.id } ?? item
-    }
-
-    private func dismiss() {
-        if !busy { onClose() }
-    }
-
-    var body: some View {
-        let expense = current.expense
-        let allowed = SettlementExpenseRules.actions(current).contains(.void)
-        LinearModalCard(title: "作废重算", width: 440, closeDisabled: busy, onClose: dismiss) {
-            Text("作废「\(expense.name)」本次结算？已报已付或结清的账目无法作废。")
-                .font(DS.fontBody)
-                .foregroundStyle(DS.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(
-                "\(SettlementFormat.money(expense.cost_fen)) · 垫付人 \(current.creditor_name ?? SettlementFormat.placeholder) · "
-                    + "\(current.allocations.count) 人参与 · \(SettlementFormat.statusLabel(expense.status ?? "open"))"
-            )
-            .font(DS.fontCompactMedium)
-            .monospacedDigit()
-            .foregroundStyle(DS.muted)
-            if !errorText.isEmpty {
-                Text(errorText)
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.bad)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } footer: {
-            Spacer()
-            Button("取消", action: dismiss)
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(busy)
-            Button(busy ? "处理中…" : "确认作废") { Task { await submit() } }
-                .buttonStyle(LinearButtonStyle(variant: .solidDanger))
-                .disabled(busy || !allowed || !store.state.online)
-        }
-        .sub2opsDialogFocus(canBackdropDismiss: !busy, onBackdrop: dismiss, onEscape: dismiss)
-    }
-
-    private func submit() async {
-        guard !busy, store.state.online, let settlementId = current.expense.settlement_id else { return }
-        let connection = store.connectionKey
-        busy = true
-        errorText = ""
-        defer { busy = false }
-        do {
-            try await settlement.mutateVoid(
-                .post,
-                SettlementPath.settlementVoid(settlementId),
-                body: .object([:]),
-                refreshing: SettlementExpenseRules.voidResources(loaded: settlement.loaded)
-            )
-            guard store.connectionKey == connection else { return }
-            store.showToast("「\(item.expense.name)」已作废，可重新结算")
-            onClose()
-        } catch {
-            errorText = error.localizedDescription
-            if SettlementStore.isConflict(error) { errorText += "。数据已更新" }
         }
     }
 }
