@@ -5,11 +5,6 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.94"
 
-[workspace]
-members = ["xtask"]
-default-members = [".", "xtask"]
-resolver = "3"
-
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "signal"] }
@@ -42,11 +37,3 @@ libsqlite3-sys = "0.39.1"
 proptest = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["process"] }
-
-[profile.release]
-lto = true
-codegen-units = 1
-strip = "symbols"
-
-[profile.dev]
-debug = "line-tables-only"

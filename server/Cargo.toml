@@ -5,6 +5,13 @@ edition = "2021"
 rust-version = "1.99"
 publish = false
 
+[workspace]
+members = ["settlement", "settlement/xtask"]
+default-members = ["."]
+# Path dependencies stay outside the workspace: `cargo fmt` on the root manifest
+# formats every member, and vendor/lmfpd must remain byte-identical to upstream.
+exclude = ["protocol", "vendor/lmfpd"]
+
 [features]
 test-fixtures = []
 
