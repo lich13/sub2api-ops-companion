@@ -302,7 +302,7 @@ pub fn credit_message(event: &Value) -> (String, String) {
     if truthy(&event["degradation_confirmed"]) {
         lines.push("模型验证已判定降智，降智标记与停止调度均已确认".into());
         if truthy(&event["prediction"]) {
-            lines.push(format!("首组指纹推测：{}", safe(&event["prediction"], 120)));
+            lines.push(format!("指纹推测：{}", safe(&event["prediction"], 120)));
         }
     }
     if truthy(&event["model_id"]) {

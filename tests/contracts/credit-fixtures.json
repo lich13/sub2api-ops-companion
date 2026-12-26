@@ -124,7 +124,7 @@
       "account_ineligible": "账号资格或恢复设置已变化",
       "already_redeemed": "上游报告已兑换，本轮消费结果待确认",
       "auth_paused": "认证异常，等待凭据更新",
-      "bank_unavailable": "指纹库缺少判定目标",
+      "bank_unavailable": "指纹库缺少判定目标或处于兼容模式",
       "block_cleared": "本轮限流或耗尽已解除",
       "conflict": "Sub2API 自动用卡已开启，存在冲突",
       "consume_deadline": "已超过五分钟用卡窗口，未补执行",

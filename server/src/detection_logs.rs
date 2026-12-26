@@ -3,7 +3,7 @@ use crate::{
     compat::{datetime, integer, parse_datetime, string},
     error::{Error, Result},
     model_detection::Detection,
-    model_verdict::{is_downgrade, valid_report},
+    model_verdict::{compare_models, valid_report},
     security::safe_error,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -128,10 +128,10 @@ pub fn summary(job: &Value) -> Value {
         out["probability"] = probability(&report["probability"]);
         out["used_outputs"] = report["used_outputs"].as_u64().into();
         if !out["aggregate_downgrade"].is_boolean() {
-            out["aggregate_downgrade"] = is_downgrade(
+            out["aggregate_downgrade"] = (compare_models(
                 string(&job["requested_model"]),
                 string(&report["prediction"]),
-            )
+            ) == Some(true))
             .into();
         }
         out["analysis_available"] = true.into();
@@ -146,10 +146,10 @@ pub fn summary(job: &Value) -> Value {
         if !out["first_downgrade"].is_boolean() {
             out["first_downgrade"] = ((job["completion_reason"] == "automatic_degradation"
                 && job["automatic_disposition"]["basis"] != "aggregate")
-                || is_downgrade(
+                || compare_models(
                     string(&job["requested_model"]),
                     string(&job["first_group_prediction"]),
-                ))
+                ) == Some(true))
             .into();
         }
     }
@@ -174,12 +174,15 @@ pub fn summary(job: &Value) -> Value {
             "normal".into()
         };
     }
-    if crate::model_verdict::uses_unified_classify(job) {
-        let classification = if job["classification"].is_object() {
-            job["classification"].clone()
-        } else {
-            crate::model_verdict::classify(job)
-        };
+    // Jobs of the detector that was removed keep the outcome they ended with.
+    let classification = if job["classification"].is_object() {
+        job["classification"].clone()
+    } else if crate::model_verdict::is_lm(job) {
+        crate::model_verdict::classify(job)
+    } else {
+        Value::Null
+    };
+    if classification.is_object() {
         out["engine"] = job["engine"].clone();
         out["sample_count"] = job["planned_groups"].clone();
         if report.is_object() {
