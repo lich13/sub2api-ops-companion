@@ -121,6 +121,13 @@ public enum SettlementFormat {
         return BeijingTime.formatBeijingDateTime(date, includeSeconds: precision == .second)
     }
 
+    /// `开始 — 结束`, or `开始 起` while the period is open. A wrapped line breaks between the two times only.
+    public static func period(_ start: String?, _ end: String?) -> String {
+        func unbroken(_ raw: String?) -> String { time(raw).replacingOccurrences(of: " ", with: "\u{A0}") }
+        guard let end else { return "\(unbroken(start))\u{A0}起" }
+        return "\(unbroken(start))\u{A0}— \(unbroken(end))"
+    }
+
     /// Seeds a time text field with Beijing local time.
     public static func inputTime(_ raw: String?) -> String {
         guard let date = BeijingTime.parseISO(raw) else { return "" }

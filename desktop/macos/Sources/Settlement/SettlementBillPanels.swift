@@ -1,203 +1,10 @@
 import SwiftUI
 
-/// 账单导入: upload a bill CSV for a cycle or an account-group period, preview the match,
-/// add manual billing for local requests the bill does not cover, export the unmatched rows
-/// and confirm. Embedded by the account-group dialogs; the settle dialog shows the same panels
-/// around models of its own, which it needs to know about unconfirmed drafts.
-/// Web reference: the bill panel in `SettleForm.tsx`, `VendorBillPanel.tsx` and `ManualBilling.tsx`.
-public struct SettlementBillImportView: View {
-    public enum Target: Sendable, Equatable {
-        case cycle(SettlementCycle)
-        case vendorPeriod(SettlementVendorPeriod)
-    }
-
-    @Bindable public var store: AppStore
-    public var settlement: SettlementStore
-    public var target: Target
-    /// End of the period being settled, as a UTC instant.
-    public var end: String
-    /// Called after a bill was confirmed, once the affected resources were re-read.
-    public var onConfirmed: @MainActor () -> Void
-
-    public init(
-        store: AppStore,
-        settlement: SettlementStore,
-        target: Target,
-        end: String,
-        onConfirmed: @escaping @MainActor () -> Void
-    ) {
-        self.store = store
-        self.settlement = settlement
-        self.target = target
-        self.end = end
-        self.onConfirmed = onConfirmed
-    }
-
-    public var body: some View {
-        switch target {
-        case .cycle(let cycle):
-            CycleBillHost(
-                store: store, settlement: settlement, cycle: cycle, end: end, onConfirmed: onConfirmed
-            )
-            .id(cycle.id)
-        case .vendorPeriod(let period):
-            GroupBillHost(
-                store: store, settlement: settlement, period: period, end: end, onConfirmed: onConfirmed
-            )
-            .id(period.id)
-        }
-    }
-
-    /// An empty `end` is an end time that is not entered yet.
-    fileprivate static func instant(_ end: String) -> String? { end.isEmpty ? nil : end }
-}
-
-/// The live bill models of standalone panels. `LinearBoundedScrollView` builds its content twice
-/// and swaps the copies once it outgrows the dialog; sharing the model keeps the picked file and
-/// the preview across that swap. The views own the models, this only finds them again.
-@MainActor
-private enum SettlementBillModelShare {
-    private final class Weak {
-        weak var model: AnyObject?
-        init(_ model: AnyObject) { self.model = model }
-    }
-
-    private static var live: [String: Weak] = [:]
-
-    static func model<Model: AnyObject>(
-        _ key: String,
-        of settlement: SettlementStore,
-        make: () -> Model
-    ) -> Model {
-        live = live.filter { $0.value.model != nil }
-        let key = "\(ObjectIdentifier(settlement).hashValue):\(key)"
-        if let known = live[key]?.model as? Model { return known }
-        let model = make()
-        live[key] = Weak(model)
-        return model
-    }
-}
-
-private struct CycleBillHost: View {
-    var store: AppStore
-    var settlement: SettlementStore
-    var cycle: SettlementCycle
-    var end: String
-    var onConfirmed: @MainActor () -> Void
-    @State private var model: SettlementCycleBillModel
-
-    init(
-        store: AppStore,
-        settlement: SettlementStore,
-        cycle: SettlementCycle,
-        end: String,
-        onConfirmed: @escaping @MainActor () -> Void
-    ) {
-        self.store = store
-        self.settlement = settlement
-        self.cycle = cycle
-        self.end = end
-        self.onConfirmed = onConfirmed
-        _model = State(initialValue: SettlementBillModelShare.model("cycle-\(cycle.id)", of: settlement) {
-            SettlementCycleBillModel(
-                cycle: cycle,
-                calculation: nil,
-                end: SettlementBillImportView.instant(end),
-                settlement: settlement
-            )
-        })
-    }
-
-    /// The caller may still hold the cycle as it was when the dialog opened.
-    private var current: SettlementCycle {
-        guard let live = settlement.currentCycle(cycle.id), live.version > cycle.version else { return cycle }
-        return live
-    }
-
-    var body: some View {
-        SettlementCycleBillPanel(model: model, disabled: !store.state.online) { onConfirmed() }
-            .onChange(of: current, initial: true) { sync() }
-            .onChange(of: end) { sync() }
-    }
-
-    private func sync() {
-        model.sync(cycle: current, calculation: nil, end: SettlementBillImportView.instant(end))
-    }
-}
-
-private struct GroupBillHost: View {
-    var store: AppStore
-    var settlement: SettlementStore
-    var period: SettlementVendorPeriod
-    var end: String
-    var onConfirmed: @MainActor () -> Void
-    @State private var model: SettlementGroupBillModel
-
-    init(
-        store: AppStore,
-        settlement: SettlementStore,
-        period: SettlementVendorPeriod,
-        end: String,
-        onConfirmed: @escaping @MainActor () -> Void
-    ) {
-        self.store = store
-        self.settlement = settlement
-        self.period = period
-        self.end = end
-        self.onConfirmed = onConfirmed
-        _model = State(initialValue: SettlementBillModelShare.model("period-\(period.id)", of: settlement) {
-            SettlementGroupBillModel(
-                period: period,
-                cycles: period.members ?? [],
-                end: SettlementBillImportView.instant(end),
-                settlement: settlement
-            )
-        })
-    }
-
-    private var current: SettlementVendorPeriod {
-        let live = settlement.vendors.flatMap(\.periods).first { $0.id == period.id }
-        guard let live, live.version > period.version || period.members == nil else { return period }
-        return live
-    }
-
-    var body: some View {
-        SettlementGroupBillPanel(model: model, disabled: !store.state.online) { onConfirmed() }
-            .onChange(of: current, initial: true) { sync() }
-            .onChange(of: end) { sync() }
-    }
-
-    private func sync() {
-        let period = current
-        model.sync(period: period, cycles: period.members ?? [], end: SettlementBillImportView.instant(end))
-    }
-}
-
-// MARK: - Panels
-
-/// Label and value lines of a bill preview.
-private struct SettlementBillStat: View {
-    var label: String
-    var value: String
-
-    init(_ label: String, _ value: String) {
-        self.label = label
-        self.value = value
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(DS.muted)
-            Spacer(minLength: 8)
-            Text(value)
-                .fontWeight(.medium)
-                .foregroundStyle(DS.ink)
-                .multilineTextAlignment(.trailing)
-        }
-        .font(DS.fontCompact)
-        .monospacedDigit()
-    }
-}
+// The bill panels of the settle and account-group dialogs: pick a bill CSV for a cycle or an
+// account-group period, preview the match, add manual billing for local requests the bill does not
+// cover, export the unmatched rows and confirm. The dialogs own the models, so they know about
+// unconfirmed drafts.
+// Web reference: the bill panel in `SettleForm.tsx`, `VendorBillPanel.tsx` and `ManualBilling.tsx`.
 
 private struct SettlementBillFrame<Content: View>: View {
     var title: String
@@ -225,7 +32,7 @@ private struct SettlementBillFileRow: View {
     var onError: @MainActor (String) -> Void
 
     var body: some View {
-        SettlementCycleField("CSV 文件") {
+        SettlementField("CSV 文件") {
             HStack(spacing: 10) {
                 Button("选择 CSV") { pick() }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
@@ -276,10 +83,10 @@ struct SettlementCycleBillPanel: View {
                 }
             }
             if estimated {
-                SettlementCycleNotice("成本待重新配置，请先修改成本", tone: .hint)
+                SettlementNotice("成本待重新配置，请先修改成本", tone: .hint)
             }
             HStack(alignment: .top, spacing: 12) {
-                SettlementCycleField("分摊方式") {
+                SettlementField("分摊方式") {
                     LinearSelect(
                         label: Self.modeLabel(model.mode),
                         accessibilityTitle: "分摊方式",
@@ -315,13 +122,13 @@ struct SettlementCycleBillPanel: View {
                 }
             }
             if !model.startConfirmed {
-                SettlementCycleNotice("请先确认周期起点后再匹配账单", tone: .hint)
+                SettlementNotice("请先确认周期起点后再匹配账单", tone: .hint)
             }
             if let preview = model.preview {
                 stats(preview, locked: locked)
             }
             if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
+                SettlementNotice(model.error, tone: .error)
             }
         }
     }
@@ -343,41 +150,34 @@ struct SettlementCycleBillPanel: View {
         let matchedOnly = preview.allocation_mode == "matched_only"
         let billable = preview.billable_cost_fen ?? preview.cost_fen
         VStack(alignment: .leading, spacing: 8) {
-            if let file = preview.file_name, !file.isEmpty { SettlementBillStat("文件", file) }
-            SettlementBillStat("上游总扣费", SettlementFormat.money(preview.cost_fen))
-            SettlementBillStat("本次计费", SettlementFormat.money(billable))
-            SettlementBillStat(
+            if let file = preview.file_name, !file.isEmpty { SettlementFactRow("文件", file) }
+            SettlementFactRow("上游总扣费", SettlementFormat.money(preview.cost_fen))
+            SettlementFactRow("本次计费", SettlementFormat.money(billable))
+            SettlementFactRow(
                 "已匹配",
                 "\(preview.matched_count) 条 · \(SettlementFormat.billedMoney(preview.matched_amount))"
             )
-            SettlementBillStat(
+            SettlementFactRow(
                 matchedOnly ? "未匹配不计费" : "未匹配",
                 "\(preview.unmatched_count) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))"
             )
             if preview.local_unmatched_count > 0 {
-                SettlementBillStat("本地未列入账单", "\(preview.local_unmatched_count) 条")
+                SettlementFactRow("本地未列入账单", "\(preview.local_unmatched_count) 条")
             }
             if preview.outside_count > 0 {
-                SettlementBillStat(
+                SettlementFactRow(
                     "范围外（已自动排除）",
                     "\(preview.outside_count) 条 · \(SettlementFormat.billedMoney(preview.outside_amount))"
                 )
             }
             if let warning = preview.coverage_warning {
-                SettlementCycleNotice(warning, tone: .warning)
+                SettlementNotice(warning, tone: .warning)
             }
-            HStack(alignment: .firstTextBaseline) {
-                Text("上游账单分摊").font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
-                Spacer()
-                Text(SettlementFormat.money(billable))
-                    .font(DS.fontBodySemibold)
-                    .monospacedDigit()
-                    .foregroundStyle(DS.ink)
-            }
-            .padding(.top, 4)
+            Rectangle().fill(DS.hairline).frame(height: 1)
+            SettlementFactRow("上游账单分摊", SettlementFormat.money(billable), total: true)
             SettlementSharesView(shares: preview.allocations, upstream: nil)
             if !preview.can_confirm {
-                SettlementCycleNotice("请确认起点、消费覆盖及正金额计费依据", tone: .error)
+                SettlementNotice("请确认起点、消费覆盖及正金额计费依据", tone: .error)
             }
             HStack(spacing: 8) {
                 if preview.unmatched_count > 0 || preview.outside_count > 0 {
@@ -420,11 +220,9 @@ private struct SettlementUnmatchedExportButton: View {
 struct SettlementGroupBillPanel: View {
     var model: SettlementGroupBillModel
     var disabled: Bool
-    /// Runs after the start or the basis changed and the affected resources were re-read.
     var onConfirmed: @MainActor () -> Void
 
     var body: some View {
-        let locked = disabled || model.busy
         SettlementBillFrame(
             title: "\(model.period.name) · 上游账单 / 补计（可选）",
             detail: "\(model.hasSavedBasis ? "已设账单依据" : "默认按本地消费分摊")"
@@ -432,9 +230,24 @@ struct SettlementGroupBillPanel: View {
             expanded: model.expanded,
             toggle: { model.expanded.toggle() }
         ) {
+            SettlementGroupBillFields(model: model, disabled: disabled, onConfirmed: onConfirmed)
+        }
+    }
+}
+
+/// The panel without its foldable frame, for the dialog that shows nothing else.
+struct SettlementGroupBillFields: View {
+    var model: SettlementGroupBillModel
+    var disabled: Bool
+    /// Runs after the start or the basis changed and the affected resources were re-read.
+    var onConfirmed: @MainActor () -> Void
+
+    var body: some View {
+        let locked = disabled || model.busy
+        VStack(alignment: .leading, spacing: 12) {
             if !model.startConfirmed {
                 HStack(alignment: .bottom, spacing: 10) {
-                    SettlementCycleField("确认共同起点（北京时间）") {
+                    SettlementField("确认共同起点（北京时间）") {
                         TrimmedEntryField(
                             value: model.start,
                             prompt: "YYYY-MM-DD HH:mm:ss",
@@ -482,7 +295,7 @@ struct SettlementGroupBillPanel: View {
                 stats(preview, locked: locked)
             }
             if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
+                SettlementNotice(model.error, tone: .error)
             }
         }
     }
@@ -512,29 +325,29 @@ struct SettlementGroupBillPanel: View {
         let unmatched = preview.unmatched_count ?? 0
         let outside = preview.outside_count ?? 0
         VStack(alignment: .leading, spacing: 8) {
-            SettlementBillStat("组准确成本", SettlementFormat.money(preview.cost_fen))
-            SettlementBillStat("账单总额", preview.bill_total_fen.map { SettlementFormat.money($0) } ?? "未提供")
-            if let difference = Self.differenceText(preview) { SettlementBillStat("差额", difference) }
+            SettlementFactRow("组准确成本", SettlementFormat.money(preview.cost_fen))
+            SettlementFactRow("账单总额", preview.bill_total_fen.map { SettlementFormat.money($0) } ?? "未提供")
+            if let difference = Self.differenceText(preview) { SettlementFactRow("差额", difference) }
             if let manual = preview.manual_summary {
-                SettlementBillStat("手动补计权重", SettlementFormat.billedMoney(manual.amount))
+                SettlementFactRow("手动补计权重", SettlementFormat.billedMoney(manual.amount))
             }
-            SettlementBillStat("未匹配上游", "\(unmatched) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))")
+            SettlementFactRow("未匹配上游", "\(unmatched) 条 · \(SettlementFormat.billedMoney(preview.unmatched_amount))")
             if outside > 0 {
-                SettlementBillStat(
+                SettlementFactRow(
                     "范围外（已自动排除）",
                     "\(outside) 条 · \(SettlementFormat.billedMoney(preview.outside_amount))"
                 )
             }
-            SettlementCycleNotice(Self.basisText(preview.basis), tone: .hint)
+            SettlementNotice(Self.basisText(preview.basis), tone: .hint)
             ForEach(Array((preview.coverage_warnings ?? []).enumerated()), id: \.offset) { _, warning in
-                SettlementCycleNotice(warning.warning, tone: .warning)
+                SettlementNotice(warning.warning, tone: .warning)
             }
             Rectangle().fill(DS.hairline).frame(height: 1)
             ForEach(preview.accounts) { account in
-                SettlementBillStat(account.name, SettlementFormat.money(account.amount_fen))
+                SettlementFactRow(account.name, SettlementFormat.money(account.amount_fen))
             }
             if !preview.can_confirm {
-                SettlementCycleNotice(
+                SettlementNotice(
                     preview.manual_basis == nil
                         ? "没有正金额匹配或本地消费依据，无法分摊"
                         : "请确认本地消费覆盖及正金额分摊依据",

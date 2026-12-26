@@ -142,6 +142,17 @@ struct SettlementExpenseTests {
         #expect(SettlementExpenseDraft.users(catalog: catalog, editing: nil).map(\.id) == [10])
     }
 
+    @Test("Only an issued expense can be voided")
+    func voidRequest() throws {
+        let items = try expenses()
+        #expect(SettlementExpenseRules.voidRequest(expenseId: items[0].id, in: items) == nil)
+        let request = try #require(SettlementExpenseRules.voidRequest(expenseId: items[1].id, in: items))
+        #expect(request.message == "作废「\(items[1].expense.name)」本次结算？已报已付或结清的账目无法作废。")
+        #expect(request.path == SettlementPath.settlementVoid(try #require(items[1].expense.settlement_id)))
+        #expect(request.body.isEmpty)
+        #expect(SettlementExpenseRules.voidRequest(expenseId: 0, in: items) == nil)
+    }
+
     @Test("Voiding re-reads the expenses and whatever order data was already read")
     func voidRefresh() {
         #expect(SettlementExpenseRules.voidResources(loaded: [.overview]) == [.expenses])
@@ -163,8 +174,7 @@ struct SettlementExpenseTests {
             VStack {
                 SettlementExpensesView(store: store, settlement: settlement, active: true)
                 SettlementExpenseFormSheet(item: items[0], store: store, settlement: settlement, onClose: {})
-                SettlementExpenseDetailSheet(item: items[1], onClose: {})
-                SettlementExpenseVoidSheet(item: items[1], store: store, settlement: settlement, onClose: {})
+                SettlementSnapshotView(source: .expense(items[1]))
             },
             size: CGSize(width: 720, height: 1400)
         )

@@ -53,14 +53,14 @@ public struct SettlementOperationStatusView: View {
             }
             .padding(14)
             .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
-            ForEach(Self.alerts(status), id: \.self) { SettlementManageNotice(text: $0) }
+            ForEach(Self.alerts(status), id: \.self) { SettlementNotice($0, tone: .error) }
         }
     }
 
-    nonisolated static func syncFacts(_ status: SettlementOperationStatus) -> [SettlementManageFact] {
-        func fact(_ label: String, error: String?, failed: String, time: String?, empty: String) -> SettlementManageFact {
-            guard error?.isEmpty ?? true else { return SettlementManageFact(label: label, value: failed, warns: true) }
-            return SettlementManageFact(label: label, value: SettlementFormat.time(time, empty: empty))
+    nonisolated static func syncFacts(_ status: SettlementOperationStatus) -> [SettlementFact] {
+        func fact(_ label: String, error: String?, failed: String, time: String?, empty: String) -> SettlementFact {
+            guard error?.isEmpty ?? true else { return SettlementFact(label: label, value: failed, warns: true) }
+            return SettlementFact(label: label, value: SettlementFormat.time(time, empty: empty))
         }
         var facts = [
             fact("消费同步", error: status.sync_error, failed: "同步异常", time: status.last_sync, empty: "尚未同步"),
@@ -71,10 +71,10 @@ public struct SettlementOperationStatusView: View {
                 time: status.accounts.checked_at,
                 empty: "尚未核对"
             ),
-            SettlementManageFact(label: "待处理删除", value: "\(status.pending_deletions)"),
+            SettlementFact(label: "待处理删除", value: "\(status.pending_deletions)"),
         ]
         if let checkpoint = status.checkpoint {
-            facts.append(SettlementManageFact(
+            facts.append(SettlementFact(
                 label: "全量对账",
                 value: SettlementFormat.time(checkpoint.last_reconciled, empty: "尚未对账")
             ))
@@ -103,35 +103,20 @@ public struct SettlementOperationStatusView: View {
                 if let companion {
                     let state = Self.companionFact(companion)
                     if state.warns {
-                        SettlementManageNotice(text: "\(state.label) \(state.value)", tone: DS.warn)
+                        SettlementNotice("\(state.label) \(state.value)", tone: .warning)
                     } else {
-                        SettlementManageFacts(facts: [state])
+                        SettlementFactsView(facts: [state])
                     }
                 }
             }
-            SettlementManageList(
+            SettlementList(
                 items: used,
                 emptyText: sources.isEmpty ? "尚未识别到上游来源" : "没有使用中的上游来源"
             ) { usedRow($0) }
             if !idle.isEmpty {
-                Button {
-                    idleExpanded.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("未启用 · \(idle.count) 个")
-                            .font(DS.fontCompactSemibold)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.muted)
-                        Image(systemName: idleExpanded ? "chevron.down" : "chevron.right")
-                            .font(DS.iconFont(10, weight: .semibold))
-                            .foregroundStyle(DS.muted)
-                    }
-                    .frame(height: DS.controlHeightDense)
-                }
-                .buttonStyle(.linearPlain)
-                .accessibilityValue(idleExpanded ? "已展开" : "已折叠")
+                SettlementDisclosureButton(title: "未启用 · \(idle.count) 个", expanded: $idleExpanded)
                 if idleExpanded {
-                    SettlementManageList(items: idle, emptyText: "") { idleRow($0) }
+                    SettlementList(items: idle, emptyText: "") { idleRow($0) }
                 }
             }
         }
@@ -144,19 +129,19 @@ public struct SettlementOperationStatusView: View {
                     .font(DS.fontBodySemibold)
                     .foregroundStyle(DS.ink)
                     .lineLimit(1)
-                HStack(spacing: 4) {
-                    Image(systemName: Self.symbol(source.discovery)).font(DS.iconFont(10, weight: .semibold))
-                    Text(SettlementFormat.upstreamDiscoveryLabel(source.discovery)).font(DS.fontCompactMedium)
-                }
-                .foregroundStyle(Self.tone(source.discovery))
-                .accessibilityElement(children: .combine)
+                SettlementStatusLabel(
+                    source.discovery,
+                    label: SettlementFormat.upstreamDiscoveryLabel(source.discovery),
+                    symbol: Self.symbol(source.discovery),
+                    tone: Self.tone(source.discovery)
+                )
             }
-            SettlementManageFacts(facts: Self.sourceFacts(source))
+            SettlementFactsView(facts: Self.sourceFacts(source))
             if let error = source.discovery_error, !error.isEmpty {
-                SettlementManageNotice(text: "识别：\(Self.errorLabel(error))", tone: DS.warn)
+                SettlementNotice("识别：\(Self.errorLabel(error))", tone: .warning)
             }
             if let error = source.last_error_code, !error.isEmpty {
-                SettlementManageNotice(text: "读取：\(Self.errorLabel(error))", tone: DS.warn)
+                SettlementNotice("读取：\(Self.errorLabel(error))", tone: .warning)
             }
         }
     }
@@ -209,13 +194,13 @@ public struct SettlementOperationStatusView: View {
         return "\(state) · \(errorLabel(error))"
     }
 
-    nonisolated static func sourceFacts(_ source: SettlementUpstreamSource) -> [SettlementManageFact] {
+    nonisolated static func sourceFacts(_ source: SettlementUpstreamSource) -> [SettlementFact] {
         var facts = [
-            SettlementManageFact(label: "类型", value: SettlementFormat.upstreamKindLabel(source.kind)),
-            SettlementManageFact(label: "凭据", value: authLabel(source)),
+            SettlementFact(label: "类型", value: SettlementFormat.upstreamKindLabel(source.kind)),
+            SettlementFact(label: "凭据", value: authLabel(source)),
         ]
         func add(_ label: String, _ value: String) {
-            facts.append(SettlementManageFact(label: label, value: value))
+            facts.append(SettlementFact(label: label, value: value))
         }
         if let origin = source.origin { add("地址", origin) }
         if let kind = source.kind {
@@ -249,16 +234,16 @@ public struct SettlementOperationStatusView: View {
     }
 
     /// Outcome of the last round that read the account credentials and identified the upstreams.
-    nonisolated static func companionFact(_ value: SettlementUpstreamCompanion) -> SettlementManageFact {
+    nonisolated static func companionFact(_ value: SettlementUpstreamCompanion) -> SettlementFact {
         let label = "自动识别"
-        guard value.enabled else { return SettlementManageFact(label: label, value: "未启用") }
+        guard value.enabled else { return SettlementFact(label: label, value: "未启用") }
         if let error = value.last_error_code, !error.isEmpty {
             let time = value.last_attempt_at.map { "（\(SettlementFormat.time($0))）" } ?? ""
-            return SettlementManageFact(label: label, value: "读取账号凭据失败：\(errorLabel(error))\(time)", warns: true)
+            return SettlementFact(label: label, value: "读取账号凭据失败：\(errorLabel(error))\(time)", warns: true)
         }
-        guard let success = value.last_success_at else { return SettlementManageFact(label: label, value: "尚未读取") }
+        guard let success = value.last_success_at else { return SettlementFact(label: label, value: "尚未读取") }
         let accounts = value.accounts.map { "，\($0) 个 API Key 账号" } ?? ""
-        return SettlementManageFact(label: label, value: "\(SettlementFormat.time(success))\(accounts)")
+        return SettlementFact(label: label, value: "\(SettlementFormat.time(success))\(accounts)")
     }
 
     /// Short error codes of `upstream.rs` and `upstream/discovery.rs`; an unknown code is shown as it is.

@@ -40,26 +40,25 @@ enum SettlementGroupRules {
         vendor.periods.first { $0.status == "open" && $0.end == nil } ?? vendor.periods.first { $0.status == "open" }
     }
 
+    /// Groups that match the search and the filter; 待配置 and 免费资源 describe single accounts only.
     static func items(
         vendors: [SettlementVendor],
         accounts: [SettlementAccount],
-        query: String,
-        openOnly: Bool
+        query: String = "",
+        filter: SettlementAccountCosts.Filter = .all
     ) -> [SettlementGroupItem] {
+        guard filter == .all || filter == .open else { return [] }
         let byId = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return vendors.compactMap { vendor in
             guard vendor.archived_at == nil else { return nil }
             let period = currentPeriod(vendor)
-            if openOnly, period == nil { return nil }
+            if filter == .open, period == nil { return nil }
             let last = period ?? vendor.periods.first
             let members = (vendor.current_members ?? periodMembers(last)).filter {
                 !$0.isAccountDeleted && byId[$0.account_id]?.deleted != true
             }
-            if !query.isEmpty {
-                let names = members.map { byId[$0.account_id]?.name ?? $0.name }
-                guard ([vendor.name] + names).joined(separator: " ").lowercased().contains(query) else { return nil }
-            }
+            let names = members.map { byId[$0.account_id]?.name ?? $0.name }
+            guard SettlementSearch.matches(([vendor.name] + names).joined(separator: " "), query: query) else { return nil }
             return SettlementGroupItem(vendor: vendor, period: period, last: last, members: members)
         }
     }
@@ -136,26 +135,35 @@ enum SettlementGroupRules {
         }
     }
 
+    static func basisFacts(_ basis: SettlementVendorPeriod, period: SettlementVendorPeriod?) -> [SettlementFact] {
+        var facts = [
+            SettlementFact(label: "分摊依据", value: basisLabel(basis.basis)),
+            SettlementFact(label: "上游账单", value: period.map(hasSavedBasis) == true ? "已设账单依据" : "未导入"),
+        ]
+        if let end = basis.bill_end { facts.append(SettlementFact(label: "账单截止", value: SettlementFormat.time(end))) }
+        return facts
+    }
+
     static func hasSavedBasis(_ period: SettlementVendorPeriod) -> Bool {
         period.bill_import_id != nil || period.manual_basis != nil || period.manual_basis_id != nil
     }
 
-    /// The server's reason why the open period cannot be split or settled yet.
+    /// Why the group cannot be split, settled or renewed yet: the server's reason, or else what
+    /// disables the next step of its row.
     static func warning(_ item: SettlementGroupItem, accounts: [SettlementAccount]) -> String? {
         let ids = Set(item.cycleIds)
         for account in accounts {
             guard let cycle = account.cycle, ids.contains(cycle.id) else { continue }
             if let warning = account.data_error ?? account.cost_warning { return warning }
         }
-        return nil
+        return item.period == nil ? renewBlock(item.vendor) : settleBlock(item.period)
     }
 
     /// Accounts that may join a group: not configured, still existing and without an open cycle.
     static func candidates(_ accounts: [SettlementAccount], query: String = "") -> [SettlementAccount] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return accounts.filter {
+        accounts.filter {
             $0.kind == "unconfigured" && !$0.deleted && $0.vendor_id == nil && $0.cycle?.status != "open"
-                && (query.isEmpty || "\($0.name) \($0.id)".lowercased().contains(query))
+                && SettlementSearch.matches("\($0.name) \($0.id)", query: query)
         }
     }
 

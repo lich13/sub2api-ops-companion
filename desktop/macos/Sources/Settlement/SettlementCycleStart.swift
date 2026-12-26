@@ -176,16 +176,16 @@ final class SettlementStartModel {
     }
 }
 
-/// The start confirmation controls, shared by the settle dialog and 确认起点.
-struct SettlementStartView: View {
+/// The start confirmation fields, shared by the settle dialog and 确认起点. `actions` sit beside the lookup.
+struct SettlementStartView<Actions: View>: View {
     var model: SettlementStartModel
     var disabled: Bool
-    var onConfirmed: @MainActor () async -> Void
+    @ViewBuilder var actions: Actions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                SettlementCycleField("确认方式") {
+                SettlementField("确认方式") {
                     LinearSelect(
                         label: model.method.label,
                         accessibilityTitle: "确认方式",
@@ -198,7 +198,7 @@ struct SettlementStartView: View {
                         }
                     )
                 }
-                SettlementCycleField(model.method == .firstUsageAfter ? "充值时间（北京时间）" : "精确起点（北京时间）") {
+                SettlementField(model.method == .firstUsageAfter ? "充值时间（北京时间）" : "精确起点（北京时间）") {
                     TrimmedEntryField(
                         value: model.value,
                         prompt: "YYYY-MM-DD HH:mm:ss",
@@ -216,22 +216,35 @@ struct SettlementStartView: View {
                     .foregroundStyle(candidate.usage == nil ? DS.warn : DS.ink)
             }
             if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
+                SettlementNotice(model.error, tone: .error)
             }
-            HStack(spacing: 8) {
-                if model.method == .firstUsageAfter {
-                    Button("查询首请求") { Task { await model.findCandidate() } }
-                        .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                        .disabled(disabled || model.busy)
+            if model.method == .firstUsageAfter || Actions.self != EmptyView.self {
+                HStack(spacing: 8) {
+                    if model.method == .firstUsageAfter {
+                        Button("查询首请求") { Task { await model.findCandidate() } }
+                            .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                            .disabled(disabled || model.busy)
+                    }
+                    actions
                 }
-                Button(model.busy ? "处理中…" : "确认起点") {
-                    Task { if await model.confirm() { await onConfirmed() } }
-                }
-                .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
-                .disabled(disabled || model.blockReason != nil)
-                .help(model.blockReason ?? "")
             }
         }
+    }
+}
+
+struct SettlementStartConfirmButton: View {
+    var model: SettlementStartModel
+    var disabled: Bool
+    var compact = false
+    var onConfirmed: @MainActor () -> Void
+
+    var body: some View {
+        Button(model.busy ? "处理中…" : "确认起点") {
+            Task { if await model.confirm() { onConfirmed() } }
+        }
+        .buttonStyle(LinearButtonStyle(variant: .primary, compact: compact))
+        .disabled(disabled || model.blockReason != nil)
+        .help(model.blockReason ?? "")
     }
 }
 
@@ -262,7 +275,7 @@ struct SettlementStartSheet: View {
     }
 
     var body: some View {
-        SettlementCycleSheet(
+        SettlementSheet(
             title: "确认起点",
             subtitle: name,
             width: 520,
@@ -270,19 +283,13 @@ struct SettlementStartSheet: View {
             dirty: model.isDirty,
             onClose: dismiss
         ) {
-            Text("当前估算：\(SettlementFormat.time(start))")
-                .font(DS.fontBody)
-                .monospacedDigit()
-                .foregroundStyle(DS.ink)
-            SettlementStartView(model: model, disabled: !store.state.online) {
+            SettlementNotice("当前估算 \(SettlementFormat.time(start))", tone: .hint)
+            SettlementStartView(model: model, disabled: !store.state.online) { EmptyView() }
+        } actions: {
+            SettlementStartConfirmButton(model: model, disabled: !store.state.online) {
                 store.showToast("起点已确认")
                 dismiss()
             }
-        } footer: {
-            Spacer()
-            Button("取消", action: dismiss)
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(model.confirming)
         }
     }
 }

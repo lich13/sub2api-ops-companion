@@ -208,6 +208,8 @@ struct SettlementTests {
         #expect(SettlementFormat.time(nil) == "进行中")
         #expect(SettlementFormat.time("", empty: "—") == "—")
         #expect(SettlementFormat.time("not a time") == "时间未知")
+        #expect(SettlementFormat.period("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z") == "2026-02-01\u{A0}08:00:00\u{A0}— 2026-03-01\u{A0}08:00:00")
+        #expect(SettlementFormat.period("2026-02-01T00:00:00Z", nil) == "2026-02-01\u{A0}08:00:00\u{A0}起")
         #expect(SettlementFormat.inputTime("2026-02-01T00:00:00.000000+00:00") == "2026-02-01 08:00:00")
         #expect(SettlementFormat.inputTime(nil) == "")
         #expect(try SettlementFormat.isoFromInput("2026-02-01 08:00:00") == "2026-02-01T00:00:00Z")
@@ -506,6 +508,26 @@ struct SettlementTests {
         #expect(resources(.manage, .accounts, .audit) == [])
         #expect(resources(.manage, .accounts, .deletions) == [.deletions])
         #expect(resources(.manage, .accounts, .status) == [.status])
+    }
+
+    @Test("A dialog closes on a click beside it, unless it is busy or holds a draft")
+    func sheetExit() {
+        var closed = 0
+        func attempt(busy: Bool, dirty: Bool) -> Int {
+            closed = 0
+            let backdropGuard = ModalBackdropGuard()
+            let window = SyntheticClick.host(
+                SettlementSheet(title: "标题", width: 300, busy: busy, dirty: dirty, onClose: { closed += 1 }) { Text("内容") }
+                    .environment(\.modalBackdropGuard, backdropGuard),
+                size: CGSize(width: 340, height: 240)
+            )
+            defer { SyntheticClick.teardown(window) }
+            backdropGuard.attemptDismiss {}
+            return closed
+        }
+        #expect(attempt(busy: false, dirty: false) == 1)
+        #expect(attempt(busy: true, dirty: false) == 0)
+        #expect(attempt(busy: false, dirty: true) == 0)
     }
 
     @Test("The settlement page renders its tabs and reads the visible tab through the bridge")

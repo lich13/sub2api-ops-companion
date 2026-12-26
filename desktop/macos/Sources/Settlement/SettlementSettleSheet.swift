@@ -31,12 +31,13 @@ struct SettlementSettleSheet: View {
     var body: some View {
         let scope = model.scope
         ZStack {
-            SettlementCycleSheet(
+            SettlementSheet(
                 title: "结算预览 · \(model.itemCount) 项",
                 width: 760,
                 maxHeight: 600,
                 busy: model.busy || model.panelBusy,
                 dirty: model.touched || model.hasBillDraft || model.isRetrying,
+                error: model.error,
                 onClose: dismiss
             ) {
                 status(scope)
@@ -63,8 +64,15 @@ struct SettlementSettleSheet: View {
                 ForEach(model.auto.lastPreview?.expenses ?? []) { expense in
                     block { SettlementAllocationView(source: .expense(expense), updating: model.auto.loading) }
                 }
-            } footer: {
-                footer(scope)
+            } note: {
+                note
+            } actions: {
+                Button(model.busy ? "结算中…" : (model.isRetrying ? "重试结算" : "确认结算")) {
+                    Task { finish(await model.requestSettlement()) }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .primary))
+                .disabled(locked || model.blockReason != nil)
+                .help(model.blockReason ?? "")
             }
             if let confirmation = model.activeConfirmation {
                 SettlementSettleConfirmation(
@@ -91,11 +99,8 @@ struct SettlementSettleSheet: View {
     @ViewBuilder
     private func status(_ scope: SettlementSettleScope) -> some View {
         if !model.auto.error.isEmpty {
-            HStack(spacing: 10) {
-                SettlementCycleNotice(model.auto.error, tone: .error)
-                Button("重试") { model.auto.refresh() }
-                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(locked || model.cutoff == nil)
+            SettlementRetryNotice(model.auto.error, disabled: locked || model.cutoff == nil) {
+                model.auto.refresh()
             }
         } else if model.auto.loading {
             HStack(spacing: 7) {
@@ -109,7 +114,7 @@ struct SettlementSettleSheet: View {
         if !blockers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("暂不能出单").font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
-                ForEach(blockers, id: \.self) { SettlementCycleNotice($0, tone: .warning) }
+                ForEach(blockers, id: \.self) { SettlementNotice($0, tone: .warning) }
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,7 +123,7 @@ struct SettlementSettleSheet: View {
     }
 
     private var endField: some View {
-        SettlementCycleField("结束时间（北京时间）") {
+        SettlementField("结束时间（北京时间）") {
             HStack(spacing: 8) {
                 TrimmedEntryField(
                     value: model.end,
@@ -140,7 +145,9 @@ struct SettlementSettleSheet: View {
         block {
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(name) · 确认周期起点").font(DS.fontCardHeading).foregroundStyle(DS.ink)
-                SettlementStartView(model: start, disabled: locked) { model.panelConfirmed() }
+                SettlementStartView(model: start, disabled: locked) {
+                    SettlementStartConfirmButton(model: start, disabled: locked, compact: true) { model.panelConfirmed() }
+                }
             }
         }
     }
@@ -168,7 +175,7 @@ struct SettlementSettleSheet: View {
                 }
             }
             if live.isEmpty {
-                Text("组内账号主站均已删除").font(DS.fontCompact).foregroundStyle(DS.muted)
+                SettlementNotice("组内账号主站均已删除", tone: .hint)
             } else {
                 LinearCheckbox(
                     isChecked: model.choices.deletesWholeGroup(live),
@@ -195,7 +202,7 @@ struct SettlementSettleSheet: View {
         return block {
             VStack(alignment: .leading, spacing: 12) {
                 SettlementAllocationView(source: .cycle(calculation), name: cycle.name, updating: model.auto.loading)
-                ForEach(Self.notices(calculation), id: \.self) { SettlementCycleNotice($0, tone: .warning) }
+                ForEach(Self.notices(calculation), id: \.self) { SettlementNotice($0, tone: .warning) }
                 if upstreamBlock != nil {
                     Button("重新抓取并核算") { model.auto.refresh() }
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
@@ -225,7 +232,7 @@ struct SettlementSettleSheet: View {
     @ViewBuilder
     private func cycleOptions(_ cycle: SettlementCycle, scope: SettlementSettleScope) -> some View {
         if cycle.isAccountDeleted {
-            Text("主站已删除").font(DS.fontCompact).foregroundStyle(DS.muted)
+            SettlementNotice("主站已删除", tone: .hint)
         } else {
             HStack(spacing: 18) {
                 if cycle.vendor_period_id == nil {
@@ -266,7 +273,7 @@ struct SettlementSettleSheet: View {
         onChange: @escaping @MainActor @Sendable (SettlementCycleRequests.Renewal) -> Void
     ) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            SettlementCycleField(titles.cost) {
+            SettlementField(titles.cost) {
                 TrimmedEntryField(
                     value: renewal.cost,
                     prompt: "0.00",
@@ -275,7 +282,7 @@ struct SettlementSettleSheet: View {
                     disabled: locked
                 ) { onChange(.init(cost: $0, creditorId: renewal.creditorId)) }
             }
-            SettlementCycleField(titles.creditor) {
+            SettlementField(titles.creditor) {
                 SettlementCreditorSelect(
                     selection: renewal.creditorId,
                     users: settlement.catalog?.users ?? [],
@@ -289,9 +296,8 @@ struct SettlementSettleSheet: View {
 
     // MARK: - Footer
 
-    @ViewBuilder
-    private func footer(_ scope: SettlementSettleScope) -> some View {
-        let reason = model.blockReason
+    /// The sum of several items, and why they cannot be settled yet.
+    private var note: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let total = SettlementSettleModel.total(model.auto.lastPreview), total.count > 1 {
                 HStack(spacing: 8) {
@@ -304,22 +310,10 @@ struct SettlementSettleSheet: View {
                 .monospacedDigit()
                 .opacity(model.auto.loading ? 0.55 : 1)
             }
-            if !model.error.isEmpty {
-                SettlementCycleNotice(model.error, tone: .error)
-            } else if let reason, !model.busy, !model.auto.loading {
-                SettlementCycleNotice(reason, tone: .hint)
+            if let reason = model.blockReason, !model.busy, !model.auto.loading {
+                SettlementNotice(reason, tone: .hint)
             }
         }
-        Spacer(minLength: 8)
-        Button("取消", action: dismiss)
-            .buttonStyle(LinearButtonStyle(variant: .secondary))
-            .disabled(model.busy || model.panelBusy)
-        Button(model.busy ? "结算中…" : (model.isRetrying ? "重试结算" : "确认结算")) {
-            Task { finish(await model.requestSettlement()) }
-        }
-        .buttonStyle(LinearButtonStyle(variant: .primary))
-        .disabled(locked || reason != nil)
-        .help(reason ?? "")
     }
 }
 

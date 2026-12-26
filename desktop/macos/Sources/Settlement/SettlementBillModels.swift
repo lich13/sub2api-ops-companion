@@ -289,15 +289,11 @@ final class SettlementGroupBillModel {
         manual = SettlementManualBilling(period.manual_basis)
         committedBasis = SettlementManualBilling(period.manual_basis).basis
         start = SettlementFormat.inputTime(period.start)
-        expanded = !period.isStartConfirmed || Self.hasSavedBasis(period)
-    }
-
-    nonisolated static func hasSavedBasis(_ period: SettlementVendorPeriod) -> Bool {
-        period.bill_import_id != nil || period.manual_basis != nil || period.manual_basis_id != nil
+        expanded = !period.isStartConfirmed || SettlementGroupRules.hasSavedBasis(period)
     }
 
     var startConfirmed: Bool { period.isStartConfirmed }
-    var hasSavedBasis: Bool { Self.hasSavedBasis(period) }
+    var hasSavedBasis: Bool { SettlementGroupRules.hasSavedBasis(period) }
     var usesBill: Bool { manual.source != SettlementManualBilling.localOnly }
     var hasUpload: Bool { !csv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var hasDraft: Bool { preview != nil || hasUpload || manual.basis != committedBasis }
@@ -313,7 +309,8 @@ final class SettlementGroupBillModel {
         if let nextEnd { end = nextEnd }
 
         if next.start != previous.start { start = SettlementFormat.inputTime(next.start) }
-        if (!next.isStartConfirmed && previous.isStartConfirmed) || (hasSavedBasis && !Self.hasSavedBasis(previous)) {
+        if (!next.isStartConfirmed && previous.isStartConfirmed)
+            || (hasSavedBasis && !SettlementGroupRules.hasSavedBasis(previous)) {
             expanded = true
         }
         if next.manual_basis != previous.manual_basis, !manualTouched {
@@ -383,9 +380,7 @@ final class SettlementGroupBillModel {
     func confirmStart() async -> Bool {
         guard !busy else { return false }
         do {
-            let instant = start == SettlementFormat.inputTime(period.start)
-                ? period.start
-                : try SettlementFormat.isoFromInput(start)
+            let instant = try SettlementGroupDraft.instant(start, saved: period.start)
             return await write(dropsPreview: false) {
                 try await settlement.mutateVoid(
                     .post,

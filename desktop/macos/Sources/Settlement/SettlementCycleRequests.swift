@@ -160,7 +160,7 @@ enum SettlementCycleRequests {
         .object(["version": int(version), "start": .string(start), "members": groupMembers(members)])
     }
 
-    private nonisolated static func groupMembers(_ members: [SettlementCycle]) -> JSONValue {
+    nonisolated static func groupMembers(_ members: [SettlementCycle]) -> JSONValue {
         .array(members.map { .object(["cycle_id": int($0.id), "version": int($0.version)]) })
     }
 

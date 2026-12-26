@@ -52,10 +52,9 @@ enum SettlementAccountCosts {
         query: String,
         filter: Filter
     ) -> [SettlementAccount] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return accounts.filter { account in
+        accounts.filter { account in
             guard account.vendor_id == nil, !account.deleted || isOpen(account) else { return false }
-            guard needle.isEmpty || "\(account.name) \(account.id)".lowercased().contains(needle) else { return false }
+            guard SettlementSearch.matches("\(account.name) \(account.id)", query: query) else { return false }
             switch filter {
             case .all: return true
             case .open: return isSettleable(account)
@@ -75,6 +74,25 @@ enum SettlementAccountCosts {
         accounts.compactMap { isSettleable($0) ? $0.cycle?.id : nil }
     }
 
+    // MARK: - Batch selection
+
+    /// Cycles that can be ticked for 批量结算: the members of every group that can be settled,
+    /// and the open cycles of the accounts outside groups.
+    nonisolated static func selectable(groups: [SettlementGroupItem], rows: [SettlementAccount]) -> [Int] {
+        groups.filter { SettlementGroupRules.settleBlock($0.period) == nil }.flatMap(\.cycleIds)
+            + settleableCycleIds(rows)
+    }
+
+    /// The ticked cycles that can still be settled; an account group always counts as a whole.
+    nonisolated static func selection(
+        _ ticked: Set<Int>,
+        groups: [SettlementGroupItem],
+        rows: [SettlementAccount]
+    ) -> Set<Int> {
+        Set(SettlementSettleScope.expand(Array(ticked), periods: groups.compactMap(\.period)))
+            .intersection(selectable(groups: groups, rows: rows))
+    }
+
     // MARK: - Page texts
 
     /// Sync problems that make the figures below outdated.
@@ -90,10 +108,12 @@ enum SettlementAccountCosts {
         return hasGroups ? "暂无独立账号" : "暂无账号成本"
     }
 
-    /// Two text lines fit the base height; every further line of the period and 主站已删除 add to it.
+    /// Two text lines fit the base height; every further line of the period and 主站已删除 add to it,
+    /// and so does a status or upstream warning long enough to wrap in its column.
     nonisolated static func rowHeight(_ account: SettlementAccount) -> CGFloat {
         let extra = periodText(account).count { $0 == "\n" } + (account.deleted ? 1 : 0)
-        return 52 + CGFloat(extra) * 15
+        let wraps = status(account).label.count > 12 || (upstream(account)?.detail?.count ?? 0) > 10
+        return 52 + CGFloat(max(extra, wraps ? 1 : 0)) * 15
     }
 
     // MARK: - Row texts
@@ -145,7 +165,10 @@ enum SettlementAccountCosts {
     nonisolated static func ownDetail(_ account: SettlementAccount) -> String? {
         let percent = ownPercent(account)
         guard percent != SettlementFormat.placeholder else { return nil }
-        return account.mine?.self_covered == true ? "\(percent) · 自行承担" : percent
+        let covered = account.mine?.self_covered == true ? "自行承担" : nil
+        // The amount above already reads 待定.
+        guard account.mine?.isPending != true else { return covered }
+        return [percent, covered].compactMap { $0 }.joined(separator: " · ")
     }
 
     struct Upstream: Equatable, Sendable {

@@ -48,16 +48,16 @@ public struct SettlementDeletionsView: View {
         _ action: Action,
         jobId: Int,
         in jobs: [SettlementDeletionJob]
-    ) -> SettlementManageRequest? {
+    ) -> SettlementConfirmRequest? {
         guard let job = jobs.first(where: { $0.id == jobId }), actions(for: job).contains(action) else { return nil }
         let retry = action == .retry
-        return SettlementManageRequest(
+        return SettlementConfirmRequest(
             message: retry
                 ? "重新删除账号「\(job.account_name)」？删除后无法恢复。"
                 : "取消删除账号「\(job.account_name)」？账号将保留。",
             facts: [
-                SettlementManageFact(label: "账号编号", value: "#\(job.account_id)"),
-                SettlementManageFact(label: "当前状态", value: SettlementFormat.deletionLabel(job.status)),
+                SettlementFact(label: "账号编号", value: "#\(job.account_id)"),
+                SettlementFact(label: "当前状态", value: SettlementFormat.deletionLabel(job.status)),
             ],
             path: retry ? SettlementPath.accountDeletionRetry(job.id) : SettlementPath.accountDeletionCancel(job.id),
             body: ["version": .int(Int64(job.version))]
@@ -69,7 +69,7 @@ public struct SettlementDeletionsView: View {
     public var body: some View {
         let polling = active && store.state.foreground != false && Self.inProgress(settlement.deletions)
         SettlementResourceView(settlement: settlement, resources: Self.resources, active: active) {
-            SettlementManageList(items: settlement.deletions.filter(\.isActive), emptyText: "暂无待处理删除") { job in
+            SettlementList(items: settlement.deletions.filter(\.isActive), emptyText: "暂无待处理删除") { job in
                 row(job)
             }
         }
@@ -83,7 +83,7 @@ public struct SettlementDeletionsView: View {
     }
 
     private func row(_ job: SettlementDeletionJob) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(verbatim: job.account_name)
@@ -96,14 +96,14 @@ public struct SettlementDeletionsView: View {
                         .foregroundStyle(DS.muted)
                 }
                 SettlementStatusLabel(job.status, label: SettlementFormat.deletionLabel(job.status))
-                if let error = job.error, !error.isEmpty { SettlementManageNotice(text: error) }
+                if let error = job.error, !error.isEmpty { SettlementNotice(error, tone: .error) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(SettlementFormat.time(job.updated_at))
                 .font(DS.fontCompact)
                 .monospacedDigit()
                 .foregroundStyle(DS.muted)
-            HStack(spacing: 6) {
+            HStack(spacing: SettlementLayout.actionSpacing) {
                 ForEach(Self.actions(for: job), id: \.self) { action in
                     Button(action.label) { confirm(action, job: job) }
                         .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
@@ -116,8 +116,8 @@ public struct SettlementDeletionsView: View {
 
     private func confirm(_ action: Action, job: SettlementDeletionJob) {
         let settlement = settlement
-        SettlementManageConfirmSheet.present(store: store) { dismiss in
-            SettlementManageConfirmSheet(
+        SettlementModal.present(store: store) { dismiss in
+            SettlementConfirmSheet(
                 store: store,
                 settlement: settlement,
                 title: action.label,

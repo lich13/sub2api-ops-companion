@@ -87,7 +87,7 @@ public struct SettlementPageView: View {
         case .costs:
             switch costTab {
             case .accounts:
-                return SettlementAccountCostsView.resources.union(SettlementAccountGroupsView.resources)
+                return SettlementAccountCostsView.resources
             case .expenses:
                 return SettlementExpensesView.resources
             }
@@ -112,18 +112,19 @@ public struct SettlementPageView: View {
                     .font(DS.fontPageTitle)
                     .foregroundStyle(DS.ink)
                 Spacer()
-                if !visible.isEmpty {
-                    LinearIconButton(
-                        systemName: "arrow.clockwise",
-                        label: "刷新结算数据",
-                        size: 13,
-                        boxSize: DS.controlHeightCompact,
-                        bordered: true,
-                        disabled: !live || settlement.isLoading(visible)
-                    ) {
-                        Task { await settlement.refresh(visible) }
-                    }
+                LinearIconButton(
+                    systemName: "arrow.clockwise",
+                    label: "刷新结算数据",
+                    size: 13,
+                    boxSize: DS.controlHeightCompact,
+                    bordered: true,
+                    disabled: !live || visible.isEmpty || settlement.isLoading(visible)
+                ) {
+                    Task { await settlement.refresh(visible) }
                 }
+                // 操作记录 refreshes itself; the button keeps its place, so the tabs below stay put.
+                .opacity(visible.isEmpty ? 0 : 1)
+                .accessibilityHidden(visible.isEmpty)
             }
             .padding(.horizontal, horizontalPadding)
             .padding(.top, 18)
@@ -186,12 +187,6 @@ public struct SettlementPageView: View {
                 if visitedCostTabs.contains(.accounts) {
                     LinearRetainedTabSlot(isActive: costTab == .accounts) {
                         scrollBody {
-                            // As on the web, account groups sit above the accounts that are not in a group.
-                            SettlementAccountGroupsView(
-                                store: store,
-                                settlement: settlement,
-                                active: shown && costTab == .accounts
-                            )
                             SettlementAccountCostsView(
                                 store: store,
                                 settlement: settlement,

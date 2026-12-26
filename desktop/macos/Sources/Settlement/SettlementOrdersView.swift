@@ -50,7 +50,7 @@ public struct SettlementOrdersView: View {
         query: String,
         filter: String
     ) -> [Entry] {
-        func matches(_ text: String) -> Bool { SettlementManageToolbar.matches(text, query: query) }
+        func matches(_ text: String) -> Bool { SettlementSearch.matches(text, query: query) }
         var entries: [Entry] = []
         if filter == "all" || filter == "pending" {
             entries += balances.filter { matches("\($0.name_a) \($0.name_b)") }.map(Entry.balance)
@@ -71,7 +71,7 @@ public struct SettlementOrdersView: View {
     ) -> [SettlementOrder] {
         orders.filter { order in
             (filter == "all" || order.status == filter)
-                && SettlementManageToolbar.matches(
+                && SettlementSearch.matches(
                     "\(order.account_name) \(order.payer_name) \(order.creditor_name) \(order.id)",
                     query: query
                 )
@@ -89,14 +89,14 @@ public struct SettlementOrdersView: View {
     }
 
     /// Settles every pending order between two users for the netted amount shown.
-    nonisolated static func paymentRequest(_ value: SettlementNetBalance) -> SettlementManageRequest {
+    nonisolated static func paymentRequest(_ value: SettlementNetBalance) -> SettlementConfirmRequest {
         let message = value.amount_fen == 0
             ? "确认 \(value.name_a) 与 \(value.name_b) 的 \(value.order_count) 张订单相互抵消，无需转账"
             : "\(name(value.payer_id, in: value)) 向 \(name(value.creditor_id, in: value)) 转账 "
                 + "\(SettlementFormat.money(value.amount_fen))，结清双方 \(value.order_count) 张订单"
-        return SettlementManageRequest(
+        return SettlementConfirmRequest(
             message: message,
-            facts: totals(value) + [SettlementManageFact(label: "订单", value: "\(value.order_count) 张")],
+            facts: totals(value) + [SettlementFact(label: "订单", value: "\(value.order_count) 张")],
             path: SettlementPath.nettingPayments,
             body: [
                 "user_a": .int(Int64(value.user_a)),
@@ -107,18 +107,18 @@ public struct SettlementOrdersView: View {
     }
 
     /// What each side owes, the offset and the amount left to pay.
-    nonisolated static func totals(_ value: SettlementNetBalance) -> [SettlementManageFact] {
+    nonisolated static func totals(_ value: SettlementNetBalance) -> [SettlementFact] {
         [
-            SettlementManageFact(
+            SettlementFact(
                 label: "\(value.name_a) 应付 \(value.name_b)",
                 value: SettlementFormat.money(value.a_to_b_fen)
             ),
-            SettlementManageFact(
+            SettlementFact(
                 label: "\(value.name_b) 应付 \(value.name_a)",
                 value: SettlementFormat.money(value.b_to_a_fen)
             ),
-            SettlementManageFact(label: "相互抵扣", value: SettlementFormat.money(value.offset_fen)),
-            SettlementManageFact(
+            SettlementFact(label: "相互抵扣", value: SettlementFormat.money(value.offset_fen)),
+            SettlementFact(
                 label: value.amount_fen == 0 ? "无需付款" : parties(value),
                 value: SettlementFormat.money(value.amount_fen)
             ),
@@ -132,14 +132,14 @@ public struct SettlementOrdersView: View {
 
     /// Marks an order as settled together with the orders merged into the same batch.
     /// Nil once the order no longer waits for it.
-    nonisolated static func markPaidRequest(orderId: Int, in orders: [SettlementOrder]) -> SettlementManageRequest? {
+    nonisolated static func markPaidRequest(orderId: Int, in orders: [SettlementOrder]) -> SettlementConfirmRequest? {
         guard let order = orders.first(where: { $0.id == orderId }), canMarkPaid(order) else { return nil }
         let group = order.batch_id == nil ? [order] : orders.filter { $0.batch_id == order.batch_id }
         let total = group.reduce(0) { $0 + $1.amount_fen }
-        return SettlementManageRequest(
+        return SettlementConfirmRequest(
             message: "标记 \(group.count) 张历史待处理订单已结清 \(SettlementFormat.money(total))",
             facts: group.map {
-                SettlementManageFact(
+                SettlementFact(
                     label: "\($0.payer_name) → \($0.creditor_name) · \($0.account_name) · 订单 #\($0.id)",
                     value: SettlementFormat.money($0.amount_fen)
                 )
@@ -162,16 +162,16 @@ public struct SettlementOrdersView: View {
             )
             let raw = Self.filteredOrders(settlement.orders, query: query, filter: filter)
             VStack(alignment: .leading, spacing: 12) {
-                SettlementManageToolbar(
+                SettlementToolbar(
                     query: $query,
                     prompt: "搜索订单、账号或用户",
                     filter: $filter,
                     filters: [("all", "全部状态")] + ["pending", "submitted", "paid", "void"].map {
                         ($0, SettlementFormat.statusLabel($0))
                     },
-                    summary: "\(entries.count) 笔账单"
+                    count: "\(entries.count) 笔账单"
                 )
-                SettlementManageList(items: entries, emptyText: "暂无账单") { entryRow($0) }
+                SettlementList(items: entries, emptyText: "暂无账单") { entryRow($0) }
                 rawOrders(raw)
             }
         }
@@ -230,7 +230,7 @@ public struct SettlementOrdersView: View {
         status: SettlementStatusLabel,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
                     .font(DS.fontBodySemibold)
@@ -251,7 +251,7 @@ public struct SettlementOrdersView: View {
                     .foregroundStyle(DS.ink)
                 status
             }
-            HStack(spacing: 6) { actions() }
+            HStack(spacing: SettlementLayout.actionSpacing) { actions() }
                 .frame(width: 168, alignment: .trailing)
         }
     }
@@ -268,25 +268,9 @@ public struct SettlementOrdersView: View {
     /// Every order behind the list above, also the ones already netted.
     private func rawOrders(_ orders: [SettlementOrder]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button {
-                rawExpanded.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Text("原始订单 · \(orders.count) 张")
-                        .font(DS.fontCompactSemibold)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.ink)
-                    Image(systemName: rawExpanded ? "chevron.down" : "chevron.right")
-                        .font(DS.iconFont(10, weight: .semibold))
-                        .foregroundStyle(DS.muted)
-                }
-                .frame(height: DS.controlHeightDense)
-            }
-            .buttonStyle(.linearPlain)
-            .accessibilityValue(rawExpanded ? "已展开" : "已折叠")
-
+            SettlementDisclosureButton(title: "原始订单 · \(orders.count) 张", expanded: $rawExpanded)
             if rawExpanded {
-                SettlementManageList(items: orders, emptyText: "暂无账单") { order in
+                SettlementList(items: orders, emptyText: "暂无账单") { order in
                     Button { presentDetail(.order(order.id)) } label: { rawOrderRow(order) }
                         .buttonStyle(.linearPlain)
                         .disabled(!active)
@@ -297,7 +281,7 @@ public struct SettlementOrdersView: View {
     }
 
     private func rawOrderRow(_ order: SettlementOrder) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: SettlementLayout.columnSpacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: order.account_name)
                     .font(DS.fontCompactSemibold)
@@ -326,15 +310,15 @@ public struct SettlementOrdersView: View {
     // MARK: - Dialogs
 
     private func presentDetail(_ subject: SettlementOrdersDetailSheet.Subject) {
-        SettlementManageConfirmSheet.present(store: store) { dismiss in
+        SettlementModal.present(store: store) { dismiss in
             SettlementOrdersDetailSheet(settlement: settlement, subject: subject, onClose: dismiss)
         }
     }
 
     private func confirmPayment(_ value: SettlementNetBalance) {
         let settlement = settlement
-        SettlementManageConfirmSheet.present(store: store) { dismiss in
-            SettlementManageConfirmSheet(
+        SettlementModal.present(store: store) { dismiss in
+            SettlementConfirmSheet(
                 store: store,
                 settlement: settlement,
                 title: value.amount_fen == 0 ? "确认对冲" : "标记已结清",
@@ -354,8 +338,8 @@ public struct SettlementOrdersView: View {
 
     private func confirmMarkPaid(_ order: SettlementOrder) {
         let settlement = settlement
-        SettlementManageConfirmSheet.present(store: store) { dismiss in
-            SettlementManageConfirmSheet(
+        SettlementModal.present(store: store) { dismiss in
+            SettlementConfirmSheet(
                 store: store,
                 settlement: settlement,
                 title: "标记已结清",
