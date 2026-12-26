@@ -1,0 +1,117 @@
+.settle-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.settle-facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.settle-facts dt {
+  flex-shrink: 0;
+  max-width: 55%;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settle-facts dd {
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.settle-facts .is-warning,
+.settle-notice {
+  color: var(--warn);
+}
+.settle-notice {
+  margin: 0;
+  font-size: 12px;
+}
+.settle-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-h-touch);
+  font-size: 14px;
+}
+.settle-check input[type="checkbox"] {
+  flex-shrink: 0;
+  min-height: 0;
+  margin: 0;
+}
+.allocation {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.allocation.is-updating {
+  opacity: 0.55;
+}
+.allocation-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.allocation-head > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.allocation-head strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.allocation-head small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-head .allocation-amount {
+  flex-shrink: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-rows {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--hairline);
+  list-style: none;
+}
+.allocation-rows > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.allocation-rows > li > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(76px, auto);
+  align-items: baseline;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-rows span:first-child {
+  overflow-wrap: anywhere;
+}
+.allocation-rows span:nth-child(2) {
+  color: var(--muted);
+  font-size: 12px;
+}
+.allocation-rows b {
+  text-align: right;
+}
+.allocation-rows small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.allocation-rows span > small {
+  display: inline;
+  margin-left: 6px;
+}
