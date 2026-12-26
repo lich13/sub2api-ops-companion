@@ -1,0 +1,43 @@
+title = "Settlement synthetic fixture exceptions"
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Historical empty secret assignment captured the following non-secret configuration line"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^\.env\.example$''']
+regexes = ['''^SETTLEMENT_REMINDER_HOUR=9$''']
+
+[[allowlists]]
+description = "Immutable synthetic cryptographic vectors; never runtime credentials"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests/golden/fernet\.json$''']
+regexes = [
+  '''^AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eH5xU1XFwLPoPA_NiFWdrq3h-haZPOM1VqCtFHrXXyaNJ1vn16n79DX9B5eglwtQd2Q==$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eH4U-UGFQg9jRdoKPsVHUyg_sNwCKDfFGuYBxBUT6xDIOZXVm1XjVx3ElaQ4ik8hs5JgHty2b9fd8bPFbczkzikk=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eH7lsHHyxfZ0A6zs3ugTyQTw0mSDz3WRphH4uIinRa4iv8WffJwALcEkqlKD-Nv3Tj5vKL4KUFXhR_uhEqhsgv6k=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eHw_yHwO9rhrm-typDeRgQ8YryFUnTtBs9K7v5icmMIFuQb8alb-5o87VzN132bJvnXrb7enJsvmm608JfXAfHB4=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eHw_yHwO9rhrm-typDeRgQ8Z4XWw5ZBGpFdJg53eEmg6-egJe5FS1R1heFgCG1mJJTBqwPUVeXkHqc_U9kS_6eQ4=$''',
+  '''^gAAAAAAAAAAAEBESExQVFhcYGRobHB0eHySTqL8veu8TsYFw8gT4G-l52zitC2utWMAsWvKAMlzHfpWhjISJTVjbaAkvAb_5DA==$''',
+  '''^ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB0eH4U-UGFQg9jRdoKPsVHUyg_sNwCKDfFGuYBxBUT6xDIOZXVm1XjVx3ElaQ4ik8hs5JgHty2b9fd8bPFbczkzikg=$''',
+  '''^gAAAAABf7mYAEBESExQVFhcYGRobHB$''',
+  '''^fixture-invalid$''',
+]
+
+[[allowlists]]
+description = "Fixed synthetic key shared by the frozen legacy session vectors"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests/fixtures/session/(account-state-overview-role-revision\.json|atomic-rollback\.json|billing-matched-only\.json|billing-proportional\.json|cleanup-before-coverage\.json|cleanup-count-evidence\.json|cleanup-count-exceeds-evidence\.json|cleanup-deferred-restart\.json|cleanup-end-boundary\.json|cleanup-evidence-not-reused\.json|cleanup-gap-drift-locality\.json|cleanup-gap-restart\.json|cleanup-no-account-borrow\.json|cleanup-no-user-borrow\.json|cleanup-partial-nested-shadow-scope\.json|cleanup-partial-parent-scope\.json|cleanup-partial-shadow-scope\.json|cleanup-stale-sync-masks-open\.json|concurrency\.json|deletion-jobs\.json|expenses-netting\.json|identity-errors\.json|identity-session-boundaries\.json|identity-tamper-rejection\.json|identity-token-refresh-expiry\.json|identity-verifier-outage\.json|legacy-restart\.json|old-schema-migration\.json|paid-upgrade\.json|route-boundaries\.json|stale-preview-drift\.json|start-beijing-boundaries\.json|starts-costs\.json)$''']
+regexes = ['''^U_tCY0rPG56_Z9oTeBAqVmzY5OIblQHdpzOG1MM1VxI=$''']
+
+[[allowlists]]
+description = "Inbox operation digest in two synthetic SQLite snapshots; not a token"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^tests/fixtures/ledger/workflows/identity-token-refresh-expiry/identity-refreshed-token(-expired)?-database\.sql$''']
+regexes = ['''^bfe0ba494a0689c825ecba0bc8203615c622375500abd4c507302906a2193ef7$''']

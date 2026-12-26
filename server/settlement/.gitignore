@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+data/
+session.key
+session.keys*.json
+settlement.lock
+.secret-*
+.backup-*
+*.sqlite*
+*.db
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+target/
+playwright-report/
+test-results/

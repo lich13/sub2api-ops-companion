@@ -1,0 +1,193 @@
+name: CI
+on:
+  push:
+    branches: [main, 'migration/**', 'improve/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: security-tools
+      - name: Install dependency checks
+        run: |
+          cargo install --locked cargo-audit
+          cargo install --locked cargo-deny
+      - name: Check advisories and compiled feature graph
+        shell: bash
+        run: |
+          cargo tree --locked --all-features --target all --prefix none > /tmp/settlement-dependencies.txt
+          if grep -E '^(rsa|sqlx-mysql) v' /tmp/settlement-dependencies.txt; then
+            exit 1
+          fi
+          cargo audit
+          cargo deny --locked check
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: latest
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - run: pnpm --dir frontend audit --audit-level=low
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17@sha256:b8faeff7712663c2773a190181e1246e37e364b887611c04658c28b44e2408fe
+        env:
+          POSTGRES_USER: fixture_owner
+          POSTGRES_DB: settlement_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture_owner -d settlement_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_POSTGRES_URL: postgresql://fixture_owner@127.0.0.1:5432/settlement_fixture
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --bin settlement
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: latest
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm --dir frontend test
+      - run: pnpm --dir frontend build
+      - name: Rust demo and deterministic load self-check
+        run: |
+          cargo run --locked -p settlement-tools -- demo --self-check --netting-fixtures --port 0
+          cargo run --locked -p settlement-tools -- load --self-check
+      - name: Install isolated browser test runtime
+        run: pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: End-to-end checks with the Rust demo ledger
+        run: pnpm --dir frontend test:e2e
+      - name: Tracked source and whitespace checks
+        shell: bash
+        run: |
+          git diff --check
+          if git ls-files | grep -iE '\.py$|requirements|\.python-version'; then
+            exit 1
+          fi
+      - name: Build the runtime image
+        run: docker build --build-arg APP_REVISION=${{ github.sha }} -t sub2api-settlement:${{ github.sha }} .
+      - name: Verify the Linux image and graceful exit
+        run: cargo run --locked -p settlement-tools -- smoke-image sub2api-settlement:${{ github.sha }} ${{ github.sha }}
+      - if: github.event_name == 'push'
+        run: cargo run --locked -p settlement-tools -- package /tmp/settlement-release
+      - name: Save the same tested runtime image
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          docker save sub2api-settlement:${{ github.sha }} | gzip -6 > /tmp/settlement-release/sub2api-settlement-linux-amd64-image.tar.gz
+          cd /tmp/settlement-release
+          sha256sum sub2api-settlement-linux-amd64-image.tar.gz >> SHA256SUMS
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: /tmp/settlement-release/*
+  dependabot-merge:
+    # Absorb green Dependabot minor/patch PRs without a manual step. Major updates
+    # (never proposed by version updates, see dependabot.yml) are handled by hand.
+    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
+    needs: [verify, security]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Squash-merge after the required jobs passed
+        if: contains(fromJSON('["version-update:semver-patch","version-update:semver-minor"]'), steps.metadata.outputs.update-type)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --squash --delete-branch "$PR_URL"
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify, security]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Generate Chinese release notes
+        run: cargo run --locked -p settlement-tools -- release-notes "${GITHUB_REF_NAME}" /tmp/release-notes.md
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Load the tested image
+        run: gzip -dc release/sub2api-settlement-linux-amd64-image.tar.gz | docker load
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: sub2api-settlement:${{ github.sha }}
+          format: spdx-json
+          output-file: release/sub2api-settlement.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+      - name: Publish and sign the tested image
+        shell: bash
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          docker tag sub2api-settlement:${{ github.sha }} "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:$GITHUB_REF_NAME"
+          image_digest=$(docker image inspect "$IMAGE:$GITHUB_REF_NAME" --format '{{index .RepoDigests 0}}')
+          test -n "$image_digest"
+          cosign sign --yes --bundle release/image-signature.bundle.json "$image_digest"
+          cosign attest --yes --type spdxjson --predicate release/sub2api-settlement.spdx.json --bundle release/image-sbom.bundle.json "$image_digest"
+          printf '%s\n' "$image_digest" > release/IMAGE_DIGEST
+          cd release
+          sha256sum sub2api-settlement.spdx.json image-signature.bundle.json image-sbom.bundle.json IMAGE_DIGEST >> SHA256SUMS
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: release/*
+          body_path: /tmp/release-notes.md
+          generate_release_notes: false
