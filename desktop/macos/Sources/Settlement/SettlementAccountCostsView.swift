@@ -416,7 +416,7 @@ public enum SettlementCycleDialogs {
     }
 
     /// 预览与出单: `POST previews` then `POST settlements`, with 起点确认 (`cycleStartCandidate`,
-    /// `cycleStartConfirm`) and, per target, an embedded `SettlementBillImportView`.
+    /// `cycleStartConfirm`) and, per target, its bill panel.
     public static func presentSettle(
         cycleIds: [Int],
         expenseIds: [Int] = [],

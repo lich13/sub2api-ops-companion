@@ -319,6 +319,9 @@ struct SettlementSettlePlan: Equatable {
 /// Whether a preview can be settled, always by the server's own `can_settle`.
 enum SettlementSettleGate {
     /// Why 确认结算 is unavailable; nil when it can be pressed. A settlement whose outcome is
+    /// Settling uses the confirmed basis, so a changed one has to be confirmed or dropped first.
+    nonisolated static let draftBlock = "请先预览并确认已修改的计费依据"
+
     /// unknown may be sent again as it was, whatever the preview says by now.
     nonisolated static func blockReason(
         busy: Bool,
@@ -329,7 +332,7 @@ enum SettlementSettleGate {
         error: String
     ) -> String? {
         if busy { return "结算中…" }
-        if hasBillDraft { return "请先预览并确认已修改的计费依据" }
+        if hasBillDraft { return draftBlock }
         if retrying { return nil }
         if loading { return "正在核算分摊…" }
         guard let preview else { return error.isEmpty ? "请先完成核算" : error }

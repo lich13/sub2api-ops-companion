@@ -71,13 +71,16 @@ struct SettlementSheet<Content: View, Note: View, Actions: View>: View {
     var dirty: Bool
     var error: String
     var closeLabel: String
+    var onBack: (() -> Void)?
     var onClose: () -> Void
     private let content: Content
     private let note: Note
     private let actions: Actions
-    @State private var confirmDiscard = false
+    /// The way out that waits for the discard confirmation.
+    @State private var pendingExit: (() -> Void)?
     @State private var contentHeight: CGFloat?
 
+    /// `onBack` leads to the step this one was opened from; the close button and Escape take it.
     /// `note` sits at the leading end of the footer, `actions` after the close button.
     init(
         title: String,
@@ -88,6 +91,7 @@ struct SettlementSheet<Content: View, Note: View, Actions: View>: View {
         dirty: Bool = false,
         error: String = "",
         closeLabel: String = "取消",
+        onBack: (() -> Void)? = nil,
         onClose: @escaping () -> Void,
         @ViewBuilder content: () -> Content,
         @ViewBuilder note: () -> Note = { EmptyView() },
@@ -101,6 +105,7 @@ struct SettlementSheet<Content: View, Note: View, Actions: View>: View {
         self.dirty = dirty
         self.error = error
         self.closeLabel = closeLabel
+        self.onBack = onBack
         self.onClose = onClose
         self.content = content()
         self.note = note()
@@ -114,7 +119,7 @@ struct SettlementSheet<Content: View, Note: View, Actions: View>: View {
                 subtitle: subtitle,
                 width: width,
                 closeDisabled: busy,
-                onClose: requestClose
+                onClose: { leave(by: onClose) }
             ) {
                 // `LinearBoundedScrollView` swaps view identity once its content outgrows it, which would
                 // drop focus while these forms grow, so the body stays one scroll view of measured height.
@@ -130,28 +135,34 @@ struct SettlementSheet<Content: View, Note: View, Actions: View>: View {
             } footer: {
                 note
                 Spacer(minLength: 0)
-                Button(closeLabel, action: requestClose)
+                Button(onBack == nil ? closeLabel : "返回") { leave(by: onBack ?? onClose) }
                     .buttonStyle(LinearButtonStyle(variant: .secondary))
                     .disabled(busy)
                 actions
             }
-            if confirmDiscard {
-                LinearDiscardConfirmOverlay(onKeep: { confirmDiscard = false }, onDiscard: onClose)
+            if let pendingExit {
+                LinearDiscardConfirmOverlay(
+                    onKeep: { self.pendingExit = nil },
+                    onDiscard: {
+                        self.pendingExit = nil
+                        pendingExit()
+                    }
+                )
             }
         }
         .sub2opsDialogFocus(
             canBackdropDismiss: !busy && !dirty,
-            onBackdrop: requestClose,
-            onEscape: requestClose
+            onBackdrop: { leave(by: onClose) },
+            onEscape: { leave(by: onBack ?? onClose) }
         )
     }
 
-    private func requestClose() {
-        switch LinearModalDismissPolicy.resolve(busy: busy, confirmDiscard: confirmDiscard, isDirty: dirty) {
+    private func leave(by exit: @escaping () -> Void) {
+        switch LinearModalDismissPolicy.resolve(busy: busy, confirmDiscard: pendingExit != nil, isDirty: dirty) {
         case .ignore: return
-        case .cancelConfirmOverlay: confirmDiscard = false
-        case .showConfirmOverlay: confirmDiscard = true
-        case .close: onClose()
+        case .cancelConfirmOverlay: pendingExit = nil
+        case .showConfirmOverlay: pendingExit = exit
+        case .close: exit()
         }
     }
 }
