@@ -58,14 +58,28 @@
 
 来源由服务从 Sub2Ops 自动建立，没有页面配置或写入接口（旧版 `PUT`／`DELETE /upstream-sources/{account_id}` 已移除，历史审计记录照常显示）。部署配置见[部署文档](deploy.md#上游实扣来源)。
 
-- 服务启动时和之后每 5 分钟读取 Sub2Ops 的上游凭据列表（从每轮开始计时，识别耗时不推迟下一轮；失败时 30 秒起逐次延后重试）。每轮每个账号只处理一次，同时最多探测 4 个账号。列表只含未删除、地址与 `sk` 密钥都不为空的 API Key 账号；子账号的地址与密钥按 Sub2Ops 规则继承母账号，访问令牌不继承，结算只识别母账号。
-- 范围：有未结算周期的母账号，以及已经有来源的账号。只在这个范围内、且出现在列表中的账号会被识别。
+- 服务启动时和之后每 5 分钟读取 Sub2Ops 的上游凭据列表（从每轮开始计时，识别耗时不推迟下一轮；失败时 30 秒起逐次延后重试）；新建周期、升级付费或作废结算（重新打开周期）后立即再运行一轮。每轮每个账号只处理一次，同时最多探测 4 个账号。列表只含未删除、地址与 `sk` 密钥都不为空的 API Key 账号；子账号的地址与密钥按 Sub2Ops 规则继承母账号，访问令牌不继承，结算只识别母账号。
+- 范围：有未结算周期、且该周期不属于账号组的母账号；主站已删除但仍有这种周期的账号也在内。识别、后台补抓和运行状态的来源列表都只涵盖这个范围。账号离开范围后不再识别或补抓，只清除上次的识别结果；来源、代次、覆盖范围、扣费记录与倍率原样保留，回到范围时从原来的状态继续。离开期间的时段按各读取方式补抓：令牌模式可以回补，密钥模式只有最近 1000 条，sub2api 只有上游仍提供的每日汇总，缺少的部分按未匹配估算。
 - 识别顺序：`GET {地址}/api/status` 的 `success` 不为 `false` 且 `quota_per_unit` 为正数时为 `new_api`；否则带 `sk` 密钥请求 `/v1/sub2api/billing`，返回 200、`effective_rate_multiplier` 为数值或数值字符串且带 `observed_at` 时为 `sub2api_rate`；都不是则为 `unsupported`（正常结果，不是错误）。识别与抓取使用同一套响应校验。网络错误、超时、5xx、429 或账号处于限流暂停期时记为 `error`，来源保持原样，下次再试。识别结果按账号、地址和凭据缓存 6 小时，凭据或地址变化时重新识别。
-- 地址规则与 Sub2Ops 一致：去掉末尾斜杠后保存；new-api 的请求路径从去掉末尾 `/v1` 的地址开始拼接，sub2api 的 `/v1/...` 请求同样不重复 `/v1`。地址须为不含登录凭据的 HTTPS 地址，否则记为 `error`（`invalid_base_url`）。
+- 地址规则与 Sub2Ops 一致：去掉末尾斜杠后保存；new-api 的请求路径从去掉末尾 `/v1` 的地址开始拼接，sub2api 的 `/v1/...` 请求同样不重复 `/v1`。地址须为不含登录凭据的 HTTPS 地址，否则停用来源并记为 `error`（`invalid_base_url`），不再读取原来的地址；地址恢复可用后继续同一代次。
 - 代次：只有来源类型或站点（协议、主机、端口）变化时开始新的抓取代次（`generation`），覆盖范围从周期起点重新开始，计算与导入只使用当前代次的记录，旧代次的记录、退款、倍率区段与每日倍率保留备查。更换密钥或令牌、在令牌模式与密钥模式之间切换都不换代次。换站点后同一个访问令牌不会用于新站点（见上文 `token_origin_changed`）。来源版本与代次取自同一递增序列，不会复用；抓取途中来源换代时，该次结果整批作废。
-- 停用：账号从列表中消失（被删除、不再是 API Key 账号或缺少地址与密钥），或重新识别为 `unsupported` 时停用来源，已抓取记录保留，相关周期回到本地消费比例；再次出现并识别成功时恢复同一代次。
+- 停用：账号从列表中消失（被删除、不再是 API Key 账号或缺少地址与密钥）、地址无效，或重新识别为 `unsupported` 时停用来源，已抓取记录保留，相关周期回到本地消费比例；再次出现并识别成功时恢复同一代次。
 - 凭据只用会话密钥加密保存在账本中，在发请求时解密；更换时才重新加密。凭据不进入日志、审计、快照或接口响应。
-- `GET /operations/status` 的 `upstream_sources` 列出范围内被识别过的账号（含 `unsupported`），每项含 `account_id`、`account_name`、`kind`、`auth`、`discovery`（`ok`／`unsupported`／`error`／`pending`／`disabled`）、`discovery_error`（如 `token_rejected:http_401`、`token_rejected:denied`、`token_origin_changed`、`not_listed`）、`origin`、`generation`、覆盖范围、最近成功时间、错误码（含 `daily:<错误码>`）、最新倍率、最新记录时间、`refunds_available`、`daily_days`（sub2api 已保存的每日倍率天数）与 `checked_at`。`upstream_companion` 显示 Sub2Ops 是否已配置以及最近一次读取的时间、错误码与账号数。
+- `GET /operations/status` 的 `upstream_sources` 列出范围内识别过的账号；OAuth 等没有上游地址的账号从不列出。`discovery` 为：
+
+  | 取值 | 含义 | 来源 |
+  | --- | --- | --- |
+  | `ok`（已识别） | 已识别，当前代次已有覆盖范围 | 启用 |
+  | `pending`（尚无数据） | 来源已启用，但当前读取方式还没有覆盖任何时段：首次读取未完成或失败，或该账号的周期目前不需要上游记录 | 启用 |
+  | `error`（识别失败） | 最近一次识别失败，原因见 `discovery_error`。暂时性错误不影响已有来源；地址无效时来源已停用 | 可能启用 |
+  | `unsupported`（不支持） | 上游不是 new-api 或 sub2api | 未启用 |
+  | `disabled`（已停用） | 曾经识别过的账号已不在 Sub2Ops 列表中（`not_listed`） | 未启用 |
+
+  每项另含 `account_id`、`account_name`、`kind`、`auth`、`discovery_error`（如 `token_rejected:http_401`、`token_rejected:denied`、`token_origin_changed`）、`origin`、`generation`、`covered_from`、`covered_until`、`covered_all`、`last_success_at`、`last_error_code`（含 `daily:<错误码>`）、`latest_rate`、`latest_record_at`、`refunds_available`、`daily_days`（sub2api 已保存的每日倍率天数）与 `checked_at`。覆盖没有下限（密钥模式读到全部历史）时 `covered_all` 为 `true`、`covered_from` 为空。
+  - 来源未启用时不返回它以前的任何内容：`kind`、`auth`、`generation`、`covered_from`、`covered_until`、`last_success_at`、`last_error_code`、`latest_rate`、`latest_record_at`、`daily_days` 为空，`covered_all` 与 `refunds_available` 为 `false`。`origin` 与 `checked_at` 只在 `error`、`unsupported` 时给出最近一次识别的地址与时间（地址无效时 `origin` 为空），`disabled` 时为空。
+  - `upstream_companion` 是最近一轮自动识别读取凭据的时间、错误码与账号数。
+  - 网页把 `ok`、`pending`、`error` 列为“使用中”，其余收在默认折叠的“未启用”；错误码显示为中文，未知的错误码显示原值。
+- App 发起的操作与网页共用管理员身份，审计记录的 `payload` 带 `"via": "app"`（网页操作没有这个字段）；CSV 导出的“内容”列同样包含，网页在操作人旁显示“经 App”。
 - 接口抓不到的历史记录可用离线导入补齐，见[部署文档](deploy.md#上游实扣来源)。
 
 ## 账号组统一成本

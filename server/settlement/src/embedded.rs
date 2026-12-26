@@ -185,6 +185,7 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
             };
             tokio::select! {
                 _ = wait_stop(cancel.clone()) => break,
+                _ = app.discovery_wake.notified(), if kind == "discovery" => {},
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
             }
         }

@@ -72,6 +72,8 @@ pub struct App {
     auth_inflight: Arc<std::sync::Mutex<AuthInflightMap>>,
     pub deletion_lock: Arc<Mutex<()>>,
     pub deletion_wake: Arc<Notify>,
+    /// Asks for an upstream discovery round without waiting for the next one.
+    pub discovery_wake: Arc<Notify>,
     pub requests: Arc<Semaphore>,
 }
 impl App {
@@ -120,6 +122,7 @@ impl App {
             auth_inflight: Arc::new(std::sync::Mutex::new(HashMap::new())),
             deletion_lock: Arc::new(Mutex::new(())),
             deletion_wake: Arc::new(Notify::new()),
+            discovery_wake: Arc::new(Notify::new()),
             requests: Arc::new(Semaphore::new(REQUESTS as usize)),
         })
     }
@@ -685,6 +688,10 @@ impl App {
         };
         if (kind == "settle" && !array(&result["deletions"]).is_empty()) || kind == "delete-retry" {
             self.deletion_wake.notify_one();
+        }
+        // The account may have come into scope: opened its own cycle, or reopened one.
+        if matches!(kind, "create" | "upgrade-paid" | "void") {
+            self.discovery_wake.notify_one();
         }
         Ok(result)
     }

@@ -56,6 +56,8 @@ const actions: Record<string, string> = {
 type AuditPayload = {
   before?: { cost_fen?: number };
   after?: { cost_fen?: number };
+  /** "app" when the App made the entry. */
+  via?: string;
   [key: string]: unknown;
 };
 type Audit = {
@@ -309,7 +311,10 @@ export function AuditLog() {
               <div key={a.id}>
                 <div>
                   <strong>{actions[a.action] || a.action}</strong>
-                  <span>{a.actor_name}</span>
+                  <span>
+                    {a.actor_name}
+                    {a.payload.via === "app" && " · 经 App"}
+                  </span>
                   {a.action === "edit_cycle" &&
                     typeof a.payload.before?.cost_fen === "number" &&
                     typeof a.payload.after?.cost_fen === "number" && (

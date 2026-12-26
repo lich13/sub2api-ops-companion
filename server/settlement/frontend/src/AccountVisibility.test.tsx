@@ -503,12 +503,13 @@ describe("App account visibility", () => {
             account_name: "Active account",
             kind: "new_api",
             auth: "access_token",
-            discovery: "ok",
+            discovery: "pending",
             discovery_error: null,
             origin: "https://ai.example.invalid",
             generation: 1,
             covered_from: null,
             covered_until: null,
+            covered_all: false,
             last_success_at: null,
             last_error_code: null,
             latest_rate: null,
@@ -526,8 +527,9 @@ describe("App account visibility", () => {
     await flush();
 
     const section = dom.host!.querySelector(".upstream-sources")!;
-    expect(section.textContent).toContain("来源自动从 Sub2API 与 Sub2Ops 读取，无需手动设置");
+    expect(section.textContent).toContain("来源由 Sub2Ops 自动识别，无需手动设置");
     expect(section.textContent).toContain("Active account");
+    expect(section.textContent).toContain("状态 尚无数据");
     expect(section.textContent).toContain("凭据 访问令牌（含退款）");
     expect(section.querySelectorAll("button, input, select")).toHaveLength(0);
     expect(setup.fetcher.mock.calls.some(([input]) => String(input).includes("/upstream-sources"))).toBe(false);

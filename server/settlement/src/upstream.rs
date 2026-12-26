@@ -1173,19 +1173,21 @@ impl Upstream {
         }
     }
 
-    /// Start a poll for every enabled source with a credential whose own schedule
-    /// is due. Each source backs off on its own failures and honours `Retry-After`;
+    /// Start a poll for every enabled source in scope with a credential whose own
+    /// schedule is due. Each source backs off on its own failures and honours `Retry-After`;
     /// key-mode new-api sources poll every two minutes, the others every minute.
     /// At most a few run at once, so a slow or failing source never delays the
     /// others. Returns the started tasks without waiting for them.
     pub async fn tick(self: &Arc<Self>, store: &Store) -> Result<Vec<tokio::task::JoinHandle<()>>> {
         let mut db = store.read().await?;
-        let ids: Vec<i64> = sqlx::query_scalar(
+        let in_scope = discovery::scope(&mut db).await?;
+        let mut ids: Vec<i64> = sqlx::query_scalar(
             "SELECT account_id FROM upstream_sources WHERE enabled=1 AND (credential IS NOT NULL OR access_token IS NOT NULL) ORDER BY account_id",
         )
         .fetch_all(&mut *db)
         .await?;
         db.commit().await?;
+        ids.retain(|id| in_scope.contains(id));
         let now = std::time::Instant::now();
         let mut started = Vec::new();
         let mut schedule = self.schedule.lock().unwrap_or_else(|e| e.into_inner());
