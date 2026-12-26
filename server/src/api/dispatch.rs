@@ -285,10 +285,9 @@ impl<'a> Call<'a> {
             BarkTest => reply!(bark_test(r).await?),
             QuotaRefresh if method == Method::GET => reply!(r.quota_progress()),
             QuotaRefresh => reply!(r.start_quota_refresh(key).await?),
-            Bank("lm-detector") => reply!(r.tests.lm_bank.public().await?),
-            Bank(_) => reply!(r.tests.bank.public()),
-            SyncBank("lm-detector") => reply!(r.tests.lm_bank.request_sync().await?),
-            SyncBank(_) => reply!(r.tests.bank.request_sync()?),
+            Bank => reply!(r.tests.lm_bank.public().await?),
+            SyncBank => reply!(r.tests.lm_bank.request_sync().await?),
+            RestoreBank => reply!(r.tests.lm_bank.restore().await?),
             SystemVersion | CheckUpdates | SystemUpdate | SystemRestart => {
                 reply!(system_request(&r.actions, key, path[1], q.map()).await?)
             }

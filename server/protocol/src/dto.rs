@@ -188,7 +188,6 @@ pub struct ModelDetectionReply {
     pub model_source: String,
     pub version: String,
     pub status: String,
-    pub engine: Option<String>,
     pub sample_count: Option<Integer>,
     pub verdict_mode: Option<String>,
     pub degraded_model_id: Option<String>,

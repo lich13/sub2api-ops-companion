@@ -222,10 +222,9 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
         ("POST", "/accounts/7/apply-oauth-credentials"),
         ("GET", "/accounts/421/model-detection"),
         ("PUT", "/accounts/421/model-detection"),
-        ("GET", "/modeltrace/fingerprint-bank"),
-        ("POST", "/modeltrace/fingerprint-bank/sync"),
         ("GET", "/lm-detector/fingerprint-bank"),
         ("POST", "/lm-detector/fingerprint-bank/sync"),
+        ("POST", "/lm-detector/fingerprint-bank/restore"),
         ("GET", "/accounts/7/models"),
         ("GET", "/accounts/7/models?purpose=model_test&refresh=true"),
         ("GET", "/accounts/7/models?refresh=true&purpose=model_test"),
@@ -247,11 +246,17 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
     let id = "0123456789abcdef0123456789abcdef";
     for (method, path) in [
         ("GET", format!("/account-operations?batch_id={id}")),
-        ("GET", format!("/account-operations?batch_id={id}&wait_ms=1500")),
+        (
+            "GET",
+            format!("/account-operations?batch_id={id}&wait_ms=1500"),
+        ),
         ("POST", format!("/account-operations/batches/{id}/cancel")),
         ("GET", format!("/account-operations/{id}")),
         ("GET", format!("/account-operations/{id}?after_event=100")),
-        ("GET", format!("/account-operations/{id}?after_event=100&wait_ms=1500")),
+        (
+            "GET",
+            format!("/account-operations/{id}?after_event=100&wait_ms=1500"),
+        ),
         ("POST", format!("/account-operations/{id}/cancel")),
         ("POST", format!("/model-tests/{id}/retry")),
     ] {
@@ -308,7 +313,8 @@ fn client_route_allowlist_covers_configuration_settings_keepalive_proxies_errors
         ),
         ("GET", "/accounts/7/apply-oauth-credentials"),
         ("POST", "/accounts/0/apply-oauth-credentials"),
-        ("PUT", "/modeltrace/fingerprint-bank"),
+        ("GET", "/modeltrace/fingerprint-bank"),
+        ("GET", "/lm-detector/fingerprint-bank/restore"),
         ("PUT", "/lm-detector/fingerprint-bank"),
         ("GET", "/snapshot"),
         ("GET", "/capabilities"),

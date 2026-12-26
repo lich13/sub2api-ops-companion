@@ -82,10 +82,7 @@ fn rfc3339_valid(value: &Value) -> bool {
     }
     let mut rest = &s.as_bytes()[19..];
     if let Some(after_dot) = rest.strip_prefix(b".") {
-        let digits = after_dot
-            .iter()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let digits = after_dot.iter().take_while(|b| b.is_ascii_digit()).count();
         if digits == 0 {
             return false;
         }
@@ -346,9 +343,7 @@ pub fn detection_platforms_valid(value: &Value) -> bool {
             matches!(
                 platform.as_str(),
                 "openai" | "anthropic" | "grok" | "deepseek"
-            ) && (selection["engine"] == "lm_detector"
-                || platform == "openai" && selection["engine"] == "modeltrace")
-                && matches!(selection["sample_count"].as_u64(), Some(1 | 3))
+            ) && matches!(selection["sample_count"].as_u64(), Some(1 | 3))
         })
     })
 }

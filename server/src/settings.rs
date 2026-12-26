@@ -361,7 +361,7 @@ impl Settings {
 /// Per-account-platform defaults. Other platform transports are not enabled by this setting.
 pub fn detection_platforms(value: &Value) -> Result<Value> {
     let mut result = serde_json::json!({
-        "openai":{"engine":"modeltrace","sample_count":1},
+        "openai":{"engine":"lm_detector","sample_count":1},
         "anthropic":{"engine":"lm_detector","sample_count":1},
         "grok":{"engine":"lm_detector","sample_count":1},
         "deepseek":{"engine":"lm_detector","sample_count":1}
@@ -378,13 +378,16 @@ pub fn detection_platforms(value: &Value) -> Result<Value> {
         if row
             .keys()
             .any(|key| !matches!(key.as_str(), "engine" | "sample_count"))
-            || !(settings["engine"] == "lm_detector"
-                || platform == "openai" && settings["engine"] == "modeltrace")
+            || settings
+                .get("engine")
+                .is_some_and(|engine| engine != "lm_detector" && engine != "modeltrace")
             || !matches!(settings["sample_count"].as_i64(), Some(1 | 3))
         {
             return Err(invalid());
         }
-        result[platform] = settings.clone();
+        // Settings saved before 0.3.0 and clients of that age may name the engine
+        // that is gone; clients of that age also expect one to be named.
+        result[platform]["sample_count"] = settings["sample_count"].clone();
     }
     Ok(result)
 }

@@ -213,14 +213,17 @@ fn recovery_response_rejects_partial_or_invalid_card_recovery_metadata() {
 
 #[test]
 fn detection_platforms_and_templates_and_bank_response_guards() {
-    let mut config = json!({"oauth":{"revision":"fixture","model_detection_model_id":"gpt-6-luna","oauth_early_reset_enabled":false,"oauth_early_reset_interval_seconds":60,"model_detection_platforms":{"openai":{"engine":"modeltrace","sample_count":1}}},"bark":{"revision":"fixture"}});
+    let mut config = json!({"oauth":{"revision":"fixture","model_detection_model_id":"gpt-6-luna","oauth_early_reset_enabled":false,"oauth_early_reset_interval_seconds":60,"model_detection_platforms":{"openai":{"engine":"lm_detector","sample_count":1}}},"bark":{"revision":"fixture"}});
     assert!(accepts_reply("/config", &config));
     for platform in ["anthropic", "grok", "deepseek"] {
         config["oauth"]["model_detection_platforms"][platform] =
             json!({"engine":"lm_detector","sample_count":3});
     }
     assert!(accepts_reply("/config", &config));
-    config["oauth"]["model_detection_platforms"]["anthropic"]["engine"] = "modeltrace".into();
+    // A server from before 0.3.0 may still name the engine that is gone.
+    config["oauth"]["model_detection_platforms"]["openai"]["engine"] = "modeltrace".into();
+    assert!(accepts_reply("/config", &config));
+    config["oauth"]["model_detection_platforms"]["anthropic"]["sample_count"] = 2.into();
     assert!(!accepts_reply("/config", &config));
 
     let detection = json!({"account_id":1,"version":"fixture","enabled":false,"interval_minutes":15,"schedule_mode":"fixed","min_interval_minutes":5,"model_id":"gpt-6-luna","model_source":"global","model_override":null,"global_model_id":"gpt-6-luna","status":"disabled"});
@@ -266,9 +269,17 @@ fn detection_platforms_and_templates_and_bank_response_guards() {
     let templates = json!({"version":"fixture","configured":false,"templates":{"full":profile,"degraded":profile,"takeover":profile}});
     assert!(accepts_reply("/account-templates", &templates));
     assert!(!accepts_reply("/account-templates", &json!({})));
-    let bank = json!({"version":{"revision":"fixture","sha256":"fixture","analyzer_version":1},"source":"bundled","status":"idle"});
-    assert!(accepts_reply("/modeltrace/fingerprint-bank", &bank));
-    assert!(!accepts_reply("/modeltrace/fingerprint-bank/sync", &json!({})));
+    let bank = json!({"version":{"revision":"fixture","sha256":"fixture","analyzer_version":"lmfpd-0.4.0"},"source":"bundled","status":"idle","checked_at":null,"synced_at":null,"result":null,"error":"","models":[{"id":"fixture","name":"Fixture"}]});
+    for path in ["", "/sync", "/restore"] {
+        let path = format!("/lm-detector/fingerprint-bank{path}");
+        let method = if path.ends_with("bank") {
+            "GET"
+        } else {
+            "POST"
+        };
+        assert_eq!(client_response(method, &path, bank.clone()).unwrap(), bank);
+        assert!(client_response(method, &path, json!({})).is_none());
+    }
 }
 
 #[test]
@@ -373,6 +384,7 @@ fn detection_log_and_system_update_and_reauthorization_and_keepalive_guards() {
         "forwarded_model":"gpt-6-sol",
         "returned_models":["gpt-6-sol"],
         "status":"completed",
+        // A job from before 0.3.0 still names the engine that is gone.
         "engine":"modeltrace",
         "automatic_disposition":{
             "basis":"sample_family",
@@ -388,7 +400,10 @@ fn detection_log_and_system_update_and_reauthorization_and_keepalive_guards() {
         &model_test
     ));
     let mut missing_account_id = model_test;
-    missing_account_id.as_object_mut().unwrap().remove("account_id");
+    missing_account_id
+        .as_object_mut()
+        .unwrap()
+        .remove("account_id");
     assert!(!accepts_reply(
         "/model-tests/0123456789abcdef0123456789abcdef",
         &missing_account_id

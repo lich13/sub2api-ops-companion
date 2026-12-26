@@ -2,17 +2,17 @@
 use crate::{
     compat::{sha256, string},
     error::{Error, Result},
-    fingerprint_bank::git_blob_digest,
     settings::Settings,
     store::{valid_object, Store},
     tokenizer,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -51,6 +51,35 @@ include!("lm_compact_bank.rs");
 pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../resources/lm-detector/manifest.json"))
         .expect("bundled manifest")
+}
+fn gunzip_bytes(compressed: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(compressed)
+        .read_to_end(&mut out)
+        .map_err(|_| unavailable())?;
+    Ok(out)
+}
+/// The id git gives a file of these bytes, which is how upstream's tree names it.
+pub fn git_blob_digest(raw: &[u8]) -> String {
+    let mut hash = Sha1::new();
+    hash.update(format!("blob {}\0", raw.len()));
+    hash.update(raw);
+    format!("{:x}", hash.finalize())
+}
+fn github_client() -> &'static reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2)
+            .user_agent(concat!("Sub2Ops/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("github sync HTTP client")
+    });
+    &CLIENT
 }
 fn valid_revision(v: &str) -> bool {
     v.len() == 40
@@ -217,11 +246,9 @@ impl Snapshot {
         // projection. Reports still identify the unchanged upstream source files.
         meta["files"]["unified_bank.json"]["sha256"] =
             include_str!(concat!(env!("OUT_DIR"), "/lm-detector-bank.sha256")).into();
-        let bank_bytes = crate::modeltrace::gunzip_bytes(FILES[0].1).map_err(|_| unavailable())?;
-        let detector_bytes =
-            crate::modeltrace::gunzip_bytes(FILES[1].1).map_err(|_| unavailable())?;
-        let tokenizer_bytes =
-            crate::modeltrace::gunzip_bytes(FILES[2].1).map_err(|_| unavailable())?;
+        let bank_bytes = gunzip_bytes(FILES[0].1)?;
+        let detector_bytes = gunzip_bytes(FILES[1].1)?;
+        let tokenizer_bytes = gunzip_bytes(FILES[2].1)?;
         let mut snapshot = Self::load_bytes(&bank_bytes, &detector_bytes, &tokenizer_bytes, &meta)?;
         snapshot.version["files"] = source["files"].clone();
         Ok(snapshot)
@@ -297,6 +324,11 @@ impl Snapshot {
         self.merged_models.contains(id)
     }
 }
+/// The state of a bank with nothing downloaded: the bundled revision, and
+/// nothing to say of an update.
+fn bundled_state() -> Value {
+    json!({"revision":REVISION,"checked_at":null,"synced_at":null,"error":""})
+}
 #[derive(Default)]
 struct Snapshots {
     active: Option<Arc<Snapshot>>,
@@ -323,11 +355,7 @@ impl Bank {
         let root = settings.data_dir().join("lm-detector");
         Self {
             clock: Arc::new(chrono::Utc::now),
-            state: Store::new(
-                root.join("state.json"),
-                json!({"revision":REVISION,"checked_at":null,"synced_at":null,"error":""}),
-                valid_object,
-            ),
+            state: Store::new(root.join("state.json"), bundled_state(), valid_object),
             root,
             jobs,
             snapshots: Arc::new(Mutex::new(Snapshots::default())),
@@ -413,6 +441,45 @@ impl Bank {
         .await
         .map_err(|_| unavailable())?
     }
+    /// The bank a new job runs on. A download that can no longer be read is
+    /// given up for the bundled data, as at startup, rather than failing
+    /// every job until someone updates.
+    pub async fn active(&self) -> Result<Arc<Snapshot>> {
+        let this = self.clone();
+        crate::supervision::join(tokio::task::spawn_blocking(move || {
+            let revision = this.revision()?;
+            match this.snapshot(&revision) {
+                Err(_) if revision != REVISION => {
+                    this.adopt_bundled(&revision)?;
+                    this.snapshot(REVISION)
+                }
+                loaded => loaded,
+            }
+        }))
+        .await
+        .map_err(|_| unavailable())?
+    }
+    /// Goes back to the bundled data: the download is given up, and with it
+    /// what the last update left to show. Jobs under way, and those that can
+    /// be retried, keep the revision they began with.
+    pub async fn restore(&self) -> Result<Value> {
+        {
+            let _lock = self
+                .sync_lock
+                .try_lock()
+                .map_err(|_| Error::new(409, "指纹库正在更新"))?;
+            let this = self.clone();
+            crate::supervision::join(tokio::task::spawn_blocking(move || {
+                let revision = this.revision()?;
+                this.adopt_bundled(&revision)?;
+                *this.sync_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Ok::<_, Error>(())
+            }))
+            .await
+            .map_err(|_| unavailable())??;
+        }
+        self.public().await
+    }
     /// Saved state moves to the bundled revision at startup when it names a pin
     /// of an earlier build, or a downloaded revision that this build cannot read
     /// or whose data was built before the bundled data: kept, such a cache would
@@ -430,22 +497,32 @@ impl Bank {
         {
             return Ok(());
         }
+        self.adopt_bundled(&revision)
+    }
+    /// Moves the state from a revision to the bundled one, unless an update
+    /// has moved it since, and reclaims the downloads nothing refers to.
+    fn adopt_bundled(&self, from: &str) -> Result<()> {
         let moved = self.state.transaction(|state| {
-            if state["revision"] != revision.as_str() {
+            if state["revision"] != from {
                 return Ok(false);
             }
-            state["revision"] = REVISION.into();
-            state["synced_at"] = crate::compat::datetime((self.clock)()).into();
-            state["error"] = "".into();
-            state["result"] = "updated".into();
+            *state = bundled_state();
             Ok(true)
         })?;
-        if moved
-            && self
-                .prune_revisions(BTreeSet::from([REVISION.into()]))
-                .is_err()
-        {
-            eprintln!("LM Detector 旧库清理失败");
+        if moved {
+            let mut keep: BTreeSet<String> = {
+                let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+                cache.active = None;
+                cache.last_used = None;
+                cache
+                    .history
+                    .retain(|_, snapshot| snapshot.strong_count() > 0);
+                cache.history.keys().cloned().collect()
+            };
+            keep.insert(REVISION.into());
+            if self.prune_revisions(keep).is_err() {
+                eprintln!("LM Detector 旧库清理失败");
+            }
         }
         Ok(())
     }
@@ -535,7 +612,7 @@ impl Bank {
         // The API is addressed by repository id, which outlives upstream renames
         // (Ikaleio/dubias, formerly Ikaleio/lm-detector); raw files have no such form.
         self.download_from(
-            crate::fingerprint_bank::github_sync_client(),
+            github_client(),
             "https://api.github.com/repositories/1368475153",
             "https://raw.githubusercontent.com/Ikaleio/dubias",
         )
@@ -1765,11 +1842,7 @@ mod tests {
             ]))
             .await;
             let error = bank
-                .download_from(
-                    crate::fingerprint_bank::github_sync_client(),
-                    &upstream.base,
-                    &upstream.base,
-                )
+                .download_from(github_client(), &upstream.base, &upstream.base)
                 .await
                 .unwrap_err();
             assert_eq!(error.status.as_u16(), 502, "{code}");

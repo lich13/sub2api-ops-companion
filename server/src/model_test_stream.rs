@@ -1,15 +1,17 @@
-use crate::{
-    compat::{integer, string, truthy},
-    modeltrace::{NUMBERS, THOUGHT_TAG},
-};
+use crate::compat::{integer, string, truthy};
 use futures_util::{future::BoxFuture, StreamExt};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
+static THOUGHT_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<\s*(/?)\s*(think|thinking|reasoning|analysis|seed:think)\s*>").unwrap()
+});
+static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[+-]?\d+").unwrap());
 pub const MAX_TEXT: usize = 32 * 1024;
 const MAX_FRAME: usize = 256 * 1024;
 #[derive(Debug, Clone)]
