@@ -17,6 +17,7 @@ test-fixtures = []
 
 [dependencies]
 sub2ops-protocol = { path = "protocol" }
+settlement = { path = "settlement" }
 lmfpd = { path = "vendor/lmfpd", default-features = false }
 fancy-regex = "0.16"
 base64 = "0.22"

@@ -580,7 +580,7 @@ impl Harness {
             bark_valid: true,
             base_url: base_url.clone(),
             verify_url: String::new(),
-            settlement_token: None,
+            settlement: None,
         };
         let monitor_clock = clock.clone();
         let runtime =
