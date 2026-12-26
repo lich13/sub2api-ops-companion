@@ -58,6 +58,15 @@ pub struct Source {
     cache: Arc<Mutex<HeaderCache>>,
 }
 impl Source {
+    /// For offline ledger tools: never connects and has no fixture to read.
+    pub(crate) fn offline() -> Self {
+        Self {
+            fixture: None,
+            pool: None,
+            accounts_pool: None,
+            cache: Arc::new(Mutex::new(None)),
+        }
+    }
     pub async fn new(config: &Config) -> Result<Self> {
         if config.fixture.is_some() {
             return Ok(Self {

@@ -370,6 +370,16 @@ async fn applied(db: &mut SqliteConnection) -> Result<i64> {
     Ok(last)
 }
 
+/// Offline readers refuse a ledger this build would first have to migrate.
+pub(crate) async fn require_latest(db: &mut SqliteConnection) -> Result<()> {
+    if applied(db).await? != LATEST {
+        return Err(Error::conflict(
+            "账本结构版本与本程序不一致，请使用匹配版本",
+        ));
+    }
+    Ok(())
+}
+
 async fn inspect_versions(path: &Path) -> Result<Inspection> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
