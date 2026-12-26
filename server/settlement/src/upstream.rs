@@ -5,6 +5,7 @@
 //! stored as keyring ciphertext and decrypted only to build an outgoing request.
 //! Failures are recorded as short codes. Response bodies and credentials never
 //! reach logs, audit rows, snapshots or API responses.
+mod attempts;
 mod discovery;
 
 use crate::{
@@ -17,11 +18,13 @@ use crate::{
     store::Store,
     time,
 };
+pub(crate) use attempts::AttemptFeed;
 pub(crate) use discovery::status_list;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
@@ -1046,6 +1049,8 @@ pub struct Upstream {
     identities: std::sync::Mutex<HashMap<i64, discovery::Identity>>,
     companion_state: std::sync::Mutex<discovery::CompanionState>,
     discovering: tokio::sync::Mutex<()>,
+    attempts: Option<Arc<dyn Hooks>>,
+    reading_attempts: tokio::sync::Mutex<()>,
 }
 
 /// Join new coverage with the stored one when they overlap or touch (whole
@@ -1107,6 +1112,8 @@ impl Upstream {
             identities: std::sync::Mutex::new(HashMap::new()),
             companion_state: std::sync::Mutex::new(discovery::CompanionState::default()),
             discovering: tokio::sync::Mutex::new(()),
+            attempts: None,
+            reading_attempts: tokio::sync::Mutex::new(()),
         })
     }
     pub fn allow_loopback(&self) -> bool {
@@ -2030,6 +2037,7 @@ pub(crate) struct Span {
 pub(crate) struct Context {
     pub meta: SourceState,
     records: Vec<BillRow>,
+    attempts: attempts::Attempts,
     /// Tool-call surcharges by request ID (net of refunds, never above the row).
     tools: HashMap<String, Decimal>,
     refund_total: Decimal,
@@ -2060,9 +2068,10 @@ fn local_date(at: &str) -> Result<String> {
     ))
 }
 
-/// Current-generation upstream data for one cycle window.
+/// Current-generation upstream data for one cycle window of an account.
 pub(crate) async fn load_context(
     db: &mut Db,
+    account_id: i64,
     meta: SourceState,
     start: &str,
     end: &str,
@@ -2071,6 +2080,7 @@ pub(crate) async fn load_context(
     let mut context = Context {
         meta,
         records: Vec::new(),
+        attempts: attempts::Attempts::default(),
         tools: HashMap::new(),
         refund_total: Decimal::zero(),
         over_refunded: 0,
@@ -2161,6 +2171,7 @@ pub(crate) async fn load_context(
                 row.amount = plain(&net);
                 context.records.push(row);
             }
+            context.attempts = attempts::load(db, account_id, generation, start, end).await?;
         }
         Kind::Sub2apiRate => {
             let rows = sqlx::query_as::<_, (String, String, String)>(
@@ -2218,6 +2229,9 @@ pub(crate) struct Evaluation {
     pub tools: BTreeMap<i64, Decimal>,
     /// Matched requests that carried a tool-call surcharge, by user.
     pub tool_counts: BTreeMap<i64, u64>,
+    /// Deductions of failed requests by user, whether or not the split uses them;
+    /// `None` without any such deduction.
+    pub attributed: Option<BTreeMap<i64, Decimal>>,
     pub blocked: bool,
 }
 
@@ -2234,6 +2248,11 @@ enum Rate<'a> {
 ///
 /// Tool-call surcharges stay with the request that incurred them; unmatched local
 /// records are estimated with the token-only ratio `(M − T) / L`.
+///
+/// A deduction that a failed local request explains (see `attempts`) goes to that
+/// user and takes no part in the matching. Such deductions `a` count when every
+/// local record is matched, or when the unmatched ones have a usable ratio; they
+/// never enter the ratio. Otherwise they are only reported.
 ///
 /// Daily sub2api rates are exact fractions `actual / cost`: deductions and weights
 /// are kept multiplied by the product `D` of the costs of the days used, so the
@@ -2259,12 +2278,36 @@ pub(crate) fn evaluate(
     let mut upstream_only_count = 0_u64;
     let mut upstream_only_amount = Decimal::zero();
     let mut daily_matched = 0_u64;
+    let mut attributed: Vec<(&str, i64, &str)> = Vec::new();
     match kind {
         Kind::NewApi => {
+            let mut records = Cow::Borrowed(context.records.as_slice());
+            if !context.attempts.users.is_empty() {
+                let succeeded: HashSet<&str> = details
+                    .values()
+                    .flat_map(RequestDetail::unique_request_ids)
+                    .chain(context.attempts.succeeded.iter().map(String::as_str))
+                    .collect();
+                let mut rest = Vec::new();
+                for r in &context.records {
+                    let user = context.attempts.users.get(&r.request_id);
+                    match user.filter(|_| !succeeded.contains(r.request_id.as_str())) {
+                        None => rest.push(r.clone()),
+                        // Beyond a boundary it belongs to the adjacent cycle.
+                        Some(user)
+                            if r.created_at.as_str() >= start && r.created_at.as_str() < end =>
+                        {
+                            attributed.push((&r.request_id, *user, &r.amount));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                records = Cow::Owned(rest);
+            }
             let candidates: Vec<UsageRow> = rows.iter().chain(boundary).cloned().collect();
             let own: HashSet<i64> = rows.iter().map(|r| r.id).collect();
             let (result, matched) = billing::reconcile_core(
-                &context.records,
+                &records,
                 &candidates,
                 details,
                 &shift(start, -WINDOW_SLACK)?,
@@ -2346,6 +2389,7 @@ pub(crate) fn evaluate(
         }
     }
     applied_digest.sort();
+    attributed.sort();
     // Reported amounts: deductions with `D` divided back out.
     let unscale = |value: &Decimal| {
         if exact {
@@ -2405,17 +2449,45 @@ pub(crate) fn evaluate(
     // `token_sum`, `m_sum` and the matched amounts carry the factor `D`.
     let token_sum = m_sum.subtract(&t_sum.multiply(&scale));
     let l_scaled = l_sum.multiply(&scale);
+    let mut attributed_by_user: BTreeMap<i64, Decimal> = BTreeMap::new();
+    let mut a_sum = Decimal::zero();
+    for (_, user, amount) in &attributed {
+        let amount = Decimal::parse(amount)?;
+        a_sum.add(&amount);
+        attributed_by_user
+            .entry(*user)
+            .or_insert_with(Decimal::zero)
+            .add(&amount);
+    }
+    let attributed_applied = !attributed.is_empty()
+        && if unmatched_count == 0 {
+            m_sum.positive() || a_sum.positive()
+        } else {
+            token_sum.positive() && l_sum.positive()
+        };
+    // What the upstream charged for each user's own requests: `m`, or `m + a`.
+    let mut charged = matched_by_user.clone();
+    if attributed_applied {
+        for (user, amount) in &attributed_by_user {
+            charged
+                .entry(*user)
+                .or_insert_with(Decimal::zero)
+                .add(amount);
+        }
+    }
     let mut estimated = BTreeMap::new();
-    let (status, weights, blocked) = if matched_count == 0 {
+    let (status, weights, blocked) = if attributed_applied && unmatched_count == 0 {
+        ("ok", Some(charged), false)
+    } else if matched_count == 0 {
         ("no_match", None, false)
     } else if !m_sum.positive() {
         ("zero_upstream", None, false)
     } else if unmatched_count == 0 {
-        ("ok", Some(matched_by_user.clone()), false)
+        ("ok", Some(charged), false)
     } else if l_sum.positive() {
         let mut weights = BTreeMap::new();
-        for uid in local.keys() {
-            let mut w = matched_by_user
+        for uid in local.keys().chain(charged.keys()).collect::<BTreeSet<_>>() {
+            let mut w = charged
                 .get(uid)
                 .map(|m| l_sum.multiply(m))
                 .unwrap_or_else(Decimal::zero);
@@ -2431,7 +2503,13 @@ pub(crate) fn evaluate(
         ("blocked", None, true)
     };
     let covered_until = meta.coverage().1.map(str::to_owned);
-    let upstream = json!({
+    // Cycles without attribution keep the digest they always had.
+    let evidence = if attributed.is_empty() {
+        json!([kind.as_str(), applied_digest])
+    } else {
+        json!([kind.as_str(), applied_digest, attributed])
+    };
+    let mut upstream = json!({
         "kind": kind.as_str(),
         "label": kind.label(),
         "status": status,
@@ -2453,9 +2531,14 @@ pub(crate) fn evaluate(
         "tool_count": tool_count,
         "daily_matched_count": daily_matched,
         "ratio": if l_sum.positive() { json!(plain(&divide(&token_sum, &l_scaled, 12))) } else { Value::Null },
-        "digest": digest(&json!([kind.as_str(), applied_digest])),
-        "_last_local_at": last_local,
+        "digest": digest(&evidence),
+        "_last_local_at": last_local.max(context.attempts.last_at.as_deref()),
     });
+    if !attributed.is_empty() {
+        upstream["attributed_count"] = json!(attributed.len());
+        upstream["attributed_amount"] = json!(plain(&a_sum));
+        upstream["attributed_applied"] = json!(attributed_applied);
+    }
     Ok(Evaluation {
         upstream,
         weights,
@@ -2467,6 +2550,7 @@ pub(crate) fn evaluate(
         estimated,
         tools: tools_by_user,
         tool_counts,
+        attributed: (!attributed.is_empty()).then_some(attributed_by_user),
         blocked,
     })
 }
@@ -2502,10 +2586,12 @@ pub(crate) fn local_basis(meta: &SourceState) -> Value {
 /// A new-api source read with its access token backfills from the cycle start;
 /// until then the cycle is `backfilling`. Key mode cannot reach back, so records
 /// before its coverage simply stay unmatched (estimated); only an uncovered tail
-/// (local records after `covered_until`) blocks settlement as `stale`.
+/// (local requests after `covered_until`) blocks settlement as `stale`. So does a
+/// host whose failed requests have not been read up to the end.
 pub(crate) fn apply_health(
     calc: &mut Value,
     meta: Option<&SourceState>,
+    attempts: &AttemptFeed,
     start: &str,
     end: &str,
     grace: i64,
@@ -2513,7 +2599,7 @@ pub(crate) fn apply_health(
     let Some(upstream) = calc.get_mut("upstream").and_then(Value::as_object_mut) else {
         return Ok(());
     };
-    let last_local = upstream
+    let last_request = upstream
         .remove("_last_local_at")
         .and_then(|v| v.as_str().map(str::to_owned));
     let Some(meta) = meta else {
@@ -2527,10 +2613,8 @@ pub(crate) fn apply_health(
     if upstream.get("basis").and_then(Value::as_str) == Some("local") {
         return Ok(());
     }
-    let Some(last_local) = last_local else {
-        return Ok(());
-    };
-    let backfilling = meta.kind == Kind::NewApi
+    let backfilling = last_request.is_some()
+        && meta.kind == Kind::NewApi
         && !meta.key_mode()
         && match covered_from {
             None => true,
@@ -2547,9 +2631,10 @@ pub(crate) fn apply_health(
         Ok(micros(until)? + exclusive + grace * 1_000_000)
     };
     let stale = !backfilling
-        && match covered_until {
-            None => true,
-            Some(until) => until < end && micros(&last_local)? >= covered_before(until)?,
+        && match (&last_request, covered_until) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(at), Some(until)) => until < end && micros(at)? >= covered_before(until)?,
         };
     let limited = state.and_then(|s| s.last_error_code.as_deref()) == Some("http_429");
     let (status, warning) = if backfilling {
@@ -2561,6 +2646,8 @@ pub(crate) fn apply_health(
         )
     } else if stale {
         ("stale", "上游实扣记录尚未覆盖到结束时间，请重新抓取并核算")
+    } else if meta.kind == Kind::NewApi && !attempts.covers(end, grace)? {
+        ("stale", "失败请求记录尚未读取到结束时间，请稍后重新预览")
     } else {
         return Ok(());
     };
@@ -2580,6 +2667,9 @@ pub(crate) fn public(upstream: &Value) -> Value {
             key.into(),
             upstream.get(key).cloned().unwrap_or(Value::Null),
         );
+    }
+    if let Some(applied) = upstream.get("attributed_applied") {
+        out.insert("attributed_applied".into(), applied.clone());
     }
     Value::Object(out)
 }

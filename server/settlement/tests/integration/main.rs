@@ -6,6 +6,7 @@ mod accurate_cost;
 mod app_access;
 mod backup_migrations;
 mod coverage_restart;
+mod failed_attribution;
 mod golden_compat;
 mod incremental_sync;
 mod legacy_behavior;

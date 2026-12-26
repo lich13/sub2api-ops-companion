@@ -28,6 +28,8 @@ export type Share = {
   tool_amount?: string | null;
   /** Number of this user's requests with tool-call fees; null like tool_amount. */
   tool_count?: number | null;
+  /** Upstream deductions of this user's failed requests, apart from upstream_amount; only when the cycle has any. */
+  attributed_amount?: string;
 };
 export type UpstreamKind = "new_api" | "sub2api_rate";
 export type UpstreamAuth = "access_token" | "api_key";
@@ -46,7 +48,7 @@ export type UpstreamStatus =
   | "no_match"
   | "zero_upstream"
   | "blocked";
-/** Amounts are decimal strings in upstream USD quota units, not CNY. Non-admin views only carry kind/label/status/basis/covered_until. */
+/** Amounts are decimal strings in upstream USD quota units, not CNY. Non-admin views only carry kind/label/status/basis/covered_until and attributed_applied. */
 export type UpstreamSummary = {
   kind: UpstreamKind;
   label: string;
@@ -70,6 +72,11 @@ export type UpstreamSummary = {
   tool_count?: number | null;
   refunds_available?: boolean;
   daily_matched_count?: number | null;
+  // Upstream deductions of locally failed requests, only when there are any;
+  // attributed_applied tells whether the split uses them.
+  attributed_count?: number;
+  attributed_amount?: string;
+  attributed_applied?: boolean;
 };
 /** An account with an unsettled cycle and its automatically discovered source; without
  * an enabled source only the state, its reason and the address just tried are set. */

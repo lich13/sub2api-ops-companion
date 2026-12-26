@@ -173,6 +173,7 @@ impl Service {
         matched: Option<&BTreeMap<i64, Decimal>>,
         estimated: Option<&BTreeMap<i64, Decimal>>,
         tools: Option<ToolSplit<'_>>,
+        attributed: Option<&BTreeMap<i64, Decimal>>,
     ) {
         let amount = |map: Option<&BTreeMap<i64, Decimal>>, uid: i64| {
             map.map_or(Value::Null, |m| {
@@ -187,8 +188,43 @@ impl Service {
                 item["tool_amount"] = amount(tools.map(|t| t.0), uid);
                 item["tool_count"] =
                     tools.map_or(Value::Null, |t| json!(t.1.get(&uid).copied().unwrap_or(0)));
+                if attributed.is_some() {
+                    item["attributed_amount"] = amount(attributed, uid);
+                }
             }
         }
+    }
+    /// Add the users who owe nothing although they consumed locally or have an
+    /// attributed deduction.
+    fn list_remaining(shares: &mut Value, evaluation: &Evaluation, creditor: i64) -> Result<()> {
+        let items = shares.as_array_mut().ok_or_else(Error::unavailable)?;
+        let present: std::collections::BTreeSet<i64> =
+            items.iter().map(|s| int(s, "user_id")).collect();
+        for uid in Self::involved(evaluation, &evaluation.local) {
+            if !present.contains(&uid) {
+                items.push(json!({"user_id":uid,"consumption":Self::consumed(evaluation, uid),"amount_fen":0,"share":"0","self_covered":uid==creditor}));
+            }
+        }
+        items.sort_by_key(|s| int(s, "user_id"));
+        Ok(())
+    }
+    /// Users with a positive amount here or an attributed deduction.
+    fn involved(
+        evaluation: &Evaluation,
+        amounts: &BTreeMap<i64, Decimal>,
+    ) -> std::collections::BTreeSet<i64> {
+        amounts
+            .iter()
+            .chain(evaluation.attributed.iter().flatten())
+            .filter(|(_, v)| v.positive())
+            .map(|(uid, _)| *uid)
+            .collect()
+    }
+    fn consumed(evaluation: &Evaluation, uid: i64) -> String {
+        evaluation
+            .local
+            .get(&uid)
+            .map_or_else(|| "0".to_owned(), Decimal::to_string)
     }
     /// Split the cost by upstream-weighted consumption while reporting local consumption.
     fn upstream_allocations(
@@ -199,61 +235,38 @@ impl Service {
     ) -> Result<Value> {
         let creditor = int(c, "creditor_id");
         let mut shares = allocate(int(c, "cost_fen"), weights, creditor, 60)?;
-        let items = shares.as_array_mut().ok_or_else(Error::unavailable)?;
-        let present: std::collections::BTreeSet<i64> =
-            items.iter().map(|s| int(s, "user_id")).collect();
-        for item in items.iter_mut() {
+        for item in shares.as_array_mut().ok_or_else(Error::unavailable)? {
             let uid = int(item, "user_id");
-            item["consumption"] = json!(
-                evaluation
-                    .local
-                    .get(&uid)
-                    .map_or_else(|| "0".to_owned(), Decimal::to_string)
-            );
+            item["consumption"] = json!(Self::consumed(evaluation, uid));
         }
-        for (uid, local) in &evaluation.local {
-            if !present.contains(uid) && local.positive() {
-                items.push(json!({"user_id":uid,"consumption":local.to_string(),"amount_fen":0,"share":"0","self_covered":*uid==creditor}));
-            }
-        }
-        items.sort_by_key(|s| int(s, "user_id"));
+        Self::list_remaining(&mut shares, evaluation, creditor)?;
         Self::decorate_upstream(
             &mut shares,
             Some(&evaluation.matched),
             Some(&evaluation.estimated),
             Some((&evaluation.tools, &evaluation.tool_counts)),
+            evaluation.attributed.as_ref(),
         );
         Self::apply_names(&mut shares, names);
         Ok(shares)
     }
     /// Rows for a split that cannot be computed yet: everyone with local consumption
-    /// or matched upstream deductions is listed, with the share left pending.
+    /// or upstream deductions is listed, with the share left pending.
     fn pending_allocations(
         c: &Value,
         evaluation: &Evaluation,
         names: &BTreeMap<i64, String>,
     ) -> Value {
         let creditor = int(c, "creditor_id");
-        let users: std::collections::BTreeSet<i64> = evaluation
-            .local
-            .iter()
-            .filter(|(_, v)| v.positive())
-            .map(|(uid, _)| *uid)
-            .chain(
-                evaluation
-                    .matched
-                    .iter()
-                    .filter(|(_, v)| v.positive())
-                    .map(|(uid, _)| *uid),
-            )
-            .collect();
+        let mut users = Self::involved(evaluation, &evaluation.local);
+        users.extend(Self::involved(evaluation, &evaluation.matched));
         let mut shares = Value::Array(
             users
                 .into_iter()
                 .map(|uid| {
-                    json!({
+                    let mut share = json!({
                         "user_id": uid,
-                        "consumption": evaluation.local.get(&uid).map_or_else(|| "0".to_owned(), Decimal::to_string),
+                        "consumption": Self::consumed(evaluation, uid),
                         "amount_fen": null,
                         "share": null,
                         "pending": true,
@@ -262,7 +275,12 @@ impl Service {
                         "estimated_amount": null,
                         "tool_amount": evaluation.tools.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain),
                         "tool_count": evaluation.tool_counts.get(&uid).copied().unwrap_or(0),
-                    })
+                    });
+                    if let Some(attributed) = &evaluation.attributed {
+                        share["attributed_amount"] =
+                            json!(attributed.get(&uid).map_or_else(|| "0".to_owned(), upstream::plain));
+                    }
+                    share
                 })
                 .collect(),
         );
@@ -338,7 +356,8 @@ impl Service {
             )
             .await?;
         if upstream_meta.is_some() {
-            Self::upstream_health_with(&mut result, upstream_meta.as_ref(), c, end, VIEW_GRACE)?;
+            self.upstream_health_with(db, &mut result, upstream_meta.as_ref(), c, end, VIEW_GRACE)
+                .await?;
         }
         Ok(result)
     }
@@ -664,7 +683,8 @@ impl Service {
     pub async fn preview_calculation(&self, db: &mut Db, c: &Value, end: &str) -> Result<Value> {
         let names = Self::names(db).await?;
         let mut result = self.calculate_inner(db, c, end, names).await?;
-        Self::upstream_health(db, &mut result, c, end, VIEW_GRACE).await?;
+        self.upstream_health(db, &mut result, c, end, VIEW_GRACE)
+            .await?;
         Ok(result)
     }
     pub(super) async fn calculate_with_names(
@@ -675,7 +695,7 @@ impl Service {
         names: Arc<BTreeMap<i64, String>>,
     ) -> Result<Value> {
         let mut result = self.calculate_inner(db, c, end, names).await?;
-        Self::upstream_health(db, &mut result, c, end, 0).await?;
+        self.upstream_health(db, &mut result, c, end, 0).await?;
         Ok(result)
     }
     async fn calculate_inner(
@@ -722,9 +742,16 @@ impl Service {
             None
         };
         let upstream_context = match &upstream_meta {
-            Some(meta) if c["upstream_basis"] != "local" => {
-                Some(upstream::load_context(db, meta.clone(), text(c, "start"), end).await?)
-            }
+            Some(meta) if c["upstream_basis"] != "local" => Some(
+                upstream::load_context(
+                    db,
+                    int(c, "account_id"),
+                    meta.clone(),
+                    text(c, "start"),
+                    end,
+                )
+                .await?,
+            ),
             _ => None,
         };
         let new_api = upstream_context
@@ -806,11 +833,20 @@ impl Service {
                 } else if evaluation.blocked {
                     result["allocations"] = Self::pending_allocations(&c, &evaluation, &names);
                 } else {
+                    if evaluation.attributed.is_some() {
+                        Self::list_remaining(
+                            &mut result["allocations"],
+                            &evaluation,
+                            int(&c, "creditor_id"),
+                        )?;
+                        Self::apply_names(&mut result["allocations"], &names);
+                    }
                     Self::decorate_upstream(
                         &mut result["allocations"],
                         Some(&evaluation.matched),
                         Some(&BTreeMap::new()),
                         Some((&evaluation.tools, &evaluation.tool_counts)),
+                        evaluation.attributed.as_ref(),
                     );
                 }
                 if evaluation.blocked {
@@ -823,7 +859,7 @@ impl Service {
                 }
                 result["upstream"] = evaluation.upstream;
             } else if let Some(meta) = &upstream_meta {
-                Self::decorate_upstream(&mut result["allocations"], None, None, None);
+                Self::decorate_upstream(&mut result["allocations"], None, None, None, None);
                 result["upstream"] = upstream::local_basis(meta);
             }
             if has_override {

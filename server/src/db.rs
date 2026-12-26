@@ -30,10 +30,11 @@ pub struct OptionalColumns {
     pub usage_video_duration: bool,
     pub usage_video_resolution: bool,
     pub usage_native_compaction_v2: bool,
+    pub error_user_id: bool,
 }
 
 impl OptionalColumns {
-    pub(crate) const ALL_BITS_MASK: u16 = (1 << 10) - 1;
+    pub(crate) const ALL_BITS_MASK: u16 = (1 << 11) - 1;
 
     pub fn all() -> Self {
         Self::from_bits(Self::ALL_BITS_MASK)
@@ -50,6 +51,7 @@ impl OptionalColumns {
             | (u16::from(self.usage_video_duration) << 7)
             | (u16::from(self.usage_video_resolution) << 8)
             | (u16::from(self.usage_native_compaction_v2) << 9)
+            | (u16::from(self.error_user_id) << 10)
     }
 
     pub(crate) fn from_bits(bits: u16) -> Self {
@@ -64,6 +66,7 @@ impl OptionalColumns {
             usage_video_duration: (bits & (1 << 7)) != 0,
             usage_video_resolution: (bits & (1 << 8)) != 0,
             usage_native_compaction_v2: (bits & (1 << 9)) != 0,
+            error_user_id: (bits & (1 << 10)) != 0,
         }
     }
 
@@ -86,7 +89,8 @@ SELECT \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_count' AND attnum > 0 AND NOT attisdropped) AS usage_video_count, \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_duration_seconds' AND attnum > 0 AND NOT attisdropped) AS usage_video_duration, \
   EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'video_resolution' AND attnum > 0 AND NOT attisdropped) AS usage_video_resolution, \
-  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped) AS usage_native_compaction_v2";
+  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('usage_logs') AND attname = 'native_compaction_v2' AND attnum > 0 AND NOT attisdropped) AS usage_native_compaction_v2, \
+  EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass('ops_error_logs') AND attname = 'user_id' AND attnum > 0 AND NOT attisdropped) AS error_user_id";
 
 pub(crate) fn is_undefined_column(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("42703"))
@@ -251,14 +255,14 @@ impl Database {
     }
 
     pub(crate) async fn probe_optional_columns(&self, force: bool) -> Result<OptionalColumns> {
-        const VALID_BIT: u64 = 1 << 10;
+        const VALID_BIT: u64 = 1 << 11;
         if !force {
             let packed = self.columns_fast.load(Ordering::Acquire);
             if (packed & VALID_BIT) != 0 {
                 let cols = OptionalColumns::from_bits(
                     (packed & u64::from(OptionalColumns::ALL_BITS_MASK)) as u16,
                 );
-                let probed_ms = packed >> 11;
+                let probed_ms = packed >> 12;
                 let now_ms = self.columns_epoch.elapsed().as_millis() as u64;
                 let ttl_ms = if cols.all_present() { 300_000 } else { 30_000 };
                 if now_ms.saturating_sub(probed_ms) < ttl_ms {
@@ -296,12 +300,13 @@ impl Database {
             usage_video_duration: row.try_get("usage_video_duration")?,
             usage_video_resolution: row.try_get("usage_video_resolution")?,
             usage_native_compaction_v2: row.try_get("usage_native_compaction_v2")?,
+            error_user_id: row.try_get("error_user_id")?,
         };
         if tables_present {
             let now = Instant::now();
             *guard = Some((now, cols));
             let now_ms = now.duration_since(self.columns_epoch).as_millis() as u64;
-            let packed = (now_ms << 11) | VALID_BIT | u64::from(cols.to_bits());
+            let packed = (now_ms << 12) | VALID_BIT | u64::from(cols.to_bits());
             self.columns_fast.store(packed, Ordering::Release);
         } else {
             *guard = None;

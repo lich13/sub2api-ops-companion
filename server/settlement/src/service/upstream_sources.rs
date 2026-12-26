@@ -12,9 +12,14 @@ impl Service {
         self.upstream.tick(&self.store).await.map(drop)
     }
 
-    /// Fetch upstream records for the selected cycles before a preview or settlement.
-    /// Runs outside every transaction and lock; a failed fetch is recorded on the
-    /// source and surfaces through the cycle's coverage status instead of an error.
+    /// Copy the failed requests the host's error log gained since the last read.
+    pub async fn sync_attempts(&self) -> Result<()> {
+        self.upstream.sync_attempts(&self.store).await
+    }
+
+    /// Fetch upstream records and failed requests for the selected cycles before a
+    /// preview or settlement. Runs outside every transaction and lock; a failed
+    /// fetch surfaces through the cycle's coverage status instead of an error.
     pub(super) async fn refresh_upstream(&self, cycle_ids: &[i64], end: &str) -> Result<()> {
         if cycle_ids.is_empty() {
             return Ok(());
@@ -22,7 +27,7 @@ impl Service {
         let mut db = self.store.read().await?;
         let rows = store::all(
             &mut db,
-            "SELECT c.account_id,coalesce(c.end,?) AS end FROM cycles c JOIN upstream_sources s ON s.account_id=c.account_id AND s.enabled=1 \
+            "SELECT c.account_id,s.kind,coalesce(c.end,?) AS end FROM cycles c JOIN upstream_sources s ON s.account_id=c.account_id AND s.enabled=1 \
              WHERE c.id IN (SELECT value FROM json_each(?)) AND c.status='open' AND c.vendor_period_id IS NULL \
                AND c.cost_source='manual' AND c.manual_basis_id IS NULL AND c.upstream_basis='auto'",
             &[json!(end), json!(dumps_typed(cycle_ids))],
@@ -44,11 +49,15 @@ impl Service {
         for account_id in accounts {
             let _ = self.upstream.refresh(&self.store, account_id).await;
         }
+        if rows.iter().any(|r| r["kind"] == "new_api") {
+            let _ = self.sync_attempts().await;
+        }
         Ok(())
     }
 
     /// Apply live fetch coverage to a calculation (cached or fresh).
     pub(super) async fn upstream_health(
+        &self,
         db: &mut Db,
         calc: &mut Value,
         c: &Value,
@@ -59,17 +68,21 @@ impl Service {
             return Ok(());
         }
         let meta = upstream::source_state(db, int(c, "account_id")).await?;
-        upstream::apply_health(calc, meta.as_ref(), text(c, "start"), end, grace)
+        self.upstream_health_with(db, calc, meta.as_ref(), c, end, grace)
+            .await
     }
 
     /// Like `upstream_health`, with the source state already loaded by the caller.
-    pub(super) fn upstream_health_with(
+    pub(super) async fn upstream_health_with(
+        &self,
+        db: &mut Db,
         calc: &mut Value,
         meta: Option<&upstream::SourceState>,
         c: &Value,
         end: &str,
         grace: i64,
     ) -> Result<()> {
-        upstream::apply_health(calc, meta, text(c, "start"), end, grace)
+        let attempts = self.upstream.attempt_feed(db).await?;
+        upstream::apply_health(calc, meta, &attempts, text(c, "start"), end, grace)
     }
 }
