@@ -308,6 +308,7 @@ export type ViewState = {
   online: boolean;
   key_quota_fast_read?: boolean;
   operation_long_poll?: boolean;
+  settlement?: boolean;
   error: string;
   upstream_connection?: UpstreamConnection | null;
   snapshot: Snapshot | null;
