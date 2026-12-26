@@ -105,7 +105,8 @@ pub(super) async fn load(
 }
 
 /// Save one page. New evidence raises the fetch version of the sources it may
-/// change, in the same transaction, so cached results and open previews expire.
+/// change, in the same transaction: cached results expire, and a settlement
+/// under way is refused.
 async fn save(store: &Store, attempts: &[FailedAttempt]) -> Result<()> {
     if attempts.is_empty() {
         return Ok(());
