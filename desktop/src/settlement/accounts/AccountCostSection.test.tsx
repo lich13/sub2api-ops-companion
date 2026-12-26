@@ -82,7 +82,7 @@ describe("account costs", () => {
     const value = await show({ filteredAccounts: accounts, selected: [11] });
     const [paid, free, fresh, done, unknown] = cards();
 
-    expect(paid.textContent).toContain("约 2026/09/01 08:00:00");
+    expect(paid.textContent).toContain("约 2026-09-01 08:00:00");
     expect(paid.textContent).toContain("起点未确认");
     expect(paid.textContent).toContain("¥50.00");
     expect(paid.textContent).toContain("24.68%");

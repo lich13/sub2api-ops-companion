@@ -188,7 +188,7 @@ describe("settling", () => {
     // Nothing is written before the review is confirmed.
     expect(settlements()).toEqual([]);
     const review = dom.host!.querySelector('[aria-label="确认出单"]')!;
-    expect(review.textContent).toContain("截止时间2026/10/01 08:00:00");
+    expect(review.textContent).toContain("截止时间2026-10-01 08:00:00");
     expect(review.textContent).toContain("Shared Alpha¥50.00");
     expect(review.textContent).not.toContain("删除");
     await click(button("返回"));

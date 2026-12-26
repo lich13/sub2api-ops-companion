@@ -54,7 +54,7 @@ it("offers each cycle what its state and its account group allow", async () => {
 
   const rows = block.rows();
   expect(rows[0]).toContain("¥1,450.00");
-  expect(rows[0]).toContain("2026/09/01 08:00:00 — 进行中");
+  expect(rows[0]).toContain("2026-09-01 08:00:00 — 进行中");
   expect(rows[1]).toContain("起点已锁定");
   expect(rows[3]).toContain("待账单拆分");
   expect(rows[5]).toContain("frozen");

@@ -46,10 +46,10 @@ it("polls while the page is on screen and keeps the last status when a read fail
   );
   await show();
   expect(facts()).toEqual({
-    消费同步: "2026/10/01 08:00:00",
-    账号核对: "2026/10/01 08:01:00",
+    消费同步: "2026-10-01 08:00:00",
+    账号核对: "2026-10-01 08:01:00",
     待处理删除: "2",
-    全量对账: "2026/10/01 08:02:00",
+    全量对账: "2026-10-01 08:02:00",
   });
 
   bridge.mockRejectedValueOnce(
@@ -168,9 +168,9 @@ it("separates the sources in use from the others and explains their errors", asy
     类型: "上游实扣",
     凭据: "访问令牌（含退款）",
     地址: "https://upstream.example.invalid",
-    覆盖: "全部历史 — 2026/10/01 08:00:00",
-    最后成功: "2026/10/01 08:00:30",
-    最新记录: "2026/10/01 07:59:58",
+    覆盖: "全部历史 — 2026-10-01 08:00:00",
+    最后成功: "2026-10-01 08:00:30",
+    最新记录: "2026-10-01 07:59:58",
   });
   expect(used[0].querySelector(".warn")).toBeNull();
   expect(facts(used[1])).toEqual({
@@ -221,14 +221,14 @@ it.each<[string, Partial<UpstreamCompanion>, string, boolean]>([
   [
     "failing",
     { last_error_code: "http_5xx", last_attempt_at: "2026-10-01T00:05:00Z" },
-    "读取账号凭据失败：上游服务错误 5xx（2026/10/01 08:05:00）",
+    "读取账号凭据失败：上游服务错误 5xx（2026-10-01 08:05:00）",
     true,
   ],
   ["not run yet", {}, "尚未自动识别", false],
   [
     "done",
     { last_success_at: "2026-10-01T00:00:00Z", accounts: 4 },
-    "上次识别 2026/10/01 08:00:00 · 4 个 API Key 账号",
+    "上次识别 2026-10-01 08:00:00 · 4 个 API Key 账号",
     false,
   ],
 ])(

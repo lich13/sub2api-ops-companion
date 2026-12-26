@@ -45,7 +45,7 @@ it("lists unfinished jobs with what each still allows", async () => {
   expect(rows).toHaveLength(5);
   expect(rows[0]).toContain("删除未完成");
   expect(rows[0]).toContain("Sub2API 暂时不可用");
-  expect(rows[0]).toContain("账号 #101 · 2026/10/01 08:00:00");
+  expect(rows[0]).toContain("账号 #101 · 2026-10-01 08:00:00");
   expect(rows[1]).toContain("等待删除");
   expect(rows[4]).toContain("paused");
   expect(block.labels()).toEqual(["取消删除", "重试删除", "取消删除"]);

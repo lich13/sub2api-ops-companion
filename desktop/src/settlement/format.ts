@@ -94,9 +94,9 @@ export function date(
   precision: "second" | "minute" = "second",
 ) {
   if (!value) return "进行中";
-  return (precision === "second" ? dateSecondFormat : dateMinuteFormat).format(
-    new Date(value),
-  );
+  return (precision === "second" ? dateSecondFormat : dateMinuteFormat)
+    .format(new Date(value))
+    .replaceAll("/", "-");
 }
 
 export function inputDate(value = new Date().toISOString()) {

@@ -66,7 +66,7 @@ it("names every action, shows a cost change and keeps unknown actions as they ar
   await show();
   const rows = block.rows();
   expect(rows[0]).toContain("修改成本与周期");
-  expect(rows[0]).toContain("林夏 · 2026/10/01 08:00:00");
+  expect(rows[0]).toContain("林夏 · 2026-10-01 08:00:00");
   expect(rows[0]).toContain("¥1,400.00 → ¥1,450.00");
   expect(rows[1]).toContain("合并订单");
   expect(rows[1]).toContain("旧记录");

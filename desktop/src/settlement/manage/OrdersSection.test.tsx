@@ -74,7 +74,7 @@ describe("orders", () => {
     expect(rows[0]).toContain("周航 应付 林夏");
     expect(rows[1]).toContain("无需付款");
     expect(rows[3]).toContain("周航 → 林夏");
-    expect(rows[3]).toContain("转账结清 · 2026/10/01 08:30:00");
+    expect(rows[3]).toContain("转账结清 · 2026-10-01 08:30:00");
     expect(rows[4]).toContain("订单 #21 · 合并单 #90");
     expect(rows[7]).toContain("已作废");
     expect(block.host.querySelector("summary")!.textContent).toBe(

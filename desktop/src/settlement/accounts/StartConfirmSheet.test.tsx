@@ -59,7 +59,7 @@ beforeEach(() => {
 describe("start confirmation", () => {
   it("confirms a typed start against the newest known version", async () => {
     await show({ cycles: new Map([[10, { ...cycle, version: 5 }]]) });
-    expect(dom.host!.textContent).toContain("当前估算：2026/09/01 08:00:00");
+    expect(dom.host!.textContent).toContain("当前估算：2026-09-01 08:00:00");
     setInputValue(fieldIn(dom.host!, "精确起点"), "2026-09-01T09:30:05");
 
     const reply = deferred<unknown>();
@@ -103,7 +103,7 @@ describe("start confirmation", () => {
     setInputValue(fieldIn(dom.host!, "充值时间"), "2026-09-01T08:00:30");
     await advance(250);
     await act(async () => first.resolve(candidate("00")));
-    expect(dom.host!.textContent).toContain("首请求：2026/09/01 08:01:30");
+    expect(dom.host!.textContent).toContain("首请求：2026-09-01 08:01:30");
 
     await click(buttonIn(dom.host!, "确认起点"));
     expect(bridge.mock.lastCall!.slice(1, 3)).toEqual([
@@ -144,7 +144,7 @@ describe("start confirmation", () => {
     await show({ enabled: false });
     await show();
     await advance(250);
-    expect(dom.host!.textContent).toContain("首请求：2026/09/01 08:01:10");
+    expect(dom.host!.textContent).toContain("首请求：2026-09-01 08:01:10");
   });
 
   it("keeps the input when the server refuses, and asks before discarding it", async () => {

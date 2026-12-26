@@ -229,7 +229,7 @@ describe("account group forms", () => {
     });
     expect(dom.host!.querySelector("input[type=checkbox]")).toBeNull();
     expect(text()).toContain("上期总成本¥123.45");
-    expect(text()).toContain("2026/10/01 08:00:00");
+    expect(text()).toContain("2026-10-01 08:00:00");
     expect(text()).toContain("续费账号 1 个Staying seat");
     setInputValue(field(NEXT_COST), "15.00");
     await click(button("确认整组续费"));
@@ -507,7 +507,7 @@ describe("account group history", () => {
       initialVendorId: 5,
     });
     expect(text()).not.toContain("Other group");
-    expect(text()).toContain("2026/09/01 08:00:00 — 2026/10/01 08:00:00");
+    expect(text()).toContain("2026-09-01 08:00:00 — 2026-10-01 08:00:00");
     expect(text()).toContain("已设账单依据");
     expect(labels()).toEqual(["添加账号", "整组配置", "整组结算", "整组作废"]);
     await click(button("整组结算"));
@@ -522,7 +522,7 @@ describe("account group history", () => {
         vendor_period_id: 20,
         vendor_period_version: 4,
         vendor_period_name:
-          "Shared provider · 2026/09/01 08:00:00 — 2026/10/01 08:00:00 · ¥123.45",
+          "Shared provider · 2026-09-01 08:00:00 — 2026-10-01 08:00:00 · ¥123.45",
       }),
     );
   });

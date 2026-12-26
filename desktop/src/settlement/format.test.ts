@@ -67,10 +67,10 @@ describe("Beijing time", () => {
     const input = inputDate("2026-09-29T16:00:59.999Z").slice(0, 16);
     expect(input).toBe("2026-09-30T00:00");
     expect(fromInput(input)).toBe("2026-09-29T16:00:00.000Z");
-    expect(date(fromInput(input), "minute")).toBe("2026/09/30 00:00");
+    expect(date(fromInput(input), "minute")).toBe("2026-09-30 00:00");
   });
   it("shows the year and names an open end", () => {
-    expect(date("2026-09-29T16:00:59Z")).toBe("2026/09/30 00:00:59");
+    expect(date("2026-09-29T16:00:59Z")).toBe("2026-09-30 00:00:59");
     expect(date(null)).toBe("进行中");
   });
 });

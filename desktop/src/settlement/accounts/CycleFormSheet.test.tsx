@@ -165,7 +165,7 @@ describe("cycle form", () => {
     });
     setSelectValue(fieldIn(dom.host!, "起点方式"), "earliest_usage");
     expect(dom.host!.textContent).toContain(
-      "最早已采集使用：2026/09/02 08:00:00",
+      "最早已采集使用：2026-09-02 08:00:00",
     );
     await click(buttonIn(dom.host!, "保存"));
     expect(lastCall()[2]).toMatchObject({

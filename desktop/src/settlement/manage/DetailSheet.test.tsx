@@ -54,7 +54,7 @@ it("shows a cycle under the current name of its account until it is settled", as
   );
   expect(allocation()).toBe("旧名称");
   expect(block.host.textContent).toContain(
-    "付费起点已锁定 · 2026/09/01 08:00:00",
+    "付费起点已锁定 · 2026-09-01 08:00:00",
   );
 });
 
@@ -73,8 +73,8 @@ it("shows an order with its parties, amount, times and a warning about changed r
     "周航 → 林夏",
     "¥12.00",
     "已结清",
-    "付款时间 2026/10/02 08:00:00",
-    "结清时间 2026/10/03 08:00:00",
+    "付款时间 2026-10-02 08:00:00",
+    "结清时间 2026-10-03 08:00:00",
   ])
     expect(text).toContain(part);
   expect(block.host.querySelector('[role="alert"]')!.textContent).toBe(
@@ -131,7 +131,7 @@ it("shows both directions of a netting, the offset, the transfer and its memo", 
     "订单 #11 · 合并单 #90",
     "林夏 的原始订单",
     "订单 #12",
-    "结清时间 2026/10/01 08:30:00",
+    "结清时间 2026-10-01 08:30:00",
     "凭证编号：BANK-2026-10",
     "备注：十月账单",
   ])
