@@ -22,7 +22,9 @@ public final class StatusItemController: NSObject {
             button.toolTip = "Sub2Ops"
             button.target = self
             button.action = #selector(handleStatusBarClick(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseDown])
+            // Not on the way down: the menu would swallow the mouse-up, and the button keeps tracking
+            // for it at full CPU.
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         RustBridge.shared.panelTrace("tray_ready", "native_nsstatusitem")
     }
@@ -45,8 +47,7 @@ public final class StatusItemController: NSObject {
             triggerLeftClick(from: sender)
             return
         }
-        let isRight = event.type == .rightMouseDown
-            || event.type == .rightMouseUp
+        let isRight = event.type == .rightMouseUp
             || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
         RustBridge.shared.panelTrace("tray_click", isRight ? "right" : "left")
         if isRight {
