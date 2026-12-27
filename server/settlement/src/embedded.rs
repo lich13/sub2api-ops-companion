@@ -240,11 +240,10 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
 }
 
 impl Embedded {
-    /// The web app and its API under `/settlement/`, without `/metrics`. Serve
-    /// it with `ConnectInfo<SocketAddr>`: the sign-in limit counts client
-    /// addresses.
+    /// The web app and its API under `/settlement/`. Serve it with
+    /// `ConnectInfo<SocketAddr>`: the sign-in limit counts client addresses.
     pub fn router(&self) -> axum::Router {
-        self.app.web_router()
+        self.app.router()
     }
 
     /// Run one API request as the Sub2API administrator `admin_id`.

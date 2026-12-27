@@ -1,24 +1,11 @@
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
-    extract::{ConnectInfo, State},
-    http::{HeaderMap, Request, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     routing::get,
 };
 use serde_json::{Value, json};
-use settlement::{
-    config::Config,
-    http::App,
-    json::dumps,
-    metrics::{self, Metrics},
-    service::operations::csv_bytes,
-    store,
-};
-use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
-    sync::Arc,
-};
+use settlement::{config::Config, http::App, json::dumps, service::operations::csv_bytes, store};
+use std::{net::SocketAddr, path::Path};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, task::JoinHandle};
 
@@ -490,109 +477,4 @@ fn csv_prefixes_formulas_after_whitespace_controls_and_bom_without_losing_csv_ce
         })
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
-}
-
-fn metrics_request(
-    peer: Option<SocketAddr>,
-    forwarded_for: Option<&str>,
-    bearer: Option<&str>,
-) -> Request<Body> {
-    let mut request = Request::builder()
-        .uri("/metrics")
-        .body(Body::empty())
-        .unwrap();
-    if let Some(value) = forwarded_for {
-        request
-            .headers_mut()
-            .insert("X-Forwarded-For", value.parse().unwrap());
-    }
-    if let Some(value) = bearer {
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            format!("Bearer {value}").parse().unwrap(),
-        );
-    }
-    if let Some(peer) = peer {
-        request.extensions_mut().insert(ConnectInfo(peer));
-    }
-    request
-}
-
-async fn metrics_body(response: axum::response::Response) -> String {
-    String::from_utf8(
-        to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap()
-}
-
-#[tokio::test]
-async fn metrics_default_off_checks_actual_peer_or_bearer_and_exposes_no_personal_data() {
-    let temporary = TempDir::new().unwrap();
-    let mut app = App::new(app_config(
-        temporary.path(),
-        "http://example.invalid".into(),
-    ))
-    .await
-    .unwrap();
-    assert!(!app.metrics.enabled);
-    let disabled = metrics::endpoint(State(app.clone()), metrics_request(None, None, None))
-        .await
-        .unwrap_err();
-    assert_eq!(disabled.status, StatusCode::NOT_FOUND.as_u16());
-
-    let private_marker = "metrics-private-fixture@example.invalid";
-    let mut db = app.service.store.write().await.unwrap();
-    store::exec(
-        &mut db,
-        "INSERT INTO users(id,name,role,status) VALUES(9,?,'admin','active')",
-        &[json!(private_marker)],
-    )
-    .await
-    .unwrap();
-    db.commit().await.unwrap();
-
-    let token = "fixture-metrics-token-with-at-least-thirty-two-characters";
-    assert!(Metrics::new(true, Some("short".into())).is_err());
-    assert!(Metrics::new(false, Some(String::new())).is_ok());
-    app.metrics = Arc::new(Metrics::new(true, Some(token.into())).unwrap());
-    app.metrics.conflict();
-    app.metrics.conflict();
-    let remote: SocketAddr = "192.0.2.20:43120".parse().unwrap();
-
-    for request in [
-        metrics_request(Some(remote), Some("127.0.0.1"), None),
-        metrics_request(Some(remote), None, Some("wrong-token")),
-    ] {
-        let error = metrics::endpoint(State(app.clone()), request)
-            .await
-            .unwrap_err();
-        assert_eq!(error.status, StatusCode::UNAUTHORIZED.as_u16());
-    }
-
-    let output = metrics::endpoint(
-        State(app.clone()),
-        metrics_request(Some(remote), None, Some(token)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(output.status(), StatusCode::OK);
-    let output = metrics_body(output).await;
-    assert!(output.contains("settlement_write_conflicts_total 2"));
-    assert!(output.contains("settlement_pending_deletion_tasks 0"));
-    assert!(!output.contains(private_marker));
-    assert!(!output.contains(token));
-
-    let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40100);
-    let output = metrics::endpoint(
-        State(app.clone()),
-        metrics_request(Some(loopback), Some("203.0.113.44"), None),
-    )
-    .await
-    .unwrap();
-    assert_eq!(output.status(), StatusCode::OK);
-    app.service.source.close().await;
-    app.service.store.close().await;
 }

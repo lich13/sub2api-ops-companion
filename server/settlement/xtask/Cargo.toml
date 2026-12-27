@@ -11,7 +11,6 @@ axum = { version = "0.8", default-features = false, features = ["json", "tokio",
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-sha2 = { version = "0.11", default-features = false }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 csv = "1"

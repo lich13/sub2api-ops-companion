@@ -2011,7 +2011,6 @@ dependencies = [
  "reqwest",
  "serde_json",
  "settlement",
- "sha2 0.11.3",
  "sqlx",
  "tempfile",
  "tokio",

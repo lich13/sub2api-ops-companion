@@ -1,6 +1,6 @@
 # 升级与回滚
 
-账本为 Sub2Ops 数据目录内的 `settlement/settlement.sqlite3`，与同目录的 `session.key`（及存在时的 `session.keys.json`、`session.keys.pending.json`）配套使用。迁移只增加辅助表、索引或兼容字段，不重算已出单金额。升级 Sub2Ops 时账本随服务启动自动迁移；从独立部署的 sub2api-settlement 迁入见[下文](#从独立部署迁入)。不要并行运行两个写入同一账本的服务。
+账本为 Sub2Ops 数据目录内的 `settlement/settlement.sqlite3`，与同目录的 `session.key`（及存在时的 `session.keys.json`、`session.keys.pending.json`）配套使用。迁移只增加辅助表、索引或兼容字段，不重算已出单金额。升级 Sub2Ops 时账本随服务启动自动迁移。仍在用独立版 sub2api-settlement 的，先按本仓库标签 `desktop-v0.3.0` 的同名文件完成迁入，再升级。不要并行运行两个写入同一账本的服务。
 
 ## 备份与迁移检查
 
@@ -18,21 +18,6 @@ docker compose exec sub2api-ops-companion sub2ops-server settlement verify-diges
 
 同一 schema 的兼容版本回滚时，先切回上一个 Rust 版本镜像，保留当前数据库和密钥。跨 schema 回滚须先核对版本兼容性；仅在确认切换后没有新的业务写入时，才能恢复升级前备份，避免丢失新订单或付款记录。同步中断会在下次完整核对时恢复；未完成的外部删除先核验账号状态，不直接重发删除请求。
 
-## 从独立部署迁入
-
-sub2api-settlement v0.17.0 是最后一个独立版本，Sub2Ops 0.2.0 起由 Sub2Ops 服务端直接运行结算中心。账本、密钥与页面地址 `/settlement/` 不变，成员无需重新配置。独立服务须先升级到 v0.17.0；更早版本的升级说明见 sub2api-settlement 仓库标签 `v0.17.0` 的 `docs/upgrade.md`。
-
-以下以 Sub2Ops 部署在 `/srv/sub2api-ops-companion`、独立结算在 `/srv/sub2api-settlement` 为例，切换期间结算页面有数分钟不可用。
-
-1. **演练**：用独立服务的 `backup` 命令取一份一致性备份，在隔离目录用新镜像依次执行 `settlement migrate --check`、`settlement migrate` 与 `settlement verify-digests <账本>`；最后一行应为 `summary all failed=0`。用完删除备份。
-2. **停止独立服务**：`docker compose stop settlement`，等它正常退出，此后不再接受结算写入。独立服务的容器与数据目录先保留。
-3. **复制账本与密钥**：把独立服务 `data/` 中的 `settlement.sqlite3`（及存在时的 `-wal`）、`session.key`、存在时的 `session.keys.json` 与 `session.keys.pending.json` 复制到 `/srv/sub2api-ops-companion/data/settlement/`。目录权限 0700、文件 0600，所有者为 Sub2Ops 容器用户（默认 10001:10001）；`settlement.lock` 与旧的 `backups/` 不必复制。
-4. **合并配置**：把独立服务 `.env` 中的 `SOURCE_DATABASE_URL`、`PUBLIC_ORIGIN`、`SUB2API_VERIFY_URL`、`SETTLEMENT_TRUSTED_PROXIES` 以及改过默认值的限流与提醒变量加入 Sub2Ops 的 `.env`，另设 `SETTLEMENT_APP_ADMIN_ID`；删除 `SUB2OPS_SETTLEMENT_TOKEN`。不再使用的变量见[部署](deploy.md#环境变量)。
-5. **部署 Sub2Ops** 并直连 `127.0.0.1:18081` 核对：`/settlement/healthz` 正常、页面与静态资源可读、日志没有 `resource=settlement` 的启动错误。首次启动会先备份账本再迁移到 schema 12。
-6. **切换 Nginx**：把结算 location 的上游由 `18082` 改为 `18081`（见 `deploy/nginx/settlement.location.conf`），`nginx -t` 后 reload；再核对登录、周期、订单与上游来源。
-
-回退只适用于切换后没有新的结算业务写入（出单、付款、周期与费用修改、账单导入等）时：停止新版 Sub2Ops，还原其 `.env` 与上一版镜像并启动，启动独立服务，Nginx 改回 `18082`。schema 12 的账本不能由 v0.17.0 打开，回退使用独立服务原目录里的账本。切换后已有新写入时保留当前账本并向前修复。两套账本任何时候都不能同时写入。
-
 ## 升级完成后的清理
 
 升级备份只服务本次切换，不代替日常灾备。部署结束前完成以下检查和清理：
@@ -48,7 +33,7 @@ sub2api-settlement v0.17.0 是最后一个独立版本，Sub2Ops 0.2.0 起由 Su
 
 ## 历史归档
 
-独立仓库 sub2api-settlement 的提交历史已随代码并入 `server/settlement/`，其发布说明保存在 `server/settlement/CHANGELOG.md`，不再更新；0.2.0 起的变化记入 `desktop/CHANGELOG.md`。固定测试向量继续保留。以后的 schema 调整只增加辅助表、索引或兼容字段，不能重写历史订单、金额或快照。
+独立版的提交历史已随代码并入 `server/settlement/`；0.2.0 起的变化记入 `desktop/CHANGELOG.md`。固定测试向量继续保留。以后的 schema 调整只增加辅助表、索引或兼容字段，不能重写历史订单、金额或快照。
 
 回滚前先停止新版本，保存当前账本和密钥，记录最后一次业务写入时间。读取失败或版本不兼容时保留现状排查，不以覆盖账本作为默认修复。
 

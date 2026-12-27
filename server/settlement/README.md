@@ -6,8 +6,8 @@
 
 - [结算规则](../../docs/settlement/rules.md)
 - [部署与 Sub2API 字段兼容](../../docs/settlement/deploy.md)
-- [升级、迁入与回滚](../../docs/settlement/upgrade.md)
-- 独立版本 v0.17.0 及以前的[更新日志](CHANGELOG.md)；0.2.0 起见 [desktop/CHANGELOG.md](../../desktop/CHANGELOG.md)
+- [升级与回滚](../../docs/settlement/upgrade.md)
+- [更新日志](../../desktop/CHANGELOG.md)
 
 ## 本机演示
 
