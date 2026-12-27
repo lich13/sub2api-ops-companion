@@ -465,14 +465,37 @@ pub(super) async fn protect(path: &Path) -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
         }
-        backup::create(
-            path,
-            &directory.join(format!(
-                "before-schema-{LATEST}-{}.sqlite3",
-                uuid::Uuid::new_v4()
-            )),
-        )
-        .await?;
+        let name = format!("before-schema-{LATEST}-{}.sqlite3", uuid::Uuid::new_v4());
+        backup::create(path, &directory.join(&name)).await?;
+        if let Err(err) = keep_only(&directory, &name) {
+            tracing::warn!(error = %err, "removing earlier schema backups failed");
+        }
+    }
+    Ok(())
+}
+
+/// Remove the schema backups before `latest`, which is complete and checked: a
+/// migration that keeps failing would otherwise add a copy of the ledger with
+/// every restart. Files under any other name are left alone.
+fn keep_only(directory: &Path, latest: &str) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let earlier = name.to_str().is_some_and(|name| {
+            name != latest
+                && name
+                    .strip_prefix("before-schema-")
+                    .and_then(|rest| rest.strip_suffix(".sqlite3"))
+                    .and_then(|rest| rest.split_once('-'))
+                    .is_some_and(|(version, id)| {
+                        version.parse::<u32>().is_ok()
+                            && id.len() == 36
+                            && uuid::Uuid::try_parse(id).is_ok()
+                    })
+        });
+        if earlier && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
     }
     Ok(())
 }

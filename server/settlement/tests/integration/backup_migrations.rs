@@ -431,6 +431,58 @@ async fn first_migration_keeps_a_private_pre_migration_backup_and_reopen_adds_no
 }
 
 #[tokio::test]
+async fn a_migration_that_keeps_failing_leaves_one_backup() {
+    let temporary = TempDir::new().unwrap();
+    let ledger = temporary.path().join("settlement.sqlite3");
+    import_legacy_fixture(&ledger).await;
+    let execute = async |sql: &'static str| {
+        let mut db = connect(&ledger).await;
+        sqlx::raw_sql(sql).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+    };
+    // A migration creates a table of this name.
+    execute("CREATE TABLE upstream_records(id INTEGER)").await;
+
+    let directory = temporary.path().join("backups");
+    fs::create_dir(&directory).unwrap();
+    let earlier = directory.join("before-schema-3-0f8f1c1e-6d53-4b0e-9d3c-1f2a3b4c5d6e.sqlite3");
+    let others = [
+        "before-schema-3-manual.sqlite3",
+        "manual-0f8f1c1e-6d53-4b0e-9d3c-1f2a3b4c5d6e.sqlite3",
+    ]
+    .map(|name| directory.join(name));
+    for path in others.iter().chain([&earlier]) {
+        fs::write(path, "earlier").unwrap();
+    }
+    let own = || -> Vec<PathBuf> {
+        let files = backup_files(&directory);
+        assert!(others.iter().all(|path| files.contains(path)));
+        files
+            .into_iter()
+            .filter(|path| !others.contains(path))
+            .collect()
+    };
+    let mut kept = vec![earlier];
+    for _ in 0..3 {
+        assert!(Store::open(&ledger).await.is_err());
+        let now = own();
+        assert_eq!(now.len(), 1);
+        assert_ne!(now, kept, "the latest backup is the one kept");
+        backup::check(&now[0]).await.expect("a complete backup");
+        kept = now;
+    }
+
+    // Without a new backup the last one stays.
+    execute("PRAGMA foreign_keys=OFF; CREATE TABLE stray(id INTEGER REFERENCES accounts(id)); INSERT INTO stray VALUES(-1)").await;
+    assert!(Store::open(&ledger).await.is_err());
+    assert_eq!(own(), kept);
+
+    execute("DROP TABLE stray; DROP TABLE upstream_records").await;
+    Store::open(&ledger).await.expect("migrate").close().await;
+    assert_eq!(own().len(), 1);
+}
+
+#[tokio::test]
 async fn migrate_check_on_missing_data_directory_is_read_only_and_creates_nothing() {
     let temporary = TempDir::new().unwrap();
     let data_dir = temporary.path().join("not-created").join("data");
