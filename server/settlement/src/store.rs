@@ -164,6 +164,19 @@ pub async fn all(db: &mut SqliteConnection, sql: &str, args: &[Value]) -> Result
     }
     Ok(rows)
 }
+/// Rows a query packed into one JSON array, in no particular order. Handing each
+/// row over from SQLite's thread costs several times what reading it does, so
+/// queries over a whole cycle return a single value.
+pub(crate) async fn unpack<T: serde::de::DeserializeOwned + Send + 'static>(
+    packed: Option<String>,
+) -> Result<Vec<T>> {
+    let Some(packed) = packed else {
+        return Ok(Vec::new());
+    };
+    tokio::task::spawn_blocking(move || Ok(serde_json::from_str(&packed)?))
+        .await
+        .map_err(|_| Error::unavailable())?
+}
 pub async fn optional(
     db: &mut SqliteConnection,
     sql: &str,

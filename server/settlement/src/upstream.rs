@@ -16,7 +16,7 @@ use crate::{
     json::{digest, digest_typed},
     keys::Keyring,
     money::{Decimal, from_ratio_ints, valid_decimal_ascii},
-    store::Store,
+    store::{Store, unpack},
     time,
 };
 pub(crate) use attempts::AttemptFeed;
@@ -2089,16 +2089,18 @@ pub(crate) async fn load_context(
     };
     match context.meta.kind {
         Kind::NewApi => {
-            let rows = sqlx::query_as::<_, RecordRefundValues>(
-                "SELECT r.request_id,r.created_at,r.model,r.input_tokens,r.output_tokens,r.cache_read_tokens,r.cache_creation_tokens,r.amount,r.tool_amount,f.refund_amount \
+            let packed = sqlx::query_scalar(
+                "SELECT '['||group_concat(json_array(r.request_id,r.created_at,r.model,r.input_tokens,r.output_tokens,r.cache_read_tokens,r.cache_creation_tokens,r.amount,r.tool_amount,f.refund_amount))||']' \
                  FROM upstream_records r LEFT JOIN upstream_refunds f ON f.generation=r.generation AND f.original_request_id=r.request_id \
-                 WHERE r.generation=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at,r.request_id",
+                 WHERE r.generation=? AND r.created_at>=? AND r.created_at<?",
             )
             .bind(generation)
             .bind(shift(start, -PAIR_SLACK)?)
             .bind(shift(end, PAIR_SLACK)?)
-            .fetch_all(&mut *db)
+            .fetch_one(&mut *db)
             .await?;
+            let mut rows: Vec<RecordRefundValues> = unpack(packed).await?;
+            rows.sort_unstable_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
             let mut grouped: Vec<(BillRow, Decimal, Decimal)> = Vec::new();
             for (
                 request_id,

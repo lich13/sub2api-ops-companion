@@ -4,7 +4,7 @@ use crate::{
     json::{BILL_DETAIL_KEYS, Sorted, array, digest_typed, dumps_typed, flag, merge, without},
     money::{Decimal, allocate},
     service::cycles::{estimate, start_meta},
-    store::{all, exec},
+    store::{all, exec, unpack},
     upstream::{self, Evaluation, Kind, VIEW_GRACE},
 };
 use num_bigint::BigInt;
@@ -453,8 +453,8 @@ impl Service {
                     .acquire_owned()
                     .await
                     .map_err(|_| Error::unavailable())?;
-                // Stream (user_id, amount) directly into per-user Decimal weights without
-                // materializing a multi-megabyte Vec<(i64, String)> per open cycle.
+                // One row per user, its amounts joined: handing every record over from
+                // SQLite's thread on its own costs more than adding them up.
                 use futures_util::TryStreamExt;
                 use sqlx::Row;
                 let mut weights: BTreeMap<i64, Decimal> = BTreeMap::new();
@@ -462,22 +462,23 @@ impl Service {
                 let mut high_precision = false;
                 {
                     let mut stream = sqlx::query(
-                        "SELECT user_id,amount FROM usage WHERE root_id=? AND created_at>=? AND created_at<?",
+                        "SELECT user_id,group_concat(amount,' ') FROM usage WHERE root_id=? AND created_at>=? AND created_at<? GROUP BY user_id",
                     )
                     .bind(int(c, "account_id"))
                     .bind(text(c, "start"))
                     .bind(end)
                     .fetch(&mut *db);
                     while let Some(row) = stream.try_next().await? {
-                        let user_id: i64 = row.try_get(0)?;
-                        let amount: &str = row.try_get(1)?;
-                        let weight = weights.entry(user_id).or_insert_with(Decimal::zero);
-                        weight.add_str(amount)?;
-                        if weight.bit_len() > 180 {
-                            high_precision = true;
+                        let mut weight = Decimal::zero();
+                        for amount in row.try_get::<&str, _>(1)?.split(' ') {
+                            weight.add_str(amount)?;
+                            if weight.bit_len() > 180 {
+                                high_precision = true;
+                            }
+                            weight.round_in_place(60);
+                            record_count += 1;
                         }
-                        weight.round_in_place(60);
-                        record_count += 1;
+                        weights.insert(row.try_get(0)?, weight);
                     }
                 }
                 if high_precision {
@@ -544,21 +545,11 @@ impl Service {
         Self::usage_between(db, int(c, "account_id"), text(c, "start"), end).await
     }
     async fn usage_between(db: &mut Db, root: i64, from: &str, to: &str) -> Result<Vec<UsageRow>> {
-        use futures_util::TryStreamExt;
-        use sqlx::Row;
-        let mut stream = sqlx::query("SELECT account_id,amount,created_at,id,root_id,user_id FROM usage WHERE root_id=? AND created_at>=? AND created_at<? ORDER BY id")
-            .bind(root).bind(from).bind(to).fetch(db);
-        let mut rows = Vec::new();
-        while let Some(r) = stream.try_next().await? {
-            rows.push(UsageRow {
-                account_id: r.try_get(0)?,
-                amount: r.try_get(1)?,
-                created_at: r.try_get(2)?,
-                id: r.try_get(3)?,
-                root_id: r.try_get(4)?,
-                user_id: r.try_get(5)?,
-            });
-        }
+        // The columns follow the fields of `UsageRow`.
+        let packed = sqlx::query_scalar("SELECT '['||group_concat(json_array(account_id,amount,created_at,id,root_id,user_id))||']' FROM usage WHERE root_id=? AND created_at>=? AND created_at<?")
+            .bind(root).bind(from).bind(to).fetch_one(db).await?;
+        let mut rows: Vec<UsageRow> = unpack(packed).await?;
+        rows.sort_unstable_by_key(|r| r.id);
         Ok(rows)
     }
     pub(super) async fn details(
@@ -584,16 +575,9 @@ impl Service {
         to: &str,
         details: &mut BTreeMap<i64, RequestDetail>,
     ) -> Result<()> {
-        use futures_util::TryStreamExt;
-        use sqlx::Row;
-        let mut stream = sqlx::query("SELECT d.usage_id,d.payload FROM usage_details d JOIN usage u ON u.id=d.usage_id WHERE u.root_id=? AND u.created_at>=? AND u.created_at<?")
-            .bind(root).bind(from).bind(to).fetch(db);
-        while let Some(r) = stream.try_next().await? {
-            details.insert(
-                r.try_get(0)?,
-                serde_json::from_str(r.try_get::<&str, _>(1)?)?,
-            );
-        }
+        let packed = sqlx::query_scalar("SELECT '['||group_concat('['||d.usage_id||','||d.payload||']')||']' FROM usage_details d JOIN usage u ON u.id=d.usage_id WHERE u.root_id=? AND u.created_at>=? AND u.created_at<?")
+            .bind(root).bind(from).bind(to).fetch_one(db).await?;
+        details.extend(unpack::<(i64, RequestDetail)>(packed).await?);
         Ok(())
     }
     pub(super) async fn cycle_digest(&self, db: &mut Db, c: &Value, end: &str) -> Result<String> {
