@@ -89,6 +89,14 @@ public struct ConnectionOnboardingView: View {
                 Rectangle().fill(DS.line).frame(height: 1)
             }
 
+            // A failed attempt is reported by the toast, sometimes with the same message.
+            if !store.state.connected && !store.state.error.isEmpty && store.state.error != store.toast {
+                Text(store.state.error)
+                    .font(DS.fontCompact)
+                    .foregroundStyle(DS.bad)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if !store.state.connected && !store.savedConnections.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("已保存实例")
