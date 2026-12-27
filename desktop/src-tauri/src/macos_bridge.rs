@@ -327,6 +327,8 @@ struct ApiRequestArgs {
     body: Option<Value>,
     #[serde(default, alias = "idempotencyKey")]
     idempotency_key: Option<String>,
+    #[serde(default, alias = "connectionRevision")]
+    connection_revision: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -406,15 +408,15 @@ async fn dispatch_command(
         }
         "api_request" => {
             let args: ApiRequestArgs = parse_args(&payload)?;
-            let value = crate::api_request(
-                app.state::<Arc<Runtime>>(),
+            crate::api_request_with(
+                &app.state::<Arc<Runtime>>(),
                 args.method,
                 args.path,
                 args.body,
                 args.idempotency_key,
+                args.connection_revision,
             )
-            .await?;
-            Ok(String::from(Box::<str>::from(value)))
+            .await
         }
         "preferences" => {
             let args: PreferencesArgs = parse_args(&payload)?;
@@ -585,20 +587,23 @@ mod tests {
     }
 
     #[test]
-    fn api_request_arguments_take_an_optional_idempotency_key() {
-        for (payload, key) in [
+    fn api_request_arguments_take_an_optional_idempotency_key_and_connection() {
+        for (payload, key, revision) in [
             (
-                r#"{"method":"POST","path":"/settlement/settlements","body":{},"idempotency_key":"fixture-key"}"#,
+                r#"{"method":"POST","path":"/settlement/settlements","body":{},"idempotency_key":"fixture-key","connection_revision":3}"#,
                 Some("fixture-key"),
+                Some(3),
             ),
             (
-                r#"{"method":"POST","path":"/settlement/settlements","idempotencyKey":"fixture-key"}"#,
+                r#"{"method":"POST","path":"/settlement/settlements","idempotencyKey":"fixture-key","connectionRevision":0}"#,
                 Some("fixture-key"),
+                Some(0),
             ),
-            (r#"{"method":"GET","path":"/snapshot"}"#, None),
+            (r#"{"method":"GET","path":"/snapshot"}"#, None, None),
         ] {
             let args: ApiRequestArgs = parse_args(payload).unwrap();
             assert_eq!(args.idempotency_key.as_deref(), key, "{payload}");
+            assert_eq!(args.connection_revision, revision, "{payload}");
         }
     }
 
@@ -637,9 +642,10 @@ mod tests {
         assert!(last.is_none());
 
         // 2. First non-null snapshot sends full snapshot and records stamp.
-        crate::apply_refresh(
+        crate::apply_snapshot(
             &mut view,
-            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]})),
+            serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]}),
+            Some("W/\"fixture\""),
         );
         let first_full: Value =
             serde_json::from_str(&serialize_ops_state_event(&mut view, &mut last).unwrap())

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -14,14 +15,17 @@ use tauri::{Manager, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::{watch, Mutex, Notify};
+use tokio::sync::{watch, Mutex, MutexGuard, Notify};
 
 mod api_http;
 mod credentials;
+#[cfg(test)]
+mod fixture;
 #[cfg(any(mobile, test))]
 mod updater;
 use api_http::{
     http_detailed, http_detailed_raw, http_snapshot, HttpFailure, RequestSpec, SnapshotFetch,
+    SnapshotLimits,
 };
 
 pub(crate) const RELEASES: &str = "https://github.com/lich13/sub2api-ops-companion/releases";
@@ -102,10 +106,38 @@ struct ViewState {
     snapshot_observed_at: Option<String>,
     #[serde(skip)]
     capabilities_loaded: bool,
+    /// Snapshot reads that failed since the last one that did not.
+    #[serde(skip)]
+    failures: u32,
     preferences: Preferences,
 }
 
 impl ViewState {
+    /// Forgets everything read from the previous instance.
+    fn switch(&mut self, connection_revision: u64, connected: bool) {
+        *self = Self {
+            platform: self.platform,
+            foreground: self.foreground,
+            initializing: self.initializing,
+            preferences: std::mem::take(&mut self.preferences),
+            connection_revision,
+            connected,
+            ..Default::default()
+        };
+    }
+
+    /// The server answered. It may have been replaced while it did not, so its
+    /// capabilities are read again after any failure.
+    fn reached(&mut self) {
+        if self.failures > 0 {
+            self.failures = 0;
+            self.capabilities_loaded = false;
+        }
+        self.online = true;
+        self.error.clear();
+        self.upstream_connection = None;
+    }
+
     pub(crate) fn flush_observed_at(&mut self) {
         let Some(obs) = self.pending_observed_at.take() else {
             return;
@@ -131,14 +163,26 @@ impl ViewState {
     }
 }
 
+/// The connection attempt in flight, if any. Only the newest ticket may write.
+#[derive(Default)]
+struct Attempt {
+    ticket: u64,
+    base_url: Option<String>,
+}
+
 struct Runtime {
-    client: reqwest::Client,
+    client: std::sync::Mutex<reqwest::Client>,
+    new_client: fn() -> reqwest::Result<reqwest::Client>,
+    snapshot_limits: SnapshotLimits,
     view: Mutex<ViewState>,
     key: Mutex<Option<String>>,
     snapshot_etag: Mutex<Option<String>>,
-    connecting_url: Mutex<Option<String>>,
+    attempt: std::sync::Mutex<Attempt>,
+    /// Held while the address, key and generation are read or changed together,
+    /// never across a request. Taken before `saving`, which comes before `view`.
     network: Mutex<()>,
-    snapshot_gate: Mutex<()>,
+    /// Held from reading the preferences until the changed ones are shown.
+    saving: Mutex<()>,
     generation: AtomicU64,
     wake: Notify,
     path: PathBuf,
@@ -146,6 +190,34 @@ struct Runtime {
     read_epoch: watch::Sender<u64>,
     #[cfg(target_os = "macos")]
     record_activity: record_activity::RecordActivity,
+}
+
+impl Runtime {
+    fn client(&self) -> reqwest::Client {
+        self.client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Requests in flight stay on the client they started with.
+    fn renew_client(&self) {
+        if let Ok(next) = (self.new_client)() {
+            *self.client.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        }
+    }
+
+    fn attempt(&self) -> std::sync::MutexGuard<'_, Attempt> {
+        self.attempt.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes over from any attempt in flight; `None` only ends it.
+    fn next_attempt(&self, base_url: Option<String>) -> u64 {
+        let mut attempt = self.attempt();
+        attempt.ticket += 1;
+        attempt.base_url = base_url;
+        attempt.ticket
+    }
 }
 
 fn normalize_base(raw: &str) -> Result<String, String> {
@@ -307,105 +379,85 @@ fn save_preferences(path: &Path, value: &Preferences) -> Result<(), String> {
     write_private_atomic(path, &bytes).map_err(|_| "无法保存设置".to_string())
 }
 
-async fn save_preferences_async(path: &Path, value: &Preferences) -> Result<(), String> {
-    let owned_path = path.to_path_buf();
-    let owned_value = value.clone();
-    tauri::async_runtime::spawn_blocking(move || save_preferences(&owned_path, &owned_value))
+/// The only way to change the preferences: the latest ones are changed and saved
+/// before anybody sees them, and nobody else changes them meanwhile. The view
+/// comes back locked, for whatever else has to appear together with them.
+async fn update_preferences<'a>(
+    state: &'a Runtime,
+    change: impl FnOnce(&mut Preferences) -> Result<(), HttpFailure>,
+) -> Result<MutexGuard<'a, ViewState>, HttpFailure> {
+    let _saving = state.saving.lock().await;
+    let mut prefs = state.view.lock().await.preferences.clone();
+    change(&mut prefs)?;
+    let (path, saved) = (state.path.clone(), prefs.clone());
+    tauri::async_runtime::spawn_blocking(move || save_preferences(&path, &saved))
         .await
-        .map_err(|_| "无法保存设置".to_string())?
+        .map_err(|_| "无法保存设置")??;
+    let mut view = state.view.lock().await;
+    view.preferences = prefs;
+    Ok(view)
 }
 
-struct Fnv1aHasher(u64);
-
-impl Default for Fnv1aHasher {
-    fn default() -> Self {
-        Self(0xcbf29ce484222325)
+/// The saved preferences, and what to tell the user when they were unreadable.
+/// The next save would replace such a file, so it is moved aside first.
+fn load_preferences(path: &Path) -> (Preferences, String) {
+    let parsed = match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Preferences::default()),
+        Err(_) => None,
+    };
+    if let Some(prefs) = parsed {
+        return (normalize_preferences(prefs), String::new());
     }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let kept = format!("preferences.damaged-{stamp}.json");
+    let error = match std::fs::rename(path, path.with_file_name(&kept)) {
+        Ok(()) => format!("设置文件无法读取，已恢复默认设置；原文件保留为 {kept}"),
+        Err(_) => "设置文件无法读取，已恢复默认设置；原文件未能另存".into(),
+    };
+    (Preferences::default(), error)
 }
 
-impl std::io::Write for Fnv1aHasher {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        for &byte in buf {
-            self.0 ^= u64::from(byte);
-            self.0 = self.0.wrapping_mul(0x100000001b3);
+/// Names the content of a snapshot; 0 means there is none. Kept within 53 bits,
+/// which JavaScript can represent. A server without ETags gets a new one each time.
+fn next_snapshot_revision(etag: Option<&str>, previous: u64) -> u64 {
+    match etag {
+        Some(tag) => {
+            let mut hasher = DefaultHasher::new();
+            tag.hash(&mut hasher);
+            (hasher.finish() >> 11).max(1)
         }
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        None => previous + 1,
     }
 }
 
-struct HashBuffer {
-    hasher: Fnv1aHasher,
-    buf: Vec<u8>,
-    skip_opening_brace: bool,
-    hashed_bytes: usize,
-}
-
-impl std::io::Write for HashBuffer {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let _ = self.hasher.write(data)?;
-        self.hashed_bytes += data.len();
-        if self.skip_opening_brace && !data.is_empty() {
-            self.skip_opening_brace = false;
-            self.buf.extend_from_slice(&data[1..]);
-        } else {
-            self.buf.extend_from_slice(data);
-        }
-        Ok(data.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-fn encode_snapshot(data: Value) -> Option<(u64, Arc<Box<serde_json::value::RawValue>>)> {
-    let (rev, _, raw) = encode_snapshot_with_capacity(data, 1024)?;
-    Some((rev, raw))
-}
-
-fn encode_snapshot_with_capacity(
+/// `observed_at` goes first, where `update_raw_observed_at` replaces it.
+fn encode_snapshot(
     mut data: Value,
-    capacity: usize,
-) -> Option<(u64, Option<String>, Arc<Box<serde_json::value::RawValue>>)> {
-    let observed = data.as_object_mut().and_then(|m| m.remove("observed_at"));
-    let obs_owned = observed.and_then(|v| match v {
-        Value::String(s) => Some(s),
-        _ => None,
-    });
-    let obs_str = obs_owned.as_deref();
-    let mut buf = Vec::with_capacity(capacity.max(256));
-    let skip_opening_brace = if let Some(obs) = obs_str {
-        buf.extend_from_slice(b"{\"observed_at\":");
-        serde_json::to_writer(&mut buf, obs).ok()?;
-        buf.push(b',');
-        true
-    } else {
-        false
-    };
-    let mut writer = HashBuffer {
-        hasher: Fnv1aHasher::default(),
-        buf,
-        skip_opening_brace,
-        hashed_bytes: 0,
-    };
-    serde_json::to_writer(&mut writer, &data).ok()?;
-    let revision = if writer.hasher.0 == 0 {
-        1
-    } else {
-        writer.hasher.0
-    };
-    if obs_str.is_some() && writer.hashed_bytes == 2 {
-        // Empty `{}` object: replace trailing `,}` with `}`
-        let len = writer.buf.len();
-        writer.buf[len - 2] = b'}';
-        writer.buf.pop();
+) -> Option<(Option<String>, Arc<Box<serde_json::value::RawValue>>)> {
+    #[derive(Serialize)]
+    struct Observed<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observed_at: Option<&'a str>,
+        #[serde(flatten)]
+        content: &'a Value,
     }
-    let raw_str = String::from_utf8(writer.buf).ok()?;
-    let raw = serde_json::value::RawValue::from_string(raw_str).ok()?;
-    Some((revision, obs_owned, Arc::new(raw)))
+    let observed_at = match data.as_object_mut()?.remove("observed_at") {
+        Some(Value::String(stamp)) => Some(stamp),
+        _ => None,
+    };
+    let text = serde_json::to_string(&Observed {
+        observed_at: observed_at.as_deref(),
+        content: &data,
+    })
+    .ok()?;
+    // `to_raw_value` would parse the whole text again.
+    // SAFETY: The serializer wrote one JSON value without surrounding whitespace.
+    let raw = unsafe { serde_json::value::RawValue::from_string_unchecked(text) };
+    Some((observed_at, Arc::new(raw)))
 }
 
 #[cfg(any(target_os = "macos", mobile, test))]
@@ -523,37 +575,39 @@ fn publish_observed(_app: &tauri::AppHandle, _observed_at: &str) {
     macos_bridge::publish_observed_at(_observed_at);
 }
 
-#[cfg(test)]
-fn apply_refresh(view: &mut ViewState, result: Result<Value, HttpFailure>) {
-    apply_refresh_with_capacity(view, result, 1024);
+fn apply_snapshot(view: &mut ViewState, data: Value, etag: Option<&str>) {
+    let Some((observed_at, raw)) = encode_snapshot(data) else {
+        apply_failure(view, HttpFailure::new("json", "快照序列化失败"));
+        return;
+    };
+    view.snapshot_revision = next_snapshot_revision(etag, view.snapshot_revision);
+    view.snapshot = Some(raw);
+    view.pending_observed_at = None;
+    view.snapshot_observed_at = observed_at;
+    view.reached();
 }
 
-fn apply_refresh_with_capacity(
-    view: &mut ViewState,
-    result: Result<Value, HttpFailure>,
-    capacity: usize,
-) {
-    match result {
-        Ok(data) => {
-            if let Some((rev, obs, raw)) = encode_snapshot_with_capacity(data, capacity) {
-                view.snapshot_revision = rev;
-                view.snapshot = Some(raw);
-                view.pending_observed_at = None;
-                view.snapshot_observed_at = obs;
-                view.online = true;
-                view.error.clear();
-                view.upstream_connection = None;
-            } else {
-                view.online = false;
-                view.error = "快照序列化失败".into();
-            }
-        }
-        Err(error) => {
-            view.online = false;
-            view.error = error.failure.message;
-            view.upstream_connection = error.connection;
-        }
+/// One interrupted read is only counted: everything stays as it was until the
+/// next one fails too. Anything the server did answer shows at once.
+fn apply_failure(view: &mut ViewState, error: HttpFailure) {
+    view.failures = view.failures.saturating_add(1);
+    if view.online && view.failures == 1 && error.interrupted() {
+        return;
     }
+    view.online = false;
+    view.error = error.failure.message;
+    view.upstream_connection = error.connection;
+}
+
+/// Backs off while reads keep failing. Hidden, the app polls slowly anyway.
+fn poll_interval(visible: bool, failures: u32) -> Duration {
+    Duration::from_secs(match (visible, failures) {
+        (false, _) => 15,
+        (true, 0 | 1) => 2,
+        (true, 2) => 4,
+        (true, 3) => 8,
+        (true, _) => 15,
+    })
 }
 
 fn apply_capabilities(view: &mut ViewState, data: &Value) {
@@ -573,12 +627,22 @@ fn apply_capabilities(view: &mut ViewState, data: &Value) {
 }
 
 async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
+    refresh_with(state, |view, observed_at| {
+        #[cfg(target_os = "macos")]
+        macos_bridge::publish_tooltip(view);
+        match observed_at {
+            Some(stamp) => publish_observed(app, stamp),
+            None => publish(app, view),
+        }
+    })
+    .await;
+}
+
+/// `publish` also gets the new time when nothing else has changed.
+async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Option<&str>)) {
     if !state.foreground.load(Ordering::SeqCst) {
         return;
     }
-    let Ok(_gate) = state.snapshot_gate.try_lock() else {
-        return;
-    };
     let (base, key, generation, etag, need_capabilities) = {
         let _connection = state.network.lock().await;
         let view = state.view.lock().await;
@@ -592,65 +656,65 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             state.key.lock().await.clone(),
             state.generation.load(Ordering::SeqCst),
             cached_etag,
-            !view.capabilities_loaded,
+            !view.capabilities_loaded && view.failures == 0,
         )
     };
-    if base.is_empty() || key.is_none() {
+    let Some(key) = key.filter(|_| !base.is_empty()) else {
         return;
-    }
+    };
+    let client = state.client();
     let log_path = state.path.with_file_name("network-diagnostics.log");
-    let key_ref = key.as_deref().unwrap_or("");
-    let (result, cap_result) = if need_capabilities {
-        let (snap_res, cap_res) = tokio::join!(
-            active_read(
-                state,
-                http_snapshot(&state.client, &base, key_ref, etag.as_deref(), &log_path),
-            ),
+    let snapshot = active_read(
+        state,
+        http_snapshot(
+            &client,
+            &base,
+            &key,
+            etag.as_deref(),
+            state.snapshot_limits,
+            &log_path,
+        ),
+    );
+    let (result, capabilities) = if need_capabilities {
+        let (result, capabilities) = tokio::join!(
+            snapshot,
             active_read(
                 state,
                 http_detailed(
-                    &state.client,
+                    &client,
                     &base,
-                    key_ref,
+                    &key,
                     "GET",
                     "/capabilities",
                     None,
-                    &log_path,
+                    &log_path
                 ),
             ),
         );
-        (snap_res, Some(cap_res))
+        (result, capabilities.ok())
     } else {
-        (
-            active_read(
-                state,
-                http_snapshot(&state.client, &base, key_ref, etag.as_deref(), &log_path),
-            )
-            .await,
-            None,
-        )
+        (snapshot.await, None)
     };
     let _connection = state.network.lock().await;
     if generation != state.generation.load(Ordering::SeqCst)
         || !state.foreground.load(Ordering::SeqCst)
+        || matches!(&result, Err(error) if error.code == "background")
     {
         return;
     }
     let mut view = state.view.lock().await;
-    let capabilities_changed = if let Some(Ok(cap_data)) = cap_result.as_ref() {
-        let flags = |view: &ViewState| {
-            (
-                view.key_quota_fast_read,
-                view.operation_long_poll,
-                view.settlement,
-            )
-        };
-        let prev = flags(&view);
-        apply_capabilities(&mut view, cap_data);
-        prev != flags(&view)
-    } else {
-        false
+    let flags = |view: &ViewState| {
+        (
+            view.key_quota_fast_read,
+            view.operation_long_poll,
+            view.settlement,
+        )
     };
+    let previous_flags = flags(&view);
+    if let Some(data) = capabilities {
+        apply_capabilities(&mut view, &data);
+    }
+    let capabilities_changed = previous_flags != flags(&view);
     match result {
         Ok(SnapshotFetch::NotModified {
             etag: next_etag,
@@ -661,42 +725,35 @@ async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
             }
             let was_healthy =
                 view.online && view.error.is_empty() && view.upstream_connection.is_none();
-            view.online = true;
-            view.error.clear();
-            view.upstream_connection = None;
-            if let Some(obs) = observed_at.as_deref() {
-                if view.snapshot.is_some() {
-                    view.pending_observed_at = Some(obs.to_owned());
-                    view.snapshot_observed_at = Some(obs.to_owned());
-                }
+            view.reached();
+            if view.snapshot.is_some() && observed_at.is_some() {
+                view.pending_observed_at.clone_from(&observed_at);
+                view.snapshot_observed_at.clone_from(&observed_at);
             }
-            #[cfg(target_os = "macos")]
-            macos_bridge::publish_tooltip(&view);
-            if was_healthy && !capabilities_changed {
-                if let Some(obs) = observed_at.as_deref() {
-                    publish_observed(app, obs);
-                }
-            } else {
-                publish(app, &mut view);
+            if !was_healthy || capabilities_changed {
+                publish(&mut view, None);
+            } else if observed_at.is_some() {
+                publish(&mut view, observed_at.as_deref());
             }
         }
         Ok(SnapshotFetch::Full {
             data,
             etag: next_etag,
-            raw_len,
         }) => {
+            apply_snapshot(&mut view, data, next_etag.as_deref());
             *state.snapshot_etag.lock().await = next_etag;
-            apply_refresh_with_capacity(&mut view, Ok(data), raw_len);
-            #[cfg(target_os = "macos")]
-            macos_bridge::publish_tooltip(&view);
-            publish(app, &mut view);
+            publish(&mut view, None);
         }
         Err(error) => {
-            view.capabilities_loaded = false;
-            apply_refresh_with_capacity(&mut view, Err(error), 0);
-            #[cfg(target_os = "macos")]
-            macos_bridge::publish_tooltip(&view);
-            publish(app, &mut view);
+            if error.interrupted() {
+                // PING takes longer to give up a dead HTTP/2 connection than the
+                // next read is away, and that read must not end up on it again.
+                state.renew_client();
+            }
+            apply_failure(&mut view, error);
+            if !view.online || capabilities_changed {
+                publish(&mut view, None);
+            }
         }
     }
 }
@@ -707,7 +764,7 @@ async fn active_read<T>(
 ) -> Result<T, HttpFailure> {
     let mut changed = state.read_epoch.subscribe();
     if !state.foreground.load(Ordering::SeqCst) {
-        return Err("应用已转入后台".into());
+        return Err(HttpFailure::background());
     }
     tokio::select! {
         biased;
@@ -759,9 +816,12 @@ async fn connect(
             "请输入已有的管理员 API Key",
         ));
     }
-    *state.connecting_url.lock().await = Some(base.clone());
-    let connect_result: Result<(), HttpFailure> = async {
-        let (resolved_key, should_write) = if trimmed.is_empty() {
+    let ticket = {
+        let _connection = state.network.lock().await;
+        state.next_attempt(Some(base.clone()))
+    };
+    let result = async {
+        let (key, store) = if trimmed.is_empty() {
             let saved = credentials::read(app.clone(), base.clone())
                 .await?
                 .map(|v| v.trim().to_string())
@@ -772,89 +832,86 @@ async fn connect(
                         "未找到已保存的管理员 API Key，请重新输入",
                     )
                 })?;
-            (saved, false)
+            (saved, None)
         } else {
-            (trimmed.to_string(), true)
+            let store = credentials::write(app.clone(), base.clone(), trimmed.to_owned());
+            (trimmed.to_owned(), Some(store))
         };
-        let _gate = state.network.lock().await;
-        let log_path = state.path.with_file_name("network-diagnostics.log");
-        let (cap_res, snap_res) = tokio::join!(
-            active_read(
-                &state,
-                http_detailed(
-                    &state.client,
-                    &base,
-                    &resolved_key,
-                    "GET",
-                    "/capabilities",
-                    None,
-                    &log_path,
-                ),
-            ),
-            active_read(
-                &state,
-                http_snapshot(&state.client, &base, &resolved_key, None, &log_path),
-            ),
-        );
-        let data = cap_res?;
-        let mut prefs = state.view.lock().await.preferences.clone();
-        prefs.base_url = base.clone();
-        upsert_connection(&mut prefs, &base, name.as_deref());
-        if should_write {
-            let cred_app = app.clone();
-            let cred_base = base.clone();
-            let cred_key = resolved_key.clone();
-            tokio::try_join!(
-                async {
-                    credentials::write(cred_app, cred_base, cred_key)
-                        .await
-                        .map_err(HttpFailure::from)
-                },
-                async {
-                    save_preferences_async(&state.path, &prefs)
-                        .await
-                        .map_err(HttpFailure::from)
-                },
-            )?;
-        } else {
-            save_preferences_async(&state.path, &prefs).await?;
-        }
-        let mut view = state.view.lock().await;
-        view.preferences = prefs;
-        view.connection_revision = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        view.connected = true;
-        apply_capabilities(&mut view, &data);
-        view.snapshot = None;
-        view.pending_observed_at = None;
-        view.snapshot_observed_at = None;
-        view.snapshot_revision = 0;
-        view.error.clear();
-        let cap_upstream = data.get("upstream_connection").cloned();
-        let (snap_val, next_etag, raw_len) = match snap_res {
-            Ok(SnapshotFetch::Full {
-                data,
-                etag,
-                raw_len,
-            }) => (Ok(data), etag, raw_len),
-            Ok(SnapshotFetch::NotModified { .. }) => {
-                (Err(HttpFailure::new("http", "快照响应异常")), None, 0)
-            }
-            Err(err) => (Err(err), None, 0),
-        };
-        *state.snapshot_etag.lock().await = next_etag;
-        apply_refresh_with_capacity(&mut view, snap_val, raw_len);
-        if !view.online && view.upstream_connection.is_none() {
-            view.upstream_connection = cap_upstream;
-        }
-        *state.key.lock().await = Some(resolved_key);
-        #[cfg(target_os = "macos")]
-        macos_bridge::publish_tooltip(&view);
-        publish(&app, &mut view);
-        Ok(())
+        connect_with(&state, ticket, &base, key, name.as_deref(), store, |view| {
+            #[cfg(target_os = "macos")]
+            macos_bridge::publish_tooltip(view);
+            publish(&app, view);
+        })
+        .await
     }
     .await;
-    *state.connecting_url.lock().await = None;
-    connect_result?;
+    let mut attempt = state.attempt();
+    if attempt.ticket == ticket {
+        attempt.base_url = None;
+    }
+    result
+}
+
+/// Reads the new instance before anything changes, so that until then, and if it
+/// fails, the old one keeps working. `store` saves a newly entered key.
+async fn connect_with(
+    state: &Runtime,
+    ticket: u64,
+    base: &str,
+    key: String,
+    name: Option<&str>,
+    store: Option<impl std::future::Future<Output = Result<(), String>>>,
+    publish: impl FnOnce(&mut ViewState),
+) -> Result<(), HttpFailure> {
+    let client = state.client();
+    let log_path = state.path.with_file_name("network-diagnostics.log");
+    let (capabilities, snapshot) = tokio::join!(
+        active_read(
+            state,
+            http_detailed(&client, base, &key, "GET", "/capabilities", None, &log_path),
+        ),
+        active_read(
+            state,
+            http_snapshot(&client, base, &key, None, state.snapshot_limits, &log_path),
+        ),
+    );
+    let capabilities = capabilities?;
+    // Whatever ends an attempt needs this lock too: a ticket that is current here
+    // stays so until the new instance is in place.
+    let _connection = state.network.lock().await;
+    if state.attempt().ticket != ticket {
+        return Err(HttpFailure::new("connection_changed", "本次连接已取消"));
+    }
+    if let Some(store) = store {
+        store.await?;
+    }
+    let mut view = update_preferences(state, |prefs| {
+        prefs.base_url = base.to_owned();
+        upsert_connection(prefs, base, name);
+        Ok(())
+    })
+    .await?;
+    view.switch(state.generation.fetch_add(1, Ordering::SeqCst) + 1, true);
+    apply_capabilities(&mut view, &capabilities);
+    let mut etag = None;
+    match snapshot {
+        Ok(SnapshotFetch::Full { data, etag: next }) => {
+            apply_snapshot(&mut view, data, next.as_deref());
+            etag = next;
+        }
+        Ok(SnapshotFetch::NotModified { .. }) => {
+            apply_failure(&mut view, HttpFailure::new("http", "快照响应异常"));
+        }
+        // The first poll in the foreground reads it.
+        Err(error) if error.code == "background" => {}
+        Err(error) => apply_failure(&mut view, error),
+    }
+    if !view.online && view.upstream_connection.is_none() {
+        view.upstream_connection = capabilities.get("upstream_connection").cloned();
+    }
+    *state.snapshot_etag.lock().await = etag;
+    *state.key.lock().await = Some(key);
+    publish(&mut view);
     Ok(())
 }
 
@@ -866,23 +923,15 @@ async fn save_connection_profile(
     name: String,
 ) -> Result<(), HttpFailure> {
     let target = normalize_base(&base_url)?;
-    let mut prefs = {
-        let view = state.view.lock().await;
-        if !view
-            .preferences
-            .connections
-            .iter()
-            .any(|item| item.base_url == target)
-            && view.preferences.base_url != target
+    let mut view = update_preferences(&state, |prefs| {
+        if !prefs.connections.iter().any(|item| item.base_url == target) && prefs.base_url != target
         {
             return Err("未找到要更新的实例配置".into());
         }
-        view.preferences.clone()
-    };
-    upsert_connection(&mut prefs, &target, Some(&name));
-    save_preferences_async(&state.path, &prefs).await?;
-    let mut view = state.view.lock().await;
-    view.preferences = prefs;
+        upsert_connection(prefs, &target, Some(&name));
+        Ok(())
+    })
+    .await?;
     publish(&app, &mut view);
     Ok(())
 }
@@ -891,15 +940,15 @@ async fn remove_connection_with<F, Fut>(
     state: &Runtime,
     base_url: &str,
     delete_credential: F,
-) -> Result<Preferences, String>
+) -> Result<Preferences, HttpFailure>
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
     let target = normalize_base(base_url)?;
-    let _gate = state.network.lock().await;
+    // Neither the connection nor the attempt in flight changes under this lock.
+    let _connection = state.network.lock().await;
     {
-        let connecting = state.connecting_url.lock().await;
         let view = state.view.lock().await;
         if !view
             .preferences
@@ -910,35 +959,21 @@ where
             return Err("未找到要删除的实例配置".into());
         }
         if (view.connected && view.preferences.base_url == target)
-            || connecting.as_deref() == Some(target.as_str())
+            || state.attempt().base_url.as_deref() == Some(target.as_str())
         {
             return Err("当前实例正在连接或使用中，请先切换到其他实例或断开连接后再删除".into());
         }
     }
     delete_credential(target.clone()).await?;
-    let mut view = state.view.lock().await;
-    let connecting = state.connecting_url.lock().await;
-    if (view.connected && view.preferences.base_url == target)
-        || connecting.as_deref() == Some(target.as_str())
-    {
-        return Err("当前实例正在连接或使用中，请先切换到其他实例或断开连接后再删除".into());
-    }
-    if !view
-        .preferences
-        .connections
-        .iter()
-        .any(|item| item.base_url == target)
-    {
-        return Err("未找到要删除的实例配置".into());
-    }
-    let mut prefs = view.preferences.clone();
-    prefs.connections.retain(|item| item.base_url != target);
-    if prefs.base_url == target {
-        prefs.base_url.clear();
-    }
-    save_preferences_async(&state.path, &prefs).await?;
-    view.preferences = prefs.clone();
-    Ok(prefs)
+    let view = update_preferences(state, |prefs| {
+        prefs.connections.retain(|item| item.base_url != target);
+        if prefs.base_url == target {
+            prefs.base_url.clear();
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(view.preferences.clone())
 }
 
 #[cfg_attr(mobile, tauri::command)]
@@ -961,34 +996,48 @@ async fn disconnect(
     app: tauri::AppHandle,
     state: State<'_, Arc<Runtime>>,
 ) -> Result<(), HttpFailure> {
-    let _gate = state.network.lock().await;
-    let mut view = state.view.lock().await;
-    if !view.preferences.base_url.is_empty() {
-        credentials::delete(app.clone(), view.preferences.base_url.clone()).await?;
+    disconnect_with(
+        &state,
+        |target| credentials::delete(app.clone(), target),
+        |view| {
+            #[cfg(target_os = "macos")]
+            macos_bridge::publish_tooltip(view);
+            publish(&app, view);
+        },
+    )
+    .await
+}
+
+async fn disconnect_with<F, Fut>(
+    state: &Runtime,
+    delete_credential: F,
+    publish: impl FnOnce(&mut ViewState),
+) -> Result<(), HttpFailure>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let _connection = state.network.lock().await;
+    state.next_attempt(None);
+    let base = state.view.lock().await.preferences.base_url.clone();
+    if !base.is_empty() {
+        delete_credential(base).await?;
     }
+    let saved = update_preferences(state, |prefs| {
+        prefs.base_url.clear();
+        Ok(())
+    })
+    .await;
+    // The key is gone, so this is disconnected even if the address stays saved.
+    let (mut view, result) = match saved {
+        Ok(view) => (view, Ok(())),
+        Err(error) => (state.view.lock().await, Err(error)),
+    };
     *state.key.lock().await = None;
     *state.snapshot_etag.lock().await = None;
-    view.connection_revision = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    view.snapshot_revision = 0;
-    view.connected = false;
-    view.online = false;
-    view.key_quota_fast_read = false;
-    view.operation_long_poll = false;
-    view.settlement = false;
-    view.capabilities_loaded = false;
-    view.snapshot = None;
-    view.pending_observed_at = None;
-    view.snapshot_observed_at = None;
-    view.error.clear();
-    view.upstream_connection = None;
-    let mut prefs = view.preferences.clone();
-    prefs.base_url.clear();
-    save_preferences_async(&state.path, &prefs).await?;
-    view.preferences = prefs;
-    #[cfg(target_os = "macos")]
-    macos_bridge::publish_tooltip(&view);
-    publish(&app, &mut view);
-    Ok(())
+    view.switch(state.generation.fetch_add(1, Ordering::SeqCst) + 1, false);
+    publish(&mut view);
+    result
 }
 
 #[cfg_attr(mobile, tauri::command)]
@@ -997,24 +1046,39 @@ async fn refresh(state: State<'_, Arc<Runtime>>) -> Result<(), HttpFailure> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::command)]
+#[cfg(mobile)]
+#[tauri::command]
 async fn api_request(
     state: State<'_, Arc<Runtime>>,
     method: String,
     path: String,
     body: Option<Value>,
     idempotency_key: Option<String>,
-) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
-    api_request_with(&state, method, path, body, idempotency_key).await
+    connection_revision: Option<u64>,
+) -> Result<tauri::ipc::Response, HttpFailure> {
+    api_request_with(
+        &state,
+        method,
+        path,
+        body,
+        idempotency_key,
+        connection_revision,
+    )
+    .await
+    .map(tauri::ipc::Response::new)
 }
 
+/// `connection_revision` names the connection on the screen the request comes
+/// from. The reply is JSON text.
 async fn api_request_with(
     state: &Runtime,
     method: String,
     path: String,
     body: Option<Value>,
     idempotency_key: Option<String>,
-) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
+    connection_revision: Option<u64>,
+) -> Result<String, HttpFailure> {
+    let entered = state.generation.load(Ordering::SeqCst);
     if sub2ops_protocol::routes::client_endpoint(&method, &path).is_none() {
         return Err("客户端不允许此操作".into());
     }
@@ -1027,7 +1091,15 @@ async fn api_request_with(
     #[cfg(target_os = "macos")]
     let record_read = method == "GET" && record_activity::record_path(&path);
     let (base, key, generation) = {
-        let _gate = state.network.lock().await;
+        let _connection = state.network.lock().await;
+        let generation = state.generation.load(Ordering::SeqCst);
+        // Neither instance gets a request that was meant for the previous one.
+        if connection_revision.unwrap_or(entered) != generation {
+            return Err(HttpFailure::new(
+                "connection_changed",
+                "连接已切换，操作未发送",
+            ));
+        }
         let view = state.view.lock().await;
         let diagnostic = method == "GET"
             && matches!(
@@ -1043,12 +1115,9 @@ async fn api_request_with(
             .await
             .clone()
             .ok_or_else(|| HttpFailure::new("missing_credentials", "尚未连接"))?;
-        (
-            view.preferences.base_url.clone(),
-            key,
-            state.generation.load(Ordering::SeqCst),
-        )
+        (view.preferences.base_url.clone(), key, generation)
     };
+    let client = state.client();
     let log = state.path.with_file_name("network-diagnostics.log");
     let spec = RequestSpec {
         method: &method,
@@ -1057,7 +1126,7 @@ async fn api_request_with(
         idempotency_key: idempotency_key.as_deref(),
         ..Default::default()
     };
-    let request = http_detailed_raw(&state.client, &base, &key, spec, &log);
+    let request = http_detailed_raw(&client, &base, &key, spec, &log);
     #[cfg(target_os = "macos")]
     let result = if record_read {
         state.record_activity.read(request).await
@@ -1092,56 +1161,56 @@ async fn preferences(
     model_test_concurrency: Option<u8>,
     model_test_preferences: Option<std::collections::BTreeMap<String, ModelTestPreference>>,
 ) -> Result<(), HttpFailure> {
-    let mut view = state.view.lock().await;
-    #[cfg(desktop)]
-    if let Some(next_launch) = launch_at_login {
-        if next_launch != view.preferences.launch_at_login {
-            let launch = app.autolaunch();
-            if next_launch {
-                launch.enable()
-            } else {
-                launch.disable()
-            }
-            .map_err(|_| "无法更改开机启动")?;
-        }
-    }
-    let mut prefs = view.preferences.clone();
-    if let Some(concurrency) = model_test_concurrency {
-        if !(1..=3).contains(&concurrency) {
-            return Err("测试并发必须为 1、2 或 3".into());
-        }
-        prefs.model_test_concurrency = Some(concurrency);
-    }
-    if let Some(mut selections) = model_test_preferences {
-        if selections
-            .values()
-            .any(|v| !matches!(v.sample_count, 1 | 3))
-        {
-            return Err("采样组数无效".into());
-        }
-        normalize_model_test_preferences(&mut selections);
-        prefs.model_test_preferences = selections;
-    }
-    #[cfg(desktop)]
-    {
-        if let Some(next_pinned) = pinned {
-            prefs.pinned = next_pinned;
-        }
+    let mut view = update_preferences(&state, |prefs| {
+        #[cfg(desktop)]
         if let Some(next_launch) = launch_at_login {
-            prefs.launch_at_login = next_launch;
+            if next_launch != prefs.launch_at_login {
+                let launch = app.autolaunch();
+                if next_launch {
+                    launch.enable()
+                } else {
+                    launch.disable()
+                }
+                .map_err(|_| "无法更改开机启动")?;
+            }
         }
-    }
-    #[cfg(not(desktop))]
-    {
-        let _ = (pinned, launch_at_login);
-        prefs.pinned = false;
-        prefs.launch_at_login = false;
-    }
-    if let Some(columns) = record_columns {
-        prefs.record_columns = Some(normalize_record_columns(columns));
-    }
-    save_preferences_async(&state.path, &prefs).await?;
-    view.preferences = prefs;
+        if let Some(concurrency) = model_test_concurrency {
+            if !(1..=3).contains(&concurrency) {
+                return Err("测试并发必须为 1、2 或 3".into());
+            }
+            prefs.model_test_concurrency = Some(concurrency);
+        }
+        if let Some(mut selections) = model_test_preferences {
+            if selections
+                .values()
+                .any(|v| !matches!(v.sample_count, 1 | 3))
+            {
+                return Err("采样组数无效".into());
+            }
+            normalize_model_test_preferences(&mut selections);
+            prefs.model_test_preferences = selections;
+        }
+        #[cfg(desktop)]
+        {
+            if let Some(next_pinned) = pinned {
+                prefs.pinned = next_pinned;
+            }
+            if let Some(next_launch) = launch_at_login {
+                prefs.launch_at_login = next_launch;
+            }
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (pinned, launch_at_login);
+            prefs.pinned = false;
+            prefs.launch_at_login = false;
+        }
+        if let Some(columns) = record_columns {
+            prefs.record_columns = Some(normalize_record_columns(columns));
+        }
+        Ok(())
+    })
+    .await?;
     publish(&app, &mut view);
     Ok(())
 }
@@ -1193,7 +1262,7 @@ async fn check_updates(
 ) -> Result<String, HttpFailure> {
     let releases = active_read(&state, async {
         let response = state
-            .client
+            .client()
             .get("https://api.github.com/repos/lich13/sub2api-ops-companion/releases?per_page=20")
             .header("User-Agent", "Sub2Ops")
             .send()
@@ -1313,27 +1382,12 @@ fn release_update(releases: &Value, current: &str) -> Option<(String, String)> {
 
 #[cfg(desktop)]
 pub(crate) fn panel_trace(app: &tauri::AppHandle, stage: &str, detail: &str) {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let Ok(dir) = app.path().app_config_dir() else {
-        return;
-    };
-    let path = dir.join("panel-diagnostics.log");
-    let truncate = std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024);
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(!truncate)
-        .truncate(truncate)
-        .mode(0o600)
-        .open(path)
-    {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
+    if let Ok(dir) = app.path().app_config_dir() {
         // Window lifecycle only: no server address, account data or credentials.
-        let _ = writeln!(file, "{stamp} {stage} {detail}");
+        api_http::append_log(
+            &dir.join("panel-diagnostics.log"),
+            &format!("{stage} {detail}"),
+        );
     }
 }
 
@@ -1418,23 +1472,15 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION").to_string(),
             )?);
         }
-        let prefs = normalize_preferences(
-            std::fs::read(&path)
-                .ok()
-                .and_then(|data| serde_json::from_slice(&data).ok())
-                .unwrap_or_default(),
-        );
+        let (prefs, error) = load_preferences(&path);
         #[cfg(target_os = "macos")]
         let initial_active = record_activity::application_active();
         #[cfg(not(target_os = "macos"))]
         let initial_active = true;
         let state = Arc::new(Runtime {
-            client: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .tcp_nodelay(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()?,
+            client: std::sync::Mutex::new(api_http::build_client()?),
+            new_client: api_http::build_client,
+            snapshot_limits: api_http::SNAPSHOT_LIMITS,
             foreground: AtomicBool::new(true),
             read_epoch: watch::channel(0).0,
             #[cfg(target_os = "macos")]
@@ -1443,14 +1489,15 @@ pub fn run() {
                 platform: if cfg!(mobile) { "android" } else { "macos" },
                 foreground: initial_active,
                 initializing: true,
+                error,
                 preferences: prefs,
                 ..Default::default()
             }),
             key: Mutex::new(None),
             snapshot_etag: Mutex::new(None),
-            connecting_url: Mutex::new(None),
+            attempt: Default::default(),
             network: Mutex::new(()),
-            snapshot_gate: Mutex::new(()),
+            saving: Mutex::new(()),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
             path,
@@ -1489,7 +1536,7 @@ pub fn run() {
                 let active_visible = active_polling_visible(&state);
                 #[cfg(mobile)]
                 let active_visible = true;
-                let interval = Duration::from_secs(if active_visible { 2 } else { 15 });
+                let interval = poll_interval(active_visible, state.view.lock().await.failures);
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {}
                     _ = state.wake.notified() => {}
@@ -1570,13 +1617,15 @@ mod tests {
     use super::*;
     fn runtime() -> Runtime {
         Runtime {
-            client: reqwest::Client::new(),
+            client: reqwest::Client::new().into(),
+            new_client: || reqwest::Client::builder().no_proxy().build(),
+            snapshot_limits: api_http::SNAPSHOT_LIMITS,
             view: Mutex::new(ViewState::default()),
             key: Mutex::new(None),
             snapshot_etag: Mutex::new(None),
-            connecting_url: Mutex::new(None),
+            attempt: Default::default(),
             network: Mutex::new(()),
-            snapshot_gate: Mutex::new(()),
+            saving: Mutex::new(()),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
             path: PathBuf::new(),
@@ -1675,19 +1724,28 @@ mod tests {
     #[test]
     fn raw_observed_at_splice_preserves_payload_and_revision() {
         let orig = serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1,"name":"A\"B"}]});
-        let (rev, raw) = encode_snapshot(orig).unwrap();
+        let (observed_at, raw) = encode_snapshot(orig).unwrap();
+        assert_eq!(observed_at.as_deref(), Some("2026-09-25T10:00:00Z"));
         let updated = update_raw_observed_at(&raw, "2026-09-25T10:00:08Z").unwrap();
         let parsed: Value = serde_json::from_str(updated.get()).unwrap();
         assert_eq!(parsed["observed_at"], "2026-09-25T10:00:08Z");
         assert_eq!(parsed["accounts"][0]["name"], "A\"B");
-        let (rev2, _) = encode_snapshot(parsed).unwrap();
-        assert_eq!(rev, rev2);
+        // Without a time, and without anything else, the text stays valid JSON.
+        for data in [
+            serde_json::json!({"accounts":[]}),
+            serde_json::json!({}),
+            serde_json::json!({"observed_at":"x"}),
+        ] {
+            let (_, raw) = encode_snapshot(data.clone()).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(raw.get()).unwrap(), data);
+        }
 
         // Deferred 304 observed_at stays zero-copy until flushed for full export.
         let mut view = ViewState::default();
-        apply_refresh(
+        apply_snapshot(
             &mut view,
-            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]})),
+            serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]}),
+            None,
         );
         let initial_ptr = view.snapshot.clone().unwrap();
         view.pending_observed_at = Some("2026-09-25T10:00:04Z".into());
@@ -1703,14 +1761,42 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_revisions_follow_the_etag_and_never_repeat_without_one() {
+        let tagged = next_snapshot_revision(Some("W/\"a\""), 7);
+        assert_eq!(tagged, next_snapshot_revision(Some("W/\"a\""), 9));
+        assert_ne!(tagged, next_snapshot_revision(Some("W/\"b\""), 7));
+        // JavaScript reads it exactly, and still tells the next one apart.
+        assert!((1..1 << 53).contains(&tagged));
+        assert_eq!(next_snapshot_revision(None, tagged), tagged + 1);
+        assert_eq!(next_snapshot_revision(None, 0), 1);
+    }
+
+    fn interruption() -> HttpFailure {
+        HttpFailure::new("body_timeout", "响应读取超时，未重放操作")
+    }
+
+    #[test]
     fn transient_failure_keeps_last_data_and_recovers() {
         let mut view = ViewState::default();
         let first = serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]});
-        apply_refresh(&mut view, Ok(first.clone()));
+        apply_snapshot(&mut view, first.clone(), Some("W/\"a\""));
+        apply_capabilities(&mut view, &serde_json::json!({"settlement": true}));
         let first_rev = view.snapshot_revision;
         assert_ne!(first_rev, 0);
-        apply_refresh(&mut view, Err("网关暂不可用 [502]".into()));
+
+        // One interruption is not worth mentioning.
+        apply_failure(&mut view, interruption());
+        assert!(view.online && view.error.is_empty() && view.capabilities_loaded);
+        view.reached();
+        assert_eq!(view.failures, 0);
+        // The server may have been replaced in between.
+        assert!(view.settlement && !view.capabilities_loaded);
+
+        // Two in a row are, and what was read before stays.
+        apply_failure(&mut view, interruption());
+        apply_failure(&mut view, interruption());
         assert!(!view.online);
+        assert_eq!(view.error, "响应读取超时，未重放操作");
         assert_eq!(
             serde_json::from_str::<Value>(view.snapshot.as_ref().unwrap().get()).unwrap(),
             first
@@ -1722,32 +1808,48 @@ mod tests {
         ));
         assert_eq!(serde_json::to_value(&cloned).unwrap()["snapshot"], first);
 
-        // Changing only observed_at keeps the exact same snapshot_revision
+        // Changing only observed_at keeps the ETag and so the snapshot_revision.
         let same_payload =
             serde_json::json!({"observed_at":"2026-09-25T10:00:02Z","accounts":[{"id":1}]});
-        apply_refresh(&mut view, Ok(same_payload));
-        assert_eq!(view.snapshot_revision, first_rev);
-
-        let connection = serde_json::json!({"state":"auth_rejected"});
-        apply_refresh(
-            &mut view,
-            Err(HttpFailure {
-                failure: sub2ops_protocol::dto::BridgeFailure::new(
-                    "auth_rejected",
-                    "管理员 Key 被拒绝",
-                ),
-                connection: Some(connection.clone()),
-            }),
-        );
-        assert_eq!(view.upstream_connection, Some(connection));
-        let next = serde_json::json!({"observed_at":"2026-09-25T10:00:04Z","accounts":[{"id":2}]});
-        apply_refresh(&mut view, Ok(next.clone()));
+        apply_snapshot(&mut view, same_payload, Some("W/\"a\""));
         assert!(view.online && view.error.is_empty());
+        assert_eq!((view.snapshot_revision, view.failures), (first_rev, 0));
+
+        // An answer that refuses the key, or comes from the gateway, counts at once.
+        for (code, message) in [
+            ("auth_rejected", "管理员 Key 被拒绝"),
+            ("http_error", "网关暂不可用 [502]"),
+        ] {
+            let connection = serde_json::json!({"state": code});
+            let mut refused = HttpFailure::new(code, message);
+            refused.connection = Some(connection.clone());
+            apply_failure(&mut view, refused);
+            assert!(!view.online);
+            assert_eq!(view.error, message);
+            assert_eq!(view.upstream_connection, Some(connection));
+            view.reached();
+        }
+
+        let next = serde_json::json!({"observed_at":"2026-09-25T10:00:04Z","accounts":[{"id":2}]});
+        apply_snapshot(&mut view, next.clone(), Some("W/\"b\""));
+        assert!(view.online && view.error.is_empty() && view.upstream_connection.is_none());
         assert_ne!(view.snapshot_revision, first_rev);
         assert_eq!(
             serde_json::from_str::<Value>(view.snapshot.as_ref().unwrap().get()).unwrap(),
             next
         );
+
+        // An instance that never answered has nothing to keep up.
+        view.switch(2, true);
+        apply_failure(&mut view, interruption());
+        assert!(!view.online && !view.error.is_empty());
+    }
+
+    #[test]
+    fn polling_backs_off_after_repeated_failures_and_stays_slow_when_hidden() {
+        let visible: Vec<_> = (0..6).map(|n| poll_interval(true, n).as_secs()).collect();
+        assert_eq!(visible, [2, 2, 4, 8, 15, 15]);
+        assert!((0..6).all(|n| poll_interval(false, n).as_secs() == 15));
     }
 
     #[test]
@@ -1975,31 +2077,31 @@ mod tests {
                 panic!("credential deletion must not run for unknown target")
             })
             .await;
-        assert!(unknown.unwrap_err().contains("未找到"));
+        assert!(unknown.unwrap_err().message.contains("未找到"));
 
         // 2. Active connected target is rejected.
         let active = remove_connection_with(&state, "https://alpha.example.invalid/", |_| async {
             panic!("credential deletion must not run for active target")
         })
         .await;
-        assert!(active.unwrap_err().contains("正在连接或使用中"));
+        assert!(active.unwrap_err().message.contains("正在连接或使用中"));
 
         // 3. In-flight connecting target is rejected.
-        *state.connecting_url.lock().await = Some("https://beta.example.invalid".into());
+        state.next_attempt(Some("https://beta.example.invalid".into()));
         let connecting =
             remove_connection_with(&state, "https://beta.example.invalid", |_| async {
                 panic!("credential deletion must not run for connecting target")
             })
             .await;
-        assert!(connecting.unwrap_err().contains("正在连接或使用中"));
-        *state.connecting_url.lock().await = None;
+        assert!(connecting.unwrap_err().message.contains("正在连接或使用中"));
+        state.next_attempt(None);
 
         // 4. Partial failure (credential deletion fails) stops and leaves preferences intact.
         let partial = remove_connection_with(&state, "https://beta.example.invalid", |_| async {
             Err("无法删除本地凭据中的 Key".into())
         })
         .await;
-        assert_eq!(partial.unwrap_err(), "无法删除本地凭据中的 Key");
+        assert_eq!(partial.unwrap_err().message, "无法删除本地凭据中的 Key");
         assert_eq!(state.view.lock().await.preferences.connections.len(), 2);
         let on_disk: Preferences =
             serde_json::from_slice(&std::fs::read(&state.path).unwrap()).unwrap();
@@ -2041,30 +2143,28 @@ mod tests {
             online: true,
             ..Default::default()
         };
-        apply_refresh(
-            &mut view,
-            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:00Z","accounts":[{"id":1}]})),
-        );
-        assert!(should_emit_webview_state(&mut last, &view));
-        // Updating only observed_at keeps snapshot_revision & status identical -> skipped!
-        apply_refresh(
-            &mut view,
-            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:02Z","accounts":[{"id":1}]})),
-        );
-        assert!(!should_emit_webview_state(&mut last, &view));
-        assert_eq!(
-            view.current_observed_at().as_deref(),
-            Some("2026-09-25T10:00:02Z")
-        );
-        // Changing foreground or snapshot content triggers broadcast.
+        for (stamp, id, tag) in [
+            ("2026-09-25T10:00:00Z", 1, "W/\"a\""),
+            ("2026-09-25T10:00:02Z", 1, "W/\"a\""),
+            ("2026-09-25T10:00:04Z", 2, "W/\"b\""),
+        ] {
+            let known = view.snapshot_revision;
+            apply_snapshot(
+                &mut view,
+                serde_json::json!({"observed_at":stamp,"accounts":[{"id":id}]}),
+                Some(tag),
+            );
+            // Updating only observed_at keeps snapshot_revision & status identical -> skipped!
+            assert_eq!(
+                should_emit_webview_state(&mut last, &view),
+                view.snapshot_revision != known
+            );
+            assert_eq!(view.current_observed_at().as_deref(), Some(stamp));
+        }
+        // Changing foreground triggers broadcast.
         view.foreground = false;
         assert!(should_emit_webview_state(&mut last, &view));
         assert!(!should_emit_webview_state(&mut last, &view));
-        apply_refresh(
-            &mut view,
-            Ok(serde_json::json!({"observed_at":"2026-09-25T10:00:04Z","accounts":[{"id":2}]})),
-        );
-        assert!(should_emit_webview_state(&mut last, &view));
     }
 
     /// Answers one connection per canned reply and returns the raw requests.
@@ -2137,7 +2237,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let mut state = runtime();
-        state.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        state.renew_client();
         state.path = dir.path().join("preferences.json");
         *state.key.lock().await = Some("fixture-admin-key".into());
         {
@@ -2152,6 +2252,7 @@ mod tests {
                 path.to_owned(),
                 body,
                 key.map(str::to_owned),
+                None,
             )
         };
         let key = "0f0e0d0c-fixture-key";
@@ -2166,7 +2267,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let imported: Value = serde_json::from_str(imported.get()).unwrap();
+        let imported: Value = serde_json::from_str(&imported).unwrap();
         assert_eq!(imported, preview);
 
         // A CSV export arrives as a named text file without unknown fields.
@@ -2179,7 +2280,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(exported.get()).unwrap(),
+            serde_json::from_str::<Value>(&exported).unwrap(),
             serde_json::json!({"file_name":"settlement-audit.csv","content":csv})
         );
 
@@ -2238,6 +2339,437 @@ mod tests {
         assert!(requests[3]
             .to_ascii_lowercase()
             .contains(&format!("\r\nidempotency-key: {key}\r\n")));
+    }
+
+    async fn saved_runtime(dir: &tempfile::TempDir, preferences: Preferences) -> Runtime {
+        let mut state = runtime();
+        state.path = dir.path().join("preferences.json");
+        save_preferences(&state.path, &preferences).unwrap();
+        state.view.lock().await.preferences = preferences;
+        state
+    }
+
+    fn saved_preferences(state: &Runtime) -> Preferences {
+        serde_json::from_slice(&std::fs::read(&state.path).unwrap()).unwrap()
+    }
+
+    fn saved_connection(base_url: &str) -> SavedConnection {
+        SavedConnection {
+            name: base_url.into(),
+            base_url: base_url.into(),
+        }
+    }
+
+    /// Connected to `base`, as at the start of the program.
+    async fn connected_runtime(dir: &tempfile::TempDir, base: &str) -> Runtime {
+        let state = saved_runtime(
+            dir,
+            Preferences {
+                base_url: base.into(),
+                connections: vec![saved_connection(base)],
+                ..Default::default()
+            },
+        )
+        .await;
+        *state.key.lock().await = Some("fixture-old-key".into());
+        {
+            let mut view = state.view.lock().await;
+            view.connected = true;
+            view.online = true;
+            view.capabilities_loaded = true;
+        }
+        state
+    }
+
+    async fn connect_to(
+        state: &Runtime,
+        base: &str,
+        store: Option<impl std::future::Future<Output = Result<(), String>>>,
+    ) -> Result<(), HttpFailure> {
+        let ticket = state.next_attempt(Some(base.into()));
+        connect_with(
+            state,
+            ticket,
+            base,
+            "fixture-new-key".into(),
+            None,
+            store,
+            |_| {},
+        )
+        .await
+    }
+
+    async fn stored() -> Result<(), String> {
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_dead_connection_does_not_take_the_app_offline() {
+        use fixture::Reply::{Dead, Full};
+        let (base, requests) = fixture::http2(&[&[Full, Dead], &[Full, Full]]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = connected_runtime(&dir, &base).await;
+        // PING gives the connection up well after the next read, as in real life.
+        state.new_client = || {
+            api_http::client_builder(Duration::from_millis(100), Duration::from_secs(20))
+                .no_proxy()
+                .http2_prior_knowledge()
+                .build()
+        };
+        state.renew_client();
+        state.snapshot_limits.headers = Duration::from_millis(500);
+        let published = AtomicU64::new(0);
+        let refresh = || {
+            refresh_with(&state, |view, _| {
+                assert!(view.online);
+                published.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        refresh().await;
+        assert_eq!(published.load(Ordering::SeqCst), 1);
+        refresh().await;
+        assert_eq!(state.view.lock().await.failures, 1);
+        assert_eq!(published.load(Ordering::SeqCst), 1);
+        refresh().await;
+        refresh().await;
+        let view = state.view.lock().await;
+        assert!(view.online && view.capabilities_loaded && view.settlement);
+        assert_eq!(view.failures, 0);
+        // The capabilities are read again, but only once the snapshot came through.
+        let mut requests = requests.lock().unwrap().clone();
+        requests[3..].sort();
+        assert_eq!(
+            requests,
+            [
+                "0 /snapshot",
+                "0 /snapshot",
+                "1 /snapshot",
+                "1 /capabilities",
+                "1 /snapshot"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_interruptions_go_offline_and_ask_for_nothing_but_the_snapshot() {
+        let instance = fixture::Instance::new(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = connected_runtime(&dir, &instance.base).await;
+        state.view.lock().await.capabilities_loaded = false;
+        state.snapshot_limits.headers = Duration::from_millis(100);
+        // The first read asks for both, like the first one after the start.
+        state.new_client = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(100))
+                .build()
+        };
+        state.renew_client();
+        for (online, published) in [(true, 0), (false, 1), (false, 1)] {
+            let count = AtomicU64::new(0);
+            refresh_with(&state, |view, _| {
+                assert_eq!(view.error, "连接超时，未重放操作");
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+            assert_eq!(state.view.lock().await.online, online);
+            assert_eq!(count.load(Ordering::SeqCst), published);
+        }
+        let mut requests = instance.requests();
+        requests.sort();
+        assert_eq!(
+            requests,
+            ["/capabilities", "/snapshot", "/snapshot", "/snapshot"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_cancelled_by_the_background_is_no_failure() {
+        let instance = fixture::Instance::new(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = connected_runtime(&dir, &instance.base).await;
+        state.view.lock().await.failures = 1;
+        tokio::join!(
+            refresh_with(&state, |_, _| panic!("nothing has changed")),
+            async {
+                instance.reached(1).await;
+                // Back in the foreground before the read has noticed.
+                state.read_epoch.send_modify(|epoch| *epoch += 1);
+            }
+        );
+        let view = state.view.lock().await;
+        assert!(view.online);
+        assert_eq!(view.failures, 1);
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_during_an_attempt_leaves_nothing_of_it_behind() {
+        let old = fixture::Instance::new(true).await;
+        let new = fixture::Instance::new(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = connected_runtime(&dir, &old.base).await;
+        let store = async { panic!("the key must not be saved") };
+        let (connected, ()) = tokio::join!(connect_to(&state, &new.base, Some(store)), async {
+            new.reached(2).await;
+            // Until then the old instance answers as usual.
+            let write = api_request_with(
+                &state,
+                "POST".into(),
+                "/actions/bark-test".into(),
+                None,
+                None,
+                Some(0),
+            );
+            assert_eq!(write.await.unwrap(), r#"{"message":"ok"}"#);
+            disconnect_with(&state, |_| stored(), |view| assert!(!view.connected))
+                .await
+                .unwrap();
+            new.open.send(true).unwrap();
+        });
+        assert_eq!(connected.unwrap_err().code, "connection_changed");
+        assert_eq!(old.requests(), ["/actions/bark-test"]);
+        let view = state.view.lock().await;
+        assert!(!view.connected && view.snapshot.is_none());
+        assert_eq!(view.connection_revision, 1);
+        assert!(state.key.lock().await.is_none());
+        let saved = saved_preferences(&state);
+        assert_eq!(saved, view.preferences);
+        assert_eq!(saved.connections, [saved_connection(&old.base)]);
+        assert!(saved.base_url.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_newer_attempt_wins_over_a_slower_older_one() {
+        let slow = fixture::Instance::new(false).await;
+        let quick = fixture::Instance::new(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = connected_runtime(&dir, "http://127.0.0.1:9").await;
+        let store = async { panic!("the key must not be saved") };
+        let (connected, ()) = tokio::join!(connect_to(&state, &slow.base, Some(store)), async {
+            slow.reached(2).await;
+            connect_to(&state, &quick.base, Some(stored()))
+                .await
+                .unwrap();
+            slow.open.send(true).unwrap();
+        });
+        assert_eq!(connected.unwrap_err().code, "connection_changed");
+        let view = state.view.lock().await;
+        assert!(view.connected && view.online && view.settlement);
+        assert_eq!(view.connection_revision, 1);
+        assert_eq!(view.preferences.base_url, quick.base);
+        assert_eq!(saved_preferences(&state), view.preferences);
+        assert!(!view
+            .preferences
+            .connections
+            .iter()
+            .any(|item| item.base_url == slow.base));
+    }
+
+    #[tokio::test]
+    async fn a_failed_attempt_leaves_the_old_instance_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = fixture::Instance::new(true).await;
+        let state = connected_runtime(&dir, &old.base).await;
+        // Nothing listens there.
+        let failed = connect_to(&state, "http://127.0.0.1:9", Some(stored())).await;
+        assert_eq!(failed.unwrap_err().code, "network_unavailable");
+        refresh_with(&state, |view, _| {
+            assert!(view.online);
+            assert_eq!(view.connection_revision, 0);
+        })
+        .await;
+        assert_eq!(old.requests(), ["/snapshot"]);
+        assert_eq!(saved_preferences(&state).base_url, old.base);
+    }
+
+    #[tokio::test]
+    async fn removing_another_instance_during_an_attempt_keeps_both_changes() {
+        let new = fixture::Instance::new(false).await;
+        let unused = "https://unused.example.invalid";
+        let dir = tempfile::tempdir().unwrap();
+        let state = saved_runtime(
+            &dir,
+            Preferences {
+                connections: vec![saved_connection(unused)],
+                ..Default::default()
+            },
+        )
+        .await;
+        let keys = std::sync::Mutex::new(std::collections::BTreeMap::from([(
+            unused.to_owned(),
+            "fixture-unused-key",
+        )]));
+        let store = async {
+            keys.lock()
+                .unwrap()
+                .insert(new.base.clone(), "fixture-new-key");
+            Ok(())
+        };
+        let (connected, ()) = tokio::join!(connect_to(&state, &new.base, Some(store)), async {
+            new.reached(2).await;
+            let refused = remove_connection_with(&state, &new.base, |_| stored()).await;
+            assert!(refused.is_err());
+            remove_connection_with(&state, unused, |target| {
+                keys.lock().unwrap().remove(&target);
+                stored()
+            })
+            .await
+            .unwrap();
+            new.open.send(true).unwrap();
+        });
+        connected.unwrap();
+        let view = state.view.lock().await;
+        assert!(view.connected && view.online);
+        let bases: Vec<_> = view
+            .preferences
+            .connections
+            .iter()
+            .map(|item| item.base_url.as_str())
+            .collect();
+        assert_eq!(bases, [new.base.as_str()]);
+        assert_eq!(saved_preferences(&state), view.preferences);
+        let keys = keys.into_inner().unwrap();
+        assert_eq!(keys.keys().collect::<Vec<_>>(), [&new.base]);
+    }
+
+    #[tokio::test]
+    async fn a_write_from_the_previous_screen_reaches_neither_instance() {
+        let old = fixture::Instance::new(true).await;
+        let new = fixture::Instance::new(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = connected_runtime(&dir, &old.base).await;
+        let write = |revision| {
+            api_request_with(
+                &state,
+                "POST".into(),
+                "/actions/bark-test".into(),
+                None,
+                None,
+                revision,
+            )
+        };
+        // While the new instance is being put in place, writes wait. This one does
+        // not say which screen it comes from, so the time it came in decides.
+        let placing = Notify::new();
+        let store = async {
+            placing.notify_one();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok(())
+        };
+        let (connected, waiting) =
+            tokio::join!(connect_to(&state, &new.base, Some(store)), async {
+                placing.notified().await;
+                tokio::join!(write(None), write(Some(0)))
+            });
+        connected.unwrap();
+        // This one is sent afterwards, before the screen has caught up.
+        for refused in [waiting.0, waiting.1, write(Some(0)).await] {
+            assert_eq!(refused.unwrap_err().code, "connection_changed");
+        }
+        assert!(old.requests().is_empty());
+        assert_eq!(new.requests().len(), 2);
+        write(Some(1)).await.unwrap();
+        assert_eq!(new.requests().last().unwrap(), "/actions/bark-test");
+    }
+
+    #[tokio::test]
+    async fn concurrent_preference_changes_are_all_kept() {
+        let unused = "https://unused.example.invalid";
+        const KEPT: &str = "https://kept.example.invalid";
+        let dir = tempfile::tempdir().unwrap();
+        let state = saved_runtime(
+            &dir,
+            Preferences {
+                connections: vec![saved_connection(unused), saved_connection(KEPT)],
+                ..Default::default()
+            },
+        )
+        .await;
+        let change = async |change: fn(&mut Preferences)| {
+            let changed = update_preferences(&state, |prefs| {
+                change(prefs);
+                Ok(())
+            });
+            drop(changed.await.unwrap());
+        };
+        let (removed, ..) = tokio::join!(
+            remove_connection_with(&state, unused, |_| stored()),
+            change(|prefs| prefs.pinned = true),
+            change(|prefs| prefs.record_columns = Some(vec!["model".into()])),
+            change(|prefs| prefs.model_test_concurrency = Some(3)),
+            change(|prefs| upsert_connection(prefs, KEPT, Some("主力"))),
+        );
+        removed.unwrap();
+        let prefs = saved_preferences(&state);
+        assert_eq!(prefs, state.view.lock().await.preferences);
+        assert!(prefs.pinned);
+        assert_eq!(prefs.record_columns, Some(vec!["model".into()]));
+        assert_eq!(prefs.model_test_concurrency, Some(3));
+        assert_eq!(
+            prefs.connections,
+            [SavedConnection {
+                name: "主力".into(),
+                base_url: KEPT.into()
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_that_cannot_be_saved_still_shows_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = "https://alpha.example.invalid";
+        let mut state = connected_runtime(&dir, base).await;
+        // A file where the directory should be.
+        state.path = state.path.join("preferences.json");
+        let published = AtomicBool::new(false);
+        let result = disconnect_with(
+            &state,
+            |_| stored(),
+            |view| {
+                assert!(!view.connected && !view.online && view.snapshot.is_none());
+                assert_eq!(view.connection_revision, 1);
+                // As it is on disk.
+                assert_eq!(view.preferences.base_url, base);
+                published.store(true, Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err().message, "无法保存设置");
+        assert!(published.load(Ordering::SeqCst));
+        assert!(state.key.lock().await.is_none());
+    }
+
+    #[test]
+    fn damaged_preferences_are_kept_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        assert_eq!(
+            load_preferences(&path),
+            (Preferences::default(), String::new())
+        );
+
+        let older = r#"{"base_url":"https://example.invalid","model_test_preferences":{"https://example.invalid:7":{"engine":"modeltrace","sample_count":3}}}"#;
+        std::fs::write(&path, older).unwrap();
+        let (prefs, error) = load_preferences(&path);
+        assert!(error.is_empty());
+        assert_eq!(prefs.base_url, "https://example.invalid");
+        assert_eq!(
+            prefs.model_test_preferences["https://example.invalid:7"].sample_count,
+            3
+        );
+
+        let damaged = &older[..older.len() / 2];
+        std::fs::write(&path, damaged).unwrap();
+        let (prefs, error) = load_preferences(&path);
+        assert_eq!(prefs, Preferences::default());
+        assert!(!path.exists());
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), damaged);
+        assert!(error.contains(kept[0].file_name().to_str().unwrap()));
     }
 
     #[test]

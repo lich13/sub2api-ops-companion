@@ -88,6 +88,15 @@ public final class RustBridge: Sendable {
         var mockHandler: MockHandler?
         var eventHandler: (@MainActor @Sendable (InboundEvent) -> Void)?
         var cachedSnapshot: CachedSnapshotContext?
+        /// The connection the interface shows. It goes with every request, so that one made
+        /// before a switch cannot reach the new instance.
+        var shownConnection: UInt64?
+
+        /// A `get_state` reply may arrive after a newer event; revisions only ever grow.
+        mutating func show(_ next: ViewState) {
+            guard let revision = next.connection_revision else { return }
+            shownConnection = max(shownConnection ?? 0, revision)
+        }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -104,6 +113,7 @@ public final class RustBridge: Sendable {
         state.withLock { s in
             s.mockHandler = handler
             s.cachedSnapshot = nil
+            s.shownConnection = nil
         }
     }
 
@@ -142,11 +152,12 @@ public final class RustBridge: Sendable {
         let method: String
         let path: String
         let body: B
-        /// Synthesized `Encodable` omits the key when nil.
+        /// Synthesized `Encodable` omits the keys when nil.
         let idempotency_key: String?
+        let connection_revision: UInt64?
     }
 
-    private static func apiArgs(_ method: String, _ path: String, body: JSONValue, idempotencyKey: String?) -> JSONValue {
+    private func apiArgs(_ method: String, _ path: String, body: JSONValue, idempotencyKey: String?) -> JSONValue {
         var args: [String: JSONValue] = [
             "method": .string(method),
             "path": .string(path),
@@ -154,6 +165,9 @@ public final class RustBridge: Sendable {
         ]
         if let idempotencyKey {
             args["idempotency_key"] = .string(idempotencyKey)
+        }
+        if let revision = state.withLock({ $0.shownConnection }) {
+            args["connection_revision"] = .int(Int64(revision))
         }
         return .object(args)
     }
@@ -246,15 +260,11 @@ public final class RustBridge: Sendable {
         let payloadData = try Self.threadJSONEncoder().encode(args)
         let responseData = try await rawCommand(name, payloadData: payloadData)
         let result: T = try decodeCommandResponse(responseData)
-        if name == "get_state",
-           let vs = result as? ViewState,
-           let snap = vs.snapshot,
-           let rev = vs.snapshot_revision,
-           rev != 0
-        {
-            let connKey = "\(vs.connection_revision ?? 0)|\(vs.preferences.base_url)"
+        if name == "get_state", let vs = result as? ViewState {
             state.withLock { s in
-                if s.cachedSnapshot == nil {
+                s.show(vs)
+                if s.cachedSnapshot == nil, let snap = vs.snapshot, let rev = vs.snapshot_revision, rev != 0 {
+                    let connKey = "\(vs.connection_revision ?? 0)|\(vs.preferences.base_url)"
                     s.cachedSnapshot = CachedSnapshotContext(
                         connectionKey: connKey,
                         snapshotRevision: rev,
@@ -281,7 +291,7 @@ public final class RustBridge: Sendable {
     ) async throws -> T {
         try await command(
             "api_request",
-            args: Self.apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
+            args: apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
         )
     }
 
@@ -292,7 +302,13 @@ public final class RustBridge: Sendable {
         idempotencyKey: String? = nil
     ) async throws -> T {
         let payloadData = try Self.threadJSONEncoder().encode(
-            ApiEncodableEnvelope(method: method, path: path, body: body, idempotency_key: idempotencyKey)
+            ApiEncodableEnvelope(
+                method: method,
+                path: path,
+                body: body,
+                idempotency_key: idempotencyKey,
+                connection_revision: state.withLock { $0.shownConnection }
+            )
         )
         let responseData = try await rawCommand("api_request", payloadData: payloadData)
         return try decodeCommandResponse(responseData)
@@ -306,7 +322,7 @@ public final class RustBridge: Sendable {
     ) async throws {
         try await commandVoid(
             "api_request",
-            args: Self.apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
+            args: apiArgs(method, path, body: body, idempotencyKey: idempotencyKey)
         )
     }
 
@@ -412,7 +428,12 @@ public final class RustBridge: Sendable {
             guard let event else { return }
             DispatchQueue.main.async { [self] in
                 MainActor.assumeIsolated {
-                    let handler = self.state.withLock { $0.eventHandler }
+                    let handler = self.state.withLock { s in
+                        if case .opsState(_, let next) = event {
+                            s.show(next)
+                        }
+                        return s.eventHandler
+                    }
                     handler?(event)
                 }
             }

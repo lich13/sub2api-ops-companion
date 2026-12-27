@@ -46,7 +46,9 @@ export default function ConnectionView({
     [name, setName] = useState(defaultName),
     [nameOpen, setNameOpen] = useState(showNameField || Boolean(initialName)),
     [key, setKey] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    // A failed attempt is reported by itself, often with the same message.
+    [failed, setFailed] = useState(false);
   const submitting = useRef(false);
   const normalizedUrl = url.trim().replace(/\/+$/, "");
   const normalizedInitial = (initialUrl ?? "").trim().replace(/\/+$/, "");
@@ -84,6 +86,7 @@ export default function ConnectionView({
           setKey("");
           onConnected?.();
         } catch (err) {
+          setFailed(true);
           onError(err);
         } finally {
           submitting.current = false;
@@ -110,6 +113,11 @@ export default function ConnectionView({
           </button>
         )}
       </div>
+      {!state.connected && state.error && !failed && (
+        <p className="bad-text" role="alert">
+          {state.error}
+        </p>
+      )}
       {!state.connected && saved.length > 0 && onSwitchSaved && (
         <div
           className="saved-connections-quick"

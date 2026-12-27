@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::{io::Write, path::Path, time::Duration};
+use std::{future::Future, path::Path, time::Duration};
 
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_OPERATION_JSON_BYTES: usize = 128 * 1024 * 1024;
@@ -16,6 +16,34 @@ fn response_kind(value: &str) -> &'static str {
     }
 }
 
+/// Adds one line to a small private log, which starts over past 64 KiB. The line
+/// goes out in a single write, so that concurrent writers cannot interleave.
+pub(crate) fn append_log(file: &Path, line: &str) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    if file
+        .parent()
+        .is_none_or(|dir| std::fs::create_dir_all(dir).is_err())
+    {
+        return;
+    }
+    let truncate = std::fs::metadata(file).is_ok_and(|m| m.len() > 64 * 1024);
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!truncate)
+        .truncate(truncate)
+        .mode(0o600)
+        .open(file)
+    else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let _ = file.write_all(format!("{stamp} {line}\n").as_bytes());
+}
+
 fn diagnostic(
     file: &Path,
     method: &str,
@@ -25,14 +53,6 @@ fn diagnostic(
     stage: &str,
     request_id: &str,
 ) {
-    use std::os::unix::fs::OpenOptionsExt;
-    let Some(parent) = file.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let truncate = std::fs::metadata(file).is_ok_and(|m| m.len() > 64 * 1024);
     let route = path
         .split('?')
         .next()
@@ -52,20 +72,10 @@ fn diagnostic(
         })
         .collect::<Vec<_>>()
         .join("/");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(!truncate)
-        .truncate(truncate)
-        .mode(0o600)
-        .open(file)
-    {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        let _ = writeln!(f, "{stamp} method={method} path={route} status={status} type={kind} stage={stage} request_id={request_id}");
-    }
+    append_log(
+        file,
+        &format!("method={method} path={route} status={status} type={kind} stage={stage} request_id={request_id}"),
+    );
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -87,6 +97,13 @@ impl HttpFailure {
             failure: sub2ops_protocol::dto::BridgeFailure::background(),
             connection: None,
         }
+    }
+    /// The exchange broke off, which says nothing about the server or the key.
+    pub fn interrupted(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "network_timeout" | "network_unavailable" | "body_timeout" | "body_interrupted"
+        )
     }
 }
 impl std::ops::Deref for HttpFailure {
@@ -130,12 +147,47 @@ pub(crate) enum SnapshotFetch {
     Full {
         data: Value,
         etag: Option<String>,
-        raw_len: usize,
     },
     NotModified {
         etag: Option<String>,
         observed_at: Option<String>,
     },
+}
+
+/// How long a snapshot read may take. A slow link that keeps delivering gets the
+/// whole budget, one that stops is given up on early. A client-wide read timeout
+/// would also cut the requests that wait minutes for their answer.
+#[derive(Clone, Copy)]
+pub(crate) struct SnapshotLimits {
+    pub headers: Duration,
+    pub stall: Duration,
+    pub total: Duration,
+}
+
+pub(crate) const SNAPSHOT_LIMITS: SnapshotLimits = SnapshotLimits {
+    headers: Duration::from_secs(10),
+    stall: Duration::from_secs(10),
+    total: Duration::from_secs(45),
+};
+
+/// With PING, a connection that no longer answers fails its requests and leaves
+/// the pool, even where a local proxy keeps acknowledging the TCP side.
+pub(crate) fn client_builder(
+    ping_interval: Duration,
+    ping_timeout: Duration,
+) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .http2_keep_alive_interval(ping_interval)
+        .http2_keep_alive_timeout(ping_timeout)
+        .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+}
+
+pub(crate) fn build_client() -> reqwest::Result<reqwest::Client> {
+    client_builder(Duration::from_secs(5), Duration::from_secs(10)).build()
 }
 
 #[derive(Default)]
@@ -145,6 +197,7 @@ pub(crate) struct RequestSpec<'a> {
     pub body: Option<Value>,
     pub if_none_match: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
+    pub snapshot: Option<SnapshotLimits>,
 }
 
 pub(crate) async fn http_snapshot(
@@ -152,6 +205,7 @@ pub(crate) async fn http_snapshot(
     base: &str,
     key: &str,
     if_none_match: Option<&str>,
+    limits: SnapshotLimits,
     log: &Path,
 ) -> Result<SnapshotFetch, HttpFailure> {
     http_detailed_inner(
@@ -162,6 +216,7 @@ pub(crate) async fn http_snapshot(
             method: "GET",
             path: "/snapshot",
             if_none_match,
+            snapshot: Some(limits),
             ..Default::default()
         },
         log,
@@ -190,22 +245,17 @@ pub(crate) async fn http_detailed(
     }
 }
 
+/// The reply as JSON text.
 pub(crate) async fn http_detailed_raw(
     client: &reqwest::Client,
     base: &str,
     key: &str,
     spec: RequestSpec<'_>,
     log: &Path,
-) -> Result<Box<serde_json::value::RawValue>, HttpFailure> {
+) -> Result<String, HttpFailure> {
     match http_detailed_inner(client, base, key, spec, log).await? {
-        SnapshotFetch::Full { data, raw_len, .. } => {
-            let mut out = Vec::with_capacity(raw_len.max(64));
-            serde_json::to_writer(&mut out, &data)
-                .map_err(|_| HttpFailure::new("json", "响应序列化失败"))?;
-            let text =
-                String::from_utf8(out).map_err(|_| HttpFailure::new("json", "响应序列化失败"))?;
-            serde_json::value::RawValue::from_string(text)
-                .map_err(|_| HttpFailure::new("json", "响应序列化失败"))
+        SnapshotFetch::Full { data, .. } => {
+            serde_json::to_string(&data).map_err(|_| HttpFailure::new("json", "响应序列化失败"))
         }
         SnapshotFetch::NotModified { .. } => Err(HttpFailure::new("http", "请求失败 [304]")),
     }
@@ -260,6 +310,21 @@ fn request_timeout(method: &str, path: &str) -> Option<Duration> {
     }
 }
 
+/// `Err(true)` when the read ran out of time.
+async fn within<T>(
+    limit: Option<Duration>,
+    read: impl Future<Output = reqwest::Result<T>>,
+) -> Result<T, bool> {
+    let read = match limit {
+        Some(limit) => match tokio::time::timeout(limit, read).await {
+            Ok(read) => read,
+            Err(_) => return Err(true),
+        },
+        None => read.await,
+    };
+    read.map_err(|e| e.is_timeout())
+}
+
 async fn http_detailed_inner(
     client: &reqwest::Client,
     base: &str,
@@ -273,6 +338,7 @@ async fn http_detailed_inner(
         body,
         if_none_match,
         idempotency_key,
+        snapshot,
     } = spec;
     let parsed_method =
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "请求方式无效")?;
@@ -286,32 +352,37 @@ async fn http_detailed_inner(
     if let Some(key) = idempotency_key {
         req = req.header("Idempotency-Key", key);
     }
-    if let Some(timeout) = request_timeout(method, path) {
+    if let Some(timeout) = snapshot
+        .map(|limits| limits.total)
+        .or_else(|| request_timeout(method, path))
+    {
         req = req.timeout(timeout);
     }
     if let Some(body) = body {
         req = req.json(&body);
     }
-    let mut response = req.send().await.map_err(|e| {
-        diagnostic(
-            log,
-            method,
-            path,
-            0,
-            "missing",
-            if e.is_timeout() {
-                "headers_timeout"
+    let mut response = within(snapshot.map(|limits| limits.headers), req.send())
+        .await
+        .map_err(|timed_out| {
+            diagnostic(
+                log,
+                method,
+                path,
+                0,
+                "missing",
+                if timed_out {
+                    "headers_timeout"
+                } else {
+                    "connect"
+                },
+                "-",
+            );
+            if timed_out {
+                HttpFailure::new("network_timeout", "连接超时，未重放操作")
             } else {
-                "connect"
-            },
-            "-",
-        );
-        if e.is_timeout() {
-            HttpFailure::new("network_timeout", "连接超时，未重放操作")
-        } else {
-            HttpFailure::new("network_unavailable", "连接暂时中断")
-        }
-    })?;
+                HttpFailure::new("network_unavailable", "连接暂时中断")
+            }
+        })?;
     let status = response.status().as_u16();
     let etag = response
         .headers()
@@ -356,24 +427,18 @@ async fn http_detailed_inner(
         MAX_JSON_BYTES
     };
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        fail(
-            if e.is_timeout() {
-                "body_timeout"
-            } else {
-                "body_interrupted"
-            },
-            if e.is_timeout() {
-                "响应读取超时，未重放操作"
-            } else {
-                "响应读取中断"
-            },
-        )
-    })? {
-        if bytes.len() + chunk.len() > limit {
-            return Err(fail("size", "服务响应超过大小限制"));
+    loop {
+        match within(snapshot.map(|limits| limits.stall), response.chunk()).await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() > limit => {
+                return Err(fail("size", "服务响应超过大小限制"));
+            }
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => break,
+            // The status already says that the key was refused.
+            Err(_) if snapshot.is_some() && matches!(status, 401 | 403) => break,
+            Err(true) => return Err(fail("body_timeout", "响应读取超时，未重放操作")),
+            Err(false) => return Err(fail("body_interrupted", "响应读取中断")),
         }
-        bytes.extend_from_slice(&chunk);
     }
     if status == 304 && if_none_match.is_some() {
         return Ok(SnapshotFetch::NotModified { etag, observed_at });
@@ -433,14 +498,12 @@ async fn http_detailed_inner(
     if kind != "json" {
         return Err(fail("content_type", "服务返回了非 JSON 响应"));
     }
-    let raw_len = bytes.len();
     let data = parsed.map_err(|_| fail("json", "服务 JSON 响应不完整或格式无效"))?;
     let projected = sub2ops_protocol::response::client_response(method, path, data)
         .ok_or_else(|| fail("schema", "服务数据结构不兼容，请检查客户端与服务版本"))?;
     Ok(SnapshotFetch::Full {
         data: projected,
         etag,
-        raw_len,
     })
 }
 
@@ -448,7 +511,10 @@ async fn http_detailed_inner(
 mod tests {
     use super::http_detailed as http;
     use super::*;
-    use std::{io::Read, net::TcpListener};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
 
     #[tokio::test]
     async fn response_limits_cover_exact_boundaries_and_chunked_overflow() {
@@ -908,6 +974,7 @@ mod tests {
             &base,
             "fixture-key",
             Some("W/\"snap-tag-1\""),
+            SNAPSHOT_LIMITS,
             &dir.path().join("network.log"),
         )
         .await
@@ -920,6 +987,205 @@ mod tests {
             SnapshotFetch::Full { .. } => panic!("expected 304 NotModified"),
         }
         server.join().unwrap();
+    }
+
+    fn limits(headers: u64, stall: u64, total: u64) -> SnapshotLimits {
+        let [headers, stall, total] = [headers, stall, total].map(Duration::from_millis);
+        SnapshotLimits {
+            headers,
+            stall,
+            total,
+        }
+    }
+
+    fn http2_client(ping_interval: u64, ping_timeout: u64) -> reqwest::Client {
+        client_builder(
+            Duration::from_millis(ping_interval),
+            Duration::from_millis(ping_timeout),
+        )
+        .no_proxy()
+        .http2_prior_knowledge()
+        .build()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_ignores_ping_is_replaced_and_its_requests_are_not_replayed() {
+        use crate::fixture::Reply::{Dead, Full};
+        let (base, requests) = crate::fixture::http2(&[&[Dead], &[Full]]).await;
+        let client = http2_client(50, 100);
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("network.log");
+        let started = std::time::Instant::now();
+        // A write that may wait for a quarter of an hour shares the connection.
+        let (snapshot, write) = tokio::join!(
+            http_snapshot(&client, &base, "fixture-key", None, SNAPSHOT_LIMITS, &log),
+            async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                http(
+                    &client,
+                    &base,
+                    "fixture-key",
+                    "POST",
+                    "/sub2api-system/update",
+                    None,
+                    &log,
+                )
+                .await
+            },
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(snapshot.unwrap_err().interrupted());
+        assert!(write.unwrap_err().interrupted());
+        http_snapshot(&client, &base, "fixture-key", None, SNAPSHOT_LIMITS, &log)
+            .await
+            .unwrap();
+        assert_eq!(*requests.lock().unwrap(), ["0 /snapshot", "1 /snapshot"]);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_is_given_up_although_ping_is_answered() {
+        use crate::fixture::Reply::{Full, Stall};
+        let (base, requests) = crate::fixture::http2(&[&[Stall, Full]]).await;
+        let client = http2_client(20, 5_000);
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("network.log");
+        let started = std::time::Instant::now();
+        let read = || {
+            http_snapshot(
+                &client,
+                &base,
+                "fixture-key",
+                None,
+                limits(5_000, 150, 30_000),
+                &log,
+            )
+        };
+        assert_eq!(read().await.unwrap_err().code, "body_timeout");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // The connection itself is in order.
+        read().await.unwrap();
+        assert_eq!(*requests.lock().unwrap(), ["0 /snapshot", "0 /snapshot"]);
+    }
+
+    /// Reads a snapshot from a server that writes `parts`, each after a pause, and
+    /// then holds the connection for `hold`.
+    async fn read_in_parts(
+        parts: Vec<String>,
+        pause: u64,
+        hold: u64,
+        limits: SnapshotLimits,
+    ) -> Result<SnapshotFetch, HttpFailure> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            for part in parts {
+                std::thread::sleep(Duration::from_millis(pause));
+                if stream.write_all(part.as_bytes()).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(hold));
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let client = client_builder(Duration::from_secs(5), Duration::from_secs(10))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let result = http_snapshot(
+            &client,
+            &base,
+            "fixture-key",
+            None,
+            limits,
+            &directory.path().join("network.log"),
+        )
+        .await;
+        server.join().unwrap();
+        result
+    }
+
+    fn head(status: &str, length: usize) -> String {
+        format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+    }
+
+    #[tokio::test]
+    async fn http1_connections_that_break_off_count_as_interrupted() {
+        for (parts, hold, code) in [
+            // Closed without an answer, no answer at all, closed inside the body.
+            (vec![], 0, "network_unavailable"),
+            (vec![], 1_000, "network_timeout"),
+            (vec![head("200 OK", 1000) + "{"], 0, "body_interrupted"),
+        ] {
+            let error = read_in_parts(parts, 0, hold, limits(500, 5_000, 30_000))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(error.interrupted());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_snapshot_arrives_as_long_as_it_keeps_moving() {
+        let body = r#"{"observed_at":"2026-09-25T00:00:00Z","accounts":[],"groups":[],"errors":[],"recoveries":[]}"#;
+        let parts = || {
+            let mut parts = vec![head("200 OK", body.len())];
+            parts.extend(
+                body.as_bytes()
+                    .chunks(10)
+                    .map(|part| String::from_utf8(part.to_vec()).unwrap()),
+            );
+            parts
+        };
+        // Ten parts take twice as long as a pause may last.
+        read_in_parts(parts(), 60, 0, limits(5_000, 300, 30_000))
+            .await
+            .unwrap();
+        let error = read_in_parts(parts(), 60, 0, limits(5_000, 300, 250))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "body_timeout");
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_counts_even_if_the_body_never_ends() {
+        for (status, code) in [
+            ("401 Unauthorized", "auth_rejected"),
+            ("403 Forbidden", "auth_rejected"),
+            ("502 Bad Gateway", "body_timeout"),
+        ] {
+            let parts = vec![head(status, 1000) + "{"];
+            let error = read_in_parts(parts, 0, 300, limits(5_000, 100, 30_000))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, code, "{status}");
+            assert_eq!(error.interrupted(), code == "body_timeout");
+        }
+    }
+
+    #[test]
+    fn log_lines_from_several_threads_stay_whole() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("logs/network.log");
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let log = &log;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        append_log(log, &format!("stage=fixture writer={writer}"));
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(log).unwrap();
+        assert_eq!(text.lines().count(), 200);
+        for line in text.lines() {
+            let (stamp, rest) = line.split_once(' ').unwrap();
+            assert!(stamp.parse::<u128>().is_ok());
+            assert!(rest.starts_with("stage=fixture writer=") && rest.len() == 22);
+        }
     }
 
     #[test]

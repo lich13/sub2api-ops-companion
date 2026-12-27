@@ -28,13 +28,30 @@ type Commands = {
   open_authorization_url: [[{ url: string }], void];
   open_sub2api_release: [[{ url: string }], void];
   api_request: [
-    [{ method: string; path: string; body: unknown; idempotencyKey?: string }],
+    [
+      {
+        method: string;
+        path: string;
+        body: unknown;
+        idempotencyKey?: string;
+        connectionRevision?: number;
+      },
+    ],
     unknown,
   ];
 };
 export type CommandName = keyof Commands;
 
 const native = "__TAURI_INTERNALS__" in window;
+// The connection the interface shows. It goes with every request, so that one
+// made before a switch cannot reach the new instance. An older `get_state`
+// reply may arrive after a newer event, and revisions only ever grow.
+let shownConnection: number | undefined;
+function showConnection({ connection_revision }: ViewState) {
+  if (connection_revision !== undefined)
+    shownConnection = Math.max(shownConnection ?? 0, connection_revision);
+}
+
 export const preview = !native && import.meta.env.DEV;
 export async function command<K extends CommandName>(
   name: K,
@@ -42,7 +59,11 @@ export async function command<K extends CommandName>(
 ): Promise<Commands[K][1]> {
   const args = parameters[0] ?? {};
   try {
-    if (native) return await invoke<Commands[K][1]>(name, args);
+    if (native) {
+      const reply = await invoke<Commands[K][1]>(name, args);
+      if (name === "get_state") showConnection(reply as ViewState);
+      return reply;
+    }
     if (import.meta.env.DEV && preview) {
       const demo = await import("./preview");
       return (await demo.run(name, args)) as Commands[K][1];
@@ -57,7 +78,10 @@ export async function subscribe(
   callback: (state: ViewState) => void,
 ): Promise<() => void> {
   if (native)
-    return listen<ViewState>("ops-state", (event) => callback(event.payload));
+    return listen<ViewState>("ops-state", (event) => {
+      showConnection(event.payload);
+      callback(event.payload);
+    });
   if (import.meta.env.DEV) {
     const demo = await import("./preview");
     return demo.subscribe(callback);
@@ -75,5 +99,8 @@ export function api<T>(
     path,
     body: body ?? null,
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...(shownConnection !== undefined
+      ? { connectionRevision: shownConnection }
+      : {}),
   }) as Promise<T>;
 }
