@@ -115,7 +115,21 @@ pub(super) async fn load(
 /// change, in the same transaction: cached results expire, and a settlement
 /// under way is refused.
 async fn save(store: &Store, attempts: &[FailedAttempt]) -> Result<()> {
-    if attempts.is_empty() {
+    let page: Vec<_> = attempts
+        .iter()
+        .map(|a| (&a.upstream_request_id, a.account_id, a.user_id))
+        .collect();
+    let mut db = store.read().await?;
+    let news: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM json_each(?) page WHERE NOT EXISTS(SELECT 1 FROM upstream_attempts t \
+         WHERE t.request_id=page.value->>0 AND t.account_id=page.value->>1 AND t.user_id=page.value->>2))",
+    )
+    .bind(serde_json::to_string(&page)?)
+    .fetch_one(&mut *db)
+    .await?;
+    db.commit().await?;
+    // Most of what is read again each minute is known: leave the writer alone.
+    if !news {
         return Ok(());
     }
     let mut db = store.write().await?;
@@ -245,5 +259,45 @@ impl Upstream {
         .await?;
         db.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_page_already_saved_needs_no_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("settlement.sqlite3"))
+            .await
+            .unwrap();
+        let attempt = |request: &str, user_id| FailedAttempt {
+            account_id: 100,
+            user_id,
+            upstream_request_id: request.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let page = [attempt("a", 2), attempt("b", OWN_REQUESTS)];
+        save(&store, &page).await.unwrap();
+
+        let writer = store.write().await.unwrap();
+        save(&store, &[]).await.unwrap();
+        save(&store, &page).await.unwrap();
+        // The same request by another user is new, and has to wait for the writer.
+        let other = [attempt("a", 3)];
+        let mut waiting = Box::pin(save(&store, &other));
+        let blocked = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+        assert!(blocked.is_err());
+        drop(writer);
+        waiting.await.unwrap();
+
+        let mut db = store.read().await.unwrap();
+        let saved: Vec<(String, i64)> =
+            sqlx::query_as("SELECT request_id,user_id FROM upstream_attempts ORDER BY 1,2")
+                .fetch_all(&mut *db)
+                .await
+                .unwrap();
+        assert_eq!(saved, [("a".into(), 2), ("a".into(), 3), ("b".into(), 0)]);
     }
 }
