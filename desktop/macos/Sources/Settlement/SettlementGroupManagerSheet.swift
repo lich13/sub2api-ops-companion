@@ -1,5 +1,30 @@
 import SwiftUI
 
+/// The groups of the dialog. Opening it, a write and the bill panel each read them again;
+/// only the read started last is shown.
+@MainActor
+@Observable
+final class SettlementGroupList {
+    /// Every group with every period; nil until read.
+    private(set) var vendors: [SettlementVendor]?
+    private(set) var error = ""
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    func load(_ api: SettlementAPI) async {
+        generation &+= 1
+        let current = generation
+        do {
+            let list: SettlementVendorList = try await api.get(SettlementPath.vendors)
+            guard current == generation else { return }
+            vendors = list.vendors
+            error = ""
+        } catch {
+            guard current == generation, (error as? RustBridgeError)?.ignored != true else { return }
+            self.error = error.localizedDescription
+        }
+    }
+}
+
 /// Account-group dialog: the group overview with every period, and one step per operation.
 /// The page only holds recent periods, so the dialog reads `GET /vendors` itself.
 /// Web reference: `VendorManager.tsx`; the bill itself (`VendorBillPanel.tsx`) is `SettlementGroupBillPanel`.
@@ -23,9 +48,7 @@ struct SettlementGroupManagerSheet: View {
     let shownVersion: Int?
     let onClose: () -> Void
 
-    /// Every group with every period; nil until read.
-    @State private var vendors: [SettlementVendor]?
-    @State private var loadError: String = ""
+    @State private var list = SettlementGroupList()
 
     @State private var step: Step
     /// Set once the first step has been opened on data that was read.
@@ -65,6 +88,8 @@ struct SettlementGroupManagerSheet: View {
     }
 
     private var online: Bool { store.state.online }
+    private var vendors: [SettlementVendor]? { list.vendors }
+    private var loadError: String { list.error }
     private var accounts: [SettlementAccount] { settlement.overview?.accounts ?? [] }
 
     private var isDirty: Bool {
@@ -244,13 +269,7 @@ struct SettlementGroupManagerSheet: View {
     }
 
     private func load() async {
-        do {
-            let list: SettlementVendorList = try await settlement.api.get(SettlementPath.vendors)
-            vendors = list.vendors
-            loadError = ""
-        } catch {
-            if (error as? RustBridgeError)?.ignored != true { loadError = error.localizedDescription }
-        }
+        await list.load(settlement.api)
     }
 
     /// Opens a step on the data just read, or names why it is not available.

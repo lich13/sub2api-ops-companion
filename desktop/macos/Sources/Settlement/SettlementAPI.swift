@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Settlement routes, relative to `SettlementAPI.pathPrefix`. They mirror the settlement
@@ -79,7 +80,8 @@ public final class SettlementAPI {
     /// Upload limit of a bill CSV, sent as a JSON string field.
     public nonisolated static let maxCSVBytes = 10 * 1024 * 1024
 
-    private var pendingKeys: [String: String] = [:]
+    /// By signature. Bill uploads run to megabytes, so only a hash of the request is kept.
+    private var pendingKeys: [SHA256.Digest: String] = [:]
 
     public init() {}
 
@@ -98,7 +100,7 @@ public final class SettlementAPI {
         body: JSONValue = .null
     ) async throws -> T {
         let requestPath = Self.requestPath(path)
-        let signature = Self.signature(method: method.rawValue, path: requestPath, body: body)
+        let signature = await Self.signature(method: method.rawValue, path: requestPath, body: body)
         let key = pendingKeys[signature] ?? UUID().uuidString.lowercased()
         pendingKeys[signature] = key
         do {
@@ -127,11 +129,14 @@ public final class SettlementAPI {
     }
 
     /// Identifies a write: the same method, path and body share one idempotency key.
-    public nonisolated static func signature(method: String, path: String, body: JSONValue) -> String {
+    /// Async so that a large body is encoded and hashed off the main thread.
+    public nonisolated static func signature(method: String, path: String, body: JSONValue) async -> SHA256.Digest {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let serialized = (try? encoder.encode(body)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        return "\(method)\n\(path)\n\(serialized)"
+        var hasher = SHA256()
+        hasher.update(data: Data("\(method)\n\(path)\n".utf8))
+        hasher.update(data: (try? encoder.encode(body)) ?? Data())
+        return hasher.finalize()
     }
 
     /// True while the outcome of a write is unknown: the request may not have reached the server

@@ -47,7 +47,12 @@ public final class SettlementStore {
     public private(set) var loading: Set<Resource> = []
     public private(set) var errors: [Resource: String] = [:]
 
-    private var tickets: [Resource: UInt64] = [:]
+    /// Numbers every read in the order they start.
+    @ObservationIgnored private var sequence: UInt64 = 0
+    /// The read of each resource that started last.
+    @ObservationIgnored private var latest: [Resource: UInt64] = [:]
+    /// The read each resource on screen came from.
+    @ObservationIgnored private var shown: [Resource: UInt64] = [:]
 
     public init() {}
 
@@ -118,75 +123,82 @@ public final class SettlementStore {
     // MARK: - Reads
 
     private func read(_ resource: Resource) async {
-        let ticket = (tickets[resource] ?? 0) &+ 1
-        tickets[resource] = ticket
+        sequence &+= 1
+        let ticket = sequence
+        latest[resource] = ticket
         loading.insert(resource)
         do {
-            let apply = try await fetch(resource)
-            // A newer read of the same resource owns the result and the loading flag.
-            guard tickets[resource] == ticket else { return }
-            apply()
-            loaded.insert(resource)
-            errors[resource] = nil
+            // A reply older than the data on screen is dropped, whatever else its request carried.
+            for (part, apply) in try await fetch(resource) where ticket > (shown[part] ?? 0) {
+                apply()
+                shown[part] = ticket
+                if !loaded.contains(part) { loaded.insert(part) }
+                if errors[part] != nil, ticket >= (latest[part] ?? 0) { errors[part] = nil }
+            }
         } catch {
-            guard tickets[resource] == ticket else { return }
-            if (error as? RustBridgeError)?.ignored != true {
+            if latest[resource] == ticket, (error as? RustBridgeError)?.ignored != true {
                 errors[resource] = error.localizedDescription
             }
         }
-        loading.remove(resource)
+        // The newest read of a resource owns its error and its loading flag.
+        if latest[resource] == ticket { loading.remove(resource) }
     }
 
-    private func fetch(_ resource: Resource) async throws -> @MainActor () -> Void {
+    /// Reads a resource and returns how to show each resource the reply covers.
+    private func fetch(_ resource: Resource) async throws -> [Resource: @MainActor () -> Void] {
         switch resource {
         case .overview:
             if loaded.contains(.overview) {
                 let value: SettlementOverview = try await api.get(SettlementPath.overview)
-                return { self.overview = value }
+                return [.overview: { self.show(value, \.overview) }]
             }
             let value: SettlementBootstrap = try await api.get(SettlementPath.bootstrap)
-            return {
-                self.overview = value.overview
-                self.vendors = value.vendors.vendors
-                self.accountState = value.account_state
-                self.loaded.formUnion([.vendors, .accountState])
-            }
+            return [
+                .overview: { self.show(value.overview, \.overview) },
+                .vendors: { self.show(value.vendors.vendors, \.vendors) },
+                .accountState: { self.show(value.account_state, \.accountState) },
+            ]
         case .vendors:
             let value: SettlementVendorList = try await api.get(
                 SettlementPath.vendors,
                 query: [URLQueryItem(name: "view", value: "summary")]
             )
-            return { self.vendors = value.vendors }
+            return [.vendors: { self.show(value.vendors, \.vendors) }]
         case .accountState:
             let value: SettlementAccountState = try await api.get(SettlementPath.accountsState)
-            return { self.accountState = value }
+            return [.accountState: { self.show(value, \.accountState) }]
         case .catalog:
             let value: SettlementCatalog = try await api.get(SettlementPath.catalog)
-            return { self.catalog = value }
+            return [.catalog: { self.show(value, \.catalog) }]
         case .history:
             let value: SettlementHistory = try await api.get(SettlementPath.history)
-            return { self.history = value }
+            return [.history: { self.show(value, \.history) }]
         case .orders:
             let value: SettlementOrderList = try await api.get(SettlementPath.orders, query: Self.allScope)
-            return { self.orders = value.orders }
+            return [.orders: { self.show(value.orders, \.orders) }]
         case .netting:
             async let balances: SettlementNetBalanceList = api.get(SettlementPath.nettingBalances, query: Self.allScope)
             async let payments: SettlementNetPaymentList = api.get(SettlementPath.nettingPayments, query: Self.allScope)
             let (balanceList, paymentList) = try await (balances, payments)
-            return {
-                self.netBalances = balanceList.balances
-                self.netPayments = paymentList.payments
-            }
+            return [.netting: {
+                self.show(balanceList.balances, \.netBalances)
+                self.show(paymentList.payments, \.netPayments)
+            }]
         case .expenses:
             let value: SettlementExpenseList = try await api.get(SettlementPath.expenses)
-            return { self.expenses = value.expenses }
+            return [.expenses: { self.show(value.expenses, \.expenses) }]
         case .deletions:
             let value: SettlementDeletionJobList = try await api.get(SettlementPath.accountDeletions)
-            return { self.deletions = value.items }
+            return [.deletions: { self.show(value.items, \.deletions) }]
         case .status:
             let value: SettlementOperationStatus = try await api.get(SettlementPath.operationsStatus)
-            return { self.status = value }
+            return [.status: { self.show(value, \.status) }]
         }
+    }
+
+    /// Writes only what changed: an equal value would still redraw everything that shows it.
+    private func show<Value: Equatable>(_ value: Value, _ target: ReferenceWritableKeyPath<SettlementStore, Value>) {
+        if self[keyPath: target] != value { self[keyPath: target] = value }
     }
 
     private static let allScope = [URLQueryItem(name: "scope", value: "all")]

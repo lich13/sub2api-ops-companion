@@ -48,11 +48,14 @@ private struct SettlementBillFileRow: View {
     }
 
     private func pick() {
-        do {
-            guard let file = try SettlementFilePanels.pickCSV() else { return }
-            Task { await onPick(file.fileName, file.csv) }
-        } catch {
-            onError(error.localizedDescription)
+        guard let url = SettlementFilePanels.pickCSV() else { return }
+        Task {
+            do {
+                let csv = try await SettlementFilePanels.readCSV(url)
+                await onPick(url.lastPathComponent, csv)
+            } catch {
+                onError(error.localizedDescription)
+            }
         }
     }
 }

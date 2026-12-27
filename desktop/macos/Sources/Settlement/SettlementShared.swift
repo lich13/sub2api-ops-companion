@@ -388,13 +388,16 @@ public enum SettlementFilePanels {
         return true
     }
 
-    /// Picks a bill CSV and returns its name and the `csv` request field; nil when the user cancels.
-    public static func pickCSV() throws -> (fileName: String, csv: String)? {
+    /// Asks for a bill CSV; nil when the user cancels.
+    public static func pickCSV() -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        let csv = try SettlementAPI.csvField(try Data(contentsOf: url))
-        return (url.lastPathComponent, csv)
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// The `csv` request field of a picked file, read and decoded off the main thread.
+    public nonisolated static func readCSV(_ url: URL) async throws -> String {
+        try SettlementAPI.csvField(try Data(contentsOf: url))
     }
 }

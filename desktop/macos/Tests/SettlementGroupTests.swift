@@ -365,6 +365,30 @@ struct SettlementGroupTests {
         #expect(SettlementGroupDialogs.entry(vendorId: nil, action: .renew) == .overview)
     }
 
+    @Test("The dialog keeps the groups of its newest read when an older one answers late")
+    func lateGroupList() async throws {
+        let gate = SettlementReplyGate()
+        SettlementCycleTestKit.install { call in
+            call.path == "/settlement/vendors" ? try await gate.reply() : nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let api = SettlementAPI()
+        let list = SettlementGroupList()
+        var reads: [Task<Void, Never>] = []
+        for count in 1...3 {
+            reads.append(Task { await list.load(api) })
+            #expect(await SettlementCycleTestKit.eventually { await gate.waiting == count })
+        }
+        await gate.release(2, SettlementFixtures.vendors.replacingOccurrences(of: "示例账号组", with: "新账号组"))
+        await reads[2].value
+        #expect(list.vendors?.map(\.name) == ["新账号组"])
+        await gate.release(0, SettlementFixtures.vendors)
+        await gate.fail(1, SettlementCycleTestKit.failure(status: 503))
+        await reads[0].value
+        await reads[1].value
+        #expect(list.vendors?.map(\.name) == ["新账号组"] && list.error.isEmpty)
+    }
+
     @Test("The dialog reads every period itself, and the block and all its steps render")
     func rendering() async throws {
         let paths = OSAllocatedUnfairLock(initialState: [String]())
