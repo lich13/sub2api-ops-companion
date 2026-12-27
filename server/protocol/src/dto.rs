@@ -82,7 +82,6 @@ pub struct ConnectionReply {
     pub checked_at: Option<String>,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CapabilitiesReply {
     pub api_version: u32,
@@ -101,7 +100,6 @@ pub struct CapabilitiesReply {
 }
 
 /// A settlement CSV download, carried as JSON text.
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SettlementFileReply {
     pub file_name: String,

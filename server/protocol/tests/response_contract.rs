@@ -602,7 +602,7 @@ fn connection_operations_settings_proxies_batches_and_snapshot_guards() {
 
     let account = json!({
         "id": 1, "name": "fixture", "platform": "openai", "type": "oauth", "version": "v1",
-        "group_ids": [], "usage_windows": [], "blockers": [], "schedulable": true,
+        "group_ids": [], "blockers": [], "schedulable": true,
         "available": true, "priority": 0, "operation_versions": {"test": "v1"}
     });
     let mut snapshot = json!({

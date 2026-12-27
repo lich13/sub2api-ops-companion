@@ -118,6 +118,13 @@ export interface SettingCapabilityRecord {
   reason: string;
 }
 
+export interface UsageBalanceRecord {
+  currency: string;
+  balance: number;
+  observed_at?: string;
+  status?: "known" | "unknown" | "stale" | "error";
+}
+
 export interface UsageStatsRecord {
   requests: number;
   tokens: number;
@@ -142,13 +149,6 @@ export interface UsageWindowRecord {
   color?: "indigo" | "emerald" | "purple";
   stats?: UsageStatsRecord;
   estimated_total_cost?: number;
-}
-
-export interface UsageBalanceRecord {
-  currency: string;
-  balance: number;
-  observed_at?: string;
-  status?: "known" | "unknown" | "stale" | "error";
 }
 
 export interface ResetCreditsInfoRecord {
@@ -234,7 +234,6 @@ export interface AccountRecord {
   last_error_status?: number;
   error_message?: string;
   success_after_error?: boolean;
-  usage_windows?: UsageWindowRecord[];
   usage?: UsageSummaryRecord;
   recovery_monitor?: RecoveryMonitorStateRecord;
   auto_reset_credit?: AutoResetCreditStateRecord;
@@ -461,28 +460,6 @@ export interface BridgeFailure {
   request_id?: string;
 }
 
-export interface ConnectionReply {
-  state: string;
-  endpoint: string;
-  http_status?: number;
-  message: string;
-  retryable: boolean;
-  checked_at?: string;
-}
-
-export interface CapabilitiesReply {
-  api_version: number;
-  platforms: string[];
-  service: string;
-  version: string;
-  implementation: string;
-  build_revision: string;
-  upstream_connection: ConnectionReply;
-  key_quota_fast_read?: boolean;
-  operation_long_poll?: boolean;
-  settlement?: boolean;
-}
-
 export interface ChoiceRecord {
   id: number;
   name: string;
@@ -524,6 +501,15 @@ export interface ConfigUpdateBody {
   changes: Record<string, unknown>;
 }
 
+export interface ConnectionReply {
+  state: string;
+  endpoint: string;
+  http_status?: number;
+  message: string;
+  retryable: boolean;
+  checked_at?: string;
+}
+
 export interface CreateProxyBatchReply {
   created: number;
   skipped: number;
@@ -561,10 +547,6 @@ export interface SkippedProxy {
 export interface DeleteProxyBatchReply {
   deleted_ids: number[];
   skipped: SkippedProxy[];
-}
-
-export interface DeletedProxyReply {
-  deleted: boolean;
 }
 
 export interface DetectionClassificationInfo {
@@ -656,18 +638,6 @@ export interface DetectionRecovery {
   reason?: string;
 }
 
-export interface DetectionUpdateBody {
-  expected_version: string;
-  enabled?: boolean;
-  schedule_mode?: ScheduleMode;
-  interval_minutes?: number;
-  min_interval_minutes?: number;
-  model_id?: unknown;
-  model_override?: string;
-  verdict_mode?: string;
-  degraded_model_id?: string;
-}
-
 export interface Disposition {
   marked: boolean;
   schedule_verified: boolean;
@@ -683,21 +653,6 @@ export interface ErrorClueNotificationRecord {
 
 export interface ErrorDispositionNotificationRecord {
   status: string;
-}
-
-export interface ExportedProxy {
-  name: string;
-  host: string;
-  port: number;
-  proxy_key?: string;
-  protocol?: string;
-  username?: string;
-  password?: string;
-  status?: string;
-  expires_at?: string;
-  fallback_mode?: string;
-  backup_proxy_name?: string;
-  expiry_warn_days?: number;
 }
 
 export interface GlobalQuotaBody {
@@ -786,10 +741,6 @@ export interface KeepaliveReply {
   restore_count: number;
   budget_used: number;
   next_allowed_at?: string;
-}
-
-export interface ListReply {
-  items: unknown[];
 }
 
 export interface MessageReply {
@@ -1081,12 +1032,6 @@ export interface ProxyChoiceReply {
   status: string;
 }
 
-export interface ProxyExportReply {
-  exported_at: string;
-  proxies: ExportedProxy[];
-  accounts: AccountIdentity[];
-}
-
 export interface ProxyImportReply {
   proxy_created: number;
   proxy_reused: number;
@@ -1190,10 +1135,6 @@ export interface QuotaRefreshHeader {
   items: QuotaRefreshEntry[];
 }
 
-export interface RecordDetailHeader {
-  id: number;
-}
-
 export interface RecoveryResetCreditRecord {
   consumed?: boolean;
   completed_at: string;
@@ -1228,12 +1169,6 @@ export interface SessionImportReply {
   failed: number;
   errors: IndexedMessage[];
   warnings: IndexedMessage[];
-}
-
-/** A settlement CSV download, carried as JSON text. */
-export interface SettlementFileReply {
-  file_name: string;
-  content: string;
 }
 
 export interface SnapshotRecord {

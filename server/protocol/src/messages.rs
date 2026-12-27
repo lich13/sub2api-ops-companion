@@ -221,7 +221,6 @@ pub struct ProxyQualityCheck {
     pub http_status: Option<Integer>,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeletedProxyReply {
     pub deleted: bool,
@@ -264,7 +263,6 @@ pub struct NamedMessage {
     pub message: String,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProxyExportReply {
     pub exported_at: String,
@@ -272,7 +270,6 @@ pub struct ProxyExportReply {
     pub accounts: Vec<AccountIdentity>,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportedProxy {
     pub name: String,
@@ -892,13 +889,11 @@ pub struct HostConfigHeader {
     pub reason: String,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ListReply {
     pub items: Vec<Json>,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordDetailHeader {
     pub id: Integer,
@@ -992,7 +987,6 @@ pub struct QuotaRefreshEntry {
     pub usage: Option<UsageSummaryRecord>,
 }
 
-#[typeshare]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetectionUpdateBody {

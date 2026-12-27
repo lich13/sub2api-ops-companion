@@ -132,7 +132,6 @@ export type Account = Omit<
   | "degradation_mark"
   | "model_detection"
   | "blockers"
-  | "usage_windows"
   | "usage"
   | "recovery_monitor"
   | "auto_reset_credit"

@@ -231,6 +231,20 @@ public struct SettingCapabilityRecord: Codable, Sendable, Equatable {
 	}
 }
 
+public struct UsageBalanceRecord: Codable, Sendable, Equatable {
+	public let currency: String
+	public let balance: Double
+	public let observed_at: String?
+	public let status: String?
+
+	public init(currency: String, balance: Double, observed_at: String?, status: String?) {
+		self.currency = currency
+		self.balance = balance
+		self.observed_at = observed_at
+		self.status = status
+	}
+}
+
 public struct UsageStatsRecord: Codable, Sendable, Equatable {
 	public let requests: Int
 	public let tokens: Int
@@ -280,20 +294,6 @@ public struct UsageWindowRecord: Codable, Sendable, Equatable {
 		self.color = color
 		self.stats = stats
 		self.estimated_total_cost = estimated_total_cost
-	}
-}
-
-public struct UsageBalanceRecord: Codable, Sendable, Equatable {
-	public let currency: String
-	public let balance: Double
-	public let observed_at: String?
-	public let status: String?
-
-	public init(currency: String, balance: Double, observed_at: String?, status: String?) {
-		self.currency = currency
-		self.balance = balance
-		self.observed_at = observed_at
-		self.status = status
 	}
 }
 
@@ -428,12 +428,11 @@ public struct AccountRecord: Codable, Sendable, Equatable {
 	public let last_error_status: Int?
 	public let error_message: String?
 	public let success_after_error: Bool?
-	public let usage_windows: [UsageWindowRecord]?
 	public let usage: UsageSummaryRecord?
 	public let recovery_monitor: RecoveryMonitorStateRecord?
 	public let auto_reset_credit: AutoResetCreditStateRecord?
 
-	public init(degradation_mark: DegradationMarkRecord?, recovery_selectable: Bool?, model_detection: ModelDetectionSummaryRecord?, id: Int, parent_account_id: Int?, name: String, priority: Int, concurrency: Int?, load_factor: Int?, settings_capabilities: [String: SettingCapabilityRecord]?, platform: String, type: String, status: String?, schedulable: Bool, available: Bool, group_ids: [Int], blockers: [AccountBlockerRecord], recoverable: Bool?, version: String, operation_versions: [String: String], last_success_at: String?, last_called_at: String?, last_error_at: String?, last_error_id: Int?, last_error_code: String?, last_error_status: Int?, error_message: String?, success_after_error: Bool?, usage_windows: [UsageWindowRecord]?, usage: UsageSummaryRecord?, recovery_monitor: RecoveryMonitorStateRecord?, auto_reset_credit: AutoResetCreditStateRecord?) {
+	public init(degradation_mark: DegradationMarkRecord?, recovery_selectable: Bool?, model_detection: ModelDetectionSummaryRecord?, id: Int, parent_account_id: Int?, name: String, priority: Int, concurrency: Int?, load_factor: Int?, settings_capabilities: [String: SettingCapabilityRecord]?, platform: String, type: String, status: String?, schedulable: Bool, available: Bool, group_ids: [Int], blockers: [AccountBlockerRecord], recoverable: Bool?, version: String, operation_versions: [String: String], last_success_at: String?, last_called_at: String?, last_error_at: String?, last_error_id: Int?, last_error_code: String?, last_error_status: Int?, error_message: String?, success_after_error: Bool?, usage: UsageSummaryRecord?, recovery_monitor: RecoveryMonitorStateRecord?, auto_reset_credit: AutoResetCreditStateRecord?) {
 		self.degradation_mark = degradation_mark
 		self.recovery_selectable = recovery_selectable
 		self.model_detection = model_detection
@@ -462,7 +461,6 @@ public struct AccountRecord: Codable, Sendable, Equatable {
 		self.last_error_status = last_error_status
 		self.error_message = error_message
 		self.success_after_error = success_after_error
-		self.usage_windows = usage_windows
 		self.usage = usage
 		self.recovery_monitor = recovery_monitor
 		self.auto_reset_credit = auto_reset_credit
@@ -898,50 +896,6 @@ public struct BridgeFailure: Codable, Sendable, Equatable {
 	}
 }
 
-public struct ConnectionReply: Codable, Sendable, Equatable {
-	public let state: String
-	public let endpoint: String
-	public let http_status: UInt16?
-	public let message: String
-	public let retryable: Bool
-	public let checked_at: String?
-
-	public init(state: String, endpoint: String, http_status: UInt16?, message: String, retryable: Bool, checked_at: String?) {
-		self.state = state
-		self.endpoint = endpoint
-		self.http_status = http_status
-		self.message = message
-		self.retryable = retryable
-		self.checked_at = checked_at
-	}
-}
-
-public struct CapabilitiesReply: Codable, Sendable, Equatable {
-	public let api_version: UInt32
-	public let platforms: [String]
-	public let service: String
-	public let version: String
-	public let implementation: String
-	public let build_revision: String
-	public let upstream_connection: ConnectionReply
-	public let key_quota_fast_read: Bool?
-	public let operation_long_poll: Bool?
-	public let settlement: Bool?
-
-	public init(api_version: UInt32, platforms: [String], service: String, version: String, implementation: String, build_revision: String, upstream_connection: ConnectionReply, key_quota_fast_read: Bool?, operation_long_poll: Bool?, settlement: Bool?) {
-		self.api_version = api_version
-		self.platforms = platforms
-		self.service = service
-		self.version = version
-		self.implementation = implementation
-		self.build_revision = build_revision
-		self.upstream_connection = upstream_connection
-		self.key_quota_fast_read = key_quota_fast_read
-		self.operation_long_poll = operation_long_poll
-		self.settlement = settlement
-	}
-}
-
 public struct ChoiceRecord: Codable, Sendable, Equatable {
 	public let id: Int
 	public let name: String
@@ -1024,6 +978,24 @@ public struct ConfigUpdateBody: Codable, Sendable, Equatable {
 	}
 }
 
+public struct ConnectionReply: Codable, Sendable, Equatable {
+	public let state: String
+	public let endpoint: String
+	public let http_status: UInt16?
+	public let message: String
+	public let retryable: Bool
+	public let checked_at: String?
+
+	public init(state: String, endpoint: String, http_status: UInt16?, message: String, retryable: Bool, checked_at: String?) {
+		self.state = state
+		self.endpoint = endpoint
+		self.http_status = http_status
+		self.message = message
+		self.retryable = retryable
+		self.checked_at = checked_at
+	}
+}
+
 public struct CreateProxyBatchReply: Codable, Sendable, Equatable {
 	public let created: Int
 	public let skipped: Int
@@ -1099,14 +1071,6 @@ public struct DeleteProxyBatchReply: Codable, Sendable, Equatable {
 	public init(deleted_ids: [Int], skipped: [SkippedProxy]) {
 		self.deleted_ids = deleted_ids
 		self.skipped = skipped
-	}
-}
-
-public struct DeletedProxyReply: Codable, Sendable, Equatable {
-	public let deleted: Bool
-
-	public init(deleted: Bool) {
-		self.deleted = deleted
 	}
 }
 
@@ -1276,30 +1240,6 @@ public struct DetectionRecovery: Codable, Sendable, Equatable {
 	}
 }
 
-public struct DetectionUpdateBody: Codable, Sendable, Equatable {
-	public let expected_version: String
-	public let enabled: Bool?
-	public let schedule_mode: ScheduleMode?
-	public let interval_minutes: Int?
-	public let min_interval_minutes: Int?
-	public let model_id: JSONValue?
-	public let model_override: String?
-	public let verdict_mode: String?
-	public let degraded_model_id: String?
-
-	public init(expected_version: String, enabled: Bool?, schedule_mode: ScheduleMode?, interval_minutes: Int?, min_interval_minutes: Int?, model_id: JSONValue?, model_override: String?, verdict_mode: String?, degraded_model_id: String?) {
-		self.expected_version = expected_version
-		self.enabled = enabled
-		self.schedule_mode = schedule_mode
-		self.interval_minutes = interval_minutes
-		self.min_interval_minutes = min_interval_minutes
-		self.model_id = model_id
-		self.model_override = model_override
-		self.verdict_mode = verdict_mode
-		self.degraded_model_id = degraded_model_id
-	}
-}
-
 public struct Disposition: Codable, Sendable, Equatable {
 	public let marked: Bool
 	public let schedule_verified: Bool
@@ -1331,36 +1271,6 @@ public struct ErrorDispositionNotificationRecord: Codable, Sendable, Equatable {
 
 	public init(status: String) {
 		self.status = status
-	}
-}
-
-public struct ExportedProxy: Codable, Sendable, Equatable {
-	public let name: String
-	public let host: String
-	public let port: Int
-	public let proxy_key: String?
-	public let `protocol`: String?
-	public let username: String?
-	public let password: String?
-	public let status: String?
-	public let expires_at: String?
-	public let fallback_mode: String?
-	public let backup_proxy_name: String?
-	public let expiry_warn_days: Int?
-
-	public init(name: String, host: String, port: Int, proxy_key: String?, protocol: String?, username: String?, password: String?, status: String?, expires_at: String?, fallback_mode: String?, backup_proxy_name: String?, expiry_warn_days: Int?) {
-		self.name = name
-		self.host = host
-		self.port = port
-		self.proxy_key = proxy_key
-		self.protocol = `protocol`
-		self.username = username
-		self.password = password
-		self.status = status
-		self.expires_at = expires_at
-		self.fallback_mode = fallback_mode
-		self.backup_proxy_name = backup_proxy_name
-		self.expiry_warn_days = expiry_warn_days
 	}
 }
 
@@ -1537,14 +1447,6 @@ public struct KeepaliveReply: Codable, Sendable, Equatable {
 		self.restore_count = restore_count
 		self.budget_used = budget_used
 		self.next_allowed_at = next_allowed_at
-	}
-}
-
-public struct ListReply: Codable, Sendable, Equatable {
-	public let items: [JSONValue]
-
-	public init(items: [JSONValue]) {
-		self.items = items
 	}
 }
 
@@ -2099,18 +2001,6 @@ public struct ProxyChoiceReply: Codable, Sendable, Equatable {
 	}
 }
 
-public struct ProxyExportReply: Codable, Sendable, Equatable {
-	public let exported_at: String
-	public let proxies: [ExportedProxy]
-	public let accounts: [AccountIdentity]
-
-	public init(exported_at: String, proxies: [ExportedProxy], accounts: [AccountIdentity]) {
-		self.exported_at = exported_at
-		self.proxies = proxies
-		self.accounts = accounts
-	}
-}
-
 public struct ProxyImportReply: Codable, Sendable, Equatable {
 	public let proxy_created: Int
 	public let proxy_reused: Int
@@ -2317,14 +2207,6 @@ public struct QuotaRefreshHeader: Codable, Sendable, Equatable {
 	}
 }
 
-public struct RecordDetailHeader: Codable, Sendable, Equatable {
-	public let id: Int
-
-	public init(id: Int) {
-		self.id = id
-	}
-}
-
 public struct RecoveryResetCreditRecord: Codable, Sendable, Equatable {
 	public let consumed: Bool?
 	public let completed_at: String
@@ -2394,17 +2276,6 @@ public struct SessionImportReply: Codable, Sendable, Equatable {
 		self.failed = failed
 		self.errors = errors
 		self.warnings = warnings
-	}
-}
-
-/// A settlement CSV download, carried as JSON text.
-public struct SettlementFileReply: Codable, Sendable, Equatable {
-	public let file_name: String
-	public let content: String
-
-	public init(file_name: String, content: String) {
-		self.file_name = file_name
-		self.content = content
 	}
 }
 
