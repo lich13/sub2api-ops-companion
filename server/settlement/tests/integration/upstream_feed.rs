@@ -19,6 +19,7 @@ use settlement::{UpstreamAccount, store, time, upstream};
 use support::{
     host::FakeHost,
     http::{HttpHarness, Session, default_fake_auth},
+    legacy::edit_source,
 };
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -2318,6 +2319,80 @@ async fn rate_span_gaps_use_sub_second_precision() {
         assert!(s.refresh(800).await);
     }
     assert_eq!(s.rows("SELECT * FROM upstream_rate_spans").await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_longer_rate_span_expires_results_only_once_it_covers_usage() {
+    let s = setup().await;
+    let feed = FakeUpstream::sub2api().await;
+    let cycle = s.create_cycle(800, "10.00", 0).await;
+    rate_source(&s, 800, &feed).await;
+    let observe = async |offset: i64| {
+        feed.with(|f| f.rate = Some(rate_body(s.clock.at(offset))));
+        assert!(s.refresh(800).await);
+        // The overview caches what the detail then shows.
+        s.harness.get(&s.admin, "overview").await;
+        let (_, detail) = s.harness.get(&s.admin, &format!("cycles/{cycle}")).await;
+        let version = s
+            .rows("SELECT version FROM upstream_state WHERE account_id=800")
+            .await[0]["version"]
+            .as_i64()
+            .unwrap();
+        (version, detail["upstream"]["matched_count"].clone())
+    };
+    // The account's requests were made at 60 and 600.
+    let (first, matched) = observe(30).await;
+    assert_eq!(matched, 0);
+    assert_eq!(observe(50).await, (first, json!(0)));
+    assert_eq!(observe(60).await, (first + 1, json!(1)));
+    assert_eq!(observe(300).await, (first + 1, json!(1)));
+
+    // A request logged late, inside the span, still changes the result.
+    edit_source(&s.harness.fixture_path, |source| {
+        let usage = source["usage"].as_array_mut().unwrap();
+        let mut late = usage.iter().find(|u| u["id"] == 21).unwrap().clone();
+        late["id"] = json!(23);
+        late["created_at"] = json!(s.clock.at(200));
+        usage.push(late);
+    });
+    s.harness.app.service.sync(true).await.unwrap();
+    assert_eq!(observe(310).await, (first + 1, json!(2)));
+}
+
+#[tokio::test]
+async fn a_cycle_detail_after_the_overview_is_what_it_would_compute_itself() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    feed.with(|f| account_600_feed(&s.clock, f));
+    let cycle = s.create_cycle(600, "10.00", 0).await;
+    s.new_api_source(600, &feed).await;
+    assert!(s.refresh(600).await);
+    s.harness.get(&s.admin, "overview").await;
+    let (status, detail) = s.harness.get(&s.admin, &format!("cycles/{cycle}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let service = &s.harness.app.service;
+    let mut db = service.store.read().await.unwrap();
+    let row = store::all(&mut db, "SELECT * FROM cycles WHERE id=?", &[json!(cycle)])
+        .await
+        .unwrap()
+        .remove(0);
+    let own = service
+        .preview_calculation(&mut db, &row, detail["end"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(own["upstream"]["matched_count"], 3, "{own}");
+    for (key, value) in own.as_object().unwrap() {
+        // The page names the cycle after its account.
+        if key != "allocations" && key != "cycle" {
+            assert_eq!(&detail[key], value, "{key}");
+        }
+    }
+    for share in own["allocations"].as_array().unwrap() {
+        let shown = allocation(&detail, share["user_id"].as_i64().unwrap());
+        for (key, value) in share.as_object().unwrap() {
+            assert_eq!(&shown[key], value, "{key}");
+        }
+    }
 }
 
 #[tokio::test]

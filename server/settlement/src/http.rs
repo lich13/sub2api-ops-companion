@@ -64,7 +64,6 @@ pub struct App {
     pub client: reqwest::Client,
     pub cipher: Arc<crate::keys::Keyring>,
     pub limiter: Arc<crate::rate::Limiter>,
-    pub metrics: Arc<crate::metrics::Metrics>,
     pub reminders: Arc<crate::reminders::Reminders>,
     pub(crate) hooks: Option<Arc<dyn Hooks>>,
     ledger_lock: Arc<std::sync::Mutex<Option<crate::keys::LedgerLock>>>,
@@ -89,7 +88,6 @@ impl App {
         let store = Store::open(&config.data_dir.join("settlement.sqlite3")).await?;
         let cipher = Arc::new(crate::keys::Keyring::load(&config.data_dir, &store).await?);
         let limiter = crate::rate::Limiter::environment(config.test)?;
-        let metrics = crate::metrics::Metrics::environment(config.test)?;
         let reminders = crate::reminders::Reminders::environment(config.test, config.read_only)?;
         let source = Source::new(&config).await?;
         // A read-only instance asks the host for nothing.
@@ -113,7 +111,6 @@ impl App {
             client,
             cipher,
             limiter: Arc::new(limiter),
-            metrics: Arc::new(metrics),
             reminders: Arc::new(reminders),
             hooks,
             ledger_lock: Arc::new(std::sync::Mutex::new(ledger_lock)),
@@ -357,14 +354,7 @@ impl App {
         );
         Ok(response)
     }
-    /// Web routes plus `/metrics`, for a service listening on its own.
     pub fn router(&self) -> Router {
-        self.routes(Router::new().route("/metrics", get(crate::metrics::endpoint)))
-    }
-    pub(crate) fn web_router(&self) -> Router {
-        self.routes(Router::new())
-    }
-    fn routes(&self, router: Router<Self>) -> Router {
         use tower_http::compression::{
             CompressionLayer,
             predicate::{NotForContentType, Predicate, SizeAbove},
@@ -377,7 +367,7 @@ impl App {
                     .and(NotForContentType::IMAGES)
                     .and(NotForContentType::const_new("text/event-stream")),
             );
-        router
+        Router::new()
             .route("/settlement/healthz", get(health))
             .route("/settlement/sso/start", get(sso))
             .route("/settlement/api/v1/{*path}", any(api))
@@ -491,13 +481,9 @@ impl App {
             });
         }
         let body = if write { body.await? } else { json!({}) };
-        let result = self
-            .dispatch(method, route, query, key, body, identity)
-            .await;
-        if write && result.as_ref().is_err_and(|error| error.status == 409) {
-            self.metrics.conflict();
-        }
-        result.map(Reply::Json)
+        self.dispatch(method, route, query, key, body, identity)
+            .await
+            .map(Reply::Json)
     }
     async fn dispatch(
         &self,

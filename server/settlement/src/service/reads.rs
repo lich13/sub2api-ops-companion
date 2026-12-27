@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     json::{array, dumps_typed, flag, merge, without},
     service::{cycles::start_meta, ledger::authorize},
-    store::all,
+    store::{self, all},
+    upstream,
 };
 use std::collections::HashSet;
 impl Service {
@@ -713,7 +714,29 @@ impl Service {
             let end = authoritative_end.as_deref().unwrap_or(&now);
             let gap = Self::coverage_error(&mut db, &c, end).await?;
             Self::check_coverage_gap(&c, gap.as_deref())?;
-            let mut r = self.preview_calculation(&mut db, &c, end).await?;
+            let source = upstream::source_state(&mut db, int(&c, "account_id")).await?;
+            let mut r = if source.is_some()
+                && c["cost_source"] == "manual"
+                && c["manual_basis_id"].is_null()
+                && c["vendor_period_id"].is_null()
+            {
+                // The overview keeps these in full, with the same grace.
+                let names = Self::names(&mut db).await?;
+                let root_version = store::revision(&mut db, int(&c, "account_id")).await?;
+                self.overview_calculation_with_names(
+                    &mut db,
+                    &c,
+                    end,
+                    authoritative_end.is_some(),
+                    root_version,
+                    gap.is_some(),
+                    &names,
+                    source.as_ref(),
+                )
+                .await?
+            } else {
+                self.preview_calculation(&mut db, &c, end).await?
+            };
             Self::apply_coverage_gap(&c, &mut r, gap, false);
             r
         };

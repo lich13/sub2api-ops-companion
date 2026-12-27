@@ -32,7 +32,7 @@
 | `SETTLEMENT_REMINDER_URL` / `SETTLEMENT_REMINDER_SECRET` | 空；开启提醒后须配置 HTTPS Webhook 和 32–1024 字节签名密钥。 |
 | `SETTLEMENT_REMINDER_HOUR` | `9`；北京时间 0–23 点，仅在提醒启用时读取。 |
 
-独立部署时的 `DATA_DIR`、`SETTLEMENT_BIND`、`APP_REVISION`、`RUST_LOG` 与 `SETTLEMENT_METRICS_*` 不再生效：账本目录、监听地址与修订号由 Sub2Ops 决定，日志固定输出 INFO，不提供 `/metrics`。`SETTLEMENT_COMPANION_URL`、`SETTLEMENT_COMPANION_TOKEN` 与 `SUB2OPS_SETTLEMENT_TOKEN` 已移除，可从 `.env` 中删除。
+独立部署时的 `DATA_DIR`、`SETTLEMENT_BIND`、`APP_REVISION` 与 `RUST_LOG` 不再生效：账本目录、监听地址与修订号由 Sub2Ops 决定，日志固定输出 INFO。`SETTLEMENT_COMPANION_URL`、`SETTLEMENT_COMPANION_TOKEN` 与 `SUB2OPS_SETTLEMENT_TOKEN` 已移除，可从 `.env` 中删除。
 
 `SOURCE_FIXTURE` 无默认文件，非空时要求 `SETTLEMENT_ENV=test`；`SETTLEMENT_TEST_NOW` 只在该测试环境中接受有效的带时区时间，用于固定测试时钟。这两个变量只用于临时虚构账本，生产 `.env` 不应设置。测试环境还会绕过生产限流并默认关闭监控和外部提醒。
 

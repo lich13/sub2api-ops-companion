@@ -192,3 +192,10 @@ pub async fn cycle_for_account(harness: &Harness, account_id: i64) -> i64 {
         .as_i64()
         .unwrap()
 }
+
+/// Change what the fixture source database holds.
+pub fn edit_source(path: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut source: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    edit(&mut source);
+    std::fs::write(path, serde_json::to_vec(&source).unwrap()).unwrap();
+}

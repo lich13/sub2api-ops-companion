@@ -10,13 +10,13 @@ mod discovery;
 mod leftover;
 
 use crate::{
-    billing::{self, BillRow, RequestDetail, Signature, UsageRow},
+    billing::{self, BillRow, Place, RequestDetail, Signature, UsageRow},
     embedded::{FailedAttempt, Hooks, UpstreamAccount},
     error::{Error, Result},
-    json::{array, digest, int},
+    json::{digest, digest_typed},
     keys::Keyring,
     money::{Decimal, from_ratio_ints, valid_decimal_ascii},
-    store::Store,
+    store::{Store, unpack},
     time,
 };
 pub(crate) use attempts::AttemptFeed;
@@ -26,7 +26,6 @@ use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 use serde_json::{Value, json};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::Duration,
@@ -940,6 +939,9 @@ fn parse_rate(body: &Value) -> std::result::Result<(String, String), Code> {
     Ok((plain(&rate), observed))
 }
 
+/// Record an observed rate. Whether it can change a result: extending a span only
+/// does once the ledger holds a record in the time it adds, and a record that
+/// arrives later raises the version of its root.
 async fn record_rate(db: &mut Db, source: &SourceRow, rate: &str, observed: &str) -> Result<bool> {
     let last = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id,rate,end_at FROM upstream_rate_spans WHERE generation=? ORDER BY end_at DESC,id DESC LIMIT 1",
@@ -958,7 +960,14 @@ async fn record_rate(db: &mut Db, source: &SourceRow, rate: &str, observed: &str
                 .bind(id)
                 .execute(&mut *db)
                 .await?;
-            Ok(true)
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM usage WHERE root_id=? AND created_at>? AND created_at<=?)",
+            )
+            .bind(source.account_id)
+            .bind(end)
+            .bind(observed)
+            .fetch_one(&mut *db)
+            .await?)
         }
         _ => {
             sqlx::query(
@@ -2090,16 +2099,18 @@ pub(crate) async fn load_context(
     };
     match context.meta.kind {
         Kind::NewApi => {
-            let rows = sqlx::query_as::<_, RecordRefundValues>(
-                "SELECT r.request_id,r.created_at,r.model,r.input_tokens,r.output_tokens,r.cache_read_tokens,r.cache_creation_tokens,r.amount,r.tool_amount,f.refund_amount \
+            let packed = sqlx::query_scalar(
+                "SELECT '['||group_concat(json_array(r.request_id,r.created_at,r.model,r.input_tokens,r.output_tokens,r.cache_read_tokens,r.cache_creation_tokens,r.amount,r.tool_amount,f.refund_amount))||']' \
                  FROM upstream_records r LEFT JOIN upstream_refunds f ON f.generation=r.generation AND f.original_request_id=r.request_id \
-                 WHERE r.generation=? AND r.created_at>=? AND r.created_at<? ORDER BY r.created_at,r.request_id",
+                 WHERE r.generation=? AND r.created_at>=? AND r.created_at<?",
             )
             .bind(generation)
             .bind(shift(start, -PAIR_SLACK)?)
             .bind(shift(end, PAIR_SLACK)?)
-            .fetch_all(&mut *db)
+            .fetch_one(&mut *db)
             .await?;
+            let mut rows: Vec<RecordRefundValues> = unpack(packed).await?;
+            rows.sort_unstable_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
             let mut grouped: Vec<(BillRow, Decimal, Decimal)> = Vec::new();
             for (
                 request_id,
@@ -2311,19 +2322,20 @@ pub(crate) fn evaluate(
         Kind::NewApi => {
             let in_window = |at: &str| at >= start && at < end;
             let mut conversations = leftover::Conversations::default();
-            let mut records = Cow::Borrowed(context.records.as_slice());
-            if !context.attempts.users.is_empty() {
+            let mut records: Vec<&BillRow> = Vec::with_capacity(context.records.len());
+            if context.attempts.users.is_empty() {
+                records.extend(&context.records);
+            } else {
                 let succeeded: HashSet<&str> = details
                     .values()
                     .flat_map(RequestDetail::unique_request_ids)
                     .chain(context.attempts.succeeded.iter().map(String::as_str))
                     .collect();
-                let mut rest = Vec::new();
                 for r in &context.records {
                     let user = context.attempts.users.get(&r.request_id).copied();
                     let Some(user) = user.filter(|_| !succeeded.contains(r.request_id.as_str()))
                     else {
-                        rest.push(r.clone());
+                        records.push(r);
                         continue;
                     };
                     // Beyond a boundary it belongs to the adjacent cycle.
@@ -2339,42 +2351,31 @@ pub(crate) fn evaluate(
                         attributed.push((&r.request_id, user, &r.amount));
                     }
                 }
-                records = Cow::Owned(rest);
             }
-            let candidates: Vec<UsageRow> = rows.iter().chain(boundary).cloned().collect();
-            let own: HashSet<i64> = rows.iter().map(|r| r.id).collect();
-            let (result, matched) = billing::reconcile_core(
-                &records,
-                &candidates,
-                details,
-                &shift(start, -PAIR_SLACK)?,
-                &shift(end, PAIR_SLACK)?,
-                "proportional",
-                false,
-                // Matched rows (with request IDs) are only needed to place tool fees.
-                !context.tools.is_empty(),
-                true,
-                true,
-            )?;
-            let requests: HashMap<i64, &str> = array(&result["matched"])
-                .iter()
-                .filter_map(|m| Some((m["usage_id"].as_i64()?, m["request_id"].as_str()?)))
-                .collect();
+            let candidates: Vec<&UsageRow> = rows.iter().chain(boundary).collect();
             // A record's row is its place in the context, counted from 1.
             let record = |row: i64| &context.records[row as usize - 1];
+            let mut matched = Vec::with_capacity(records.len());
             let mut left = Vec::new();
             let mut missing = HashSet::new();
-            for row in array(&result["unmatched"]) {
-                let id = int(row, "row");
-                left.push(record(id));
-                if row["reason"] == "missing" {
-                    missing.insert(id);
+            let mut taken = vec![false; candidates.len()];
+            let places = billing::match_rows(&records, &candidates, details)?;
+            for (r, place) in records.into_iter().zip(places) {
+                if let Place::Usage(local) = place {
+                    taken[local] = true;
+                    matched.push((candidates[local].id, r));
+                    continue;
                 }
+                if let Place::Missing = place {
+                    missing.insert(r.row);
+                }
+                left.push(r);
             }
-            let taken: HashSet<i64> = matched.iter().map(|m| m.usage_id).collect();
             let free: Vec<&UsageRow> = candidates
                 .iter()
-                .filter(|u| !taken.contains(&u.id))
+                .zip(taken)
+                .filter(|(_, taken)| !taken)
+                .map(|(u, _)| *u)
                 .collect();
             let late = leftover::pair_late(&left, &missing, &free, details)?;
             for u in &candidates {
@@ -2391,20 +2392,14 @@ pub(crate) fn evaluate(
                 .copied()
                 .collect();
             let placed = conversations.place(&unexplained, end)?;
-            let exact = matched
-                .into_iter()
-                .map(|m| (m.usage_id, requests.get(&m.usage_id).copied(), Ok(m.amount)));
-            let paired = late.pairs.iter().map(|(row, id)| {
-                let r = record(*row);
-                let amount = Decimal::parse(&r.amount);
-                (*id, Some(r.request_id.as_str()), amount)
-            });
-            for (id, request, amount) in exact.chain(paired) {
-                if !own.contains(&id) {
+            let outside: HashSet<i64> = boundary.iter().map(|r| r.id).collect();
+            let paired = late.pairs.iter().map(|(row, id)| (*id, record(*row)));
+            for (id, r) in matched.into_iter().chain(paired) {
+                if outside.contains(&id) {
                     continue;
                 }
-                let amount = amount?;
-                let tool = request.and_then(|request| context.tools.get(request));
+                let amount = Decimal::parse(&r.amount)?;
+                let tool = context.tools.get(&r.request_id);
                 applied_digest.push((
                     id,
                     plain(&amount),
@@ -2587,9 +2582,9 @@ pub(crate) fn evaluate(
     let covered_until = meta.coverage().1.map(str::to_owned);
     // Cycles without attribution keep the digest they always had.
     let evidence = if attributed.is_empty() {
-        json!([kind.as_str(), applied_digest])
+        digest_typed(&(kind.as_str(), applied_digest))
     } else {
-        json!([kind.as_str(), applied_digest, attributed])
+        digest_typed(&(kind.as_str(), applied_digest, &attributed))
     };
     let mut upstream = json!({
         "kind": kind.as_str(),
@@ -2613,7 +2608,7 @@ pub(crate) fn evaluate(
         "tool_count": tool_count,
         "daily_matched_count": daily_matched,
         "ratio": if l_sum.positive() { json!(plain(&divide(&token_sum, &l_scaled, 12))) } else { Value::Null },
-        "digest": digest(&evidence),
+        "digest": evidence,
         "_last_local_at": last_local.max(context.attempts.last_at.as_deref()),
     });
     if !attributed.is_empty() {

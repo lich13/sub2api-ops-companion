@@ -10,7 +10,6 @@ pub mod inventory;
 pub mod json;
 pub mod keys;
 pub mod manual_billing;
-pub mod metrics;
 pub mod money;
 pub mod rate;
 pub mod reminders;

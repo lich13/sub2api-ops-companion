@@ -94,8 +94,10 @@ impl Source {
                 })
             })
             .connect_lazy_with(opts.clone());
+        // Every App request looks its administrator up, several at once on opening
+        // the page, beside the account check every five seconds.
         let accounts_pool = PgPoolOptions::new()
-            .max_connections(1)
+            .max_connections(2)
             .idle_timeout(Duration::from_secs(60))
             .acquire_timeout(Duration::from_secs(3))
             .after_connect(|c, _| {

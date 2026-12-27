@@ -17,7 +17,7 @@ use settlement::{Call, Deletion, Embedded, Reply, error::Result};
 use support::{
     host::FakeHost,
     http::{HttpHarness, Session, default_fake_auth},
-    legacy::fixture_data,
+    legacy::{edit_source, fixture_data},
 };
 
 const ADMIN: i64 = 1;
@@ -165,12 +165,6 @@ fn cycle(account: i64) -> Value {
 async fn job(web: &HttpHarness, id: i64) -> Value {
     let jobs = web.rows("account_deletions").await;
     jobs.into_iter().find(|job| job["id"] == id).unwrap()
-}
-
-fn edit_source(path: &std::path::Path, edit: impl FnOnce(&mut Value)) {
-    let mut source: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    edit(&mut source);
-    std::fs::write(path, serde_json::to_vec(&source).unwrap()).unwrap();
 }
 
 async fn web_retry(web: &HttpHarness, session: &Session, job: &Value, key: &str) -> Value {
