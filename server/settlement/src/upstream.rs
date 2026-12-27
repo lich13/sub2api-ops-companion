@@ -939,6 +939,9 @@ fn parse_rate(body: &Value) -> std::result::Result<(String, String), Code> {
     Ok((plain(&rate), observed))
 }
 
+/// Record an observed rate. Whether it can change a result: extending a span only
+/// does once the ledger holds a record in the time it adds, and a record that
+/// arrives later raises the version of its root.
 async fn record_rate(db: &mut Db, source: &SourceRow, rate: &str, observed: &str) -> Result<bool> {
     let last = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT id,rate,end_at FROM upstream_rate_spans WHERE generation=? ORDER BY end_at DESC,id DESC LIMIT 1",
@@ -957,7 +960,14 @@ async fn record_rate(db: &mut Db, source: &SourceRow, rate: &str, observed: &str
                 .bind(id)
                 .execute(&mut *db)
                 .await?;
-            Ok(true)
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM usage WHERE root_id=? AND created_at>? AND created_at<=?)",
+            )
+            .bind(source.account_id)
+            .bind(end)
+            .bind(observed)
+            .fetch_one(&mut *db)
+            .await?)
         }
         _ => {
             sqlx::query(
