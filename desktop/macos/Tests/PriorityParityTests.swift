@@ -397,6 +397,37 @@ struct PriorityParityTests {
         #expect(sorted.map(\.id) == [1, 5, 4, 2, 3])
     }
 
+    @Test("Retrying a group change finds the batch whose reply was lost, and starts anew once it has failed")
+    @MainActor
+    func groupBatchRetries() async throws {
+        let ids = OSAllocatedUnfairLock(initialState: [String]())
+        let failed = OperationHeader(id: "op-1", account_id: 1, account_name: "A", action: "groups", status: "failed", reason: "分组已删除", result: nil)
+        let reply = String(decoding: try JSONEncoder().encode(BatchHeader(batch_id: "b", items: [failed], pending: 0)), as: UTF8.self)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard payload.contains("/account-operations/batch"),
+                  let sent = try? JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8)),
+                  let id = sent["body"]?["request_id"]?.stringValue
+            else { return "null" }
+            let count = ids.withLock { $0.append(id); return $0.count }
+            if count == 1 { throw RustBridgeError("网络中断") }
+            return reply
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let submission = GroupBatchSubmission()
+        let operations = OperationStore()
+        let accounts: [[String: JSONValue]] = [["account_id": .int(1), "expected_version": .string("v1")]]
+        var results = [String]()
+        func submit() async throws {
+            try await submission.run(operations, accounts: accounts) { results.append($0.items.map(\.status).joined()) }
+        }
+        await #expect(throws: RustBridgeError.self) { try await submit() }
+        try await submit()
+        try await submit()
+        let sent = ids.withLock { $0 }
+        #expect(sent.count == 3 && sent[0] == sent[1] && sent[1] != sent[2])
+        #expect(results == ["failed", "failed"])
+    }
+
     @Test("Saving groups clears verified drafts as they finish and reports the rest as queued")
     @MainActor
     func groupBatchProgress() {

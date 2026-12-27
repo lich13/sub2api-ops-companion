@@ -155,3 +155,25 @@ public enum GroupDraftLogic {
         }
     }
 }
+
+/// A batch of group changes. Submitting the same content again finds the batch whose reply was lost;
+/// once that batch has ended, a retry is a new one instead of the old result.
+@MainActor
+final class GroupBatchSubmission {
+    private var request: IdempotentRequest?
+
+    func run(
+        _ operations: OperationStore,
+        accounts: [[String: JSONValue]],
+        onUpdate: @escaping @MainActor (OperationBatch) -> Void
+    ) async throws {
+        let current = IdempotentRequest.reusing(
+            request,
+            signature: IdempotentRequest.signature(of: .array(accounts.map(JSONValue.object)))
+        )
+        request = current
+        let initial = try await operations.submitBatch(action: "groups", accounts: accounts, requestId: current.id)
+        _ = try await operations.followBatch(initial: initial, onUpdate: onUpdate)
+        request = nil
+    }
+}
