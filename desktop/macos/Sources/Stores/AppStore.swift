@@ -202,6 +202,7 @@ public final class AppStore {
     /// Deleted accounts kept out of `accounts` until a snapshot no longer lists them.
     public private(set) var removedAccountIds: Set<Int> = []
     public let operations = OperationStore()
+    public let records = RecordsPageSession()
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var initialStateTask: Task<Void, Never>?
@@ -452,6 +453,7 @@ public final class AppStore {
     }
 
     private func resetConnectionScopedState() {
+        records.connectionChanged()
         closeDetail()
         closeRecordDetail()
         selectedDetectionLog = nil

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-public struct RecordTableRow: Identifiable, Sendable {
+public struct RecordTableRow: Identifiable, Equatable, Sendable {
     public let record: UsageRecord
     public let route: [ModelRouteStep]
     private let modelHeight: CGFloat
@@ -16,6 +16,17 @@ public struct RecordTableRow: Identifiable, Sendable {
 
     func height(model: Bool, latency: Bool) -> CGFloat {
         max(latency ? 42 : 38, model ? modelHeight : 0)
+    }
+
+    /// The row `offset` points below the top of the list, counting the half point between rows.
+    static func id(at offset: CGFloat, in rows: [RecordTableRow], model: Bool, latency: Bool) -> Int? {
+        guard offset > 0 else { return nil }
+        var bottom: CGFloat = 0
+        for row in rows {
+            bottom += row.height(model: model, latency: latency) + 0.5
+            if bottom > offset { return row.id }
+        }
+        return nil
     }
 }
 
@@ -53,21 +64,9 @@ public final class RecordFeedStore {
 
     public func bind(connectionKey: String = "", query: String, active: Bool) {
         if activeConnectionKey != connectionKey || activeQuery != query {
+            reset()
             activeConnectionKey = connectionKey
             activeQuery = query
-            epoch &+= 1
-            pageRevision &+= 1
-            loadSeq &+= 1
-            items = []
-            cursor = nil
-            latestId = nil
-            newCount = 0
-            observedAt = ""
-            totalCost = nil
-            loading = false
-            error = ""
-            pageError = ""
-            consumedCursors.removeAll()
         }
         pollTask?.cancel()
         guard active else { return }
@@ -103,10 +102,30 @@ public final class RecordFeedStore {
         }
     }
 
+    /// Stops checking for new records and drops the replies still on their way, as when the page is
+    /// left. The records read so far stay for the next `bind`.
     public func stop() {
         epoch &+= 1
         pollTask?.cancel()
         pollTask = nil
+        loading = false
+    }
+
+    /// Forgets the records and what they were read for.
+    func reset() {
+        stop()
+        activeConnectionKey = ""
+        activeQuery = ""
+        pageRevision &+= 1
+        items = []
+        cursor = nil
+        latestId = nil
+        newCount = 0
+        observedAt = ""
+        totalCost = nil
+        error = ""
+        pageError = ""
+        consumedCursors.removeAll()
     }
 
     @discardableResult
@@ -161,7 +180,8 @@ public final class RecordFeedStore {
             cursor = stalled ? nextCursor : page.next_cursor
             pageError = stalled ? "分页未返回后续记录，请重试" : ""
         } catch {
-            if epoch == capturedEpoch
+            if !Self.ignored(error)
+                && epoch == capturedEpoch
                 && pageRevision == capturedRev
                 && activeConnectionKey == capturedConnectionKey
                 && activeQuery == capturedQuery
@@ -169,6 +189,12 @@ public final class RecordFeedStore {
                 pageError = error.localizedDescription
             }
         }
+    }
+
+    /// The host refuses requests while the app is in the background; the next check after it returns
+    /// reads what was missed, and an error left here would stop that.
+    private static func ignored(_ error: Error) -> Bool {
+        (error as? RustBridgeError)?.ignored == true
     }
 
     private func loadHead(
@@ -194,17 +220,19 @@ public final class RecordFeedStore {
             if automatic && !autoRefreshAllowed { return true }
             pageRevision &+= 1
             consumedCursors.removeAll()
-            items = page.items.map(RecordTableRow.init)
-            cursor = page.next_cursor
+            // `@Observable` notifies for an equal value too, which would rebuild the whole table.
+            let rows = page.items.map(RecordTableRow.init)
+            if items != rows { items = rows }
+            if cursor != page.next_cursor { cursor = page.next_cursor }
             latestId = page.latest_id
             observedAt = page.observed_at
-            totalCost = page.summary?.actual_cost
-            newCount = 0
-            error = ""
-            pageError = ""
+            if totalCost != page.summary?.actual_cost { totalCost = page.summary?.actual_cost }
+            if newCount != 0 { newCount = 0 }
+            if !error.isEmpty { error = "" }
+            if !pageError.isEmpty { pageError = "" }
             return true
         } catch {
-            if !Task.isCancelled && epoch == capturedEpoch && activeConnectionKey == connectionKey && activeQuery == query {
+            if !Self.ignored(error) && !Task.isCancelled && epoch == capturedEpoch && activeConnectionKey == connectionKey && activeQuery == query {
                 self.error = error.localizedDescription
             }
             return false
@@ -225,8 +253,8 @@ public final class RecordFeedStore {
             guard !Task.isCancelled,
                   epoch == capturedEpoch && activeConnectionKey == connectionKey && activeQuery == query
             else { return false }
-            newCount = check.new_count
-            error = ""
+            if newCount != check.new_count { newCount = check.new_count }
+            if !error.isEmpty { error = "" }
             if check.new_count > 0 && autoRefreshAllowed && pageError.isEmpty {
                 return await loadHead(
                     capturedEpoch: capturedEpoch,
@@ -237,7 +265,7 @@ public final class RecordFeedStore {
             }
             return true
         } catch {
-            if !Task.isCancelled && epoch == capturedEpoch && activeConnectionKey == connectionKey && activeQuery == query {
+            if !Self.ignored(error) && !Task.isCancelled && epoch == capturedEpoch && activeConnectionKey == connectionKey && activeQuery == query {
                 self.error = error.localizedDescription
             }
             return false

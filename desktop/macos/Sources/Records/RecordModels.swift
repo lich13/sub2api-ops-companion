@@ -216,6 +216,7 @@ extension RecordColumnId {
     public static let timeColumnWidth: CGFloat = 88
     public static let columnSpacing: CGFloat = 5
     public static let cellPadding: CGFloat = 4
+    public static let userCellPadding: CGFloat = 6
 
     /// Minimum width of the horizontally scrolling pane: the time column plus `columns`.
     public static func dataWidth(columns: [RecordColumnSpec]) -> CGFloat {
