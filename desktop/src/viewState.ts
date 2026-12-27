@@ -20,7 +20,7 @@ export function getObservedSnapshot() {
   return latestObservedAt;
 }
 
-function deepSameJson(a: unknown, b: unknown): boolean {
+export function deepSameJson(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (a == null || b == null) return false;
   if (typeof a !== "object" || typeof b !== "object") return false;
@@ -74,6 +74,10 @@ function shareSnapshotAccounts(
   return allSameOrderAndRef ? prevAccounts : shared;
 }
 
+function keepSame<T>(prev: T, next: T): T {
+  return deepSameJson(prev, next) ? prev : next;
+}
+
 export function noteIncomingState(next: ViewState) {
   publishObservedAt(next.snapshot?.observed_at);
   syncServerCapabilities(
@@ -89,11 +93,10 @@ export function mergeIncomingState(
   prev: ViewState,
   next: ViewState,
 ): ViewState {
-  const sameConnection = connectionIdentity(prev) === connectionIdentity(next);
+  if (connectionIdentity(prev) !== connectionIdentity(next)) return next;
+  const preferences = keepSame(prev.preferences, next.preferences);
+  if (!prev.snapshot || !next.snapshot) return { ...next, preferences };
   if (
-    sameConnection &&
-    prev.snapshot &&
-    next.snapshot &&
     prev.snapshot_revision &&
     prev.snapshot_revision === next.snapshot_revision
   ) {
@@ -102,19 +105,19 @@ export function mergeIncomingState(
       { ...next, snapshot: null },
     )
       ? prev
-      : { ...next, snapshot: prev.snapshot };
+      : { ...next, preferences, snapshot: prev.snapshot };
   }
-  if (sameConnection && prev.snapshot && next.snapshot) {
-    const sharedAccounts = shareSnapshotAccounts(
-      prev.snapshot.accounts,
-      next.snapshot.accounts,
-    );
-    if (sharedAccounts !== next.snapshot.accounts) {
-      return {
-        ...next,
-        snapshot: { ...next.snapshot, accounts: sharedAccounts },
-      };
-    }
-  }
-  return next;
+  return {
+    ...next,
+    preferences,
+    snapshot: {
+      ...next.snapshot,
+      accounts: shareSnapshotAccounts(
+        prev.snapshot.accounts,
+        next.snapshot.accounts,
+      ),
+      groups: keepSame(prev.snapshot.groups, next.snapshot.groups),
+      recoveries: keepSame(prev.snapshot.recoveries, next.snapshot.recoveries),
+    },
+  };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw } from "lucide-react";
 import { api } from "./bridge";
 import { errorMessage } from "./bridgeError";
@@ -12,7 +12,7 @@ const labels: Record<string, string> = {
   protocol_mismatch: "管理接口响应不兼容",
   upstream_error: "上游服务异常",
 };
-export default function ConnectionStatusCard({
+export default memo(function ConnectionStatusCard({
   connectionKey,
 }: {
   connectionKey: string;
@@ -84,4 +84,4 @@ export default function ConnectionStatusCard({
       )}
     </section>
   );
-}
+});

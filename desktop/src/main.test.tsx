@@ -289,6 +289,27 @@ describe("main page surface ownership", () => {
         )!
         .click(),
     );
+    // Hidden, the page is left alone; shown again, it has the latest state.
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '.settlement-center [aria-label="返回账号"]',
+        )!
+        .click(),
+    );
+    await act(async () =>
+      push({ ...state(), settlement: true, online: false }),
+    );
+    expect(surface()?.textContent).not.toContain("当前离线");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          ".mobile-group-entry button:last-child",
+        )!
+        .click(),
+    );
+    expect(surface()?.textContent).toContain("当前离线");
+
     await act(async () => push(state()));
     expect(surface()).toBeNull();
     expect(entries()).toEqual(["分组管理", "优先级管理"]);
@@ -1127,7 +1148,7 @@ it("switches saved Sub2API instances, opens prefilled modal when credentials are
   ];
   vi.mocked(command).mockImplementation(
     async (...[name, args]: Parameters<typeof command>) => {
-      if (name === "get_state") return initial as never;
+      if (name === "get_state") return structuredClone(initial) as never;
       if (name === "connect") {
         const payload = args as {
           baseUrl: string;
@@ -1557,5 +1578,25 @@ describe("main account selection surface", () => {
     )!;
     expect(afterRerender).toBe(draftInput);
     expect(afterRerender.value).toBe("important-unsaved-draft");
+  });
+
+  it("lazyWithPreload shows a loading state only while the chunk is missing, and reads again after a failure", async () => {
+    const loader = vi
+      .fn<() => Promise<{ default: () => React.JSX.Element }>>()
+      .mockRejectedValueOnce(new Error("fixture chunk failure"))
+      .mockResolvedValue({ default: () => <p>页面内容</p> });
+    const Wrapped = lazyWithPreload(loader, () => <p>正在读取</p>);
+    await expect(Wrapped.preload()).rejects.toThrow("fixture chunk failure");
+
+    act(() => root.render(<Wrapped />));
+    expect(container.textContent).toBe("正在读取");
+    await act(async () => {});
+    expect(container.textContent).toBe("页面内容");
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    act(() => root.render(null));
+    act(() => root.render(<Wrapped />));
+    expect(container.textContent).toBe("页面内容");
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 });
