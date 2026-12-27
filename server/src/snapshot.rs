@@ -563,7 +563,7 @@ impl Runtime {
             match cached_groups {
                 Some(hit) => Ok(hit),
                 None => {
-                    let fetched = Arc::new(self.actions.queries.group_rows_fast(&rows, now).await?);
+                    let fetched = Arc::new(self.actions.queries.group_rows().await?);
                     let mut cache = self.snapshot.lock().await;
                     if self.cache_epoch.load(Ordering::Acquire) == epoch
                         && self.stats_epoch.load(Ordering::Acquire) == stats_epoch
