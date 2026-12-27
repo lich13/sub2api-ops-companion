@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use settlement::{config::Config, http::App, time};
+use settlement::{config::Config, http::App, store, time};
 use sqlx::Row;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -996,4 +996,52 @@ async fn differential_fingerprints_delete_vanished_buckets_and_idle_incremental_
     );
 
     close_app(&app).await;
+}
+
+/// What the ledger says of its last sync: the mode, and whether it failed since.
+async fn last_sync(app: &App) -> (String, bool) {
+    let mut db = app.service.store.conn().await.unwrap();
+    let mode = sqlx::query_scalar("SELECT mode FROM rust_sync_state")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    let error = store::meta(&mut db, "sync_error").await.unwrap();
+    (mode, !error.is_null())
+}
+
+#[tokio::test]
+async fn a_failed_first_sync_is_retried_in_full() {
+    let temporary = TempDir::new().unwrap();
+    let fixture = temporary.path().join("source.json");
+    let accounts = [account(900, None)];
+    let rows = [usage(1, 900, 101, "1", "2025-01-02T00:00:00+00:00")];
+    write_fixture(&fixture, 0, &accounts, &rows);
+    let app = new_app(&temporary, &fixture).await;
+    app.service.sync(true).await.unwrap();
+    sync_now(&app, false).await.unwrap();
+    assert_eq!(last_sync(&app).await, ("incremental".to_owned(), false));
+    close_app(&app).await;
+
+    std::fs::write(&fixture, "unavailable").unwrap();
+    let mut config = config(temporary.path(), fixture.clone());
+    config.background = true;
+    let service = settlement::start(config, None).await.unwrap();
+    let wait = async |expected: (&str, bool)| {
+        for _ in 0..400 {
+            if last_sync(&service.app).await == (expected.0.to_owned(), expected.1) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{expected:?} expected: {:?}", last_sync(&service.app).await);
+    };
+    wait(("incremental", true)).await;
+    write_fixture(&fixture, 1, &accounts, &rows);
+    // The job may still be on its way to the pause between two attempts.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(90)).await;
+    tokio::time::resume();
+    wait(("full", false)).await;
+    service.shutdown().await;
 }

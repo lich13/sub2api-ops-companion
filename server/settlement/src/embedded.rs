@@ -154,20 +154,8 @@ pub async fn start(config: Config, hooks: Option<Arc<dyn Hooks>>) -> Result<Embe
 }
 
 async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
-    if kind == "sync" {
-        // A full sync can take minutes; stopping it only rolls its transaction back.
-        tokio::select! {
-            _ = wait_stop(cancel.clone()) => return,
-            result = AssertUnwindSafe(app.service.sync(true)).catch_unwind() => {
-                if result.is_err() {
-                    tracing::error!(task = kind, status = "restarting");
-                }
-            }
-        }
-        if !app.config.background {
-            return;
-        }
-    }
+    // The first sync is a full one, and stays so until it succeeds.
+    let mut full = kind == "sync";
     let mut failures = 0;
     loop {
         if kind == "deletions" {
@@ -180,6 +168,11 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
         let began = std::time::Instant::now();
         let tick = AssertUnwindSafe(async {
             match kind {
+                // It can take minutes; stopping it only rolls its transaction back.
+                "sync" if full => tokio::select! {
+                    _ = wait_stop(cancel.clone()) => Ok(()),
+                    result = app.service.sync(true) => result,
+                },
                 "sync" => app.service.sync(false).await,
                 "accounts" => {
                     if app.service.inventory.refresh_background().await["error"].is_null() {
@@ -205,6 +198,12 @@ async fn run(kind: &'static str, app: App, cancel: watch::Receiver<bool>) {
             {
                 tracing::warn!(error = %err, "recover_deletions after panic failed");
             }
+        }
+        if kind == "sync" {
+            if !app.config.background {
+                break;
+            }
+            full &= !ok;
         }
         failures = if ok { 0 } else { (failures + 1).min(4) };
         tracing::debug!(
