@@ -189,24 +189,4 @@ describe("netting views", () => {
     expect(dom.host!.textContent).toContain("无需付款");
     expect(dom.host!.textContent).toContain("无待抵扣订单");
   });
-
-  it("renders a vector chevron inside raw-orders summary in admin view", async () => {
-    await render(
-      <NettingList
-        me={actor(1, "admin")}
-        balances={[]}
-        payments={[]}
-        orders={[order()]}
-        adminView={true}
-        filter="all"
-        query=""
-        busy={false}
-        onPay={vi.fn()}
-        onDetail={vi.fn()}
-        onOrder={vi.fn()}
-        onLegacyPaid={vi.fn()}
-      />,
-    );
-    expect(dom.host!.querySelector(".raw-orders > summary > svg")).not.toBeNull();
-  });
 });

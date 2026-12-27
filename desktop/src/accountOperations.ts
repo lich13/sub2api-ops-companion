@@ -148,7 +148,7 @@ export const hasOperationsSynced = () => operationsSynced;
 export function markOperationsSynced() {
   operationsSynced = true;
 }
-export type OperationBadgeSummary = {
+type OperationBadgeSummary = {
   readonly hasJobs: boolean;
   readonly pendingCount: number;
 };

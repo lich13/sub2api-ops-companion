@@ -1016,41 +1016,31 @@ function Workspace({
                 : undefined;
             return (
               <div className="recent-account" key={call.account_id}>
-                {
-                  <>
-                    <div className="compact-identity">
-                      <strong title={call.account_name}>
-                        {call.account_name}
-                        {a && (
-                          <>
-                            <DegradationBadge account={a} compact />
-                          </>
-                        )}
-                      </strong>
-                      {a && <MiniUsage account={a} />}
+                <div className="compact-identity">
+                  <strong title={call.account_name}>
+                    {call.account_name}
+                    {a && <DegradationBadge account={a} compact />}
+                  </strong>
+                  {a && <MiniUsage account={a} />}
+                </div>
+                <div className="compact-times">
+                  <div>
+                    <span>最近调用</span>
+                    <Time at={call.called_at} />
+                  </div>
+                  {a?.last_error_id ? (
+                    <button onClick={() => void openError(a.last_error_id!)}>
+                      <span>上次错误</span>
+                      <Time at={a.last_error_at} />
+                    </button>
+                  ) : (
+                    <div>
+                      <span>上次错误</span>
+                      <Time at={a?.last_error_at} />
                     </div>
-                    <div className="compact-times">
-                      <div>
-                        <span>最近调用</span>
-                        <Time at={call.called_at} />
-                      </div>
-                      {a?.last_error_id ? (
-                        <button
-                          onClick={() => void openError(a.last_error_id!)}
-                        >
-                          <span>上次错误</span>
-                          <Time at={a.last_error_at} />
-                        </button>
-                      ) : (
-                        <div>
-                          <span>上次错误</span>
-                          <Time at={a?.last_error_at} />
-                        </div>
-                      )}
-                    </div>
-                    {a && schedule(a)}
-                  </>
-                }
+                  )}
+                </div>
+                {a && schedule(a)}
               </div>
             );
           })}
@@ -1079,11 +1069,9 @@ function Workspace({
             >
               {stateLabel}
             </em>
-            {
-              <span className="event-model">
-                {e.requested_model || e.model || "未知模型"} ·{" "}
-              </span>
-            }
+            <span className="event-model">
+              {e.requested_model || e.model || "未知模型"} ·{" "}
+            </span>
             {e.provider_error_code || e.message || "查看错误详情"}
           </span>
         </div>
@@ -1116,18 +1104,16 @@ function Workspace({
         >
           <div className="instance-switcher-header">
             <span>Sub2API 实例 ({connections.length})</span>
-            {
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  navigatePage("settings");
-                }}
-              >
-                管理实例
-              </button>
-            }
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setSwitcherOpen(false);
+                navigatePage("settings");
+              }}
+            >
+              管理实例
+            </button>
           </div>
           <div className="instance-switcher-list">
             {connections.map((item) => {
@@ -2101,7 +2087,7 @@ function Workspace({
                 closeDetail();
               }}
             >
-              {<X size={19} />}
+              <X size={19} />
             </button>
           </header>
           {detailBusy ? (
