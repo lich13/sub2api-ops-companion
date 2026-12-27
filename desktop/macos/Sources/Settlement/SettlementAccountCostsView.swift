@@ -13,7 +13,6 @@ public struct SettlementAccountCostsView: View {
     @State private var filter = SettlementAccountCosts.Filter.all
     /// Cycle ids ticked for 批量结算. Only those still settleable count.
     @State private var ticked: Set<Int> = []
-    @State private var viewportWidth: CGFloat = 1000
 
     /// Shared reads this block shows; the page shell re-reads them while the block is visible.
     public nonisolated static let resources: Set<SettlementStore.Resource> = [.overview, .vendors, .accountState]
@@ -21,11 +20,6 @@ public struct SettlementAccountCostsView: View {
     /// Every column fits the default main window without scrolling.
     private let nameWidth: CGFloat = 204
     private let actionWidth: CGFloat = 244
-    /// 成本 / 垫付人 / 我的分摊 / 周期消费 / 上游 / 状态.
-    private let columnWidths: [CGFloat] = [82, 60, 100, 76, 112, 96]
-    private let columnSpacing = SettlementLayout.columnSpacing
-    /// Cell edge next to a column line.
-    private let cellInset: CGFloat = 10
 
     public init(store: AppStore, settlement: SettlementStore, active: Bool) {
         self.store = store
@@ -39,17 +33,15 @@ public struct SettlementAccountCostsView: View {
                 overview: settlement.overview,
                 state: settlement.accountState
             )
-            let groups = SettlementGroupRules.items(
+            let allGroups = SettlementGroupRules.items(vendors: settlement.vendors, accounts: accounts)
+            let allRows = SettlementAccountCosts.rows(accounts, query: "", filter: .all)
+            let groups = isFiltered ? SettlementGroupRules.items(
                 vendors: settlement.vendors, accounts: accounts, query: query, filter: filter
-            )
-            let rows = SettlementAccountCosts.rows(accounts, query: query, filter: filter)
+            ) : allGroups
+            let rows = isFiltered ? SettlementAccountCosts.rows(allRows, query: query, filter: filter) : allRows
             let selectable = Set(SettlementAccountCosts.selectable(groups: groups, rows: rows))
             // Hidden by the search or the filter, a ticked item stays ticked.
-            let selected = SettlementAccountCosts.selection(
-                ticked,
-                groups: SettlementGroupRules.items(vendors: settlement.vendors, accounts: accounts),
-                rows: SettlementAccountCosts.rows(accounts, query: "", filter: .all)
-            )
+            let selected = SettlementAccountCosts.selection(ticked, groups: allGroups, rows: allRows)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(alerts, id: \.self) { SettlementNotice($0, tone: .error) }
                 toolbar(selected: selected, selectable: selectable)
@@ -69,7 +61,6 @@ public struct SettlementAccountCostsView: View {
                     if groups.isEmpty || !isFiltered { emptyTable }
                 } else {
                     table(rows, selected: selected, selectable: selectable)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
                         .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
                 }
             }
@@ -136,62 +127,66 @@ public struct SettlementAccountCostsView: View {
 
     // MARK: - Table
 
-    private var middleWidth: CGFloat {
-        let content = columnWidths.reduce(0, +) + columnSpacing * CGFloat(columnWidths.count - 1) + cellInset * 2
-        return max(content, viewportWidth - nameWidth - actionWidth - 2)
-    }
-
-    /// Spare width goes to the columns, so the table never ends in a gap.
-    private func width(_ column: Int) -> CGFloat {
-        let content = columnWidths.reduce(0, +)
-        let spare = middleWidth - cellInset * 2 - columnSpacing * CGFloat(columnWidths.count - 1) - content
-        return columnWidths[column] + (spare * columnWidths[column] / content).rounded(.down)
-    }
-
-    private func table(_ rows: [SettlementAccount], selected: Set<Int>, selectable: Set<Int>) -> some View {
-        // The columns are separate stacks, so each row takes its height from the same function.
-        HStack(alignment: .top, spacing: 0) {
-            column(rows, selected, width: nameWidth, leading: SettlementLayout.rowInset) {
-                nameHeader(selected: selected, selectable: selectable)
-            } cell: {
-                nameCell($0, selected: selected)
-            }
-            Rectangle().fill(DS.line).frame(width: 1)
-            ScrollView(.horizontal, showsIndicators: false) {
-                column(rows, selected, width: middleWidth) { middleHeader } cell: { middleCells($0) }
-            }
-            .focusEffectDisabled()
-            Rectangle().fill(DS.line).frame(width: 1)
-            column(rows, selected, width: actionWidth, trailing: SettlementLayout.rowInset) {
-                header("操作", width: 60)
-                    .padding(.leading, SettlementLayout.actionTitleInset)
-            } cell: {
-                actionCell($0)
+    private func table(_ accounts: [SettlementAccount], selected: Set<Int>, selectable: Set<Int>) -> some View {
+        // The columns are separate stacks, so each row takes its height from the same value.
+        let rows = accounts.map { account in
+            SettlementAccountRow(
+                account: account,
+                height: SettlementAccountCosts.rowHeight(account),
+                selected: account.cycle.map { selected.contains($0.id) } ?? false
+            )
+        }
+        let syncError = settlement.overview?.sync_error
+        return GeometryReader { proxy in
+            let columns = SettlementAccountColumns(available: proxy.size.width - nameWidth - actionWidth - 2)
+            HStack(alignment: .top, spacing: 0) {
+                column(rows, width: nameWidth, leading: SettlementLayout.rowInset) {
+                    nameHeader(selected: selected, selectable: selectable)
+                } cell: { row in
+                    SettlementAccountNameCell(row: row) { toggle([$0]) }.equatable()
+                }
+                Rectangle().fill(DS.line).frame(width: 1)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    column(rows, width: columns.total) {
+                        middleHeader(columns)
+                    } cell: { row in
+                        SettlementAccountFigureCells(row: row, syncError: syncError, columns: columns).equatable()
+                    }
+                }
+                .focusEffectDisabled()
+                Rectangle().fill(DS.line).frame(width: 1)
+                column(rows, width: actionWidth, trailing: SettlementLayout.rowInset) {
+                    header("操作", width: 60)
+                        .padding(.leading, SettlementLayout.actionTitleInset)
+                } cell: { row in
+                    SettlementAccountActionCell(row: row, active: active, store: store, settlement: settlement)
+                        .equatable()
+                }
             }
         }
+        .frame(height: DS.tableHeaderHeight + rows.reduce(0) { $0 + 1 + $1.height })
     }
 
     private func column<Header: View, Cell: View>(
-        _ rows: [SettlementAccount],
-        _ selected: Set<Int>,
+        _ rows: [SettlementAccountRow],
         width: CGFloat,
-        leading: CGFloat? = nil,
-        trailing: CGFloat? = nil,
+        leading: CGFloat = SettlementAccountColumns.inset,
+        trailing: CGFloat = SettlementAccountColumns.inset,
         @ViewBuilder header: () -> Header,
-        cell: @escaping (SettlementAccount) -> Cell
+        cell: @escaping (SettlementAccountRow) -> Cell
     ) -> some View {
-        let insets = EdgeInsets(top: 0, leading: leading ?? cellInset, bottom: 0, trailing: trailing ?? cellInset)
+        let insets = EdgeInsets(top: 0, leading: leading, bottom: 0, trailing: trailing)
         return VStack(spacing: 0) {
             header()
                 .padding(insets)
                 .frame(width: width, height: DS.tableHeaderHeight, alignment: .leading)
                 .background(DS.surfaceSubtle)
-            ForEach(rows) { account in
+            ForEach(rows) { row in
                 Rectangle().fill(DS.hairline).frame(height: 1)
-                cell(account)
+                cell(row)
                     .padding(insets)
-                    .frame(width: width, height: SettlementAccountCosts.rowHeight(account), alignment: .leading)
-                    .background(account.cycle.map { selected.contains($0.id) } == true ? DS.accentBg : DS.surface)
+                    .frame(width: width, height: row.height, alignment: .leading)
+                    .background(row.selected ? DS.accentBg : DS.surface)
             }
         }
         .frame(width: width)
@@ -219,23 +214,68 @@ public struct SettlementAccountCostsView: View {
         }
     }
 
-    private var middleHeader: some View {
-        HStack(spacing: columnSpacing) {
-            header("成本", width: width(0), alignment: .trailing)
-            header("垫付人", width: width(1))
-            header("我的分摊", width: width(2), alignment: .trailing)
-            header("周期消费", width: width(3), alignment: .trailing)
-            header("上游", width: width(4))
-            header("状态", width: width(5))
+    private func middleHeader(_ columns: SettlementAccountColumns) -> some View {
+        HStack(spacing: SettlementLayout.columnSpacing) {
+            header("成本", width: columns.cost, alignment: .trailing)
+            header("垫付人", width: columns.creditor)
+            header("我的分摊", width: columns.own, alignment: .trailing)
+            header("周期消费", width: columns.consumption, alignment: .trailing)
+            header("上游", width: columns.upstream)
+            header("状态", width: columns.status)
         }
     }
+}
 
-    private func nameCell(_ account: SettlementAccount, selected: Set<Int>) -> some View {
+/// One account of the table, with what its three cells share.
+struct SettlementAccountRow: Equatable, Identifiable, Sendable {
+    let account: SettlementAccount
+    let height: CGFloat
+    let selected: Bool
+
+    var id: Int { account.id }
+}
+
+/// Widths of the figure columns. Spare width goes to them, so the table never ends in a gap.
+struct SettlementAccountColumns: Equatable, Sendable {
+    /// Cell edge next to a column line.
+    static let inset: CGFloat = 10
+    /// 成本 / 垫付人 / 我的分摊 / 周期消费 / 上游 / 状态.
+    private static let base: [CGFloat] = [82, 60, 100, 76, 112, 96]
+
+    let total: CGFloat
+    private let widths: [CGFloat]
+
+    init(available: CGFloat) {
+        let content = Self.base.reduce(0, +)
+        let edges = Self.inset * 2 + SettlementLayout.columnSpacing * CGFloat(Self.base.count - 1)
+        total = max(content + edges, available)
+        let spare = total - edges - content
+        widths = Self.base.map { $0 + (spare * $0 / content).rounded(.down) }
+    }
+
+    var cost: CGFloat { widths[0] }
+    var creditor: CGFloat { widths[1] }
+    var own: CGFloat { widths[2] }
+    var consumption: CGFloat { widths[3] }
+    var upstream: CGFloat { widths[4] }
+    var status: CGFloat { widths[5] }
+}
+
+// The cells compare only what they show, so a read or a tick redraws the rows it changed.
+
+private struct SettlementAccountNameCell: View, Equatable {
+    let row: SettlementAccountRow
+    let toggle: (Int) -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.row == b.row }
+
+    var body: some View {
+        let account = row.account
         HStack(spacing: 8) {
             SwiftUI.Group {
                 if SettlementAccountCosts.isSettleable(account), let cycle = account.cycle {
-                    LinearCheckbox(isChecked: selected.contains(cycle.id), accessibilityTitle: "选择 \(account.name)") {
-                        toggle([cycle.id])
+                    LinearCheckbox(isChecked: row.selected, accessibilityTitle: "选择 \(account.name)") {
+                        toggle(cycle.id)
                     }
                 } else {
                     DS.clear.frame(height: 1)
@@ -258,42 +298,53 @@ public struct SettlementAccountCostsView: View {
             .font(DS.fontPriorityMeta)
         }
     }
+}
 
-    private func middleCells(_ account: SettlementAccount) -> some View {
+private struct SettlementAccountFigureCells: View, Equatable {
+    let row: SettlementAccountRow
+    let syncError: String?
+    let columns: SettlementAccountColumns
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.row == b.row && a.syncError == b.syncError && a.columns == b.columns
+    }
+
+    var body: some View {
+        let account = row.account
         let usable = account.kind == "paid" && account.cycle != nil
-        return HStack(spacing: columnSpacing) {
+        let upstream = SettlementAccountCosts.upstream(account)
+        HStack(spacing: SettlementLayout.columnSpacing) {
             cell(
                 SettlementAccountCosts.costText(account),
                 detail: usable && account.cycle?.cost_kind == "estimated" ? "待重新配置" : nil,
                 warning: true,
-                width: width(0),
+                width: columns.cost,
                 trailing: true
             )
-            cell(usable ? account.creditor_name ?? SettlementFormat.placeholder : SettlementFormat.placeholder, width: width(1))
             cell(
-                SettlementAccountCosts.ownAmount(account, syncError: settlement.overview?.sync_error),
+                usable ? account.creditor_name ?? SettlementFormat.placeholder : SettlementFormat.placeholder,
+                width: columns.creditor
+            )
+            cell(
+                SettlementAccountCosts.ownAmount(account, syncError: syncError),
                 detail: SettlementAccountCosts.ownDetail(account),
-                width: width(2),
+                width: columns.own,
                 trailing: true
             )
             cell(
                 usable ? SettlementFormat.consumption(account.total_consumption) : SettlementFormat.placeholder,
                 detail: usable ? account.record_count.map { "\($0) 条" } : nil,
-                width: width(3),
+                width: columns.consumption,
                 trailing: true
             )
-            upstreamCell(SettlementAccountCosts.upstream(account))
+            cell(
+                upstream?.title ?? SettlementFormat.placeholder,
+                detail: upstream?.detail,
+                warning: upstream?.warning ?? false,
+                width: columns.upstream
+            )
             statusCell(SettlementAccountCosts.status(account), detail: account.data_error ?? account.start_warning)
         }
-    }
-
-    private func upstreamCell(_ upstream: SettlementAccountCosts.Upstream?) -> some View {
-        cell(
-            upstream?.title ?? SettlementFormat.placeholder,
-            detail: upstream?.detail,
-            warning: upstream?.warning ?? false,
-            width: width(4)
-        )
     }
 
     private func cell(
@@ -330,14 +381,24 @@ public struct SettlementAccountCostsView: View {
         )
         .lineLimit(3)
         .help(detail ?? status.label)
-        .frame(width: width(5), alignment: .leading)
+        .frame(width: columns.status, alignment: .leading)
     }
+}
 
-    private func actionCell(_ account: SettlementAccount) -> some View {
+private struct SettlementAccountActionCell: View, Equatable {
+    let row: SettlementAccountRow
+    let active: Bool
+    let store: AppStore
+    let settlement: SettlementStore
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.row == b.row && a.active == b.active }
+
+    var body: some View {
+        let account = row.account
         let actions = SettlementAccountCosts.actions(account)
-        return HStack(spacing: SettlementLayout.actionSpacing) {
+        HStack(spacing: SettlementLayout.actionSpacing) {
             if actions.confirmStart, let cycle = account.cycle {
-                action("确认起点", account) {
+                action("确认起点") {
                     SettlementCycleDialogs.presentStart(
                         cycle: cycle,
                         startLower: account.start_lower,
@@ -347,13 +408,13 @@ public struct SettlementAccountCostsView: View {
                 }
             }
             if actions.upgrade {
-                action("升级付费", account) { edit(account) }
+                action("升级付费") { edit() }
             }
             if let configure = actions.configure {
-                action(configure, account) { edit(account) }
+                action(configure) { edit() }
             }
             if actions.settle, let cycle = account.cycle {
-                action("结算", account, prominent: true) {
+                action("结算", prominent: true) {
                     SettlementCycleDialogs.presentSettle(cycleIds: [cycle.id], store: store, settlement: settlement)
                 }
             }
@@ -372,7 +433,8 @@ public struct SettlementAccountCostsView: View {
         }
     }
 
-    private func edit(_ account: SettlementAccount) {
+    private func edit() {
+        let account = row.account
         SettlementCycleDialogs.presentCycleForm(
             accountId: account.id,
             cycle: SettlementAccountCosts.isOpen(account) ? account.cycle : nil,
@@ -381,16 +443,11 @@ public struct SettlementAccountCostsView: View {
         )
     }
 
-    private func action(
-        _ title: String,
-        _ account: SettlementAccount,
-        prominent: Bool = false,
-        _ run: @escaping () -> Void
-    ) -> some View {
+    private func action(_ title: String, prominent: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(title, action: run)
             .buttonStyle(LinearButtonStyle(variant: prominent ? .secondary : .ghost, compact: true))
             .disabled(!active)
-            .accessibilityLabel("\(account.name) \(title)")
+            .accessibilityLabel("\(row.account.name) \(title)")
     }
 }
 

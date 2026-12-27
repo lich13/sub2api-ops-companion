@@ -453,20 +453,21 @@ final class SettlementSettleModel {
         self.settlement = settlement
         auto = SettlementAutoPreview(api: settlement.api, debounce: debounce)
         end = ""
-        end = scope.defaultEnd(now: now)
+        end = scope(settlement.cyclesById).defaultEnd(now: now)
         auto.onResult = { [weak self] in
             guard let self else { return }
-            self.syncPanels(self.scope)
+            self.syncPanels(self.scope(self.settlement.cyclesById))
         }
     }
 
     // MARK: - Derived
 
-    var scope: SettlementSettleScope {
+    /// `known` is `settlement.cyclesById`, which merges every loaded cycle: read it once and pass it on.
+    func scope(_ known: [Int: SettlementCycle]) -> SettlementSettleScope {
         SettlementSettleScope.build(
             requested: requestedIds,
             vendors: settlement.vendors,
-            cycles: settlement.cyclesById,
+            cycles: known,
             preview: auto.lastPreview,
             name: settlement.accountName
         )
@@ -476,8 +477,7 @@ final class SettlementSettleModel {
     var cutoff: String? { try? SettlementFormat.isoFromInput(end) }
 
     /// What the preview depends on. The view calls `sync()` whenever this changes.
-    var request: SettlementAutoPreview.Request {
-        let known = settlement.cyclesById
+    func request(_ known: [Int: SettlementCycle]) -> SettlementAutoPreview.Request {
         let periods = settlement.vendors.flatMap(\.periods)
         let ids = SettlementSettleScope.expand(requestedIds, periods: periods)
         let idSet = Set(ids)
@@ -492,8 +492,6 @@ final class SettlementSettleModel {
                 + expenses.map(\.expense.version)
         )
     }
-
-    var itemCount: Int { request.ids.count + expenseIds.count }
 
     var hasBillDraft: Bool {
         cycleBills.values.contains { $0.hasDraft } || groupBills.values.contains { $0.hasDraft }
@@ -539,8 +537,9 @@ final class SettlementSettleModel {
 
     /// Starts or updates the preview and the panels for the current input and shared data.
     func sync() {
-        auto.update(request)
-        syncPanels(scope)
+        let known = settlement.cyclesById
+        auto.update(request(known))
+        syncPanels(scope(known))
     }
 
     /// After a start or a bill was confirmed inside the dialog: the figures are calculated again
@@ -548,10 +547,10 @@ final class SettlementSettleModel {
     func panelConfirmed() {
         pendingBody = nil
         error = ""
-        let next = request
-        auto.update(next)
+        let known = settlement.cyclesById
+        auto.update(request(known))
         auto.refresh()
-        syncPanels(scope)
+        syncPanels(scope(known))
     }
 
     func close() {
@@ -564,9 +563,12 @@ final class SettlementSettleModel {
             uniquingKeysWith: { _, last in last }
         )
         let cutoff = cutoff
+        let independent = scope.independent
+        let independentIds = Set(independent.map(\.id))
+        let groupIds = Set(scope.groups.map(\.id))
 
-        var bills = cycleBills.filter { id, _ in scope.independent.contains { $0.id == id } }
-        for cycle in scope.independent {
+        var bills = cycleBills.filter { independentIds.contains($0.key) }
+        for cycle in independent {
             let end = cycle.end ?? cutoff
             if let model = bills[cycle.id] {
                 model.sync(cycle: cycle, calculation: calculations[cycle.id], end: end)
@@ -578,7 +580,7 @@ final class SettlementSettleModel {
         }
         if bills.keys != cycleBills.keys { cycleBills = bills }
 
-        var groups = groupBills.filter { id, _ in scope.groups.contains { $0.id == id } }
+        var groups = groupBills.filter { groupIds.contains($0.key) }
         for period in scope.groups {
             let members = scope.members(of: period.id)
             let end = period.end ?? members.compactMap(\.end).first ?? cutoff
@@ -593,7 +595,7 @@ final class SettlementSettleModel {
         if groups.keys != groupBills.keys { groupBills = groups }
 
         var open: [Int: SettlementStartModel] = [:]
-        for cycle in scope.independent {
+        for cycle in independent {
             guard !cycle.isStartConfirmed, let calculation = calculations[cycle.id],
                   ["date_estimate", "minute_estimate"].contains(calculation.start_mode ?? "")
             else { continue }
@@ -644,7 +646,7 @@ final class SettlementSettleModel {
             auto.refresh()
             return nil
         }
-        let plan = SettlementSettlePlan(scope: scope, choices: choices)
+        let plan = SettlementSettlePlan(scope: scope(settlement.cyclesById), choices: choices)
         if let message = plan.validationError {
             error = message
             return nil

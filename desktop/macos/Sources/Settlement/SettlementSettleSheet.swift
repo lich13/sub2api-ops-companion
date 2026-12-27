@@ -29,10 +29,11 @@ struct SettlementSettleSheet: View {
     private var locked: Bool { model.busy || !store.state.online }
 
     var body: some View {
-        let scope = model.scope
+        let known = settlement.cyclesById
+        let scope = model.scope(known)
         ZStack {
             SettlementSheet(
-                title: "结算预览 · \(model.itemCount) 项",
+                title: "结算预览 · \(scope.ids.count + model.expenseIds.count) 项",
                 width: 760,
                 maxHeight: 600,
                 busy: model.busy || model.panelBusy,
@@ -84,7 +85,7 @@ struct SettlementSettleSheet: View {
                 )
             }
         }
-        .onChange(of: model.request, initial: true) { model.sync() }
+        .onChange(of: model.request(known), initial: true) { model.sync() }
         .onDisappear { model.close() }
     }
 
