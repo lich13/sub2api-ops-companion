@@ -1183,23 +1183,5 @@
     "oauth_recovery_test_model_id": "gpt-5.6-luna",
     "oauth_usage_refresh_concurrency": 4
   },
-  "legacy_assertions_passed": [
-    "tests.test_recovery_config030.RecoveryConfig030Tests.test_explicit_empty_lists_remain_empty_and_survive_settings_reload",
-    "tests.test_recovery_config030.RecoveryConfig030Tests.test_invalid_account_ids_cannot_change_recovery_selection",
-    "tests.test_recovery_config030.RecoveryConfig030Tests.test_oauth_lists_are_exposed_and_partial_old_client_save_preserves_them",
-    "tests.test_recovery_config030.RecoveryConfig030Tests.test_overlapping_modes_reject_the_entire_save_without_mutating_state",
-    "tests.test_recovery_config030.RecoveryConfig030Tests.test_recovery_modes_can_be_switched_in_one_atomic_save",
-    "tests.test_recovery_config030.RecoveryMigration030Tests.test_existing_empty_or_selected_lists_gain_a_seen_baseline_without_selection_changes",
-    "tests.test_recovery_config030.RecoveryMigration030Tests.test_failed_legacy_inventory_read_does_not_mark_migration_complete",
-    "tests.test_recovery_config030.RecoveryMigration030Tests.test_legacy_accounts_migrate_and_first_new_account_is_auto_selected",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_concurrent_reconcile_and_partial_save_preserve_all_fields_without_inventory_fetch",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_corrupt_or_deleted_existing_config_stops_reconcile_without_replacing_it",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_failed_selection_write_preserves_both_lists_seen_watermark_and_runtime_settings",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_first_new_eligible_account_is_added_once_but_removal_and_reappearance_are_sticky",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_moving_account_to_model_mode_is_not_reversed_by_inventory_reconcile",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_old_revision_cannot_overwrite_a_new_automatic_account_and_partial_save_keeps_it",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_restart_keeps_seen_watermark_and_does_not_reselect_old_account",
-    "tests.test_recovery_selection034.RecoverySelection034Tests.test_upgrade_records_seen_baseline_without_adding_to_explicit_selection"
-  ],
   "reference_sha": "6be7c291ed38dcc337cb88f693639040a3463899"
 }

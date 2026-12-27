@@ -79,7 +79,7 @@ fn global_detection_model_has_its_own_default() {
     assert_eq!(settings.oauth["model_detection_model_id"], "gpt-6-luna");
     assert_eq!(
         settings.oauth["oauth_recovery_test_model_id"],
-        crate::model_verdict::DEFAULT_TEST_MODEL
+        crate::model_verdict::LEGACY_DEGRADED_MODEL
     );
     assert_ne!(
         settings.oauth["model_detection_model_id"],
@@ -1532,12 +1532,12 @@ fn use_compatible_bank(h: &Harness) {
     fs::create_dir_all(root.join(&revision)).unwrap();
     let bundled = crate::lm_detector::manifest();
     let mut files = json!({});
-    for name in [
-        "unified_bank.json",
-        "shared_detector.bin",
-        "tokenizer_bank.json",
+    for (name, file) in [
+        ("unified_bank.json", "unified_bank.compact.json"),
+        ("shared_detector.bin", "shared_detector.bin"),
+        ("tokenizer_bank.json", "tokenizer_bank.json"),
     ] {
-        fs::copy(source.join(name), root.join(&revision).join(name)).unwrap();
+        fs::copy(source.join(file), root.join(&revision).join(file)).unwrap();
         files[name] = bundled["files"][format!("data/{name}")].clone();
     }
     let manifest =
@@ -2050,6 +2050,38 @@ async fn seed_credit(h: &Harness) -> (i64, Value) {
         .unwrap()
         .is_object());
     (id, row)
+}
+
+#[tokio::test]
+async fn exhaustion_is_read_ahead_for_automatic_use_or_a_task_under_way() {
+    let h = Harness::new().await;
+    let (id, row) = seed_credit(&h).await;
+    let credits = &h.runtime.monitor.credits;
+    let state = h.runtime.monitor.store.shared_snapshot().unwrap();
+    for (enabled, task, read) in [
+        (true, Value::Null, true),
+        (false, Value::Null, false),
+        (false, json!({"stage":"testing","policy_version":1}), true),
+        (false, json!({"stage":"finished","policy_version":1}), false),
+        (false, json!({"stage":"manual","source":"manual"}), false),
+    ] {
+        h.runtime
+            .config
+            .oauth
+            .transaction(|raw| {
+                raw["oauth_auto_reset_credit_enabled"] = enabled.into();
+                Ok(())
+            })
+            .unwrap();
+        let mut state = Value::clone(&state);
+        state["scheduler"][id.to_string()]["auto_reset_credit"] = task.clone();
+        let evidence = credits
+            .depletion_batch_for(&[&row], h.now(), &state)
+            .await
+            .unwrap();
+        assert_eq!(evidence.contains_key(&id), read, "{enabled} {task}");
+    }
+    h.close().await;
 }
 
 async fn credit_cycle(h: &Harness, id: i64) {

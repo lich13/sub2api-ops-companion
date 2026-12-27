@@ -443,7 +443,7 @@ impl CapacityAlerts {
         Ok((mem.cursor, seen_ids))
     }
     fn collect_polled(&self, rows: &[Value], advance: bool, at: DateTime<Utc>) -> Result<()> {
-        let has_match = {
+        {
             let (rev, state) = self.store.shared_snapshot_versioned()?;
             let disk_cursor = integer(&state["cursor"]).unwrap_or(0);
             let mut guard = self.cursor_mem.lock().unwrap_or_else(|e| e.into_inner());
@@ -503,9 +503,7 @@ impl CapacityAlerts {
                 });
                 return Ok(());
             }
-            true
-        };
-        debug_assert!(has_match);
+        }
         let mem_snapshot = self
             .cursor_mem
             .lock()
@@ -1044,7 +1042,7 @@ impl CapacityAlerts {
             grouped.entry(id).or_default().push(row);
         }
         let projected = slow_projection(&previous, &grouped, &accounts, at);
-        if projected["slow_ttft"] == previous["slow_ttft"]
+        if slow_flags(&projected["slow_ttft"]) == slow_flags(&previous["slow_ttft"])
             && projected["alerts"].as_array().unwrap().is_empty()
         {
             *self.slow_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(SlowPollCache {
@@ -1087,6 +1085,23 @@ impl CapacityAlerts {
         }
         Ok(())
     }
+}
+
+/// What a poll has to save. The newest sample moves with every call and is
+/// saved along with a change of these: until then the saved one is where the
+/// samples that allow another alert begin.
+fn slow_flags(states: &Value) -> BTreeMap<&str, (bool, bool)> {
+    states
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, state)| {
+            (
+                id.as_str(),
+                (state["active"] == true, state["alerted"] == true),
+            )
+        })
+        .collect()
 }
 
 fn slow_projection(

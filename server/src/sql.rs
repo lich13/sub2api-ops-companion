@@ -410,43 +410,23 @@ pub(crate) fn errors_list_sql(
     Some(Cow::Borrowed(sql.as_str()))
 }
 
-pub(crate) const DESKTOP_GROUP_RECENT_SQL: &str = r####"
+/// Every group with the last call of its three members that called last. A
+/// group without one keeps a row of its own.
+pub(crate) const DESKTOP_GROUP_SQL: &str = r####"
 SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,
- a.name AS account_name,u.model,u.upstream_model,u.created_at AS called_at
+ u.account_name,u.model,u.upstream_model,u.created_at AS called_at
 FROM groups g LEFT JOIN LATERAL (
- SELECT latest.* FROM (
-   SELECT DISTINCT ON (l.account_id) l.id,l.account_id,l.model,l.upstream_model,l.created_at
-   FROM usage_logs l JOIN accounts live ON live.id=l.account_id AND live.deleted_at IS NULL
-   WHERE l.group_id=g.id
-     AND l.created_at >= $1
-     AND EXISTS (
-       SELECT 1 FROM account_groups current_membership
-       WHERE current_membership.group_id=g.id
-         AND current_membership.account_id=l.account_id
-     )
-   ORDER BY l.account_id,l.created_at DESC,l.id DESC
- ) latest ORDER BY created_at DESC,id DESC LIMIT 3
-) u ON true LEFT JOIN accounts a ON a.id=u.account_id
+ SELECT latest.*,live.name AS account_name
+ FROM account_groups member JOIN accounts live ON live.id=member.account_id AND live.deleted_at IS NULL
+ JOIN LATERAL (
+   SELECT l.id,l.account_id,l.model,l.upstream_model,l.created_at FROM usage_logs l
+   WHERE l.account_id=member.account_id AND l.group_id=g.id
+   ORDER BY l.created_at DESC,l.id DESC LIMIT 1
+ ) latest ON true
+ WHERE member.group_id=g.id
+ ORDER BY latest.created_at DESC,latest.id DESC LIMIT 3
+) u ON true
 WHERE g.deleted_at IS NULL ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
-"####;
-
-pub(crate) const DESKTOP_GROUP_FALLBACK_SQL: &str = r####"
-SELECT g.id,g.name,g.platform,g.sort_order,u.id AS log_id,u.account_id,
- a.name AS account_name,u.model,u.upstream_model,u.created_at AS called_at
-FROM groups g LEFT JOIN LATERAL (
- SELECT latest.* FROM (
-   SELECT DISTINCT ON (l.account_id) l.id,l.account_id,l.model,l.upstream_model,l.created_at
-   FROM usage_logs l JOIN accounts live ON live.id=l.account_id AND live.deleted_at IS NULL
-   WHERE l.group_id=g.id
-     AND EXISTS (
-       SELECT 1 FROM account_groups current_membership
-       WHERE current_membership.group_id=g.id
-         AND current_membership.account_id=l.account_id
-     )
-   ORDER BY l.account_id,l.created_at DESC,l.id DESC
- ) latest ORDER BY created_at DESC,id DESC LIMIT 3
-) u ON true LEFT JOIN accounts a ON a.id=u.account_id
-WHERE g.deleted_at IS NULL AND g.id = ANY($1) ORDER BY g.sort_order,g.id,u.created_at DESC,u.id DESC
 "####;
 
 pub(crate) const DESKTOP_GROUP_WATERMARK_SQL: &str = r####"

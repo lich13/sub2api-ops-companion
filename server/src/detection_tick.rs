@@ -529,8 +529,7 @@ impl Detection {
                 .actions
                 .model_allowed(row, &self.effective_model(value, row)?)
                 .await?;
-            let ready = self.bank_ready(value).await;
-            if !allowed || !ready {
+            if !allowed || !self.bank_ready(value).await {
                 self.candidate_rechecks
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

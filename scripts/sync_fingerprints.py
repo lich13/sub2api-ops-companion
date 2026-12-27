@@ -42,6 +42,19 @@ DATA = {
     "tokenizer_bank.json": 2 * 1024 * 1024,
 }
 
+# What of upstream's bank the SDK reads, in the order of `CompactBank` in
+# lm_detector.rs, whose bytes these are: a server test holds them to it.
+COMPACT_BANK = "unified_bank.compact.json"
+COMPACT_MODEL = ("id", "display_name", "family", "family_name", "response_count")
+
+
+def compact(bank):
+    """What is kept of upstream's bank in place of the file, which is far larger."""
+    models = [{field: model[field] for field in COMPACT_MODEL} for model in bank["models"]]
+    return json.dumps(
+        {"built_at": bank["built_at"], "models": models}, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+
 
 def scored(path):
     """Whether a file of upstream's decides how a reply is scored: `scored`
@@ -75,7 +88,7 @@ def dependencies(manifest):
 
 
 def identity(raw):
-    """What the manifest records of a file of upstream's kept as it is."""
+    """What the manifest records of a file of upstream's."""
     return {
         "sha256": hashlib.sha256(raw).hexdigest(),
         "git_blob": hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest(),
@@ -190,20 +203,29 @@ kept = [
     if path.is_file() and SDK + path.relative_to(VENDOR / "src").as_posix() not in {**previous, **files}
 ]
 
-# The data as upstream has it: the build checks each file against the
-# manifest and embeds what the scorer reads of it.
+# The data as upstream has it, but for the bank, of which only what the SDK
+# reads is kept: the manifest records both, and the build checks the files
+# against it. This is the last check of upstream's own bank.
 data = {name: read(new, f"data/{name}") for name in DATA}
+identities = {f"data/{name}": identity(raw) for name, raw in data.items()}
 for name, limit in DATA.items():
     if len(data[name]) > limit:
         sys.exit(f"upstream's {name} is {len(data[name])} bytes, over the loader's {limit}")
-    output[RESOURCES / name] = data[name]
+    listed = run("git", "rev-parse", f"{new}:data/{name}", cwd=clone).stdout.decode().strip()
+    if identities[f"data/{name}"]["git_blob"] != listed:
+        sys.exit(f"{name} is not the file upstream's tree lists")
 bank = json.loads(data["unified_bank.json"])
+compact_bank = compact(bank)
+output[RESOURCES / COMPACT_BANK] = compact_bank
+for name in ("shared_detector.bin", "tokenizer_bank.json"):
+    output[RESOURCES / name] = data[name]
 models = bank["models"]
 if not 0 < len(models) <= 256:
     sys.exit(f"upstream's bank lists {len(models)} models, which the loader refuses")
 upstream_cargo = read(new, "sdk/rust/Cargo.toml").decode()
 sdk = package_version(upstream_cargo)
 license = read(new, "LICENSE")
+identities["data/unified_bank.json"]["compact_sha256"] = hashlib.sha256(compact_bank).hexdigest()
 output[RESOURCES / "manifest.json"] = (
     json.dumps(
         {
@@ -214,10 +236,7 @@ output[RESOURCES / "manifest.json"] = (
             "algorithm": algorithm,
             "built_at": bank["built_at"],
             "models": [{"id": model["id"], "name": model["display_name"]} for model in models],
-            "files": {
-                "LICENSE": identity(license),
-                **{f"data/{name}": identity(raw) for name, raw in data.items()},
-            },
+            "files": {"LICENSE": identity(license), **identities},
         },
         ensure_ascii=False,
         indent=2,

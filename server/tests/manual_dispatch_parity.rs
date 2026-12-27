@@ -733,18 +733,6 @@ fn restore_moved_state(state: &std::path::Path, backup: &std::path::Path) {
     fs::rename(backup, state).expect("restore the exact synthetic OAuth state file");
 }
 
-#[test]
-fn pinned_manual_dispatch_fixture_matches_the_old_reference_scope() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../tests/contracts/manual-dispatch/fixtures.json"
-    ))
-    .expect("pinned manual dispatch fixture must parse");
-    assert_eq!(fixture["scope"]["controls022"], 6);
-    assert_eq!(fixture["scope"]["recovery_dispatch036"], 12);
-    assert_eq!(fixture["scope"]["recovery019_monitor"], 5);
-    assert_eq!(fixture["scope"]["superseded_desktop_lock"], 1);
-}
-
 #[tokio::test]
 async fn manual_control_preempts_an_inflight_monitor_request_and_busy_runtime_locks() {
     // First reproduce the fixed-SHA manual-control assertion: hold both

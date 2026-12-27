@@ -9,8 +9,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::{cmp::Ordering, sync::LazyLock};
 
-pub use sub2ops_protocol::dto::LEGACY_DEGRADED_MODEL as LEGACY_TARGET;
-pub const DEFAULT_TEST_MODEL: &str = LEGACY_TARGET;
+pub use sub2ops_protocol::dto::LEGACY_DEGRADED_MODEL;
 
 pub(crate) fn valid_report(report: &Value) -> bool {
     integer(&report["used_outputs"]).is_some_and(|used| used >= 1)
@@ -135,7 +134,7 @@ pub(crate) fn compare_models(requested: &str, predicted: &str) -> Option<bool> {
     if a != b {
         return Some(b < a);
     }
-    if a == 3 && predicted == LEGACY_TARGET {
+    if a == 3 && predicted == LEGACY_DEGRADED_MODEL {
         return Some(true);
     }
     if a == 2 {
@@ -188,7 +187,9 @@ pub(crate) fn relaxed(value: &Value) -> bool {
 }
 
 pub(crate) fn target(value: &Value) -> &str {
-    value["degraded_model_id"].as_str().unwrap_or(LEGACY_TARGET)
+    value["degraded_model_id"]
+        .as_str()
+        .unwrap_or(LEGACY_DEGRADED_MODEL)
 }
 
 pub(crate) fn validate(value: &Value) -> Result<()> {
@@ -213,11 +214,13 @@ pub(crate) fn matches(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-pub(crate) fn lm_contains(bank: &crate::lm_detector::Snapshot, value: &Value) -> bool {
+/// Whether the models of a bank, by id and name, include the one a control
+/// takes for degraded.
+pub(crate) fn lm_contains(models: &Value, value: &Value) -> bool {
     let target = target(value);
-    bank.detector.models().iter().any(|model| {
-        !model.display_name.contains('/')
-            && (matches(&model.id, target) || matches(&model.display_name, target))
+    models.as_array().into_iter().flatten().any(|model| {
+        let (id, name) = (string(&model["id"]), string(&model["name"]));
+        !name.contains('/') && (matches(id, target) || matches(name, target))
     })
 }
 
@@ -549,7 +552,7 @@ mod tests {
         for report in [
             Value::Null,
             json!({}),
-            json!({"used_outputs":0,"prediction":LEGACY_TARGET}),
+            json!({"used_outputs":0,"prediction":LEGACY_DEGRADED_MODEL}),
             json!({"used_outputs":1,"prediction":" \t"}),
             json!({"used_outputs":1,"prediction":42}),
             json!({"used_outputs":1,"prediction":"gpt-6-sol","decision":"unscorable"}),
@@ -572,7 +575,7 @@ mod tests {
             example
                 .lines()
                 .find_map(|line| line.strip_prefix("OAUTH_RECOVERY_TEST_MODEL_ID=")),
-            Some(DEFAULT_TEST_MODEL)
+            Some(LEGACY_DEGRADED_MODEL)
         );
         assert_eq!(crate::model_detection::defaults()["model_id"], "gpt-6-luna");
     }

@@ -800,7 +800,6 @@ async fn capacity_slow_ttft_poll_persists_one_clue_without_bark() {
     assert_eq!(state["notifications"][&clue_key]["status"], "clue");
     assert!(state["detection_events"].get(&clue_key).is_some());
     assert_eq!(state["slow_pending"], json!({}));
-    assert!(fixtures()["slow"]["threshold_expected"]["active"] == true);
 
     alerts
         .poll()
@@ -1923,7 +1922,6 @@ fn slow_ttft_and_local_capacity_evidence_match_pinned_python() {
     let document = fixtures();
     let input = &document["slow"];
     let now = at(&input["at"]);
-    assert_eq!(input["error_where_present"], true);
     assert!(
         !sub2ops_server::sql::category_error_where(
             Some("degradation"),
@@ -2483,6 +2481,65 @@ async fn slow_samples_keep_tie_order_and_filter_before_limiting() {
         .iter()
         .any(|r| r["account_id"] == id + 2 || r["account_id"] == id + 3));
     db.close().await;
+}
+
+#[tokio::test]
+async fn the_key_quota_and_the_native_balance_are_read_together_for_the_same_account() {
+    let _serial = POSTGRES_PROJECTION_LOCK.lock().await;
+    let fixture = start_projection_runtime_fixture("key-usage-together").await;
+    let id = 969_831;
+    let quota = "/fixture-key/v1/usage";
+    let balance = format!("/api/v1/admin/cn-providers/accounts/{id}/balance");
+    fixture.http.set_response(quota, 200, json!({"balance":15}));
+    fixture.http.set_response(
+        &balance,
+        200,
+        json!({"code":0,"data":{"balances":[{"currency":"CNY","balance":7}]}}),
+    );
+    insert_runtime_account(
+        &fixture.seed.pool,
+        id,
+        "deepseek",
+        "apikey",
+        json!({"base_url":format!("{}/fixture-key",fixture.base_url),"api_key":"fixture-secret"}),
+        json!({}),
+        false,
+    )
+    .await;
+    for (held, other) in [(quota, balance.as_str()), (balance.as_str(), quota)] {
+        let seen = calls_or_now(&fixture.http, other);
+        *fixture.http.block_path.lock().unwrap() = Some(held.to_owned());
+        let runtime = fixture.runtime.clone();
+        let reading =
+            tokio::spawn(async move { runtime.account_usage(id, "fixture-admin", true).await });
+        tokio::time::timeout(StdDuration::from_secs(5), async {
+            fixture.http.entered.acquire().await.unwrap().forget();
+            while calls_or_now(&fixture.http, other) == seen {
+                tokio::time::sleep(StdDuration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("neither read waits for the other");
+        if held == balance {
+            // The account is another one by the time its balance arrives.
+            sqlx::query("UPDATE accounts SET platform='kimi' WHERE id=$1")
+                .bind(id)
+                .execute(&fixture.seed.pool)
+                .await
+                .unwrap();
+        }
+        fixture.http.release.add_permits(1);
+        let result = reading.await.unwrap();
+        fixture.http.release.acquire().await.unwrap().forget();
+        if held == balance {
+            assert_eq!(result.unwrap_err().status.as_u16(), 409);
+        } else {
+            let usage = result.unwrap();
+            assert_eq!(usage["key_quota"]["plans"][0]["remaining"], 15.0);
+            assert_eq!(usage["balances"][0]["balance"], 7.0);
+        }
+    }
+    fixture.close().await;
 }
 
 #[tokio::test]

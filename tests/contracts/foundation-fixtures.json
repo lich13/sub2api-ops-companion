@@ -159,7 +159,6 @@
   "persistence": {
     "atomic_write_failure": {
       "marker_after": "synthetic-preserved",
-      "reference_exception": "IsADirectoryError",
       "target_is_directory": true,
       "temporary_artifacts_after": []
     },
@@ -313,15 +312,5 @@
       "platform": "openai",
       "type": "oauth"
     }
-  },
-  "version_vector_ids": [
-    "account_template_version_from_operation_version",
-    "account_versions_parent_child_identity",
-    "config_revision_unicode_null_number_datetime",
-    "desktop_account_dto_version_group_order_invariance",
-    "operation_digest_unicode_null_number_datetime",
-    "operation_versions_full_synthetic_account",
-    "operation_versions_group_order_invariance",
-    "operation_versions_model_config_sensitivity"
-  ]
+  }
 }

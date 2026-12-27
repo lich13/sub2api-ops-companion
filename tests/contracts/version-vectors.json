@@ -1,50 +1,7 @@
 {
-  "canonical_json_strategies": [
-    {
-      "id": "operation_versions.digest",
-      "json_dumps": {
-        "default": "str",
-        "ensure_ascii": false,
-        "separators": "Python default",
-        "sort_keys": true
-      },
-      "source": "app/operation_versions.py#digest"
-    },
-    {
-      "id": "config_service.revision",
-      "json_dumps": {
-        "default": "str",
-        "ensure_ascii": true,
-        "separators": "Python default",
-        "sort_keys": true
-      },
-      "source": "app/config_service.py#revision"
-    },
-    {
-      "id": "desktop_api.account_dto.version",
-      "json_dumps": {
-        "default": "str",
-        "ensure_ascii": true,
-        "input_shape": "ordered list",
-        "separators": "Python default",
-        "sort_keys": false
-      },
-      "source": "app/desktop_api.py#account_dto.value.version"
-    }
-  ],
   "purpose": "合成基线向量；供 Rust 端逐项复现 Python 版本、配置和模型目录哈希。",
   "reference_sha": "6be7c291ed38dcc337cb88f693639040a3463899",
   "schema_version": 1,
-  "typed_values": {
-    "datetime": {
-      "encoding": {
-        "$type": "datetime",
-        "python_str": "Python str(datetime)",
-        "value": "ISO-8601"
-      },
-      "note": "仅脚本计算时解码为 datetime；Rust 对 default=str 的向量需产生 python_str 字段中的文本。"
-    }
-  },
   "vectors": [
     {
       "expected_version": "db0cced5e29dc5ece8cebd63689d4a6d5f6ec08ab7a8a4c78177d55084a463e3",
@@ -92,14 +49,9 @@
           "value": "2031-04-05T06:07:08"
         },
         "type": "oauth"
-      },
-      "source": "app/account_templates.py#account_version"
+      }
     },
     {
-      "assertions": [
-        "direct and extra parent IDs produce equal stable scheduling versions",
-        "direct parent_account_id remains part of operation identity and account template version"
-      ],
       "cases": {
         "child_direct_parent_id": {
           "concurrency": 4,
@@ -241,15 +193,9 @@
         "parent_account_template_version": "adb68f6d1e6e63cfa6616ecadad6bd5df7c4480cade9f230d44d26ff981d422e",
         "parent_priority_version": "2be9b4ce5c4b47cc0fc244586989b67c81bfb02e2fa5a5f759bb46bd39576941"
       },
-      "id": "account_versions_parent_child_identity",
-      "source": "app/operation_versions.py#versions; app/account_templates.py#account_version"
+      "id": "account_versions_parent_child_identity"
     },
     {
-      "assertions": [
-        "sort_keys=true",
-        "ensure_ascii uses Python default true",
-        "datetime uses Python str(value)"
-      ],
       "expected_revision": "c15c155c57b4f859b7602e0ab970de6d4ff9f28e6d18b9521f9c6dd8a8acffa1",
       "id": "config_revision_unicode_null_number_datetime",
       "input": {
@@ -262,14 +208,9 @@
           "value": "2031-04-05T06:07:08+00:00"
         },
         "说明": "OAuth 配置-雪"
-      },
-      "source": "app/config_service.py#revision"
+      }
     },
     {
-      "assertions": [
-        "group IDs are sorted before hashing",
-        "datetime uses Python str(value) via default=str"
-      ],
       "cases": {
         "group_ids_3_9": {
           "group_ids": [
@@ -308,14 +249,9 @@
         "group_ids_3_9": "1146776760515e513e97dfc6ab71ebd933f56ec6ce5703d7f7e0a39189346e24",
         "group_ids_9_3": "1146776760515e513e97dfc6ab71ebd933f56ec6ce5703d7f7e0a39189346e24"
       },
-      "id": "desktop_account_dto_version_group_order_invariance",
-      "source": "app/desktop_api.py#account_dto.value.version"
+      "id": "desktop_account_dto_version_group_order_invariance"
     },
     {
-      "assertions": [
-        "Unicode is UTF-8 JSON text",
-        "datetime uses Python str(value) via default=str"
-      ],
       "expected_sha256": "db60644dda162f4e3aee28e59a0808605afaced4739db692075fd35cc864a535",
       "id": "operation_digest_unicode_null_number_datetime",
       "input": {
@@ -328,8 +264,7 @@
           "value": "2031-04-05T06:07:08+00:00"
         },
         "文字": "模型-雪"
-      },
-      "source": "app/operation_versions.py#digest"
+      }
     },
     {
       "expected_versions": {
@@ -393,13 +328,9 @@
           "value": "2031-04-05T06:07:08"
         },
         "type": "oauth"
-      },
-      "source": "app/operation_versions.py#versions; approved 0.1.55 removes ownership from schedulable/delete"
+      }
     },
     {
-      "assertions": [
-        "all field versions are equal after group_ids permutation"
-      ],
       "cases": {
         "a": {
           "concurrency": 4,
@@ -526,16 +457,9 @@
           "usage": "65ee7ee228cb39f7de07656e895d19db08cad9e3a1ce053dba6d2a6a1937e36d"
         }
       },
-      "id": "operation_versions_group_order_invariance",
-      "source": "app/operation_versions.py#versions; approved 0.1.55 removes ownership from schedulable/delete"
+      "id": "operation_versions_group_order_invariance"
     },
     {
-      "assertions": [
-        "model_mapping_version and credential_settings_version invalidate the version",
-        "model mapping is hashed when model_mapping_version is absent",
-        "passthrough settings invalidate the version",
-        "model_catalog_version alone does not invalidate model_config"
-      ],
       "cases": {
         "baseline": {
           "concurrency": 4,
@@ -855,8 +779,7 @@
         "mapping_without_version_changed": "cab3abd9fb4a33e96e0762da7f3943cf57f3dfd5bf4bc6e4813029743c5ac48f",
         "passthrough_changed": "bf4fcc40415953bd7e30802b3920999b8c41d67ecddd26c5db67c77ed4b9164c"
       },
-      "id": "operation_versions_model_config_sensitivity",
-      "source": "app/operation_versions.py#versions[model_config]"
+      "id": "operation_versions_model_config_sensitivity"
     }
   ]
 }

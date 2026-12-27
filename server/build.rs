@@ -3,8 +3,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{env, fs, io::Write, path::PathBuf};
 
-include!("src/lm_compact_bank.rs");
-
 fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(raw).expect("gzip write");
@@ -15,38 +13,33 @@ fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let root = PathBuf::from("resources/lm-detector");
     println!("cargo:rerun-if-changed=resources/lm-detector/manifest.json");
-    println!("cargo:rerun-if-changed=src/lm_compact_bank.rs");
     let manifest: Value =
         serde_json::from_slice(&fs::read(root.join("manifest.json")).expect("LM manifest"))
             .expect("valid LM manifest");
-    let mut compact_bank_bytes = Vec::new();
     let mut lm_built_at = String::new();
     let mut lm_tokenizer_built_at = String::new();
-    for name in [
-        "unified_bank.json",
-        "shared_detector.bin",
-        "tokenizer_bank.json",
+    for (name, source, checksum) in [
+        // Upstream's bank is kept as the fields the scorer reads of it; the
+        // manifest has the hashes of both.
+        (
+            "unified_bank.compact.json",
+            "unified_bank.json",
+            "compact_sha256",
+        ),
+        ("shared_detector.bin", "shared_detector.bin", "sha256"),
+        ("tokenizer_bank.json", "tokenizer_bank.json", "sha256"),
     ] {
         println!("cargo:rerun-if-changed=resources/lm-detector/{name}");
         let bytes = fs::read(root.join(name)).expect("LM source data");
-        let expected = &manifest["files"][format!("data/{name}")];
         assert_eq!(
-            expected["bytes"].as_u64(),
-            Some(bytes.len() as u64),
-            "{name} size"
-        );
-        assert_eq!(
-            expected["sha256"].as_str(),
+            manifest["files"][format!("data/{source}")][checksum].as_str(),
             Some(format!("{:x}", Sha256::digest(&bytes)).as_str()),
             "{name} checksum"
         );
+        fs::write(output.join(format!("{name}.gz")), gzip_bytes(&bytes)).expect("LM gzip output");
         match name {
-            "unified_bank.json" => {
-                // These are exactly the fields consumed by the offline SDK's Bank/BankModel.
-                // Keep the original file and its hashes as the public source identity.
-                compact_bank_bytes = compact_unified_bank_bytes(&bytes).expect("LM reference bank");
-                let parsed: Value =
-                    serde_json::from_slice(&compact_bank_bytes).expect("LM compact bank JSON");
+            "unified_bank.compact.json" => {
+                let parsed: Value = serde_json::from_slice(&bytes).expect("LM compact bank JSON");
                 lm_built_at = parsed["built_at"].as_str().expect("LM built_at").to_owned();
                 // What the manifest says of the data is what the data says of itself.
                 assert_eq!(
@@ -66,32 +59,16 @@ fn main() {
                     "LM manifest models"
                 );
             }
-            "shared_detector.bin" => {
-                fs::write(output.join("shared_detector.bin.gz"), gzip_bytes(&bytes))
-                    .expect("shared_detector.bin.gz output");
-            }
             "tokenizer_bank.json" => {
                 let parsed: Value = serde_json::from_slice(&bytes).expect("LM tokenizer_bank.json");
                 lm_tokenizer_built_at = parsed["generated_at"]
                     .as_str()
                     .expect("LM tokenizer generated_at")
                     .to_owned();
-                fs::write(output.join("tokenizer_bank.json.gz"), gzip_bytes(&bytes))
-                    .expect("tokenizer_bank.json.gz output");
             }
-            _ => unreachable!(),
+            _ => {}
         }
     }
-    fs::write(
-        output.join("lm-detector-bank.sha256"),
-        format!("{:x}", Sha256::digest(&compact_bank_bytes)),
-    )
-    .expect("LM metadata checksum");
-    fs::write(
-        output.join("lm-detector-bank.json.gz"),
-        gzip_bytes(&compact_bank_bytes),
-    )
-    .expect("LM metadata gzip output");
     fs::write(
         output.join("lm-detector-meta.rs"),
         format!(

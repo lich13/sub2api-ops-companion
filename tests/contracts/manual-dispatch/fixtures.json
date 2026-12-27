@@ -1,12 +1,6 @@
 {
   "reference_sha": "6be7c291ed38dcc337cb88f693639040a3463899",
   "reference_time": "2031-04-05T06:07:08+00:00",
-  "scope": {
-    "controls022": 6,
-    "recovery_dispatch036": 12,
-    "recovery019_monitor": 5,
-    "superseded_desktop_lock": 1
-  },
   "manual_generation": {
     "row": {
       "id": 98100001,

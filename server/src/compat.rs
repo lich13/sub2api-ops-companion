@@ -213,33 +213,6 @@ fn digest_py(write_fn: impl FnOnce(&mut HashWriter)) -> String {
     format!("{:x}", writer.0.finalize())
 }
 
-#[cfg(test)]
-fn digest_pair(first: &Value, second: &Value) -> String {
-    use std::io::Write;
-    digest_py(|out| {
-        out.write_all(b"[").unwrap();
-        write_py_json(out, first, false, false);
-        out.write_all(b", ").unwrap();
-        write_py_json(out, second, false, false);
-        out.write_all(b"]").unwrap();
-    })
-}
-
-#[cfg(test)]
-fn digest_slice(items: &[&Value], ascii: bool) -> String {
-    use std::io::Write;
-    digest_py(|out| {
-        out.write_all(b"[").unwrap();
-        for (idx, item) in items.iter().enumerate() {
-            if idx > 0 {
-                out.write_all(b", ").unwrap();
-            }
-            write_py_json(out, item, ascii, false);
-        }
-        out.write_all(b"]").unwrap();
-    })
-}
-
 pub fn py_json(value: &Value, ascii: bool, compact: bool) -> String {
     let mut out = Vec::with_capacity(128);
     write_py_json(&mut out, value, ascii, compact);
@@ -302,12 +275,10 @@ fn digest_raw_pair(first_bytes: &[u8], write_second: impl FnOnce(&mut HashWriter
     })
 }
 
-pub fn operation_versions(row: &Value) -> Value {
-    use std::io::Write;
-    let extra = &row["extra"];
-    let mut identity_bytes = Vec::with_capacity(192);
+fn identity_bytes(row: &Value) -> Vec<u8> {
+    let mut out = Vec::with_capacity(192);
     write_sorted_picked(
-        &mut identity_bytes,
+        &mut out,
         &[
             ("credential_version", &row["credential_version"]),
             ("id", &row["id"]),
@@ -318,6 +289,27 @@ pub fn operation_versions(row: &Value) -> Value {
         ],
         false,
     );
+    out
+}
+
+fn template_version(identity_bytes: &[u8], row: &Value) -> String {
+    use std::io::Write;
+    let mapping = if truthy(&row["model_mapping_version"]) {
+        &row["model_mapping_version"]
+    } else {
+        &row["credential_version"]
+    };
+    digest_raw_pair(identity_bytes, |out| {
+        out.write_all(b"[").unwrap();
+        write_py_json(out, mapping, false, false);
+        out.write_all(b"]").unwrap();
+    })
+}
+
+pub fn operation_versions(row: &Value) -> Value {
+    use std::io::Write;
+    let extra = &row["extra"];
+    let identity_bytes = identity_bytes(row);
     let mut groups_bytes = Vec::with_capacity(32);
     write_sorted_group_refs(&mut groups_bytes, row, false);
 
@@ -333,12 +325,6 @@ pub fn operation_versions(row: &Value) -> Value {
         ],
         false,
     );
-
-    let mapping = if truthy(&row["model_mapping_version"]) {
-        &row["model_mapping_version"]
-    } else {
-        &row["credential_version"]
-    };
 
     let mut result = Map::with_capacity(15);
     result.insert(
@@ -416,12 +402,7 @@ pub fn operation_versions(row: &Value) -> Value {
     result.insert("model_test".to_owned(), test_digest.into());
     result.insert(
         "account_template".to_owned(),
-        digest_raw_pair(&identity_bytes, |out| {
-            out.write_all(b"[").unwrap();
-            write_py_json(out, mapping, false, false);
-            out.write_all(b"]").unwrap();
-        })
-        .into(),
+        template_version(&identity_bytes, row).into(),
     );
 
     let parent_id = if truthy(&row["parent_account_id"]) {
@@ -548,30 +529,7 @@ pub(crate) fn priority_identity(row: &Value) -> String {
 }
 
 pub fn account_template_version(row: &Value) -> String {
-    use std::io::Write;
-    let mut identity_bytes = Vec::with_capacity(192);
-    write_sorted_picked(
-        &mut identity_bytes,
-        &[
-            ("credential_version", &row["credential_version"]),
-            ("id", &row["id"]),
-            ("parent_account_id", &row["parent_account_id"]),
-            ("platform", &row["platform"]),
-            ("proxy_id", &row["proxy_id"]),
-            ("type", &row["type"]),
-        ],
-        false,
-    );
-    let mapping = if truthy(&row["model_mapping_version"]) {
-        &row["model_mapping_version"]
-    } else {
-        &row["credential_version"]
-    };
-    digest_raw_pair(&identity_bytes, |out| {
-        out.write_all(b"[").unwrap();
-        write_py_json(out, mapping, false, false);
-        out.write_all(b"]").unwrap();
-    })
+    template_version(&identity_bytes(row), row)
 }
 
 pub fn account_version(row: &Value) -> String {
@@ -719,7 +677,7 @@ mod tests {
                 ("model_test", &test_val),
                 ("account_template", &tpl_val),
             ] {
-                expected.insert(k.to_owned(), digest_pair(&identity, v).into());
+                expected.insert(k.to_owned(), digest(&json!([identity, v])).into());
             }
             let mut stable = pick(row, &["id", "platform", "type", "parent_account_id"]);
             if !truthy(&stable["parent_account_id"]) {
@@ -730,12 +688,12 @@ mod tests {
                 let fb = if f == "priority" { &zero } else { &Value::Null };
                 expected.insert(
                     f.to_owned(),
-                    digest_pair(&stable, row.get(f).unwrap_or(fb)).into(),
+                    digest(&json!([stable, row.get(f).unwrap_or(fb)])).into(),
                 );
             }
             expected.insert(
                 "proxy".to_owned(),
-                digest_pair(&stable, &row["proxy_id"]).into(),
+                digest(&json!([stable, row["proxy_id"]])).into(),
             );
             let guard = json!([
                 stable.clone(),
@@ -747,30 +705,30 @@ mod tests {
                 .into_iter()
                 .find(|v| truthy(v))
                 .unwrap_or(&empty_obj);
-            expected.insert("model_config".to_owned(), digest_pair(&guard, mm).into());
+            expected.insert(
+                "model_config".to_owned(),
+                digest(&json!([guard, mm])).into(),
+            );
             expected.insert(
                 "sync_models".to_owned(),
-                digest_slice(&[&identity, &guard, &row["model_sync_project"]], false).into(),
+                digest(&json!([identity, guard, row["model_sync_project"]])).into(),
             );
             assert_eq!(operation_versions(row), Value::Object(expected));
             assert_eq!(
                 priority_version(row),
-                digest_pair(&stable, row.get("priority").unwrap_or(&zero))
+                digest(&json!([stable, row.get("priority").unwrap_or(&zero)]))
             );
             assert_eq!(
                 account_version(row),
-                digest_slice(
-                    &[
-                        &row["id"],
-                        &row["platform"],
-                        &row["type"],
-                        &row["schedulable"],
-                        &row["updated_at"],
-                        &row["priority"],
-                        &groups,
-                    ],
-                    true,
-                )
+                config_revision(&json!([
+                    row["id"],
+                    row["platform"],
+                    row["type"],
+                    row["schedulable"],
+                    row["updated_at"],
+                    row["priority"],
+                    groups,
+                ]))
             );
         }
     }

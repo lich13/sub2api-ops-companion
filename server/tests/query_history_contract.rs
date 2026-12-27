@@ -254,6 +254,150 @@ fn id_list(value: &Value) -> Vec<i64> {
 }
 
 #[tokio::test]
+async fn groups_keep_the_last_call_of_the_three_members_that_called_last() {
+    let seed = pool("query-history-group-seed").await;
+    let now = Utc.with_ymd_and_hms(2026, 10, 8, 3, 0, 0).unwrap();
+    let ago = |hours: i64| now - Duration::hours(hours);
+    let (busy, shared, idle, empty, removed) = (97_101, 97_102, 97_103, 97_104, 97_105);
+    for (id, order, deleted) in [
+        (busy, 2, false),
+        (shared, 1, false),
+        (idle, 3, false),
+        (empty, 3, false),
+        (removed, 0, true),
+    ] {
+        sqlx::query(
+            "INSERT INTO groups (id,name,platform,sort_order,deleted_at) VALUES ($1,$2,'openai',$3,$4)",
+        )
+        .bind(id)
+        .bind(format!("fixture-group-{id}"))
+        .bind(order)
+        .bind(deleted.then_some(now))
+        .execute(&seed)
+        .await
+        .unwrap();
+    }
+    // Four that called through `busy`, one that left it since, one that is
+    // deleted and one that never called.
+    let accounts = [97_201, 97_202, 97_203, 97_204, 97_205, 97_206, 97_207_i64];
+    for id in accounts {
+        sqlx::query(
+            "INSERT INTO accounts (id,name,platform,type,deleted_at) VALUES ($1,$2,'openai','oauth',$3)",
+        )
+        .bind(id)
+        .bind(format!("fixture-member-{id}"))
+        .bind((id == 97_206).then_some(now))
+        .execute(&seed)
+        .await
+        .unwrap();
+    }
+    let members = [
+        (busy, vec![97_201, 97_202, 97_203, 97_204, 97_206, 97_207]),
+        (shared, vec![97_201, 97_202, 97_207]),
+        (idle, vec![97_207]),
+        (removed, vec![97_201_i64]),
+    ];
+    for (group, accounts) in &members {
+        for account in accounts {
+            sqlx::query("INSERT INTO account_groups (account_id,group_id) VALUES ($1,$2)")
+                .bind(account)
+                .bind(group)
+                .execute(&seed)
+                .await
+                .unwrap();
+        }
+    }
+    for (id, group, account, at) in [
+        (97_301, busy, 97_201, ago(9)),
+        (97_302, busy, 97_201, ago(2)),
+        // The same time: the higher ID called last.
+        (97_303, busy, 97_202, ago(1)),
+        (97_304, busy, 97_203, ago(1)),
+        (97_305, busy, 97_204, ago(3)),
+        (97_306, busy, 97_205, ago(0)),
+        (97_307, busy, 97_206, ago(0)),
+        // In another group, and longer ago than thirty days.
+        (97_308, shared, 97_201, ago(24 * 90)),
+        (97_309, shared, 97_202, ago(24 * 40)),
+        (97_310, removed, 97_201, ago(0)),
+    ] {
+        sqlx::query(
+            "INSERT INTO usage_logs (id,account_id,group_id,request_id,model,requested_model, \
+              upstream_model,request_type,actual_cost,created_at) \
+             VALUES ($1,$2,$3,$4,$5,$5,'fixture-upstream-model',1,0,$6)",
+        )
+        .bind(id)
+        .bind(account)
+        .bind(group)
+        .bind(format!("fixture-group-request-{id}"))
+        .bind(format!("fixture-model-{id}"))
+        .bind(at)
+        .execute(&seed)
+        .await
+        .unwrap();
+    }
+    seed.close().await;
+
+    let queries = Queries {
+        db: Database::open(&database_url("query-history-groups"))
+            .await
+            .unwrap(),
+        oauth: OAuthState::new(contract_dir().join("groups-state.json")),
+    };
+    let memberships = accounts
+        .iter()
+        .map(|id| {
+            let groups = members
+                .iter()
+                .filter(|(_, accounts)| accounts.contains(id))
+                .map(|(group, _)| *group)
+                .collect::<Vec<i64>>();
+            json!({"id":id,"group_ids":groups})
+        })
+        .collect::<Vec<_>>();
+    let groups = queries.groups(&memberships).await.unwrap();
+    let recent = groups
+        .iter()
+        .filter(|group| (busy..=removed).contains(&group["id"].as_i64().unwrap()))
+        .map(|group| {
+            assert_eq!(group["name"], format!("fixture-group-{}", group["id"]));
+            let recent = group["recent_accounts"].as_array().unwrap();
+            for key in ["log_id", "account_id", "called_at"] {
+                assert_eq!(
+                    group[key],
+                    *recent.first().map_or(&Value::Null, |v| &v[key])
+                );
+            }
+            for call in recent {
+                assert_eq!(
+                    call["account_name"],
+                    format!("fixture-member-{}", call["account_id"])
+                );
+                assert_eq!(call["model"], format!("fixture-model-{}", call["log_id"]));
+                assert_eq!(call["upstream_model"], "fixture-upstream-model");
+            }
+            (
+                group["id"].as_i64().unwrap(),
+                recent
+                    .iter()
+                    .map(|call| call["log_id"].as_i64().unwrap())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        recent,
+        [
+            (shared, vec![97_309, 97_308]),
+            (busy, vec![97_304, 97_303, 97_302]),
+            (idle, vec![]),
+            (empty, vec![]),
+        ]
+    );
+    queries.db.close().await;
+}
+
+#[tokio::test]
 async fn event_pagination_matches_pinned_python_across_category_account_pages() {
     let fixed = contract();
     let oracle = reference_pages();

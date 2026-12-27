@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     model_target,
     model_tests::{ModelTests, ACTIVE},
-    model_verdict::{classify, scored_as_upstream},
+    model_verdict::{classify, scored_as_upstream, LEGACY_DEGRADED_MODEL},
     oauth_monitor::Monitor,
     store::Store,
 };
@@ -15,11 +15,10 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub use crate::model_verdict::LEGACY_TARGET as TARGET;
 pub fn defaults() -> Value {
     json!({
         "enabled":false, "interval_minutes":15, "model_id":crate::settings::DEFAULT_DETECTION_MODEL, "model_override":null,
-        "verdict_mode":"strict", "degraded_model_id":TARGET,
+        "verdict_mode":"strict", "degraded_model_id":LEGACY_DEGRADED_MODEL,
         "generation":0, "next_at":null, "status":"disabled", "reason":"",
         "job_id":null, "hold":false,
         "schedule_mode":"smart", "min_interval_minutes":5,
@@ -238,9 +237,9 @@ impl Detection {
             .or_else(|| parse_datetime(&value["candidate_recheck_at"]))
     }
     pub(crate) async fn bank_ready(&self, control: &Value) -> bool {
-        self.tests.lm_bank.active().await.is_ok_and(|bank| {
+        self.tests.lm_bank.models().await.is_ok_and(|models| {
             !crate::model_verdict::relaxed(control)
-                || crate::model_verdict::lm_contains(&bank, control)
+                || crate::model_verdict::lm_contains(&models, control)
         })
     }
     pub fn audit(&self, event: &str, value: Value) {
@@ -688,8 +687,7 @@ impl Detection {
         let count = self.monitor.config.current()?["model_detection_platforms"]
             [string(&row["platform"])]["sample_count"]
             .clone();
-        let ready = self.bank_ready(&value).await;
-        if !allowed || !ready {
+        if !allowed || !self.bank_ready(&value).await {
             let reason = if !allowed {
                 "所选模型不在当前账号上游模型目录中"
             } else {

@@ -398,6 +398,21 @@ impl OperationStore {
             |before, after| validate_store_incremental(before, after, pruned.get(), None),
         )
     }
+    /// The account in the result of a job is read once, when the job has
+    /// just finished. After five minutes it leaves with the next write.
+    fn drop_read_accounts(data: &mut Value, now: chrono::DateTime<chrono::Utc>) {
+        let before = crate::compat::datetime(now - chrono::Duration::minutes(5));
+        for (_, job) in data["jobs"].as_object_mut().into_iter().flatten() {
+            if !PENDING.contains(&string(&job["status"]))
+                && !repeat_open(job)
+                && string(&job["updated_at"]) < before.as_str()
+            {
+                if let Some(result) = job.get_mut("result").and_then(Value::as_object_mut) {
+                    result.shift_remove("account");
+                }
+            }
+        }
+    }
     fn prune_terminal_jobs(data: &mut Value) -> bool {
         let Some(jobs) = data["jobs"].as_object() else {
             return false;
@@ -779,6 +794,15 @@ impl Operations {
         }
         out
     }
+    /// A job as the lists show it: only a read of the job itself answers with
+    /// the account in its result.
+    fn listed(&self, job: &Value) -> Value {
+        let mut out = self.public(job, false, 0);
+        if let Some(result) = out["result"].as_object_mut() {
+            result.shift_remove("account");
+        }
+        out
+    }
     pub fn model_view(job: &Value) -> Value {
         json!({
             "id": job["id"],
@@ -912,7 +936,7 @@ impl Operations {
                 .as_array()
                 .ok_or_else(|| Error::new(503, "操作状态无法读取"))?
                 .iter()
-                .map(|j| self.public(&data["jobs"][string(j)], false, 0))
+                .map(|j| self.listed(&data["jobs"][string(j)]))
                 .collect();
             return Ok(
                 json!({"batch_id":bid,"pending":items.iter().filter(|v|PENDING.contains(&string(&v["status"]))).count(),"items":items}),
@@ -939,7 +963,7 @@ impl Operations {
         let mut items: Vec<_> = pending
             .into_iter()
             .chain(recent)
-            .map(|job| self.public(job, false, 0))
+            .map(|job| self.listed(job))
             .collect();
         items.extend(
             self.backend
@@ -989,7 +1013,8 @@ impl Operations {
         let (updated, applied) = self.store.0.transaction_diff_validated(
             |data| {
                 OperationStore::normalize(data);
-                let at = crate::compat::datetime(self.backend.now());
+                let now = self.backend.now();
+                let at = crate::compat::datetime(now);
                 let mut updated = Vec::with_capacity(changes.len());
                 let mut applied = BTreeSet::new();
                 let mut touched_ref = touched.borrow_mut();
@@ -1033,6 +1058,9 @@ impl Operations {
                     updated.push(job.clone());
                 }
                 drop(touched_ref);
+                if !applied.is_empty() {
+                    OperationStore::drop_read_accounts(data, now);
+                }
                 if became_terminal.get() {
                     pruned.set(OperationStore::prune_terminal_jobs(data));
                 }

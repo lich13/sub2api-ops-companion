@@ -1077,6 +1077,69 @@ async fn batch_acceptance_is_idempotent_conflicts_are_rejected_and_dispatch_is_d
 }
 
 #[tokio::test]
+async fn the_account_of_a_finished_job_leaves_with_a_write_after_five_minutes() {
+    let mut harness = Harness::new().await;
+    let ids = harness.seed_accounts(2, json!({})).await;
+    let request = harness
+        .batch_request(
+            &ids,
+            "test",
+            json!({"confirmed":true}),
+            "fixture-account-result-batch-0001",
+        )
+        .await;
+    let accepted = harness
+        .operations
+        .submit_batch_test(&request, ADMIN_KEY, false)
+        .await
+        .unwrap();
+    let batch = accepted["batch_id"].as_str().unwrap().to_owned();
+    harness.operations.tick().await.unwrap();
+    let settled = harness.wait_batch_settled(&batch).await;
+    let jobs = settled["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let finished = *harness.backend.now.lock().unwrap();
+    let result = json!({"success":true,"account":{"id":ids[0],"name":"fixture account"}});
+    harness
+        .operations
+        .update(&jobs[0], json!({"result":result}))
+        .unwrap();
+    let account = |jid: &str| harness.operations.get(jid, 0).unwrap()["result"]["account"].clone();
+    for list in [
+        harness.operations.listing(None).unwrap(),
+        harness.operations.listing(Some(&batch)).unwrap(),
+    ] {
+        let item = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == jobs[0].as_str())
+            .unwrap();
+        assert_eq!(item["result"], json!({"success":true}));
+    }
+
+    *harness.backend.now.lock().unwrap() = finished + chrono::Duration::minutes(5);
+    harness.operations.update(&jobs[1], json!({})).unwrap();
+    assert_eq!(account(&jobs[0]), result["account"]);
+
+    // A read changes nothing itself: the next write does.
+    *harness.backend.now.lock().unwrap() = finished + chrono::Duration::seconds(301);
+    let saved = fs::read(harness.operations.store.0.path()).unwrap();
+    harness.operations.listing(None).unwrap();
+    assert_eq!(account(&jobs[0]), result["account"]);
+    assert_eq!(fs::read(harness.operations.store.0.path()).unwrap(), saved);
+    harness.operations.update(&jobs[1], json!({})).unwrap();
+    let kept = harness.operations.get(&jobs[0], 0).unwrap();
+    assert_eq!(kept["result"], json!({"success":true}));
+    assert_eq!(kept["status"], "completed");
+    harness.finish().await;
+}
+
+#[tokio::test]
 async fn one_thousand_account_batch_boundary_and_listing_are_complete() {
     let mut harness = Harness::new().await;
     let max = fixtures()["batch_limit"]["maximum_accounts"]

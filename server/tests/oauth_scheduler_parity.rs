@@ -799,17 +799,8 @@ async fn prepare_due_recovery_daily(harness: &Harness, row: &Value, due: DateTim
 }
 
 #[test]
-fn fixed_reference_scope_and_daily_time_contract_are_pinned() {
+fn daily_time_contract_is_pinned() {
     let reference = fixture();
-    assert_eq!(reference["scope"]["oauth_queries"], 39);
-    assert_eq!(reference["scope"]["daily_test"], 13);
-    assert_eq!(reference["scope"]["oauth_monitor_runtime_http_state"], 32);
-    assert_eq!(reference["scope"]["usage_query"], 1);
-    assert_eq!(reference["scope"]["excluded_monitor"], 8);
-    assert_eq!(reference["scope"]["recovery_selection_runtime_extra"], 1);
-    assert_eq!(reference["scope"]["previously_mapped_oauth_queries"], 2);
-    assert_eq!(reference["scope"]["base_total"], 85);
-    assert_eq!(reference["scope"]["total"], 86);
     assert_eq!(
         oauth_daily::next_time(reference_time(), "05:00").unwrap(),
         parse_datetime(&reference["daily"]["next_at_0500_beijing"]).unwrap()

@@ -535,14 +535,20 @@ impl Runtime {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
         let kind = provider(&row);
         let quota = if row["type"] == "apikey" {
-            let input = self.key_quota_input_from_row(&row)?;
-            Some(self.key_quota.query(input, force).await?)
+            Some(self.key_quota_input_from_row(&row)?)
         } else {
             None
         };
-        let response = if kind.is_empty() {
-            None
-        } else {
+        let quota = async {
+            match quota {
+                Some(input) => self.key_quota.query(input, force).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let response = async {
+            if kind.is_empty() {
+                return None;
+            }
             let (method, path) = match kind {
                 "anthropic" => (
                     reqwest::Method::GET,
@@ -590,6 +596,8 @@ impl Runtime {
             };
             Some(self.actions.json(method, &path, key, None, 30).await)
         };
+        let (quota, response) = tokio::join!(quota, response);
+        let quota = quota?;
         let live = if response.is_some() {
             self.usage_row(id, include_account).await?
         } else {

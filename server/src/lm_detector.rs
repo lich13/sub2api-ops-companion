@@ -33,7 +33,7 @@ const COMPACT_BANK_FILE: &str = "unified_bank.compact.json";
 const FILES: [(&str, &[u8], usize); 3] = [
     (
         "unified_bank.json",
-        include_bytes!(concat!(env!("OUT_DIR"), "/lm-detector-bank.json.gz")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/unified_bank.compact.json.gz")),
         64 * 1024 * 1024,
     ),
     (
@@ -48,7 +48,6 @@ const FILES: [(&str, &[u8], usize); 3] = [
     ),
 ];
 include!(concat!(env!("OUT_DIR"), "/lm-detector-meta.rs"));
-include!("lm_compact_bank.rs");
 
 pub fn manifest() -> Value {
     serde_json::from_str(include_str!("../resources/lm-detector/manifest.json"))
@@ -133,8 +132,25 @@ fn superseded(built_at: &Value) -> bool {
         .is_some_and(|(bundled, cached)| bundled > cached)
 }
 
+/// The fields of upstream's bank that the SDK reads, which is all that is
+/// kept of it: as built in, where `scripts/sync_fingerprints.py` writes the
+/// same bytes, and of a download.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CompactBank {
+    built_at: Value,
+    models: Vec<CompactModel>,
+}
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CompactModel {
+    id: Value,
+    display_name: Value,
+    family: Value,
+    family_name: Value,
+    response_count: Value,
+}
 fn compact_unified_bank(raw: &[u8]) -> Result<Vec<u8>> {
-    compact_unified_bank_bytes(raw).map_err(|_| unavailable())
+    let bank: CompactBank = serde_json::from_slice(raw).map_err(|_| unavailable())?;
+    serde_json::to_vec(&bank).map_err(|_| unavailable())
 }
 
 fn public_files_metadata(files: &Value) -> Value {
@@ -205,7 +221,7 @@ impl Snapshot {
         )
     }
     /// The models the bank tells apart, by upstream's id and name.
-    fn models(&self) -> Value {
+    pub(crate) fn models(&self) -> Value {
         self.detector
             .models()
             .iter()
@@ -261,18 +277,15 @@ impl Snapshot {
         ))
     }
     fn bundled() -> Result<Self> {
-        let source = Self::bundled_meta();
-        let mut meta = source.clone();
-        // The build verifies the full source bank; runtime verifies its compact
-        // projection. Reports still identify the unchanged upstream source files.
-        meta["files"]["unified_bank.json"]["sha256"] =
-            include_str!(concat!(env!("OUT_DIR"), "/lm-detector-bank.sha256")).into();
         let bank_bytes = gunzip_bytes(FILES[0].1)?;
         let detector_bytes = gunzip_bytes(FILES[1].1)?;
         let tokenizer_bytes = gunzip_bytes(FILES[2].1)?;
-        let mut snapshot = Self::load_bytes(&bank_bytes, &detector_bytes, &tokenizer_bytes, &meta)?;
-        snapshot.version["files"] = source["files"].clone();
-        Ok(snapshot)
+        Self::load_bytes(
+            &bank_bytes,
+            &detector_bytes,
+            &tokenizer_bytes,
+            &Self::bundled_meta(),
+        )
     }
     fn load_bytes(
         bank_bytes: &[u8],
@@ -363,6 +376,9 @@ pub struct Bank {
     jobs: Store,
     root: PathBuf,
     snapshots: Arc<Mutex<Snapshots>>,
+    /// Held to load a revision or to change the files of one. What only looks
+    /// at `snapshots` does not wait for that.
+    loading: Arc<Mutex<()>>,
     sync_lock: Arc<tokio::sync::Mutex<()>>,
     sync_error: Arc<Mutex<Option<String>>>,
     tasks: crate::tasks::Tasks,
@@ -380,6 +396,7 @@ impl Bank {
             root,
             jobs,
             snapshots: Arc::new(Mutex::new(Snapshots::default())),
+            loading: Arc::new(Mutex::new(())),
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_error: Arc::new(Mutex::new(None)),
             tasks: crate::tasks::Tasks::supervised(supervisor),
@@ -407,16 +424,11 @@ impl Bank {
         if !valid_revision(revision) {
             return Err(unavailable());
         }
-        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
-        let active = self.revision()?;
-        cache.active = cache.history.get(&active).and_then(Weak::upgrade);
-        cache
-            .history
-            .retain(|_, snapshot| snapshot.strong_count() > 0);
-        if let Some(snapshot) = cache.history.get(revision).and_then(Weak::upgrade) {
-            if revision == active {
-                cache.last_used = Some(Instant::now());
-            }
+        if let Some(snapshot) = self.loaded(revision)? {
+            return Ok(snapshot);
+        }
+        let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(snapshot) = self.loaded(revision)? {
             return Ok(snapshot);
         }
         let path = self.root.join(revision);
@@ -425,14 +437,29 @@ impl Bank {
         } else {
             Arc::new(Snapshot::load(&path, &cached_meta(&path, revision)?)?)
         };
+        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .history
             .insert(revision.into(), Arc::downgrade(&loaded));
-        if revision == active {
+        if self.revision().is_ok_and(|active| active == revision) {
             cache.active = Some(loaded.clone());
             cache.last_used = Some(Instant::now());
         }
         Ok(loaded)
+    }
+    /// A revision that is loaded already, which counts as a use of it.
+    fn loaded(&self, revision: &str) -> Result<Option<Arc<Snapshot>>> {
+        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        let active = self.revision()?;
+        cache.active = cache.history.get(&active).and_then(Weak::upgrade);
+        cache
+            .history
+            .retain(|_, snapshot| snapshot.strong_count() > 0);
+        let snapshot = cache.history.get(revision).and_then(Weak::upgrade);
+        if snapshot.is_some() && revision == active {
+            cache.last_used = Some(Instant::now());
+        }
+        Ok(snapshot)
     }
     /// The version and models of a revision, without loading it.
     async fn metadata(&self, revision: String) -> Result<(Value, Value)> {
@@ -454,6 +481,23 @@ impl Bank {
         }))
         .await
         .map_err(|_| unavailable())?
+    }
+    /// The version and models of the bank a new job would run on, without
+    /// loading it or counting as a use. A download that no longer reads is
+    /// given up here as well: see `active`.
+    async fn active_metadata(&self) -> Result<(Value, Value)> {
+        let revision = self.revision()?;
+        match self.metadata(revision.clone()).await {
+            Err(_) if revision != REVISION => {
+                self.adopt_bundled(&revision)?;
+                self.metadata(self.revision()?).await
+            }
+            read => read,
+        }
+    }
+    /// The models a new job could tell apart, by upstream's id and name.
+    pub(crate) async fn models(&self) -> Result<Value> {
+        Ok(self.active_metadata().await?.1)
     }
     pub async fn load(&self, revision: String) -> Result<Arc<Snapshot>> {
         let this = self.clone();
@@ -533,6 +577,8 @@ impl Bank {
         })?;
         if moved {
             let keep = {
+                // What is being loaded is kept as well.
+                let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
                 let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
                 cache.active = None;
                 cache.last_used = None;
@@ -556,15 +602,7 @@ impl Bank {
             .is_ok_and(|snapshot| !superseded(&snapshot.version["built_at"]))
     }
     pub async fn public(&self) -> Result<Value> {
-        let revision = self.revision()?;
-        let (version, models) = match self.metadata(revision.clone()).await {
-            // As a job would find it: see `active`.
-            Err(_) if revision != REVISION => {
-                self.adopt_bundled(&revision)?;
-                self.metadata(self.revision()?).await?
-            }
-            read => read?,
-        };
+        let (version, models) = self.active_metadata().await?;
         let state = self.state.read_shared()?;
         let syncing = self.sync_lock.try_lock().is_err();
         let sync_error = self
@@ -759,8 +797,7 @@ impl Bank {
         // build, gives way to the one just read and goes with this directory.
         let replaced = tempfile::tempdir_in(&self.root)?;
         {
-            // Revisions are loaded under this lock.
-            let _loading = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
             let dest = self.root.join(revision);
             if dest.exists() {
                 std::fs::rename(&dest, replaced.path().join(revision))?;
@@ -981,44 +1018,31 @@ async fn fetch(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<
 mod tests {
     use super::*;
 
-    fn full_bank() -> &'static [u8] {
-        static FULL_BANK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        FULL_BANK
-            .get_or_init(|| {
-                std::fs::read(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/resources/lm-detector/unified_bank.json"
-                ))
-                .expect("read lm-detector unified_bank.json")
-            })
-            .as_slice()
+    fn bundled_bank() -> &'static [u8] {
+        include_bytes!("../resources/lm-detector/unified_bank.compact.json")
+    }
+    /// The bundled bank as upstream publishes it, with fields that the SDK
+    /// does not read.
+    fn upstream_bank() -> Vec<u8> {
+        let mut bank: Value = serde_json::from_slice(bundled_bank()).unwrap();
+        bank["schema"] = "unified-bank".into();
+        for model in bank["models"].as_array_mut().unwrap() {
+            model["counts"] = json!([1, 2, 3]);
+        }
+        serde_json::to_vec_pretty(&bank).unwrap()
     }
 
-    fn full_files() -> [(&'static str, &'static [u8], usize); 3] {
-        static FULL_DETECTOR: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        static FULL_TOKENIZER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        let det = FULL_DETECTOR
-            .get_or_init(|| {
-                std::fs::read(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/resources/lm-detector/shared_detector.bin"
-                ))
-                .expect("read lm-detector shared_detector.bin")
-            })
-            .as_slice();
-        let tok = FULL_TOKENIZER
-            .get_or_init(|| {
-                std::fs::read(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/resources/lm-detector/tokenizer_bank.json"
-                ))
-                .expect("read lm-detector tokenizer_bank.json")
-            })
-            .as_slice();
+    fn bundled_files() -> [(&'static str, &'static [u8]); 3] {
         [
-            ("unified_bank.json", full_bank(), FILES[0].2),
-            ("shared_detector.bin", det, FILES[1].2),
-            ("tokenizer_bank.json", tok, FILES[2].2),
+            (COMPACT_BANK_FILE, bundled_bank()),
+            (
+                "shared_detector.bin",
+                include_bytes!("../resources/lm-detector/shared_detector.bin"),
+            ),
+            (
+                "tokenizer_bank.json",
+                include_bytes!("../resources/lm-detector/tokenizer_bank.json"),
+            ),
         ]
     }
 
@@ -1113,7 +1137,11 @@ mod tests {
             Self {
                 listing,
                 package: package(pinned_sdk().as_str()),
-                data: full_files().map(|(_, bytes, _)| bytes.to_vec()),
+                data: [
+                    upstream_bank(),
+                    bundled_files()[1].1.to_vec(),
+                    bundled_files()[2].1.to_vec(),
+                ],
             }
         }
         /// Upstream's trees, a directory a request, and its raw files.
@@ -1477,7 +1505,7 @@ mod tests {
             match case {
                 "directory" => {}
                 "layout" => {
-                    let mut data = full_files().map(|(_, bytes, _)| bytes.to_vec());
+                    let mut data = bundled_files().map(|(_, bytes)| bytes.to_vec());
                     data[1] =
                         detector_with(|header| header["schema"] = "shared-detector-v9".into());
                     let (stage, mut meta) = staged(&data);
@@ -1520,7 +1548,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_cache_damaged_while_in_use_gives_way_to_bundled_and_is_fetched_again() {
-        for read in ["status", "job", "update"] {
+        for read in ["status", "ready", "job", "update"] {
             let root = tempfile::tempdir().unwrap();
             let bank = test_bank(root.path());
             let revision = "1".repeat(40);
@@ -1537,6 +1565,10 @@ mod tests {
                     assert_eq!(status["source"], "bundled");
                     assert_eq!(status["synced_at"], Value::Null);
                 }
+                "ready" => {
+                    assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+                    assert_eq!(bank.revision().unwrap(), REVISION);
+                }
                 "job" => assert_eq!(bank.active().await.unwrap().version["revision"], REVISION),
                 _ => {}
             }
@@ -1545,12 +1577,57 @@ mod tests {
             assert_eq!(upstream.data_requests(), 6, "{read}");
             assert_eq!(
                 std::fs::read(&detector).unwrap(),
-                full_files()[1].1,
+                bundled_files()[1].1,
                 "{read}"
             );
             assert_eq!(bank.active().await.unwrap().version["revision"], revision);
             assert!(!upstream.update(&bank).await.unwrap(), "{read}");
         }
+    }
+    #[tokio::test]
+    async fn the_models_are_read_without_loading_the_bank_or_keeping_it_warm() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let upstream = Upstream::pinned().serve(&"1".repeat(40)).await;
+        for downloaded in [false, true] {
+            if downloaded {
+                assert!(upstream.update(&bank).await.unwrap());
+            }
+            let bank = test_bank(root.path());
+            assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+            let used = || bank.snapshots.lock().unwrap().last_used;
+            assert!(bank.snapshots.lock().unwrap().history.is_empty());
+            assert!(used().is_none());
+
+            bank.active().await.unwrap();
+            let loaded = used();
+            assert!(loaded.is_some());
+            assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+            assert_eq!(used(), loaded);
+            bank.evict_idle(Duration::ZERO);
+            assert!(bank.snapshots.lock().unwrap().active.is_none());
+        }
+    }
+    #[test]
+    fn a_revision_is_loaded_once_while_its_status_stays_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let loading = bank.loading.lock().unwrap();
+        let snapshots = std::thread::scope(|scope| {
+            let loads = [(); 3].map(|()| scope.spawn(|| bank.snapshot(REVISION).unwrap()));
+            // Neither waits for the loads, which wait here.
+            bank.evict_idle(IDLE_TTL);
+            let models = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(bank.models());
+            assert_eq!(models.unwrap(), manifest()["models"]);
+            drop(loading);
+            loads.map(|load| load.join().unwrap())
+        });
+        assert!(snapshots
+            .iter()
+            .all(|snapshot| Arc::ptr_eq(snapshot, &snapshots[0])));
     }
     #[tokio::test]
     async fn the_bundled_revision_is_read_from_this_build_whatever_an_earlier_one_left() {
@@ -1750,12 +1827,9 @@ mod tests {
         upstream.update(&bank).await.unwrap();
         assert_eq!(bank.revision().unwrap(), revision);
         assert!(!bank.root.join(&revision).join("unified_bank.json").exists());
-        let synced_bank_len = std::fs::metadata(bank.root.join(&revision).join(COMPACT_BANK_FILE))
-            .unwrap()
-            .len();
-        assert!(
-            synced_bank_len < 65_536,
-            "synced {COMPACT_BANK_FILE} must be compacted on disk, got {synced_bank_len} bytes"
+        assert_eq!(
+            std::fs::read(bank.root.join(&revision).join(COMPACT_BANK_FILE)).unwrap(),
+            bundled_bank()
         );
         let pub_status = bank.public().await.unwrap();
         assert_eq!(
@@ -1767,7 +1841,7 @@ mod tests {
             .is_none());
         assert_eq!(
             pub_status["version"]["files"]["unified_bank.json"]["bytes"],
-            full_bank().len() + 1
+            upstream_bank().len() + 1
         );
         assert_eq!(pinned.version["revision"], REVISION);
         assert_eq!(
@@ -1941,9 +2015,9 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, Value) {
         let root = tempfile::tempdir().unwrap();
         let mut files = json!({});
-        for (name, bytes, _) in full_files() {
-            std::fs::write(root.path().join(name), bytes).unwrap();
-            files[name] = manifest()["files"][format!("data/{name}")].clone();
+        for ((name, _, _), (disk_name, bytes)) in FILES.iter().zip(bundled_files()) {
+            std::fs::write(root.path().join(disk_name), bytes).unwrap();
+            files[*name] = manifest()["files"][format!("data/{name}")].clone();
         }
         (
             root,
@@ -1955,7 +2029,7 @@ mod tests {
     /// The bundled detector with its header changed: the header's length,
     /// the header, padding to four bytes, then the planes as they are.
     fn detector_with(change: impl FnOnce(&mut Value)) -> Vec<u8> {
-        let bytes = full_files()[1].1;
+        let bytes = bundled_files()[1].1;
         let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let mut header: Value = serde_json::from_slice(&bytes[4..4 + n]).unwrap();
         change(&mut header);
@@ -1969,13 +2043,12 @@ mod tests {
     /// The bundled data as another build of it: a bank, of what the scorer
     /// reads, and a detector that name each other at `built_at`.
     fn data_built_at(built_at: &str) -> [Vec<u8>; 3] {
-        let mut bank: Value =
-            serde_json::from_slice(&compact_unified_bank(full_bank()).unwrap()).unwrap();
+        let mut bank: Value = serde_json::from_slice(bundled_bank()).unwrap();
         bank["built_at"] = built_at.into();
         [
             serde_json::to_vec(&bank).unwrap(),
             detector_with(|header| header["bank_built_at"] = built_at.into()),
-            full_files()[2].1.to_vec(),
+            bundled_files()[2].1.to_vec(),
         ]
     }
     /// Data as an update stages it, under the manifest of a download at the
@@ -2012,12 +2085,9 @@ mod tests {
     }
     #[test]
     fn pinned_sdk_conformance_covers_single_three_and_invalid_samples() {
-        let (root, meta) = fixture();
-        let snapshot = Snapshot::load(root.path(), &meta).unwrap();
-        let compact = Snapshot::bundled().unwrap();
+        let snapshot = Snapshot::bundled().unwrap();
         assert_eq!(manifest()["revision"], REVISION);
-        assert_eq!(compact.version, snapshot.version);
-        assert_eq!(Snapshot::bundled_version(), compact.version);
+        assert_eq!(Snapshot::bundled_version(), snapshot.version);
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/contracts/lm-detector/analyze.json"
         ))
@@ -2035,16 +2105,6 @@ mod tests {
             )
             .unwrap();
             assert_analysis(&actual, &case["expected"], string(&case["name"]));
-            assert_eq!(
-                actual,
-                serde_json::to_value(
-                    compact
-                        .detector
-                        .analyze(&outputs, case["strict"] == true)
-                        .unwrap()
-                )
-                .unwrap()
-            );
         }
         for count in [1, 3] {
             let c = lmfpd::generate_challenges(count).unwrap();
@@ -2106,12 +2166,12 @@ mod tests {
         let (root, mut meta) = fixture();
         meta["files"]["shared_detector.bin"]["sha256"] = "0".repeat(64).into();
         assert!(Snapshot::load(root.path(), &meta).is_err());
-        meta["files"]["shared_detector.bin"]["sha256"] = sha256(full_files()[1].1).into();
-        let mut bank: Value = serde_json::from_slice(full_bank()).unwrap();
+        meta["files"]["shared_detector.bin"]["sha256"] = sha256(bundled_files()[1].1).into();
+        let mut bank: Value = serde_json::from_slice(bundled_bank()).unwrap();
         bank["models"].as_array_mut().unwrap().swap(0, 1);
         let bytes = serde_json::to_vec(&bank).unwrap();
-        std::fs::write(root.path().join("unified_bank.json"), &bytes).unwrap();
-        meta["files"]["unified_bank.json"]["sha256"] = sha256(bytes).into();
+        std::fs::write(root.path().join(COMPACT_BANK_FILE), &bytes).unwrap();
+        meta["files"]["unified_bank.json"]["compact_sha256"] = sha256(bytes).into();
         assert!(Snapshot::load(root.path(), &meta).is_err());
     }
 
@@ -2160,10 +2220,6 @@ mod tests {
             ("LICENSE", "resources/lm-detector/LICENSE.txt"),
             ("LICENSE", "vendor/lmfpd/LICENSE"),
             (
-                "data/unified_bank.json",
-                "resources/lm-detector/unified_bank.json",
-            ),
-            (
                 "data/shared_detector.bin",
                 "resources/lm-detector/shared_detector.bin",
             ),
@@ -2180,6 +2236,15 @@ mod tests {
             );
         }
         assert_eq!(manifest["files"].as_object().unwrap().len(), 4);
+        // The bank is kept as a download's is, byte for byte, beside what
+        // upstream's own file was.
+        assert_eq!(
+            compact_unified_bank(bundled_bank()).unwrap(),
+            bundled_bank()
+        );
+        let bank = &manifest["files"]["data/unified_bank.json"];
+        assert_eq!(bank["compact_sha256"], sha256(bundled_bank()));
+        assert!(bank["bytes"].as_u64().unwrap() > bundled_bank().len() as u64);
         // What names the pin agrees with it.
         assert_eq!(manifest["revision"], REVISION);
         assert_eq!(manifest["built_at"], BUNDLED_LM_BUILT_AT);

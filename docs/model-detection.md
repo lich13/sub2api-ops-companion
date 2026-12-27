@@ -64,7 +64,7 @@ OpenAI Key 账号可在“定时检测”中从当前账号上游目录单独选
 
 ## 指纹库
 
-LM Detector 在服务端离线评分，使用上游 `Ikaleio/dubias` 某一提交的 Rust SDK 子集（`server/vendor/lmfpd`）与同一提交的三个数据文件（`server/resources/lm-detector/`）。`manifest.json` 记录固定的提交、SDK 版本、数据构建时间、模型清单，以及数据文件与评分算法文件的哈希。
+LM Detector 在服务端离线评分，使用上游 `Ikaleio/dubias` 某一提交的 Rust SDK 子集（`server/vendor/lmfpd`）与同一提交的三个数据文件（`server/resources/lm-detector/`，其中 `unified_bank.json` 只保存评分读取的字段，即 `unified_bank.compact.json`）。`manifest.json` 记录固定的提交、SDK 版本、数据构建时间、模型清单，以及上游数据文件、精简文件与评分算法文件的哈希。
 
 指纹库只在手动点“一键更新”时更新，服务端不自动检查。更新安装上游的最新提交：只读取上游的文件哈希和 SDK 版本、下载数据文件，不下载或运行上游代码：
 

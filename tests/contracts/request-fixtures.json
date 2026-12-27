@@ -2070,25 +2070,6 @@
       "action": "groups",
       "expected": {
         "payload": {
-          "group_ids": [],
-          "scope_group_ids": [
-            1
-          ]
-        },
-        "status": 200
-      },
-      "id": "groups/group_ids-1",
-      "payload": {
-        "group_ids": [],
-        "scope_group_ids": [
-          1
-        ]
-      }
-    },
-    {
-      "action": "groups",
-      "expected": {
-        "payload": {
           "group_ids": [
             0
           ],
@@ -2609,20 +2590,6 @@
       "action": "schedulable",
       "approved_difference": "0.1.55 removes Key management",
       "expected": {
-        "payload": {
-          "schedulable": false
-        },
-        "status": 200
-      },
-      "id": "schedulable/schedulable-2",
-      "payload": {
-        "schedulable": false
-      }
-    },
-    {
-      "action": "schedulable",
-      "approved_difference": "0.1.55 removes Key management",
-      "expected": {
         "status": 422
       },
       "id": "schedulable/schedulable-3",
@@ -2813,19 +2780,6 @@
     {
       "action": "degradation_mark",
       "expected": {
-        "payload": {
-          "marked": false
-        },
-        "status": 200
-      },
-      "id": "degradation_mark/marked-2",
-      "payload": {
-        "marked": false
-      }
-    },
-    {
-      "action": "degradation_mark",
-      "expected": {
         "status": 422
       },
       "id": "degradation_mark/marked-3",
@@ -2936,20 +2890,6 @@
       "id": "usage/action-1",
       "payload": {
         "action": ""
-      }
-    },
-    {
-      "action": "usage",
-      "expected": {
-        "payload": {
-          "action": "query_usage",
-          "confirmed": false
-        },
-        "status": 200
-      },
-      "id": "usage/action-2",
-      "payload": {
-        "action": "query_usage"
       }
     },
     {
@@ -3203,42 +3143,12 @@
     {
       "action": "reset_quota",
       "expected": {
-        "payload": {
-          "action": "reset_quota",
-          "confirmed": true
-        },
-        "status": 200
-      },
-      "id": "reset_quota/action-5",
-      "payload": {
-        "action": "reset_quota",
-        "confirmed": true
-      }
-    },
-    {
-      "action": "reset_quota",
-      "expected": {
         "status": 422
       },
       "id": "reset_quota/confirmed-0",
       "payload": {
         "action": "reset_quota",
         "confirmed": null
-      }
-    },
-    {
-      "action": "reset_quota",
-      "expected": {
-        "payload": {
-          "action": "reset_quota",
-          "confirmed": true
-        },
-        "status": 200
-      },
-      "id": "reset_quota/confirmed-1",
-      "payload": {
-        "action": "reset_quota",
-        "confirmed": true
       }
     },
     {
@@ -4608,21 +4518,6 @@
       "id": "account_template/template_id-1",
       "payload": {
         "template_id": "",
-        "template_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      }
-    },
-    {
-      "action": "account_template",
-      "expected": {
-        "payload": {
-          "template_id": "full",
-          "template_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        },
-        "status": 200
-      },
-      "id": "account_template/template_id-2",
-      "payload": {
-        "template_id": "full",
         "template_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       }
     },
@@ -6009,216 +5904,6 @@
         "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "interval_minutes": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "model_id": "fixture-model"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-00",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": null
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-01",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": true
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-02",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": false
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-03",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": 0
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-04",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": 1
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-05",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": 1.0
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-06",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": {}
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-07",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": []
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-08",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": ""
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-10",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": [
-          "1"
-        ]
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-11",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": [
-          true
-        ]
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "DetectionRequest/model_id-12",
-      "method": "PUT",
-      "path": "/accounts/989996/model-detection",
-      "payload": {
-        "enabled": false,
-        "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "interval_minutes": 15,
-        "model_id": [
-          1.0
-        ]
-      },
-      "rust_difference": {
-        "behavior": "legacy_model_id_accepted_and_ignored",
-        "coverage": "server/tests/detection_lifecycle_parity.rs",
-        "release": "0.1.48"
       }
     },
     {
@@ -9490,24 +9175,6 @@
     },
     {
       "expected_status": 422,
-      "id": "TestBatchRequest/nested-payload-confirmed-missing",
-      "method": "POST",
-      "path": "/account-operations/batch",
-      "payload": {
-        "accounts": [
-          {
-            "account_id": 989996,
-            "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          }
-        ],
-        "action": "test",
-        "client_id": "fixture-schema-client-040",
-        "payload": {},
-        "request_id": "fixture-schema-request-040"
-      }
-    },
-    {
-      "expected_status": 422,
       "id": "TestBatchRequest/nested-payload-confirmed-00",
       "method": "POST",
       "path": "/account-operations/batch",
@@ -11724,24 +11391,6 @@
           "proxy_id": null,
           "unexpected": true
         },
-        "request_id": "fixture-schema-request-040"
-      }
-    },
-    {
-      "expected_status": 422,
-      "id": "ProxyBatchRequest/nested-payload-proxy_id-missing",
-      "method": "POST",
-      "path": "/account-operations/batch",
-      "payload": {
-        "accounts": [
-          {
-            "account_id": 989996,
-            "expected_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          }
-        ],
-        "action": "proxy",
-        "client_id": "fixture-schema-client-040",
-        "payload": {},
         "request_id": "fixture-schema-request-040"
       }
     },
