@@ -686,6 +686,143 @@ struct FeaturesAndSettingsTests {
         #expect(store.windowModalToken == tokenB)
     }
 
+    private nonisolated static func configDocument(revision: String) -> String {
+        #"{"available":true,"editable":true,"revision":"\#(revision)","runtime_revision":"run-1","catalog":{"version":"1","revision":"c1","groups":[{"id":"server","label":"服务"}],"fields":[{"path":"server.host","group":"server","type":"string","editable":true}]}}"#
+    }
+
+    @Test("Reading the configuration again leaves the fields open, holds checking and applying, and locks a draft that fell behind")
+    @MainActor
+    func configRereadKeepsInputOpen() async throws {
+        let gate = SettlementReplyGate()
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let revision = OSAllocatedUnfairLock(initialState: "rev-1")
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/sub2api-config/validate") {
+                return #"{"valid":false,"errors":[{"path":"","message":"文件已变化，请刷新配置"}]}"#
+            }
+            if held.withLock({ $0 }) { return try await gate.reply() }
+            return Self.configDocument(revision: revision.withLock { $0 })
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async -> Bool { await SettlementCycleTestKit.eventually { await gate.waiting == count } }
+
+        let ctl = Sub2ApiConfigController()
+        ctl.bindConnection("a")
+        #expect(ctl.isInputLocked(online: true))
+        _ = await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: false)
+        #expect(!ctl.isInputLocked(online: true) && !ctl.isBlocked(online: true) && ctl.isInputLocked(online: false))
+
+        held.withLock { $0 = true }
+        let reread = Task { await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: false) }
+        #expect(await waiting(1))
+        #expect(!ctl.isInputLocked(online: true) && ctl.isBlocked(online: true))
+        let change = Sub2ApiConfigTabView.DraftChange(path: "server.host", remove: false, value: .string("host.example.invalid"))
+        ctl.session.draft["server.host"] = change
+        await gate.release(0, Self.configDocument(revision: "rev-1"))
+        _ = await reread.value
+        #expect(!ctl.session.conflicted && ctl.session.draft["server.host"] == change && !ctl.isBlocked(online: true))
+
+        // The host refuses a check of an outdated file; reading it again locks the draft and says why.
+        held.withLock { $0 = false }
+        revision.withLock { $0 = "rev-2" }
+        await ctl.validateChanges(online: true, capturedKey: "a", store: nil, openConfirm: true) {
+            Issue.record("a refused check must not lead to applying")
+        }
+        #expect(ctl.session.conflicted && ctl.session.document?.reason.contains("远程配置或运行态已变更") == true)
+        #expect(ctl.isInputLocked(online: true) && ctl.session.draft["server.host"] == change && ctl.session.issues.count == 1)
+
+        // A read that drops the draft keeps the fields closed until it has answered.
+        let needsReload = ctl.session.discardAll()
+        #expect(needsReload)
+        _ = await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: true)
+        held.withLock { $0 = true }
+        let refresh = Task { await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: true) }
+        #expect(await waiting(2))
+        #expect(ctl.isInputLocked(online: true))
+        await gate.release(1, Self.configDocument(revision: "rev-2"))
+        _ = await refresh.value
+        #expect(!ctl.isInputLocked(online: true) && !ctl.isBlocked(online: true))
+    }
+
+    private struct ConfigTabHost: View {
+        let store: AppStore
+
+        var body: some View {
+            Sub2ApiConfigTabView(
+                store: store,
+                active: store.page == .features,
+                foreground: store.state.foreground != false,
+                online: store.state.online,
+                connectionKey: store.connectionKey
+            )
+        }
+    }
+
+    @Test("Coming back to the foreground reads the operation but not the configuration, and resumes following a running one")
+    @MainActor
+    func configForegroundReturn() async throws {
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let operation = OSAllocatedUnfairLock(initialState: #"{"status":"idle","message":""}"#)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard let path = SettlementFixtures.call(payload)?.path, path.hasPrefix("/sub2api-config") else { return "{}" }
+            paths.withLock { $0.append(path) }
+            return path.hasSuffix("/operation") ? operation.withLock { $0 } : Self.configDocument(revision: "rev-1")
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        func apply(foreground: Bool = true, online: Bool = true) {
+            store.applyViewState(ViewState(
+                foreground: foreground, connected: true, online: online,
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            ))
+        }
+        func reads() -> (config: Int, operation: Int) {
+            paths.withLock { seen in
+                (seen.count { $0 == "/sub2api-config" }, seen.count { $0 == "/sub2api-config/operation" })
+            }
+        }
+        func eventually(_ config: Int, _ operation: Int) async -> Bool {
+            let reached = await SettlementCycleTestKit.eventually { reads() == (config, operation) }
+            try? await Task.sleep(for: .milliseconds(40))
+            return reached && reads() == (config, operation)
+        }
+        store.page = .features
+        apply()
+        let window = SyntheticClick.host(ConfigTabHost(store: store), size: CGSize(width: 1000, height: 700))
+        defer { SyntheticClick.teardown(window) }
+        #expect(await eventually(1, 1))
+
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(40))
+        apply()
+        #expect(await eventually(1, 2))
+        // Entering the tab and reconnecting both read it again.
+        store.page = .accounts
+        try await Task.sleep(for: .milliseconds(40))
+        store.page = .features
+        #expect(await eventually(2, 3))
+        apply(online: false)
+        try await Task.sleep(for: .milliseconds(40))
+        apply()
+        #expect(await eventually(3, 4))
+
+        // Another client restarts the host: followed while visible, left alone in the background.
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(40))
+        operation.withLock { $0 = #"{"status":"restarting","message":"正在重启"}"# }
+        apply()
+        #expect(await eventually(3, 5))
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(1_700))
+        #expect(reads() == (3, 5))
+        operation.withLock { $0 = #"{"status":"succeeded","message":"已完成"}"# }
+        apply()
+        #expect(await eventually(4, 6))
+    }
+
     @Test("Sub2ApiConfigController preserves local draft and marks conflict when external operation succeeds, and only clears draft on own apply")
     @MainActor
     func sub2ApiExternalSucceededKeepsDraftWhileOwnApplyResetsDraft() async throws {

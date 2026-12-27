@@ -80,7 +80,8 @@ public struct FeaturesPageView: View {
                     LinearRetainedTabSlot(isActive: selectedTab == .sub2api) {
                         Sub2ApiConfigTabView(
                             store: store,
-                            active: isActive && selectedTab == .sub2api && store.state.foreground != false,
+                            active: isActive && selectedTab == .sub2api,
+                            foreground: store.state.foreground != false,
                             online: store.state.online,
                             connectionKey: store.connectionKey
                         )
