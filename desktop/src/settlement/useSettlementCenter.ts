@@ -9,6 +9,7 @@ import {
 } from "react";
 import { errorMessage, ignoredFailure } from "../bridgeError";
 import { useDocumentVisible } from "../useDocumentVisible";
+import { deepSameJson } from "../viewState";
 import { api, failureStatus } from "./api";
 import type {
   ConfirmState,
@@ -64,13 +65,7 @@ function setIfChanged<T>(
   setter: Dispatch<SetStateAction<T>>,
   next: NoInfer<T>,
 ) {
-  setter((prev) =>
-    prev !== null &&
-    prev !== undefined &&
-    JSON.stringify(prev) === JSON.stringify(next)
-      ? prev
-      : next,
-  );
+  setter((prev) => (deepSameJson(prev, next) ? prev : next));
 }
 
 /**
@@ -218,7 +213,8 @@ export function useSettlementCenter({
         return res;
       })
       .catch((e: unknown) => {
-        setCatalogError(errorMessage(e));
+        // Cut off by going to the background: the reload on return reads it.
+        if (!ignoredFailure(e)) setCatalogError(errorMessage(e));
         return null;
       })
       .finally(() => {
@@ -230,9 +226,10 @@ export function useSettlementCenter({
   }, [catalogSource]);
 
   const loadFullVendors = useCallback(async () => {
+    // Counted only when it reads: a reload in flight keeps its answer otherwise.
+    if (vendorsFullLoaded.current) return;
     vendorsSequence.current += 1;
     const seq = vendorsSequence.current;
-    if (vendorsFullLoaded.current) return;
     try {
       const reply = await api<VendorsReply>("/vendors");
       if (seq !== vendorsSequence.current) return;
@@ -240,7 +237,8 @@ export function useSettlementCenter({
       setIfChanged(setVendors, reply.vendors);
       setVendorRevision(reply.account_revision || "");
     } catch (e) {
-      if (seq === vendorsSequence.current) setError(errorMessage(e));
+      if (seq === vendorsSequence.current && !ignoredFailure(e))
+        setError(errorMessage(e));
     }
   }, []);
 
@@ -287,10 +285,14 @@ export function useSettlementCenter({
 
   const refreshing = useRef(false);
   const refreshSequence = useRef(0);
+  // From a write, a manual refresh or a change of view until it is answered; a
+  // poll makes up for one that failed.
+  const fullReadDue = useRef(false);
   async function refresh(background = false, throwOnError = false) {
     if (!me) return;
     if (background && refreshing.current) return;
     refreshing.current = true;
+    if (!background) fullReadDue.current = true;
     refreshSequence.current += 1;
     const sequence = refreshSequence.current;
     const needOverview = !overviewSource || tab !== "manage" || manageCycles;
@@ -299,11 +301,12 @@ export function useSettlementCenter({
       !!vendorManager ||
       !!settlement ||
       (!!catalogSource && !background && (tab === "accounts" || manageCycles));
+    // The history and the full groups are large, so a poll leaves them out.
+    const needHistory = manageCycles && fullReadDue.current;
     const needFullVendors = !!vendorManager || manageCycles;
-    const needVendors =
-      needFullVendors ||
-      (tab === "accounts" && costView === "accounts") ||
-      !!settlement;
+    const needVendors = needFullVendors
+      ? fullReadDue.current || !vendorsFullLoaded.current
+      : (tab === "accounts" && costView === "accounts") || !!settlement;
     let vendorsSeq = 0;
     if (needVendors) {
       vendorsSequence.current += 1;
@@ -345,12 +348,13 @@ export function useSettlementCenter({
         needExpenses
           ? api<{ expenses: ExpenseCalculation[] }>("/expenses")
           : null,
-        manageCycles ? api<HistoryReply>("/history") : null,
+        needHistory ? api<HistoryReply>("/history") : null,
         needDeletions
           ? api<{ items: DeletionJob[] }>("/account-deletions")
           : null,
       ]);
       if (sequence !== refreshSequence.current) return;
+      fullReadDue.current = false;
       setLoadError("");
       if (nextOverview) setIfChanged(setOverview, nextOverview);
       if (nextCatalog) setIfChanged(setCatalog, nextCatalog);

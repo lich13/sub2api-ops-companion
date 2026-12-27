@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { SettleForm } from "./SettleForm";
+import { StartConfirmation } from "./StartConfirmation";
 import {
   advance,
   click,
@@ -1096,6 +1097,39 @@ describe("SettleForm preview integration", () => {
       await Promise.resolve();
     });
     expect(vendorPanel.querySelector(".start-confirm")).toBeNull();
+  });
+
+  it("confirms a start by the first request only once that request is known", async () => {
+    vi.useFakeTimers();
+    const lookup = deferred<Response>();
+    const posted: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input).includes("/start-candidate?")) return lookup.promise;
+      posted.push(JSON.parse(String(init?.body)));
+      return response({ id: 7, version: 4 });
+    }));
+    await render(
+      <StartConfirmation calculation={calculation(cycle())} onConfirmed={async () => {}} />,
+    );
+    expect(button("确认起点").disabled).toBe(false);
+    setSelectValue(selectForLabel("确认方式"), "first_usage_after");
+    expect(button("确认起点").disabled).toBe(true);
+    await click(button("确认起点"));
+    expect(posted).toEqual([]);
+
+    await advance(250);
+    await act(async () => lookup.resolve(response({
+      version: 3,
+      anchor: "2026-09-01T00:00:00Z",
+      usage: { id: 91, created_at: "2026-09-01T00:05:00Z" },
+    })));
+    await click(button("确认起点"));
+    expect(posted).toEqual([{
+      version: 3,
+      start: "2026-09-01T00:00:00Z",
+      method: "first_usage_after",
+      source_usage_id: 91,
+    }]);
   });
 
   it("propagates account_deleted for independent cycles from /previews and live cycle props and excludes deleted accounts from renewals", async () => {

@@ -283,6 +283,40 @@ describe("group manager drafts", () => {
     expect(command).toHaveBeenCalledWith("refresh");
   });
 
+  it("submits a failed batch again as a new one, and an unanswered one under the same ID", async () => {
+    const ids: string[] = [];
+    vi.mocked(api).mockImplementation(async (_method, _path, body) => {
+      ids.push((body as { request_id: string }).request_id);
+      if (ids.length === 1) throw new Error("回复丢失");
+      return {
+        batch_id: "f".repeat(32),
+        pending: 0,
+        items: [
+          {
+            id: "1".repeat(32),
+            batch_id: "f".repeat(32),
+            account_id: 1,
+            account_name: "Alpha",
+            action: "groups",
+            status: "failed",
+            reason: "写入失败",
+            requested: { scope_group_ids: [1, 2], group_ids: [2] },
+          },
+        ],
+      } as never;
+    });
+    await act(async () =>
+      render([account(1, "Alpha", [1]), account(2, "Beta", [2])]),
+    );
+    await moveTo("Alpha", "右组");
+    for (let i = 0; i < 3; i++)
+      await act(async () => draftApplyButton().click());
+    expect(ids).toHaveLength(3);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+    expect(container.textContent).toContain("1 个账号待应用");
+  });
+
   it("supports touch dragging, undo, discard, and preserves drafts across platforms", async () => {
     const accounts = [
       account(1, "Alpha", [1]),

@@ -1,7 +1,7 @@
 import { useEffectEvent } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./bridge";
-import { bridgeFailure } from "./bridgeError";
+import { bridgeFailure, ignoredFailure } from "./bridgeError";
 import { serverCapabilities } from "./capabilities";
 import { accountOperation } from "./accountOperations";
 import { useEffect, useRef, useState } from "react";
@@ -83,6 +83,18 @@ function subscribeUsageRefresh(
   };
 }
 
+const usageFreshMs = 60_000;
+type UsageRead = { identity: string; at: number; value: UsageSummary };
+/**
+ * The last successful read of each account. It outlives the cell, so returning
+ * to the page or to the foreground shows it and asks again only after a minute.
+ */
+const usageReads = new Map<number, UsageRead>();
+/** A refresh of all accounts makes every earlier read out of date. */
+export function expireUsageReads() {
+  for (const read of usageReads.values()) read.at = 0;
+}
+
 function compactNumber(value: number): string {
   if (value >= 1e9) return `${(value / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
   if (value >= 1e6) return `${(value / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
@@ -140,10 +152,10 @@ export default function UsageCell({
   const [busy, setBusy] = useState<UsageAction | null>(null);
   const running = useRef(false);
   const [confirm, setConfirm] = useState<{ action: UsageAction } | null>(null);
-  const [native, setNative] = useState<{
-    identity: string;
-    value: UsageSummary;
-  } | null>(null);
+  const [native, setNative] = useState<Omit<UsageRead, "at"> | null>(
+    () => usageReads.get(account.id) ?? null,
+  );
+  // The last attempt while this cell stays on screen, failed ones included.
   const lastRead = useRef({ identity: "", at: 0 });
   const request = useRef(0);
   const parent =
@@ -167,7 +179,7 @@ export default function UsageCell({
       : account.usage;
   const latestUsage = useRef(usage);
   latestUsage.current = usage;
-  const acceptNative = (value: UsageSummary) =>
+  const acceptNative = (value: UsageSummary, read = true) =>
     setNative((previous) => {
       if (
         previous?.identity === identity &&
@@ -192,6 +204,7 @@ export default function UsageCell({
         };
       }
       latestUsage.current = value;
+      if (read) usageReads.set(account.id, { identity, at: Date.now(), value });
       return { identity, value };
     });
   useEffect(
@@ -221,8 +234,10 @@ export default function UsageCell({
     )
       return;
     if (
-      lastRead.current.identity === identity &&
-      Date.now() - lastRead.current.at < 60_000
+      [lastRead.current, usageReads.get(account.id)].some(
+        (read) =>
+          read?.identity === identity && Date.now() - read.at < usageFreshMs,
+      )
     )
       return;
     lastRead.current = { identity, at: Date.now() };
@@ -231,16 +246,21 @@ export default function UsageCell({
       .then((value) => {
         if (request.current === token) applyObservedUsage(value);
       })
-      .catch(() => {
-        if (request.current === token)
-          applyObservedUsage({
+      .catch((error: unknown) => {
+        if (request.current !== token) return;
+        // Cut off by going to the background; the return reads again.
+        if (ignoredFailure(error)) return;
+        applyObservedUsage(
+          {
             ...account.usage!,
             status: "error",
             message: "用量读取失败，请重新查询",
             windows: account.usage!.windows.map((w) =>
               w.source === "configured_quota" ? w : { ...w, status: "error" },
             ),
-          });
+          },
+          false,
+        );
       });
   }, [identity, account.usage, account.id, account.type, online, active]);
   const applyObservedUsage = useEffectEvent(acceptNative);
@@ -286,27 +306,30 @@ export default function UsageCell({
       } catch {
         if (alive && request.current === token && latestUsage.current) {
           const previous = latestUsage.current;
-          applyObservedUsage({
-            ...previous,
-            key_quota: {
-              plans: [],
-              subscriptions: [],
-              source: null,
-              success_at: null,
-              retry_at: null,
-              next_refresh_at: null,
-              key_status: null,
-              expires_at: null,
-              expires_at_unix: null,
-              today: null,
-              total_usage: null,
-              ...previous.key_quota,
-              state: "error",
-              stale: !!previous.key_quota?.success_at,
-              error: "余额读取失败，请重新查询",
-              checked_at: Date.now() / 1000,
+          applyObservedUsage(
+            {
+              ...previous,
+              key_quota: {
+                plans: [],
+                subscriptions: [],
+                source: null,
+                success_at: null,
+                retry_at: null,
+                next_refresh_at: null,
+                key_status: null,
+                expires_at: null,
+                expires_at_unix: null,
+                today: null,
+                total_usage: null,
+                ...previous.key_quota,
+                state: "error",
+                stale: !!previous.key_quota?.success_at,
+                error: "余额读取失败，请重新查询",
+                checked_at: Date.now() / 1000,
+              },
             },
-          });
+            false,
+          );
         }
       } finally {
         if (alive) {
@@ -437,6 +460,7 @@ export default function UsageCell({
           saved={() => {
             request.current = request.current + 1;
             latestUsage.current = account.usage;
+            usageReads.delete(account.id);
             setNative(null);
             void run("query_usage");
           }}

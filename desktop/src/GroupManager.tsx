@@ -351,6 +351,11 @@ function GroupManagerImpl(props: Props) {
       await followAccountBatch(
         batch,
         (value) => {
+          const finished = value.items.every((j) =>
+            operationTerminal.has(j.status),
+          );
+          // Retrying what failed is a new batch; the same ID only returns this one.
+          if (finished) batchRequest.current = null;
           const completed = value.items.filter(
             (j) => j.status === "completed" && j.result?.verified,
           );
@@ -373,7 +378,7 @@ function GroupManagerImpl(props: Props) {
             (j) => operationTerminal.has(j.status) && j.status !== "completed",
           );
           setMessage(
-            `已保存 ${completed.length} 个账号${failed.length ? `；${failed.map((j) => `${j.account_name}：${j.reason}`).join("；")}` : value.items.every((j) => operationTerminal.has(j.status)) ? "" : "；其余已排队"}`,
+            `已保存 ${completed.length} 个账号${failed.length ? `；${failed.map((j) => `${j.account_name}：${j.reason}`).join("；")}` : finished ? "" : "；其余已排队"}`,
           );
           if (completed.length === value.items.length) setExpanded(false);
         },

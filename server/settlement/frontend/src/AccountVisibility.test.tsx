@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_VERSION } from "./api";
 import { App } from "./main";
 import {
+  advance,
   click,
   deferred,
   flush,
@@ -1529,12 +1530,12 @@ describe("App account visibility", () => {
     const dialog = dom.host!.querySelector<HTMLDialogElement>("dialog[open]")!;
     expect(dialog.textContent).toContain("已结算");
 
-    // While VendorManager is open, a 10s poll fetches full /vendors (not summary).
+    // While VendorManager is open, a 10s poll reads neither: the full groups are there already.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     await flush();
-    expect(vendorPaths).toEqual(["summary", "full", "full"]);
+    expect(vendorPaths).toEqual(["summary", "full"]);
 
     // Closing VendorManager and running another 10s poll returns to summary and resets vendorsFullLoaded.
     await click(dialog.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!);
@@ -1542,12 +1543,12 @@ describe("App account visibility", () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     await flush();
-    expect(vendorPaths).toEqual(["summary", "full", "full", "summary"]);
+    expect(vendorPaths).toEqual(["summary", "full", "summary"]);
 
     // Re-opening VendorManager fetches full /vendors again rather than showing truncated summary history.
     await click(topButton("管理账号组"));
     await flush();
-    expect(vendorPaths).toEqual(["summary", "full", "full", "summary", "full"]);
+    expect(vendorPaths).toEqual(["summary", "full", "summary", "full"]);
 
     // Race check: close VendorManager (vendorsFullLoaded is still true), start a 10s summary poll,
     // then reopen VendorManager BEFORE the summary poll resolves -> stale summary MUST NOT truncate full history.
@@ -1580,6 +1581,84 @@ describe("App account visibility", () => {
     });
     await flush();
     expect(dialog3.textContent).toContain("已结算");
+  });
+
+  it("leaves the history and the full groups out of a poll, and lets a poll make up for one that failed", async () => {
+    vi.useFakeTimers();
+    const setup = setupFetch();
+    const baseImpl = setup.fetcher.getMockImplementation()!;
+    let failHistory = false;
+    setup.fetcher.mockImplementation(async (input, init) =>
+      failHistory && String(input).endsWith("/history")
+        ? response({ detail: "历史读取失败" }, 503)
+        : baseImpl(input, init),
+    );
+    const reads = async (action: () => Promise<void>) => {
+      setup.fetcher.mockClear();
+      await action();
+      await flush();
+      const paths = setup.fetcher.mock.calls.map(([input]) => String(input).split("/api/v1")[1]);
+      return ["/overview", "/vendors", "/history"].filter(path => paths.includes(path));
+    };
+    const poll = () => advance(10_000);
+    const reopen = () => act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await renderApp();
+
+    expect(await reads(() => click(topButton("管理")))).toEqual(["/overview", "/vendors", "/history"]);
+    expect(await reads(poll)).toEqual(["/overview"]);
+    failHistory = true;
+    expect(await reads(reopen)).toEqual(["/overview", "/vendors", "/history"]);
+    expect(dom.host!.textContent).toContain("历史读取失败");
+    failHistory = false;
+    expect(await reads(poll)).toEqual(["/overview", "/vendors", "/history"]);
+    expect(dom.host!.textContent).not.toContain("历史读取失败");
+    expect(await reads(poll)).toEqual(["/overview"]);
+  });
+
+  it("ends a read error with the next good poll but keeps the error of an operation", async () => {
+    vi.useFakeTimers();
+    const setup = setupFetch({
+      overviewUpdates: [response({ detail: "总览读取失败" }, 503)],
+    });
+    const baseImpl = setup.fetcher.getMockImplementation()!;
+    setup.fetcher.mockImplementation(async (input, init) =>
+      String(input).endsWith("/cycles/101")
+        ? response({ detail: "明细打开失败" }, 409)
+        : baseImpl(input, init),
+    );
+    const alerts = () =>
+      Array.from(dom.host!.querySelectorAll('[role="alert"]')).map(el => el.textContent?.trim());
+    await renderApp();
+    await click(dom.host!.querySelector<HTMLButtonElement>('button[aria-label="Removed account 周期明细"]')!);
+    expect(alerts()).toEqual(["明细打开失败"]);
+    await advance(10_000);
+    expect(alerts()).toEqual(["明细打开失败", "总览读取失败"]);
+    await advance(10_000);
+    expect(alerts()).toEqual(["明细打开失败"]);
+  });
+
+  it("offers a retry when the first read fails, and the way back in only when the session has ended", async () => {
+    vi.useFakeTimers();
+    const setup = setupFetch();
+    const baseImpl = setup.fetcher.getMockImplementation()!;
+    let failure: Response | null = response({ detail: "服务暂时不可用" }, 503);
+    setup.fetcher.mockImplementation(async (input, init) => failure || baseImpl(input, init));
+    await renderApp();
+    expect(dom.host!.textContent).toContain("服务暂时不可用");
+    expect(dom.host!.textContent).not.toContain("从 Sub2API 菜单重新进入");
+
+    failure = null;
+    await click(topButton("重试"));
+    await flush();
+    expect(dom.host!.textContent).not.toContain("服务暂时不可用");
+    expect(rowFor("Active account")).toBeTruthy();
+
+    failure = response({ detail: "登录已过期" }, 401);
+    await advance(10_000);
+    expect(dom.host!.textContent).toContain("从 Sub2API 菜单重新进入");
+    expect(dom.host!.textContent).not.toContain("重试");
   });
 
   it("ignores stale /overview unread_count responses started before or during /inbox/read", async () => {

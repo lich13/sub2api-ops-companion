@@ -4,32 +4,36 @@ import { resetSettlementPreview, settlementPreview } from "./settlementPreview";
 beforeEach(resetSettlementPreview);
 
 describe("settlement preview", () => {
-  it.each([
-    "/me",
-    "/bootstrap",
-    "/overview",
-    "/catalog",
-    "/history",
-    "/audit",
-    "/audit-export?action=settle",
-    "/operations/status",
-    "/accounts/state",
-    "/account-deletions",
-    "/vendors",
-    "/vendors?view=summary",
-    "/cycles/201",
-    "/cycles/202/start-candidate?after=2026-12-01T00%3A00%3A00.000Z",
-    "/expenses",
-    "/expenses/501",
-    "/netting/balances?scope=all",
-    "/netting/balances/1/2",
-    "/netting/payments?scope=all",
-    "/netting/payments/701",
-    "/orders?scope=all",
-    "/orders/601",
-    "/orders/605",
-  ])("answers GET %s", (path) => {
-    expect(settlementPreview("GET", `/settlement${path}`, {})).toBeTruthy();
+  it("answers every GET the settlement page sends", () => {
+    for (const path of [
+      "/me",
+      "/bootstrap",
+      "/overview",
+      "/catalog",
+      "/history",
+      "/audit",
+      "/audit-export?action=settle",
+      "/operations/status",
+      "/accounts/state",
+      "/account-deletions",
+      "/vendors",
+      "/vendors?view=summary",
+      "/cycles/201",
+      "/cycles/202/start-candidate?after=2026-12-01T00%3A00%3A00.000Z",
+      "/expenses",
+      "/expenses/501",
+      "/netting/balances?scope=all",
+      "/netting/balances/1/2",
+      "/netting/payments?scope=all",
+      "/netting/payments/701",
+      "/orders?scope=all",
+      "/orders/601",
+      "/orders/605",
+    ])
+      expect(
+        settlementPreview("GET", `/settlement${path}`, {}),
+        path,
+      ).toBeTruthy();
   });
 
   it("walks a bill through preview, export, confirmation and settlement", () => {

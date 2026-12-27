@@ -201,9 +201,7 @@ export function StartConfirmation({
           disabled={
             busy ||
             !value ||
-            (method === "first_usage_after" &&
-              candidate !== null &&
-              !candidate.usage)
+            (method === "first_usage_after" && !candidate?.usage)
           }
           onClick={confirm}
         >

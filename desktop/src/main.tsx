@@ -103,24 +103,37 @@ type PreloadableComponent<P extends object> = React.FC<P> & {
   preload: () => Promise<unknown>;
 };
 
+/** `loading` is what shows while the chunk is read; dialogs show nothing. */
 export function lazyWithPreload<P extends object>(
   loader: () => Promise<{ default: React.FC<P> }>,
+  loading: (props: P) => ReactNode = () => null,
 ): PreloadableComponent<P> {
-  let pending: Promise<{ default: React.FC<P> }> | null = null;
+  let pending: Promise<{ default: React.FC<P> }> | null = null,
+    loaded: React.FC<P> | null = null;
   const load = () => {
     if (!pending) {
-      pending = loader().catch((err: unknown) => {
-        pending = null;
-        throw err;
-      });
+      pending = loader().then(
+        (module) => {
+          loaded = module.default;
+          return module;
+        },
+        (err: unknown) => {
+          pending = null;
+          throw err;
+        },
+      );
     }
     return pending;
   };
   const Lazy = React.lazy(load);
   const Component: PreloadableComponent<P> = Object.assign(
     function PreloadableLazy(props: P) {
+      // React.lazy shows the fallback even for a chunk that is already here.
+      // Chosen once: another element type would drop the state of the page.
+      const [Loaded] = useState(() => loaded);
+      if (Loaded) return <Loaded {...props} />;
       return (
-        <Suspense fallback={null}>
+        <Suspense fallback={loading(props)}>
           <Lazy {...props} />
         </Suspense>
       );
@@ -129,6 +142,11 @@ export function lazyWithPreload<P extends object>(
   );
   return Component;
 }
+
+const pageLoading = () => <Empty icon="loading" text="正在读取" />;
+/** Pages that stay mounted hide themselves, so their loading state has to as well. */
+const activePageLoading = ({ active }: { active: boolean }) =>
+  active ? pageLoading() : null;
 
 const LazyAccountCreationDialog = lazyWithPreload(
   () => import("./AccountCreationDialog"),
@@ -157,15 +175,34 @@ const LazyDeleteAccountsDialog = lazyWithPreload(async () => ({
 const LazyResetCreditsDialog = lazyWithPreload(async () => ({
   default: (await import("./AccountManagement")).ResetCreditsDialog,
 }));
-const LazyGroupManager = lazyWithPreload(() => import("./GroupManager"));
-const LazyPriorityManager = lazyWithPreload(() => import("./PriorityManager"));
+const LazyGroupManager = lazyWithPreload(
+  () => import("./GroupManager"),
+  activePageLoading,
+);
+const LazyPriorityManager = lazyWithPreload(
+  () => import("./PriorityManager"),
+  activePageLoading,
+);
 const LazySettlementCenter = lazyWithPreload(
   () => import("./settlement/SettlementCenter"),
+  pageLoading,
 );
-const LazyUsageRecords = lazyWithPreload(() => import("./UsageRecords"));
-const LazyDetectionLogs = lazyWithPreload(() => import("./DetectionLogs"));
-const LazyRecoveryHistory = lazyWithPreload(() => import("./RecoveryHistory"));
-const LazySettingsView = lazyWithPreload(() => import("./SettingsView"));
+const LazyUsageRecords = lazyWithPreload(
+  () => import("./UsageRecords"),
+  pageLoading,
+);
+const LazyDetectionLogs = lazyWithPreload(
+  () => import("./DetectionLogs"),
+  pageLoading,
+);
+const LazyRecoveryHistory = lazyWithPreload(
+  () => import("./RecoveryHistory"),
+  pageLoading,
+);
+const LazySettingsView = lazyWithPreload(
+  () => import("./SettingsView"),
+  pageLoading,
+);
 
 const secondarySurfaces = [
   LazyGroupManager,
@@ -185,10 +222,16 @@ const secondarySurfaces = [
   LazyResetCreditsDialog,
 ];
 
-const hotAccountDialogs = [
+/** What an idle client reads ahead, in this order. */
+const idleSurfaces = () => [
   LazyTestDialog,
   LazyAccountSettingsDialog,
   LazyModelTestDialog,
+  LazyUsageRecords,
+  ...(serverCapabilities().settlement ? [LazySettlementCenter] : []),
+  LazySettingsView,
+  LazyPriorityManager,
+  LazyGroupManager,
 ];
 
 let secondaryPrewarmed = false;
@@ -202,8 +245,11 @@ function prewarmSecondarySurfaces() {
     return;
   }
   void (async () => {
-    for (const surface of hotAccountDialogs) {
-      await surface.preload().catch(() => {});
+    for (const surface of idleSurfaces()) {
+      await surface.preload().catch(() => {
+        // Tried again the next time a connection is ready.
+        secondaryPrewarmed = false;
+      });
     }
   })();
 }
@@ -262,6 +308,8 @@ const pages: { id: Page; label: string; icon: typeof Activity }[] = [
   { id: "features", label: "功能", icon: SlidersHorizontal },
   { id: "settings", label: "设置", icon: Settings2 },
 ];
+/** Clears the selection without a new set, so clearing nothing renders nothing. */
+const noSelection = (old: Set<number>) => (old.size ? new Set<number>() : old);
 /** Pages entered from the accounts page instead of the bottom navigation. */
 const accountPages: Page[] = ["groups", "priorities", "settlement"];
 function Time({ at }: { at: string | null | undefined }) {
@@ -332,6 +380,21 @@ export default function App() {
       window.removeEventListener("online", online);
     };
   }, [report]);
+  // What Back does with nothing open; the workspace on screen sets it. The
+  // listener stays: while one is being replaced, Back would close the app.
+  const leavePage = useRef(() => {});
+  useEffect(() => {
+    let disposed = false,
+      off = () => {};
+    void listenBack(() => leavePage.current()).then((unsubscribe) => {
+      if (disposed) unsubscribe();
+      else off = unsubscribe;
+    });
+    return () => {
+      disposed = true;
+      off();
+    };
+  }, []);
   useEffect(() => {
     if (toast) {
       const id = setTimeout(() => showToast(null), 6000);
@@ -353,6 +416,7 @@ export default function App() {
       ready={ready}
       page={page}
       setPage={setPage}
+      leavePage={leavePage}
       accountSort={accountSort}
       setAccountSort={setAccountSort}
       setToast={setToast}
@@ -383,6 +447,7 @@ function Workspace({
   ready,
   page: requestedPage,
   setPage,
+  leavePage,
   accountSort,
   setAccountSort,
   setToast,
@@ -399,6 +464,7 @@ function Workspace({
   ready: boolean;
   page: Page;
   setPage: (page: Page) => void;
+  leavePage: React.RefObject<() => void>;
   accountSort: ReturnType<typeof readAccountSort>;
   setAccountSort: (sort: ReturnType<typeof readAccountSort>) => void;
   setToast: (text: string) => void;
@@ -529,21 +595,6 @@ function Workspace({
   };
   useBackAction(groupsOpen, () => setGroupsOpen(false));
   useBackAction(filtersOpen, () => setFiltersOpen(false));
-  useEffect(() => {
-    let disposed = false,
-      off = () => {};
-    void listenBack(() => {
-      if (page !== "accounts") setPage("accounts");
-      else void command("background").catch(() => {});
-    }).then((unsubscribe) => {
-      if (disposed) unsubscribe();
-      else off = unsubscribe;
-    });
-    return () => {
-      disposed = true;
-      off();
-    };
-  }, [page, setPage]);
   const contentRef = useRef<HTMLDivElement>(null);
   const retainedScrollRef = useRef<{
     groups: number;
@@ -562,42 +613,19 @@ function Workspace({
   useEffect(() => {
     if (
       previousPage.current !== page &&
-      (previousPage.current === "accounts" || page === "accounts")
-    ) {
-      setQuery("");
-      setGroup("");
-      setPlatform("");
-      setFilter("");
-      setType("");
-      setSelected(new Set());
-      setFiltersOpen(false);
-      setGroupsOpen(false);
-      showDialog(closedDialog);
-      closeDetail();
-      if (page === "accounts") {
-        setAccountSort(readAccountSort());
-        if (contentRef.current) {
-          contentRef.current.scrollTop = 0;
-          contentRef.current.scrollLeft = 0;
-        }
-      }
-    }
-    if (
-      previousPage.current !== page &&
-      (page === "groups" ||
-        page === "priorities" ||
-        page === "settlement" ||
-        page === "features" ||
-        page === "settings") &&
+      page !== "records" &&
+      page !== "events" &&
       contentRef.current
     ) {
-      contentRef.current.scrollTop = retainedScrollRef.current[page];
+      contentRef.current.scrollTop =
+        page === "accounts" ? 0 : retainedScrollRef.current[page];
       contentRef.current.scrollLeft = 0;
     }
     previousPage.current = page;
-  }, [page, setAccountSort]);
+  }, [page]);
+  const readable = ready && state.connected && !!state.snapshot;
   useEffect(() => {
-    if (!ready || !state.connected || secondaryPrewarmed) return;
+    if (!readable || secondaryPrewarmed) return;
     if ("requestIdleCallback" in window) {
       const id = window.requestIdleCallback(prewarmSecondarySurfaces, {
         timeout: 2500,
@@ -606,7 +634,7 @@ function Workspace({
     }
     const timer = setTimeout(prewarmSecondarySurfaces, 1500);
     return () => clearTimeout(timer);
-  }, [ready, state.connected]);
+  }, [readable]);
   const [visitedRetained, setVisitedRetained] = useState({
     groups: false,
     priorities: false,
@@ -615,8 +643,22 @@ function Workspace({
     settings: false,
   });
   const navigatePage = useCallback(
-    (next: (typeof pages)[number]["id"]) => {
+    (next: Page) => {
       setPage(next);
+      // The accounts page starts over each time it is entered. Its state is
+      // cleared together with the page, not in a render of its own.
+      if (next !== page && (next === "accounts" || page === "accounts")) {
+        setQuery("");
+        setGroup("");
+        setPlatform("");
+        setFilter("");
+        setType("");
+        setSelected(noSelection);
+        setFiltersOpen(false);
+        setGroupsOpen(false);
+        showDialog(closedDialog);
+        if (next === "accounts") setAccountSort(readAccountSort());
+      }
       if (
         next === "groups" ||
         next === "priorities" ||
@@ -629,8 +671,14 @@ function Workspace({
         );
       }
     },
-    [setPage],
+    [page, setPage, setAccountSort],
   );
+  useEffect(() => {
+    leavePage.current = () => {
+      if (page !== "accounts") navigatePage("accounts");
+      else void command("background").catch(() => {});
+    };
+  }, [leavePage, page, navigatePage]);
   const {
     config,
     setConfig,
@@ -655,7 +703,7 @@ function Workspace({
     active: page === "accounts" && state.foreground !== false,
   });
   useEffect(() => {
-    setSelected(new Set());
+    setSelected(noSelection);
   }, [query, group, platform, filter, type]);
   useEffect(() => {
     closeDetail();
@@ -1016,41 +1064,31 @@ function Workspace({
                 : undefined;
             return (
               <div className="recent-account" key={call.account_id}>
-                {
-                  <>
-                    <div className="compact-identity">
-                      <strong title={call.account_name}>
-                        {call.account_name}
-                        {a && (
-                          <>
-                            <DegradationBadge account={a} compact />
-                          </>
-                        )}
-                      </strong>
-                      {a && <MiniUsage account={a} />}
+                <div className="compact-identity">
+                  <strong title={call.account_name}>
+                    {call.account_name}
+                    {a && <DegradationBadge account={a} compact />}
+                  </strong>
+                  {a && <MiniUsage account={a} />}
+                </div>
+                <div className="compact-times">
+                  <div>
+                    <span>最近调用</span>
+                    <Time at={call.called_at} />
+                  </div>
+                  {a?.last_error_id ? (
+                    <button onClick={() => void openError(a.last_error_id!)}>
+                      <span>上次错误</span>
+                      <Time at={a.last_error_at} />
+                    </button>
+                  ) : (
+                    <div>
+                      <span>上次错误</span>
+                      <Time at={a?.last_error_at} />
                     </div>
-                    <div className="compact-times">
-                      <div>
-                        <span>最近调用</span>
-                        <Time at={call.called_at} />
-                      </div>
-                      {a?.last_error_id ? (
-                        <button
-                          onClick={() => void openError(a.last_error_id!)}
-                        >
-                          <span>上次错误</span>
-                          <Time at={a.last_error_at} />
-                        </button>
-                      ) : (
-                        <div>
-                          <span>上次错误</span>
-                          <Time at={a?.last_error_at} />
-                        </div>
-                      )}
-                    </div>
-                    {a && schedule(a)}
-                  </>
-                }
+                  )}
+                </div>
+                {a && schedule(a)}
               </div>
             );
           })}
@@ -1079,11 +1117,9 @@ function Workspace({
             >
               {stateLabel}
             </em>
-            {
-              <span className="event-model">
-                {e.requested_model || e.model || "未知模型"} ·{" "}
-              </span>
-            }
+            <span className="event-model">
+              {e.requested_model || e.model || "未知模型"} ·{" "}
+            </span>
             {e.provider_error_code || e.message || "查看错误详情"}
           </span>
         </div>
@@ -1116,18 +1152,16 @@ function Workspace({
         >
           <div className="instance-switcher-header">
             <span>Sub2API 实例 ({connections.length})</span>
-            {
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  navigatePage("settings");
-                }}
-              >
-                管理实例
-              </button>
-            }
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setSwitcherOpen(false);
+                navigatePage("settings");
+              }}
+            >
+              管理实例
+            </button>
           </div>
           <div className="instance-switcher-list">
             {connections.map((item) => {
@@ -1335,7 +1369,7 @@ function Workspace({
                     accounts={accounts}
                     groups={groups}
                     online={state.online}
-                    back={() => setPage("accounts")}
+                    back={() => navigatePage("accounts")}
                     report={report}
                     accountActions={accountActions}
                     schedule={schedule}
@@ -1351,7 +1385,7 @@ function Workspace({
                     active={page === "priorities"}
                     accounts={accounts}
                     online={state.online}
-                    back={() => setPage("accounts")}
+                    back={() => navigatePage("accounts")}
                     schedule={schedule}
                     changed={setPriorityChanges}
                   />
@@ -1369,7 +1403,7 @@ function Workspace({
                         active={
                           page === "settlement" && state.foreground !== false
                         }
-                        back={() => setPage("accounts")}
+                        back={() => navigatePage("accounts")}
                         notify={setToast}
                       />
                     </div>
@@ -2101,7 +2135,7 @@ function Workspace({
                 closeDetail();
               }}
             >
-              {<X size={19} />}
+              <X size={19} />
             </button>
           </header>
           {detailBusy ? (
@@ -2200,7 +2234,7 @@ function Workspace({
                   <button
                     className="text-button"
                     onClick={() => {
-                      setPage("events");
+                      navigatePage("events");
                       closeDetail();
                     }}
                   >
@@ -2252,6 +2286,7 @@ function Workspace({
           key={connectionKey}
           accounts={accounts}
           online={state.online}
+          active={state.foreground !== false}
           initialAccount={dialog.account}
           initialAccounts={dialog.accounts}
           close={() => showDialog(closedDialog)}
@@ -2263,6 +2298,7 @@ function Workspace({
           key={connectionKey}
           accounts={proxyAccounts}
           online={state.online}
+          active={state.foreground !== false}
           connectionKey={connectionKey}
           close={() => showDialog(closedDialog)}
           report={report}

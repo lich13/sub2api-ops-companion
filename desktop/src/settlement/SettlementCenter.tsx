@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   ArrowLeft,
   Layers3,
@@ -325,7 +326,7 @@ function Sheets({
  * settlement web app. The shell owns the tabs, the toolbar, loading and the
  * sheets; each block fills its own file and reads `useSettlement()`.
  */
-export default function SettlementCenter({
+function SettlementCenter({
   online,
   active,
   back,
@@ -441,3 +442,9 @@ export default function SettlementCenter({
     </section>
   );
 }
+
+// Off screen the page keeps its state and waits for the props of its return.
+export default memo(
+  SettlementCenter,
+  (prev, next) => !prev.active && !next.active,
+);

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProxyBatchDialog from "./ProxyBatchDialog";
 import { api, command } from "./bridge";
+import { BridgeError } from "./bridgeError";
 import { bindOperationConnection, type Operation } from "./accountOperations";
 import { syncServerCapabilities } from "./capabilities";
 import type { Account } from "./types";
@@ -131,6 +132,7 @@ async function renderDialog(
   accounts: Account[] = [account(1)],
   online = true,
   connectionKey = "proxy-connection-1",
+  active = true,
 ) {
   bindOperationConnection(connectionKey);
   await act(async () => {
@@ -138,6 +140,7 @@ async function renderDialog(
       <ProxyBatchDialog
         accounts={accounts}
         online={online}
+        active={active}
         connectionKey={connectionKey}
         close={close}
         report={vi.fn()}
@@ -609,6 +612,56 @@ describe("proxy batch dialog", () => {
     } finally {
       syncServerCapabilities("", false);
     }
+  });
+
+  it("waits out the background and follows the same batch on return", async () => {
+    vi.useFakeTimers();
+    const queued: Operation = {
+      id: "job-background",
+      batch_id: "batch-background",
+      account_id: 1,
+      account_name: "账号 1",
+      action: "proxy",
+      requested: { proxy_id: 4 },
+      status: "queued",
+      reason: "等待账号空闲",
+    };
+    let reads = 0;
+    const original = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async (method, path, body) => {
+      if (method === "POST" && path === "/account-operations/batch")
+        return batch("batch-background", [queued]) as never;
+      if (path === "/account-operations?batch_id=batch-background") {
+        if (reads++ === 0)
+          throw new BridgeError({ code: "background", message: "已转入后台" });
+        return batch("batch-background", [
+          { ...queued, status: "completed", result: { verified: true } },
+        ]) as never;
+      }
+      return original(method, path, body);
+    });
+    const selected = [account(1)];
+    await renderDialog(selected);
+    await click(
+      [
+        ...container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+      ].find((node) => node.parentElement?.textContent?.includes("香港代理"))!,
+    );
+    await click(button("确认应用"));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(reads).toBe(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await renderDialog(selected, true, "proxy-connection-1", false);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(reads).toBe(1);
+    await renderDialog(selected);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(reads).toBe(2);
+    expect(close).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(api).mock.calls.filter(([method]) => method === "POST"),
+    ).toHaveLength(1);
   });
 
   it("drops a late batch response after the operation connection changes", async () => {

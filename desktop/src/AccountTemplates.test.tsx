@@ -10,6 +10,7 @@ import {
   type Operation,
 } from "./accountOperations";
 import { api, command } from "./bridge";
+import { BridgeError } from "./bridgeError";
 import type { Account } from "./types";
 
 vi.mock("./bridge", () => ({ api: vi.fn(), command: vi.fn() }));
@@ -357,6 +358,7 @@ async function renderTemplates(
     initialAccount?: Account | null;
     initialAccounts?: Account[];
     online?: boolean;
+    active?: boolean;
   } = {},
 ) {
   const accounts = options.accounts ?? [account];
@@ -367,6 +369,7 @@ async function renderTemplates(
         initialAccount={options.initialAccount}
         initialAccounts={options.initialAccounts}
         online={options.online ?? true}
+        active={options.active}
         close={close}
         report={() => {}}
       />,
@@ -638,6 +641,62 @@ describe("unified account templates", () => {
     ).toBe(true);
     expect(container.textContent).toContain("已完成");
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("waits out the background and follows the same batch on return", async () => {
+    vi.useFakeTimers();
+    const batchResponse: BatchResult = {
+      batch_id: "batch-background",
+      items: [
+        {
+          id: "operation-1",
+          batch_id: "batch-background",
+          account_id: 1,
+          status: "queued",
+        },
+      ],
+      pending: 1,
+    };
+    installApi({ batchResponse });
+    const original = vi.mocked(api).getMockImplementation()!;
+    let away = true;
+    const reads = () =>
+      vi
+        .mocked(api)
+        .mock.calls.filter(([, path]) =>
+          path.startsWith("/account-operations?batch_id="),
+        ).length;
+    vi.mocked(api).mockImplementation(async (method, path, body) => {
+      if (!path.startsWith("/account-operations?batch_id="))
+        return original(method, path, body);
+      if (away)
+        throw new BridgeError({ code: "background", message: "已转入后台" });
+      return {
+        ...batchResponse,
+        items: [{ ...batchResponse.items[0], status: "completed" }],
+        pending: 0,
+      } as never;
+    });
+    const props = { initialAccounts: [account] };
+    await renderTemplates(props);
+    await setSelect(selectByLabel("选择账号模板"), "alpha");
+    await act(async () => buttonByText("应用模板").click());
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    const before = reads();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    await renderTemplates({ ...props, active: false });
+    away = false;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(reads()).toBe(before);
+    await renderTemplates(props);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(reads()).toBe(before + 1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(api).mock.calls.filter(([method]) => method === "POST"),
+    ).toHaveLength(1);
+    vi.useRealTimers();
   });
 
   it("discards a late accepted batch after an epoch change while preserving it on the original connection", async () => {

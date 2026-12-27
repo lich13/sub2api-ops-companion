@@ -1,4 +1,5 @@
 import React, {
+  memo,
   Suspense,
   useEffect,
   useEffectEvent,
@@ -31,6 +32,12 @@ import "./settings.css";
 const LazySub2ApiConfig = React.lazy(() => import("./Sub2ApiConfig"));
 const LazyProxyManagement = React.lazy(() => import("./ProxyManagement"));
 
+const panelLoading = (
+  <p className="muted" role="status">
+    正在读取
+  </p>
+);
+
 const oauthLabels: Record<string, string> = {
   oauth_recovery_monitor_enabled: "额度恢复监控",
   oauth_early_reset_enabled: "提前重置检测",
@@ -46,7 +53,7 @@ const oauthLabels: Record<string, string> = {
   model_detection_model_id: "自动检测模型",
 };
 
-export default function SettingsView({
+function SettingsView({
   page,
   active = true,
   config,
@@ -281,7 +288,7 @@ export default function SettingsView({
             hidden={featureTab !== "sub2api"}
           >
             {(featureTab === "sub2api" || visitedTabs.sub2api) && (
-              <Suspense fallback={null}>
+              <Suspense fallback={panelLoading}>
                 <LazySub2ApiConfig
                   key={connectionKey}
                   connectionKey={connectionKey}
@@ -302,7 +309,7 @@ export default function SettingsView({
             hidden={featureTab !== "ip"}
           >
             {(featureTab === "ip" || visitedTabs.ip) && (
-              <Suspense fallback={null}>
+              <Suspense fallback={panelLoading}>
                 <LazyProxyManagement
                   key={connectionKey}
                   connectionKey={connectionKey}
@@ -519,6 +526,13 @@ export default function SettingsView({
     </div>
   );
 }
+
+// Off screen the page keeps its drafts and running polls, and waits for the
+// props of its return.
+export default memo(
+  SettingsView,
+  (prev, next) => prev.active === false && next.active === false,
+);
 
 function Field({
   label,

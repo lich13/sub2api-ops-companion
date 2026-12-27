@@ -2,8 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { QuotaRefresh } from "./AccountControls";
 import UsageCell, { usageRefreshEvent } from "./UsageCell";
 import { api } from "./bridge";
+import { BridgeError } from "./bridgeError";
 import type { Account, UsageSummary } from "./types";
 vi.mock("./bridge", () => ({ api: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -15,12 +17,18 @@ const summary = (): UsageSummary => ({
   reset_credits: null,
   today: { requests: 0, tokens: 0, cost: 0, standard_cost: 0, user_cost: 0 },
 });
+const withBalance = (currency: string, balance: number): UsageSummary => ({
+  ...summary(),
+  balances: [{ currency, balance }],
+});
+// Reads outlive the cell, so each test has an account state of its own.
+let run = 0;
 const account = (overrides: Partial<Account> = {}) =>
   ({
     id: 1,
     name: "fixture",
     version: "changing-snapshot",
-    operation_versions: { usage: "stable-identity" },
+    operation_versions: { usage: `stable-identity-${run}` },
     usage: summary(),
     ...overrides,
   }) as Account;
@@ -43,7 +51,13 @@ const render = async (
     ),
   );
 };
+const remount = async (...props: Parameters<typeof render>) => {
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render(...props);
+};
 beforeEach(() => {
+  run += 1;
   vi.useFakeTimers();
   vi.clearAllMocks();
   container = document.createElement("div");
@@ -158,7 +172,7 @@ it("applies the batch refresh result immediately without another upstream read",
   expect(container.textContent).toContain("CNY 9.00");
   expect(api).toHaveBeenCalledTimes(1);
 });
-it("discards a delayed response after connection changes and resumes cancelled reads", async () => {
+it("discards a delayed response after connection changes and keeps the data of the new one", async () => {
   let resolve!: (value: UsageSummary) => void;
   vi.mocked(api).mockReturnValueOnce(
     new Promise<UsageSummary>((done) => {
@@ -167,18 +181,75 @@ it("discards a delayed response after connection changes and resumes cancelled r
   );
   await render();
   await render(account(), false);
-  vi.mocked(api).mockResolvedValue({
-    ...summary(),
-    balances: [{ currency: "CNY", balance: 3 }],
-  });
+  vi.mocked(api).mockResolvedValue(withBalance("CNY", 3));
   await render(account(), true, "fixture-b");
   expect(api).toHaveBeenCalledTimes(2);
-  await act(async () =>
-    resolve({ ...summary(), balances: [{ currency: "USD", balance: 999 }] }),
-  );
+  await act(async () => resolve(withBalance("USD", 999)));
   expect(container.textContent).toContain("CNY 3.00");
   expect(container.textContent).not.toContain("999");
-  await render(account(), false, "fixture-b");
-  await render(account(), true, "fixture-b");
+});
+it("keeps a successful read across leaving the page and the foreground for a minute", async () => {
+  vi.mocked(api).mockResolvedValue(withBalance("CNY", 3));
+  await render();
+  await render(account(), false);
+  await render(account(), true);
+  expect(api).toHaveBeenCalledTimes(1);
+
+  await remount();
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("CNY 3.00");
+
+  vi.mocked(api).mockResolvedValue(withBalance("CNY", 4));
+  await remount(account(), true, "fixture-other");
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("CNY 4.00");
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  await remount(account(), true, "fixture-other");
   expect(api).toHaveBeenCalledTimes(3);
+});
+it("reads again after a cancelled or failed read, and after a refresh of all accounts", async () => {
+  let resolve!: (value: UsageSummary) => void;
+  vi.mocked(api).mockReturnValueOnce(
+    new Promise<UsageSummary>((done) => {
+      resolve = done;
+    }),
+  );
+  await render();
+  await render(account(), false);
+  await act(async () => resolve(withBalance("CNY", 1)));
+  expect(container.textContent).not.toContain("CNY 1.00");
+
+  vi.mocked(api).mockRejectedValueOnce(
+    new BridgeError({ code: "background", message: "已转入后台" }),
+  );
+  await render(account(), true);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("用量读取失败");
+
+  vi.mocked(api).mockRejectedValueOnce(new Error("fixture failure"));
+  await remount();
+  expect(api).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toContain("用量读取失败");
+
+  vi.mocked(api).mockResolvedValue(withBalance("CNY", 2));
+  await remount();
+  expect(api).toHaveBeenCalledTimes(4);
+  expect(container.textContent).toContain("CNY 2.00");
+
+  vi.mocked(api).mockResolvedValueOnce({
+    status: "running",
+    items: [],
+    total: 1,
+    completed: 0,
+  });
+  await act(async () =>
+    root.render(
+      <QuotaRefresh connectionKey="fixture-a" online active report={vi.fn()} />,
+    ),
+  );
+  expect(api).toHaveBeenLastCalledWith("GET", "/quota-refresh");
+  await remount();
+  expect(api).toHaveBeenCalledTimes(6);
+  expect(api).toHaveBeenLastCalledWith("GET", "/accounts/1/usage");
 });

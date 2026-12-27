@@ -75,6 +75,57 @@ describe("mergeIncomingState", () => {
     expect(merged.snapshot!.accounts[1]).toBe(changed);
   });
 
+  it("keeps the groups, recoveries and preferences a new revision did not change", () => {
+    const filled = (revision: number, calledAt: string): ViewState => {
+      const next = view(revision, [account(1)]);
+      next.snapshot!.groups = [
+        {
+          id: 1,
+          name: "Fixture group",
+          platform: "openai",
+          account_id: 1,
+          account_name: "Fixture 1",
+          called_at: calledAt,
+          model: "fixture-model",
+          upstream_model: "fixture-model",
+          recent_accounts: [
+            {
+              log_id: 1,
+              account_id: 1,
+              account_name: "Fixture 1",
+              called_at: calledAt,
+              model: "fixture-model",
+              upstream_model: "fixture-model",
+            },
+          ],
+        },
+      ];
+      next.snapshot!.recoveries = [
+        {
+          id: 5,
+          account_id: 1,
+          account_name: "Fixture 1",
+          model_id: "fixture-model",
+          test_completed_at: null,
+          recovered_at: null,
+          legacy: false,
+        },
+      ];
+      return next;
+    };
+    const prev = filled(7, "2026-10-01T03:00:00Z");
+    const same = mergeIncomingState(prev, filled(8, "2026-10-01T03:00:00Z"));
+    expect(same.snapshot_revision).toBe(8);
+    expect(same.preferences).toBe(prev.preferences);
+    expect(same.snapshot!.groups).toBe(prev.snapshot!.groups);
+    expect(same.snapshot!.recoveries).toBe(prev.snapshot!.recoveries);
+
+    const called = filled(9, "2026-10-01T03:00:05Z");
+    const merged = mergeIncomingState(same, called);
+    expect(merged.snapshot!.groups).toBe(called.snapshot!.groups);
+    expect(merged.snapshot!.recoveries).toBe(prev.snapshot!.recoveries);
+  });
+
   it("takes the incoming state as is after a connection change", () => {
     const prev = view(7, [account(1)]);
     const next = { ...view(7, [account(1)]), connection_revision: 2 };

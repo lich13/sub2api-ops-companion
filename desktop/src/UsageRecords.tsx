@@ -482,7 +482,7 @@ const MobileRecordRow = React.memo(function MobileRecordRow({
   );
 });
 
-export type RecordAccountSummary = Pick<
+type RecordAccountSummary = Pick<
   Account,
   "id" | "name" | "platform" | "status"
 >;

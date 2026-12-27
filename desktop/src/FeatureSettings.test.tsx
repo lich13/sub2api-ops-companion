@@ -342,6 +342,49 @@ describe("feature settings drafts", () => {
     ).toBe(true);
   });
 
+  it("leaves hidden pages alone until they are shown again, with their drafts and the latest state", async () => {
+    const page = (name: string) =>
+      container.querySelector<HTMLElement>(`[data-page="${name}"]`)!;
+    const visit = async (label: string) =>
+      act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>(".bottom-nav button")]
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    await openFeatures();
+    const draft = [...page("features").querySelectorAll("label.field")]
+      .find((n) => n.textContent?.includes("自动检测模型"))!
+      .querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(draft, "draft-model");
+      draft.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await visit("设置");
+    await visit("账号");
+
+    const next = structuredClone(initial);
+    next.preferences.connections = [
+      { name: "Added fixture", base_url: "https://added.example.invalid" },
+    ];
+    next.snapshot!.accounts[0].name = "Renamed fixture";
+    await act(async () => receive(next));
+    expect(container.querySelector(".table-wrap")?.textContent).toContain(
+      "Renamed fixture",
+    );
+    expect(page("features").textContent).not.toContain("Renamed fixture");
+    expect(page("settings").textContent).not.toContain("Added fixture");
+
+    await visit("功能");
+    expect(page("features").textContent).toContain("Renamed fixture");
+    expect(draft.isConnected).toBe(true);
+    expect(draft.value).toBe("draft-model");
+    await visit("设置");
+    expect(page("settings").textContent).toContain("Added fixture");
+  });
+
   it("shows recovery settings without retired model-config tab or Key fallback controls", async () => {
     await openFeatures();
     expect(form("恢复、测活与模型检测")).toBeDefined();

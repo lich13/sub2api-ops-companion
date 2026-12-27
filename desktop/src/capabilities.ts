@@ -1,4 +1,4 @@
-export type NegotiatedCapabilities = {
+type NegotiatedCapabilities = {
   readonly key_quota_fast_read: boolean;
   readonly operation_long_poll: boolean;
   readonly settlement: boolean;

@@ -212,8 +212,7 @@ export function useRecordFeed(
     retryMore: () => request("more", epoch.current, true),
     detail: async (id: number) => {
       const generation = epoch.current;
-      if (generation !== epoch.current || !enabled.current)
-        throw new Error("读取已取消");
+      if (!enabled.current) throw new Error("读取已取消");
       const row = await api<UsageRecord>("GET", `/usage-records/${id}`);
       if (generation !== epoch.current || !enabled.current)
         throw new Error("读取已取消");

@@ -198,6 +198,10 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState("");
+  // Kept apart from the errors of what the user did: the next good read ends it.
+  const [readError, setReadError] = useState("");
+  const [expired, setExpired] = useState(false);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [toast, setToast] = useState("");
   const isAdmin = me?.role === "admin";
   const bootstrappedRef = useRef(false);
@@ -375,8 +379,9 @@ export function App() {
   }, [isAdmin, catalogSource]);
 
   const loadFullVendors = useCallback(async () => {
-    const seq = ++vendorsSequence.current;
+    // Counted only when it reads: a refresh in flight keeps its answer otherwise.
     if (vendorsFullLoaded.current) return;
+    const seq = ++vendorsSequence.current;
     try {
       const supplierData = await api<{
         vendors: Vendor[];
@@ -388,7 +393,7 @@ export function App() {
       setVendorRevision(supplierData.account_revision || "");
     } catch (e) {
       if (mountedRef.current && seq === vendorsSequence.current) {
-        setError(errorMessage(e));
+        setReadError(errorMessage(e));
       }
     }
   }, []);
@@ -431,10 +436,10 @@ export function App() {
         setMe(data.me);
       })
       .catch((e) => {
-        if (!isAbortError(e)) setError(errorMessage(e));
+        if (!isAbortError(e)) setReadError(errorMessage(e));
       });
     return () => controller.abort();
-  }, []);
+  }, [bootstrapAttempt]);
 
   // Idle-prefetch /catalog for admins after first paint so modals open instantly.
   useEffect(() => {
@@ -472,6 +477,7 @@ export function App() {
   useEffect(() => {
     const clear = () => {
       setCsrf("");
+      setExpired(true);
       setMe(null);
       setBootstrapAccountState(null);
       setOverview(null);
@@ -511,10 +517,14 @@ export function App() {
   }, []);
 
   const refreshing = useRef(false);
+  // From a write, a change of view or a return to the page until it is
+  // answered; a poll makes up for one that failed.
+  const fullReadDue = useRef(false);
   async function refresh(background = false, throwOnError = false) {
     if (!me) return;
     if (background && refreshing.current) return;
     refreshing.current = true;
+    if (!background) fullReadDue.current = true;
     const sequence = ++refreshSequence.current;
     const unreadGen = unreadGeneration.current;
     const scope = tab === "bills" ? "mine" : "all";
@@ -532,10 +542,11 @@ export function App() {
     const needFullVendors =
       !!isAdmin &&
       (!!vendorManager || (tab === "manage" && manageTab === "cycles"));
-    const needVendors =
-      needFullVendors ||
-      (tab === "accounts" && costView === "accounts") ||
-      (!!isAdmin && !!settlement);
+    // The history and the full groups are large, so a poll leaves them out.
+    const needVendors = needFullVendors
+      ? fullReadDue.current || !vendorsFullLoaded.current
+      : (tab === "accounts" && costView === "accounts") ||
+        (!!isAdmin && !!settlement);
     const vendorsPath = needFullVendors ? "/vendors" : "/vendors?view=summary";
     const vendorsSeq = needVendors ? ++vendorsSequence.current : 0;
     const needOrders =
@@ -546,7 +557,11 @@ export function App() {
       !!form?.expense ||
       !!form?.newExpense ||
       !!settlement?.expenseIds.length;
-    const needHistory = isAdmin && tab === "manage" && manageTab === "cycles";
+    const needHistory =
+      isAdmin &&
+      tab === "manage" &&
+      manageTab === "cycles" &&
+      fullReadDue.current;
     const needDeletions =
       isAdmin && tab === "manage" && manageTab === "deletions";
     try {
@@ -592,6 +607,8 @@ export function App() {
           : Promise.resolve(null),
       ]);
       if (sequence !== refreshSequence.current) return;
+      fullReadDue.current = false;
+      setReadError("");
       if (data) {
         setIfChanged(setOverview, data);
         if (
@@ -638,7 +655,7 @@ export function App() {
       }
     } catch (e) {
       if (sequence === refreshSequence.current && !isAbortError(e)) {
-        setError(errorMessage(e));
+        setReadError(errorMessage(e));
       }
       if (throwOnError) throw e;
     } finally {
@@ -711,6 +728,7 @@ export function App() {
     setQuery("");
     setFilter("all");
     setError("");
+    setReadError("");
   }
 
   const allVendorPeriods = useMemo(
@@ -1188,6 +1206,7 @@ export function App() {
     ...new Set(
       [
         !confirm ? error : "",
+        readError,
         tab !== "manage" ? overview?.sync_error : "",
         tab !== "manage"
           ? accountState?.error || overview?.account_sync_error
@@ -1264,8 +1283,21 @@ export function App() {
             <FormError key={msg} error={msg} />
           ))}
           {!me ? (
-            error ? (
+            expired ? (
               <Empty text="从 Sub2API 菜单重新进入" />
+            ) : readError ? (
+              <div className="empty">
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setReadError("");
+                    setBootstrapAttempt((n) => n + 1);
+                  }}
+                >
+                  重试
+                </button>
+              </div>
             ) : (
               <SkeletonTable rows={4} />
             )
