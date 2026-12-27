@@ -271,6 +271,48 @@ struct RecordsAndEventsTests {
         #expect(recoveries.items.isEmpty && recoveries.cursor == nil)
     }
 
+    @Test("The lists of the events page outlive the page, but not the instance they were read from")
+    @MainActor
+    func eventFeedsOutliveTheirPage() async {
+        let replies = OSAllocatedUnfairLock(initialState: 0)
+        let reload = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard payload.contains("/recoveries") else { return #"{"items":[],"next_cursor":null}"# }
+            if replies.withLock({ $0 += 1; return $0 }) > 1 {
+                await withCheckedContinuation { reply in reload.withLock { $0 = reply } }
+                return #"{"items":[{"id":5,"account_id":1},{"id":4,"account_id":1}],"next_cursor":null}"#
+            }
+            return #"{"items":[{"id":4,"account_id":1}],"next_cursor":null}"#
+        }
+        func state(_ revision: UInt64) -> ViewState {
+            ViewState(
+                connection_revision: revision, snapshot_revision: revision, connected: true, online: true,
+                snapshot: Snapshot(observed_at: "", accounts: [Account(id: 1, name: "Main")]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        store.applyViewState(state(1))
+        let feed = store.eventFeeds.recoveries
+        let page = { EventsPageView(store: store, initialTab: .recoveries) }
+        let size = CGSize(width: 1100, height: 600)
+
+        let first = SyntheticClick.host(page(), size: size)
+        #expect(await waitFor { feed.items.map(\.recordId) == [4] && !feed.loading })
+        SyntheticClick.teardown(first)
+
+        let second = SyntheticClick.host(page(), size: size)
+        defer { SyntheticClick.teardown(second) }
+        #expect(await waitFor { reload.withLock { $0 != nil } })
+        #expect(feed.items.map(\.recordId) == [4] && feed.loading)
+        reload.withLock { $0 }?.resume()
+        #expect(await waitFor { feed.items.map(\.recordId) == [5, 4] })
+
+        store.applyViewState(state(2))
+        #expect(feed.items.isEmpty)
+    }
+
     @Test("Render native short and scrollable record dropdowns when snapshot output is enabled")
     @MainActor
     func renderRecordPopovers() async throws {

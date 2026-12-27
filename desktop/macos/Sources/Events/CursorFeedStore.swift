@@ -5,7 +5,7 @@ import Observation
 /// connection change superseded the request that produced it.
 @MainActor
 @Observable
-public final class CursorFeedStore<Item, Cursor> {
+public final class CursorFeedStore<Item: Equatable, Cursor: Equatable> {
     public typealias Page = (items: [Item], next: Cursor?)
 
     public private(set) var items: [Item] = []
@@ -45,15 +45,17 @@ public final class CursorFeedStore<Item, Cursor> {
         let capturedGen = generation
         let capturedKey = connectionKey
         loading = true
-        error = ""
+        if !error.isEmpty { error = "" }
         defer {
             if generation == capturedGen { loading = false }
         }
         do {
             let page = try await fetch(before)
             guard generation == capturedGen && connectionKey == capturedKey else { return }
-            items = merge(replace ? [] : items, page.items)
-            cursor = page.next
+            // `@Observable` notifies for an equal value too, which would rebuild the whole list.
+            let merged = merge(replace ? [] : items, page.items)
+            if items != merged { items = merged }
+            if cursor != page.next { cursor = page.next }
         } catch {
             if generation == capturedGen {
                 self.error = error.localizedDescription

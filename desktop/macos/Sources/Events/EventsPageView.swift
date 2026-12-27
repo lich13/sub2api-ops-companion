@@ -22,8 +22,6 @@ public struct EventsPageView: View {
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
-    @State private var degradationFeed = ErrorFeedStore(category: .degradation)
-    @State private var otherFeed = ErrorFeedStore(category: .other)
 
     public init(store: AppStore, initialTab: Tab = .degradation, horizontalPadding: CGFloat = 24) {
         self.store = store
@@ -61,14 +59,14 @@ public struct EventsPageView: View {
                 if visitedTabs.contains(.degradation) {
                     LinearRetainedTabSlot(isActive: selectedTab == .degradation) {
                         scrollablePanel {
-                            errorCategoryPanel(feed: degradationFeed, category: "degradation", emptyLabel: "暂无降智相关错误")
+                            EventErrorListView(store: store, feed: store.eventFeeds.degradation, category: .degradation, emptyLabel: "暂无降智相关错误")
                         }
                     }
                 }
                 if visitedTabs.contains(.other) {
                     LinearRetainedTabSlot(isActive: selectedTab == .other) {
                         scrollablePanel {
-                            errorCategoryPanel(feed: otherFeed, category: "other", emptyLabel: "暂无其他上游错误")
+                            EventErrorListView(store: store, feed: store.eventFeeds.other, category: .other, emptyLabel: "暂无其他上游错误")
                         }
                     }
                 }
@@ -76,6 +74,7 @@ public struct EventsPageView: View {
                     LinearRetainedTabSlot(isActive: selectedTab == .recoveries) {
                         scrollablePanel {
                             RecoveryHistoryView(
+                                feed: store.eventFeeds.recoveries,
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
                                 initialItems: store.recoveries,
@@ -89,6 +88,7 @@ public struct EventsPageView: View {
                     LinearRetainedTabSlot(isActive: selectedTab == .logs) {
                         scrollablePanel {
                             DetectionLogsTableView(
+                                feed: store.eventFeeds.logs,
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
                                 active: selectedTab == .logs,
@@ -103,13 +103,11 @@ public struct EventsPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // Like the web feeds, a tab reloads from the top each time it becomes active again.
         .task(id: "\(store.connectionKey):\(selectedTab.rawValue):\(store.state.online)") {
-            degradationFeed.bind(connectionKey: store.connectionKey)
-            otherFeed.bind(connectionKey: store.connectionKey)
             switch selectedTab {
             case .degradation:
-                await degradationFeed.load(replace: true, online: store.state.online)
+                await store.eventFeeds.degradation.load(replace: true, online: store.state.online)
             case .other:
-                await otherFeed.load(replace: true, online: store.state.online)
+                await store.eventFeeds.other.load(replace: true, online: store.state.online)
             case .recoveries, .logs:
                 break
             }
@@ -125,8 +123,15 @@ public struct EventsPageView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func errorCategoryPanel(feed: ErrorFeedStore, category: String, emptyLabel: String) -> some View {
+private struct EventErrorListView: View {
+    let store: AppStore
+    let feed: ErrorFeedStore
+    let category: ErrorCategoryKey
+    let emptyLabel: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(feed.items.count) 条记录")
@@ -164,9 +169,10 @@ public struct EventsPageView: View {
                     ForEach(Array(feed.items.enumerated()), id: \.element.recordId) { idx, err in
                         EventErrorRowView(err: err, account: err.account_id.flatMap { store.accountById[$0] }) {
                             if let errId = err.id {
-                                store.openErrorDetail(id: errId, category: category)
+                                store.openErrorDetail(id: errId, category: category.rawValue)
                             }
                         }
+                        .equatable()
                         if idx < feed.items.count - 1 {
                             Rectangle().fill(DS.hairline).frame(height: 0.5)
                         }
@@ -186,11 +192,15 @@ public struct EventsPageView: View {
     }
 }
 
-private struct EventErrorRowView: View {
+private struct EventErrorRowView: View, Equatable {
     let err: OpsError
     let account: Account?
     let onTap: () -> Void
     @State private var isHovered: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.err == b.err && a.account == b.account
+    }
 
     var body: some View {
         let isWarnCode = err.upstream_status_code == 429

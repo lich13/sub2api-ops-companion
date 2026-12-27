@@ -51,15 +51,22 @@ enum DetectionLogLabels {
 }
 
 public struct DetectionLogsTableView: View {
+    public let feed: DetectionLogStore
     public let online: Bool
     public let connectionKey: String
     public var active: Bool
     public let onSelectLog: (DetectionLog) -> Void
 
-    @State private var feed = DetectionLogStore()
     @State private var viewportWidth: CGFloat = 1100
 
-    public init(online: Bool, connectionKey: String, active: Bool = true, onSelectLog: @escaping (DetectionLog) -> Void) {
+    public init(
+        feed: DetectionLogStore,
+        online: Bool,
+        connectionKey: String,
+        active: Bool = true,
+        onSelectLog: @escaping (DetectionLog) -> Void
+    ) {
+        self.feed = feed
         self.online = online
         self.connectionKey = connectionKey
         self.active = active
@@ -107,6 +114,7 @@ public struct DetectionLogsTableView: View {
                             DetectionLogRowView(row: row, extraWidth: extraWidth) {
                                 onSelectLog(row)
                             }
+                            .equatable()
                             if idx < feed.items.count - 1 {
                                 Rectangle().fill(DS.hairline).frame(height: 0.5)
                             }
@@ -128,7 +136,6 @@ public struct DetectionLogsTableView: View {
             }
         }
         .task(id: "\(connectionKey):\(online):\(active)") {
-            feed.bind(connectionKey: connectionKey)
             guard active else { return }
             await feed.load(replace: true, online: online)
         }
@@ -165,13 +172,17 @@ public struct DetectionLogsTableView: View {
     }
 }
 
-private struct DetectionLogRowView: View {
+private struct DetectionLogRowView: View, Equatable {
     let row: DetectionLog
     let extraWidth: CGFloat
     let onTap: () -> Void
     @State private var isHovered: Bool = false
 
     private enum BadgeTone { case good, warn, bad, neutral }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.row == b.row && a.extraWidth == b.extraWidth
+    }
 
     var body: some View {
         Button(action: onTap) {

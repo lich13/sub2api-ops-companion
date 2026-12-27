@@ -203,6 +203,7 @@ public final class AppStore {
     public private(set) var removedAccountIds: Set<Int> = []
     public let operations = OperationStore()
     public let records = RecordsPageSession()
+    public let eventFeeds = EventFeeds()
 
     @ObservationIgnored nonisolated(unsafe) private var bridgeHandlerToken: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var initialStateTask: Task<Void, Never>?
@@ -454,6 +455,7 @@ public final class AppStore {
 
     private func resetConnectionScopedState() {
         records.connectionChanged()
+        eventFeeds.bind(connectionKey: connectionKey)
         closeDetail()
         closeRecordDetail()
         selectedDetectionLog = nil
