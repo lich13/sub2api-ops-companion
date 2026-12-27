@@ -59,6 +59,8 @@ export function RecoverSelectedButton({
         (value) => {
           if (!value.items.every((item) => operationTerminal.has(item.status)))
             return;
+          // Retrying what failed is a new batch; the same ID only returns this one.
+          request.current = null;
           const restored = value.items.filter(
             (item) =>
               item.status === "completed" &&

@@ -695,6 +695,36 @@ it("recovers only eligible selected accounts, guards repeated clicks, and report
   expect(button("恢复状态").disabled).toBe(true);
 });
 
+it("submits a failed recovery again as a new batch, and an unanswered one under the same ID", async () => {
+  bindOperationConnection("recover-again-fixture");
+  const ids: string[] = [];
+  vi.mocked(api).mockImplementation(async (_method, _path, body) => {
+    ids.push((body as { request_id: string }).request_id);
+    if (ids.length === 1) throw new Error("回复丢失");
+    return {
+      batch_id: "d".repeat(32),
+      pending: 0,
+      items: [{ id: "1", account_id: 1, status: "failed" }],
+    } as never;
+  });
+  const accounts = [
+    {
+      ...account(1),
+      recoverable: true,
+      operation_versions: { recover: "fixture-version" },
+    },
+  ];
+  await act(async () =>
+    root.render(
+      <RecoverSelectedButton accounts={accounts} online report={vi.fn()} />,
+    ),
+  );
+  for (let i = 0; i < 3; i++) await act(async () => button("恢复状态").click());
+  expect(ids).toHaveLength(3);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+});
+
 it("ignores late recovery results after changing connections", async () => {
   bindOperationConnection("recover-old-connection");
   let resolve!: (value: unknown) => void;
