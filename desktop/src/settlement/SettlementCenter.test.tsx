@@ -198,6 +198,57 @@ describe("settlement page shell", () => {
     expect(blocks()).toEqual(["groups", "accounts"]);
   });
 
+  it("polls without the history and the full groups once they are read, and reads them after a write", async () => {
+    vi.useFakeTimers();
+    await show();
+    bridge.mockRejectedValueOnce(new Error("fixture failure"));
+    await click(button("管理"));
+    requests();
+    // The view was entered but not read, so the first poll reads all of it.
+    await advance(10_000);
+    expect(requests()).toEqual([
+      "GET /overview",
+      "GET /vendors",
+      "GET /history",
+    ]);
+    await advance(20_000);
+    expect(requests()).toEqual(["GET /overview", "GET /overview"]);
+
+    await run(() => void settlement().run(async () => {}));
+    expect(requests()).toEqual([
+      "GET /overview",
+      "GET /vendors",
+      "GET /history",
+    ]);
+    await click(button("刷新结算数据"));
+    expect(requests()).toContain("GET /history");
+  });
+
+  it("reads the data of a sheet on return when going to the background cut it off", async () => {
+    await show();
+    const answer = bridge.getMockImplementation()!;
+    let away = true;
+    bridge.mockImplementation(async (method, path, body) => {
+      if (away && /\/(catalog|vendors)$/.test(path))
+        throw new BridgeError({ code: "background", message: "已转入后台" });
+      return answer(method, path, body);
+    });
+    await run(() => settlement().manageVendor(1));
+    expect(openSheets()).toEqual([]);
+    expect(dom.host!.textContent).toContain("正在读取基础数据");
+    expect(dom.host!.querySelector('[role="alert"]')).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+
+    await show({ active: false });
+    away = false;
+    requests();
+    await show();
+    expect(requests()).toEqual(
+      expect.arrayContaining(["GET /catalog", "GET /vendors"]),
+    );
+    expect(openSheets()).toEqual(["vendor"]);
+  });
+
   it("retries the first load in place and keeps the last data when a reload fails", async () => {
     const answer = bridge.getMockImplementation()!;
     const unavailable = new BridgeError({

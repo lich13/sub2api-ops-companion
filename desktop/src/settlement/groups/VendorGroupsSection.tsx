@@ -67,9 +67,12 @@ function memberCosts(
 function GroupCard({
   group,
   accounts,
+  calculated,
 }: {
   group: VisibleVendorGroup;
   accounts: Map<number, Account>;
+  /** The accounts that carry the calculation behind the open period. */
+  calculated: Account[];
 }) {
   const {
     online,
@@ -86,10 +89,6 @@ function GroupCard({
   const cycleIds = period?.members?.map((c) => c.id) ?? [];
   const totals =
     overview.vendor_totals?.find((t) => t.id === period?.id)?.members ?? [];
-  // The calculation behind the open period travels with its accounts.
-  const calculated = [...accounts.values()].filter(
-    (a) => period && a.vendor_period?.id === period.id,
-  );
   const basis = calculated[0]?.vendor_period;
   const warning = calculated
     .map((a) => a.data_error || a.cost_warning)
@@ -252,10 +251,22 @@ export function VendorGroupsSection() {
   const { overview, visibleVendors } = useSettlement();
   if (!visibleVendors.length) return null;
   const accounts = new Map(overview.accounts.map((a) => [a.id, a]));
+  const byPeriod = new Map<number, Account[]>();
+  for (const a of overview.accounts) {
+    if (!a.vendor_period) continue;
+    const list = byPeriod.get(a.vendor_period.id);
+    if (list) list.push(a);
+    else byPeriod.set(a.vendor_period.id, [a]);
+  }
   return (
     <div className="group-list">
       {visibleVendors.map((group) => (
-        <GroupCard key={group.vendor.id} group={group} accounts={accounts} />
+        <GroupCard
+          key={group.vendor.id}
+          group={group}
+          accounts={accounts}
+          calculated={(group.period && byPeriod.get(group.period.id)) || []}
+        />
       ))}
     </div>
   );
