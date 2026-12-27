@@ -399,7 +399,8 @@ impl OperationStore {
         )
     }
     /// The account in the result of a job is read once, when the job has
-    /// just finished. After five minutes it leaves with the next write.
+    /// just finished. After five minutes it leaves with the next update of any
+    /// job; a submission alone does not clear it, the run that follows does.
     fn drop_read_accounts(data: &mut Value, now: chrono::DateTime<chrono::Utc>) {
         let before = crate::compat::datetime(now - chrono::Duration::minutes(5));
         for (_, job) in data["jobs"].as_object_mut().into_iter().flatten() {
