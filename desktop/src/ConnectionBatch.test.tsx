@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionBatchResults, useConnectionBatch } from "./ConnectionBatch";
 import { api, command } from "./bridge";
+import { BridgeError } from "./bridgeError";
 import {
   bindOperationConnection,
   setOperations,
@@ -503,6 +504,34 @@ describe("connection batch tests", () => {
     await advance(1000);
     expect(reads().length).toBeGreaterThan(beforePause);
     expect(resultRow(account(1).name).textContent).toContain("通过");
+  });
+
+  it("waits out the background and reads the same batch on return", async () => {
+    let away = true;
+    vi.mocked(api).mockImplementation(async (method, path) => {
+      if (method === "POST" && path === "/account-operations/batch")
+        return batch("batch-background", [operation(1)]) as never;
+      if (path === "/account-operations?batch_id=batch-background") {
+        if (away)
+          throw new BridgeError({ code: "background", message: "已转入后台" });
+        return batch("batch-background", [completed(1)]) as never;
+      }
+      throw new Error(`Unexpected fixture request: ${method} ${path}`);
+    });
+    await renderHarness();
+    await click("start");
+    await advance(1000);
+    expect(reads()).toHaveLength(1);
+    expect(output("error")).toBe("");
+    expect(output("busy")).toBe("true");
+
+    await renderHarness({ active: false });
+    away = false;
+    await renderHarness({ active: true });
+    await advance(1000);
+    expect(reads()).toHaveLength(2);
+    expect(resultRow(account(1).name).textContent).toContain("通过");
+    expect(submissions()).toHaveLength(1);
   });
 
   it("ignores a delayed POST from a previous connection without overwriting the new batch", async () => {

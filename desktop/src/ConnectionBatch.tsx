@@ -2,7 +2,7 @@ import { useEffectEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, Square, X } from "lucide-react";
 import { api, command } from "./bridge";
-import { errorMessage as message } from "./bridgeError";
+import { errorMessage as message, ignoredFailure } from "./bridgeError";
 import { serverCapabilities } from "./capabilities";
 import {
   clientId,
@@ -211,7 +211,9 @@ export function useConnectionBatch({
         if (
           alive &&
           token === generation.current &&
-          version === revision.current
+          version === revision.current &&
+          // Cut off by going to the background; `active` reads it again.
+          !ignoredFailure(e)
         ) {
           setError(message(e));
           setVisible(true);

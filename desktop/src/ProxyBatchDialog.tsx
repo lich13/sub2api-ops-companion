@@ -2,7 +2,7 @@ import { useEffectEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, X } from "lucide-react";
 import { api, command } from "./bridge";
-import { errorMessage } from "./bridgeError";
+import { errorMessage, ignoredFailure } from "./bridgeError";
 import { statusActive } from "./pollBackoff";
 import { useBatchFollow } from "./useBatchFollow";
 import {
@@ -27,12 +27,14 @@ const pending = (batch: Batch | null) =>
 export default function ProxyBatchDialog({
   accounts,
   online,
+  active = true,
   connectionKey,
   close,
   report,
 }: {
   accounts: Account[];
   online: boolean;
+  active?: boolean;
   connectionKey: string;
   close: () => void;
   report: (error: unknown) => void;
@@ -136,12 +138,19 @@ export default function ProxyBatchDialog({
       setBatchError("");
       if (!pending(value)) void command("refresh").catch(report);
     } catch (e) {
-      if (token === generation.current && epoch === operationEpoch())
+      if (
+        token === generation.current &&
+        epoch === operationEpoch() &&
+        !ignoredFailure(e)
+      )
         setBatchError(errorMessage(e));
     }
   }
-  useBatchFollow(batch, online && pageVisible && !batchError, accept, (e) =>
-    setBatchError(errorMessage(e)),
+  useBatchFollow(
+    batch,
+    online && active && pageVisible && !batchError,
+    accept,
+    (e) => setBatchError(errorMessage(e)),
   );
   const proxyById = useMemo(
     () => new Map(proxies.map((p) => [p.id, p])),

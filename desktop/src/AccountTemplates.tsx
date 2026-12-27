@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { api, command } from "./bridge";
-import { errorMessage } from "./bridgeError";
+import { errorMessage, ignoredFailure } from "./bridgeError";
 import { statusActive } from "./pollBackoff";
 import { useBatchFollow } from "./useBatchFollow";
 import { useDocumentVisible } from "./useDocumentVisible";
@@ -269,6 +269,7 @@ function policy(profile: Profile) {
 export default function AccountTemplates({
   accounts,
   online,
+  active = true,
   initialAccount,
   initialAccounts,
   close,
@@ -276,6 +277,7 @@ export default function AccountTemplates({
 }: {
   accounts: Account[];
   online: boolean;
+  active?: boolean;
   initialAccount?: Account | null;
   initialAccounts?: Account[];
   close: () => void;
@@ -508,13 +510,17 @@ export default function AccountTemplates({
       acceptBatch(value);
       setBatchError("");
     } catch (e) {
-      if (generation === configGeneration.current && epoch === operationEpoch())
+      if (
+        generation === configGeneration.current &&
+        epoch === operationEpoch() &&
+        !ignoredFailure(e)
+      )
         setBatchError(errorMessage(e) || "批次读取失败");
     }
   }
   useBatchFollow(
     batch,
-    online && pageVisible && !batchError,
+    online && active && pageVisible && !batchError,
     acceptBatch,
     (e) => setBatchError(errorMessage(e) || "批次读取失败"),
   );

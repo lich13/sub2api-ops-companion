@@ -2286,6 +2286,7 @@ function Workspace({
           key={connectionKey}
           accounts={accounts}
           online={state.online}
+          active={state.foreground !== false}
           initialAccount={dialog.account}
           initialAccounts={dialog.accounts}
           close={() => showDialog(closedDialog)}
@@ -2297,6 +2298,7 @@ function Workspace({
           key={connectionKey}
           accounts={proxyAccounts}
           online={state.online}
+          active={state.foreground !== false}
           connectionKey={connectionKey}
           close={() => showDialog(closedDialog)}
           report={report}
