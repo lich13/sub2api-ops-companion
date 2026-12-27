@@ -57,6 +57,8 @@ public enum DS {
     public static let primaryHover = Color(nsColor: dynamicNSColor(lightHex: 0x5656C2, darkHex: 0x7C7CE8))
     public static let primaryPressed = Color(nsColor: dynamicNSColor(lightHex: 0x4A4AB2, darkHex: 0x5D5DD0))
     public static let onPrimary = Color(nsColor: dynamicNSColor(lightHex: 0xFFFFFF, darkHex: 0xFFFFFF))
+    /// `onPrimary` at the disabled 45% over `surface`, opaque so that the fill below does not show through.
+    public static let onFillDisabled = Color(nsColor: dynamicNSColor(lightHex: 0xFFFFFF, darkHex: 0x84868A))
     public static let hover = Color(nsColor: dynamicNSColor(lightHex: 0xF5F5FA, darkHex: 0x282C36))
     public static let pressed = Color(nsColor: dynamicNSColor(lightHex: 0xEBEBF4, darkHex: 0x2E3340))
     public static let rowHover = Color(nsColor: dynamicNSColor(lightHex: 0xF7F8FC, darkHex: 0x252933))
@@ -253,15 +255,11 @@ public extension View {
         modifier(LinearSurfaceModifier(elevation: elevation, radius: radius, background: background))
     }
 
-    /// Only allocates an offscreen compositing group when opacity is actually < 1,
-    /// avoiding hundreds of redundant CoreAnimation backing surfaces in dense tables.
-    @ViewBuilder
+    /// The same structure in both states, so toggling it does not rebuild the control. It fades each
+    /// layer on its own: a compositing group could only be added for all controls, which costs hundreds
+    /// of offscreen surfaces in dense tables. White on a strong fill therefore uses `DS.onFillDisabled`.
     func linearDisabledOpacity(_ opacity: Double) -> some View {
-        if opacity < 1.0 {
-            self.compositingGroup().opacity(opacity)
-        } else {
-            self
-        }
+        self.opacity(opacity)
     }
 }
 
@@ -299,12 +297,13 @@ public struct LinearButtonStyle: ButtonStyle {
 
         var body: some View {
             let pressed = configuration.isPressed && isEnabled
+            let filled = variant == .primary || variant == .solidDanger
             configuration.label
                 .font(compact ? DS.fontCompactMedium : DS.fontBodyMedium)
-                .foregroundStyle(foregroundColor)
+                .foregroundStyle(filled && !isEnabled ? DS.onFillDisabled : foregroundColor)
                 .padding(.horizontal, horizontalPadding)
                 .frame(height: compact ? DS.controlHeightCompact : DS.controlHeight)
-                .background(backgroundColor(pressed: pressed))
+                .background(backgroundColor(pressed: pressed).opacity(filled && !isEnabled ? 0.45 : 1.0))
                 .overlay {
                     if borderWidth > 0 {
                         RoundedRectangle(cornerRadius: DS.cornerRadius)
@@ -315,7 +314,7 @@ public struct LinearButtonStyle: ButtonStyle {
                 .scaleEffect(pressed && !reduceMotion ? 0.985 : 1.0)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: pressed)
                 .contentShape(Rectangle())
-                .linearDisabledOpacity(isEnabled ? 1.0 : 0.45)
+                .linearDisabledOpacity(isEnabled || filled ? 1.0 : 0.45)
                 .onHover { hovered = $0 }
         }
 
@@ -480,10 +479,11 @@ public struct LinearSwitch: View {
                 Capsule()
                     .fill(isOn ? DS.accent : DS.switchOff)
                     .frame(width: trackW, height: trackH)
+                    .linearDisabledOpacity(disabled ? 0.45 : 1.0)
                 Circle()
-                    .fill(DS.switchThumb)
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5))
-                    .shadow(color: Color.black.opacity(0.18), radius: 1.5, x: 0, y: 0.5)
+                    .fill(disabled ? DS.onFillDisabled : DS.switchThumb)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(disabled ? 0.04 : 0.08), lineWidth: 0.5))
+                    .shadow(color: Color.black.opacity(disabled ? 0.08 : 0.18), radius: 1.5, x: 0, y: 0.5)
                     .frame(width: thumbD, height: thumbD)
                     .padding(.horizontal, 2)
             }
@@ -491,7 +491,6 @@ public struct LinearSwitch: View {
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
-        .linearDisabledOpacity(disabled ? 0.45 : 1.0)
         .help(label)
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "开启" : "关闭")
