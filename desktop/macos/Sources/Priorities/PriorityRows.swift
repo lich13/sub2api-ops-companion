@@ -59,6 +59,7 @@ extension PrioritiesPageView {
                     moveItem(platform: platform, id: draggedId, targetIndex: targetIdx)
                 }
             )
+            .equatable()
         }
     }
 
@@ -89,6 +90,7 @@ extension PrioritiesPageView {
                         moveItem(platform: platform, id: draggedId, targetIndex: targetIdx)
                     }
                 )
+                .equatable()
             }
         } else {
             PriorityEmptySlotView(
@@ -118,7 +120,7 @@ extension PrioritiesPageView {
     }
 }
 
-private struct PrioritySingleRowView: View {
+private struct PrioritySingleRowView: View, Equatable {
     let platform: String
     let priority: Int
     let slotIndex: Int
@@ -132,6 +134,11 @@ private struct PrioritySingleRowView: View {
 
     @State private var hovered: Bool = false
     @State private var isDropTarget: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.platform == b.platform && a.priority == b.priority && a.slotIndex == b.slotIndex && a.slot == b.slot
+            && a.totalSlots == b.totalSlots && a.acc == b.acc && a.live == b.live && a.editing == b.editing
+    }
 
     private var isSchedulable: Bool { live?.schedulable ?? acc.schedulable }
     private var changed: Bool { acc.priority != slot.priority }
@@ -250,7 +257,7 @@ private struct PrioritySingleRowView: View {
     }
 }
 
-private struct PriorityParallelCardView: View {
+private struct PriorityParallelCardView: View, Equatable {
     let platform: String
     let slotIndex: Int
     let slot: PrioritySlot
@@ -263,6 +270,11 @@ private struct PriorityParallelCardView: View {
 
     @State private var hovered: Bool = false
     @State private var isDropTarget: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.platform == b.platform && a.slotIndex == b.slotIndex && a.slot == b.slot
+            && a.totalSlots == b.totalSlots && a.acc == b.acc && a.live == b.live && a.editing == b.editing
+    }
 
     private var changed: Bool { acc.priority != slot.priority }
     private var warningText: String? { PriorityDraftLogic.accountHint(acc, live: live) }

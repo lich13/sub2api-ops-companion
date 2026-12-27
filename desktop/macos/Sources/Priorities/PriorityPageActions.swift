@@ -52,15 +52,15 @@ extension PrioritiesPageView {
     private func finishTask(_ task: PriorityTask, loaded: PriorityViewEnvelope? = nil) async throws {
         let capturedKey = store.connectionKey
         guard !completedTaskIds.contains(task.id) else { return }
-        let next: PriorityViewEnvelope
-        if let loaded {
-            next = loaded
-        } else {
-            next = try await RustBridge.shared.api("GET", "/account-priorities?schema=2")
+        var next = loaded
+        if next == nil {
+            let seq = supersedeReads()
+            let fetched: PriorityViewEnvelope = try await RustBridge.shared.api("GET", "/account-priorities?schema=2")
+            if readSeq == seq { next = fetched }
         }
         guard store.connectionKey == capturedKey, !completedTaskIds.contains(task.id) else { return }
         completedTaskIds.insert(task.id)
-        view = next
+        view = next ?? view?.updatingTask(task)
         showTransientResult(
             platform: task.platform,
             message: Self.taskResultMessage(task),
@@ -69,16 +69,27 @@ extension PrioritiesPageView {
         store.refresh()
     }
 
+    /// Drops the replies of the reads still on their way: what is shown from here on is newer.
+    @discardableResult
+    private func supersedeReads() -> UInt64 {
+        readSeq &+= 1
+        loading = false
+        return readSeq
+    }
+
     func readPriorities(repreparePlatform: String? = nil) async {
         guard store.state.online else { return }
         let capturedKey = store.connectionKey
         let previousTask = view?.active_task
+        let seq = supersedeReads()
         loading = true
         error = ""
-        defer { loading = false }
+        defer {
+            if readSeq == seq { loading = false }
+        }
         do {
             let loaded: PriorityViewEnvelope = try await RustBridge.shared.api("GET", "/account-priorities?schema=2")
-            guard store.connectionKey == capturedKey else { return }
+            guard store.connectionKey == capturedKey, readSeq == seq else { return }
             if let finished = loaded.finishedTask(previous: previousTask) {
                 try await finishTask(finished, loaded: loaded)
                 guard store.connectionKey == capturedKey else { return }
@@ -103,13 +114,13 @@ extension PrioritiesPageView {
                 notices[rep] = prepared.notice
             }
         } catch {
-            guard store.connectionKey == capturedKey else { return }
+            guard store.connectionKey == capturedKey, readSeq == seq else { return }
             self.error = error.localizedDescription
         }
     }
 
     func updateParallelism(group: PriorityPlatformGroup, next: Int) async {
-        guard !isBusy else { return }
+        guard !isBusy, !loading else { return }
         let capturedKey = store.connectionKey
         let clamped = max(1, min(8, next))
         settingParallelism = group.platform
@@ -130,6 +141,7 @@ extension PrioritiesPageView {
                 ])
             )
             guard store.connectionKey == capturedKey else { return }
+            supersedeReads()
             view = updated
         } catch {
             guard store.connectionKey == capturedKey else { return }
@@ -138,6 +150,7 @@ extension PrioritiesPageView {
     }
 
     func applyOrder(group: PriorityPlatformGroup, ids: [Int], targets: [Int], parallelism: Int, expectedVersion: String) async {
+        guard !loading else { return }
         let capturedKey = store.connectionKey
         let platform = group.platform
         submittingPlatform = platform
@@ -167,6 +180,7 @@ extension PrioritiesPageView {
         do {
             let task: PriorityTask = try await RustBridge.shared.api("POST", "/account-priority-orders?schema=2", body: .object(body))
             guard store.connectionKey == capturedKey else { return }
+            supersedeReads()
             view = view?.updatingTask(task)
             drafts.removeValue(forKey: platform)
             history[platform] = []

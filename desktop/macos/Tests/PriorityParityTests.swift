@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import os
 import Testing
@@ -309,6 +310,61 @@ struct PriorityParityTests {
         #expect(ended.active_task == nil)
         #expect(ended.platforms.first?.last_task == done)
         #expect(ended.platforms.last?.last_task?.id == "t0")
+    }
+
+    @Test("A priority list asked for before a newer one is dropped when it arrives last")
+    @MainActor
+    func supersededPriorityReadIsDropped() async {
+        /// The task each reply names is followed by the page, which tells the shown reply apart.
+        let lists = ["old", "new"].map { id in
+            let running = task(id, status: "running")
+            return PriorityViewEnvelope(
+                platforms: [PriorityPlatformGroup(platform: "openai", items: accounts, last_task: running)],
+                active_task: running
+            )
+        }
+        let encoder = JSONEncoder()
+        let replies = lists.map { String(decoding: try! encoder.encode($0), as: UTF8.self) }
+        let tasks = lists.map { String(decoding: try! encoder.encode($0.active_task), as: UTF8.self) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let first = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        let followed = OSAllocatedUnfairLock(initialState: [String]())
+        RustBridge.shared.setMockHandler { _, payload in
+            for (id, body) in zip(["old", "new"], tasks) where payload.contains("/account-priority-orders/\(id)") {
+                followed.withLock { $0.append(id) }
+                return body
+            }
+            guard payload.contains("/account-priorities") else { return "null" }
+            if reads.withLock({ $0 += 1; return $0 }) == 1 {
+                await withCheckedContinuation { waiting in first.withLock { $0 = waiting } }
+                return replies[0]
+            }
+            return replies[1]
+        }
+        func state(online: Bool) -> ViewState {
+            ViewState(
+                foreground: true, connection_revision: 1, snapshot_revision: 1, connected: true, online: online,
+                snapshot: Snapshot(observed_at: "", accounts: [Account(id: 1, name: "A")]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        store.applyViewState(state(online: true))
+        store.page = .priorities
+        let window = SyntheticClick.host(PrioritiesPageView(store: store), size: CGSize(width: 1000, height: 600))
+        defer { SyntheticClick.teardown(window) }
+        #expect(await waitFor { first.withLock { $0 != nil } })
+
+        // The connection drops and returns while the first read is still on its way.
+        store.applyViewState(state(online: false))
+        try? await Task.sleep(for: .milliseconds(50))
+        store.applyViewState(state(online: true))
+        #expect(await waitFor { followed.withLock { $0.contains("new") } })
+        first.withLock { $0 }?.resume()
+        followed.withLock { $0 = [] }
+        #expect(await waitFor { followed.withLock { $0.count > 1 } })
+        #expect(followed.withLock { !$0.contains("old") })
     }
 
     @Test("Row hints use the live account's state, blocker and status label")
