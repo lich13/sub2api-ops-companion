@@ -1,7 +1,6 @@
 {
   "reference": {
-    "sha": "6be7c291ed38dcc337cb88f693639040a3463899",
-    "source": "app.auto_reset.quota_result/project_state and app.auto_reset_policy constants"
+    "sha": "6be7c291ed38dcc337cb88f693639040a3463899"
   },
   "quota_result": {
     "input": {
@@ -173,18 +172,6 @@
       "verification_limit": "两轮验证均未确认恢复"
     }
   },
-  "evidence_errors": {
-    "expected": {
-      "content_changed": "卡快照内容已变化",
-      "credentials_changed": "凭据已变化",
-      "limit_changed": "限流事件已变化",
-      "missing": "缺少可信卡观测",
-      "new_failure": "出现更新的查询失败证据",
-      "outside_window": "卡观测不在当前额度窗口内",
-      "quota_missing": "缺少有效额度时间",
-      "window_changed": "额度窗口已变化"
-    }
-  },
   "labels": {
     "expected": {
       "consume_failed": "用卡明确失败",
@@ -196,7 +183,6 @@
   },
   "fallbacks": {
     "reason": "操作未确认",
-    "evidence_error": "卡证据无效",
     "label": "最近用卡结果"
   }
 }

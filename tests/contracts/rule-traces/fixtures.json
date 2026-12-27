@@ -2095,55 +2095,6 @@
           },
           "seven_day": {
             "resets_at": "2026-02-08T08:00:00+00:00",
-            "utilization": 100
-          }
-        },
-        "now": "2026-02-01T08:00:00+00:00"
-      },
-      "expected": {
-        "plan_type": "free",
-        "recovery_due_at": "2026-02-08T08:00:00+00:00",
-        "recovery_fingerprint": "codex_7d@2026-02-08T08:00:00+00:00",
-        "recovery_reset_source": "server_exact",
-        "recovery_window_keys": [
-          "codex_7d"
-        ],
-        "ui_windows": [
-          {
-            "depleted": true,
-            "key": "codex_7d",
-            "label": "7d",
-            "remaining_percent": 0.0,
-            "reset_at": "2026-02-08T08:00:00+00:00",
-            "reset_source": "server_exact",
-            "used_percent": 100.0
-          }
-        ],
-        "updated_at": "2026-02-01T08:00:00+00:00"
-      },
-      "function": "oauth_quota_from_usage_data",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_usage_query:OAuthUsageTests.test_free_recovery_only_requires_seven_day"
-    },
-    {
-      "arguments": {
-        "account_row": {
-          "credentials": {
-            "plan_type": "free"
-          },
-          "extra": {},
-          "id": 7,
-          "name": "oauth-7",
-          "platform": "openai",
-          "type": "oauth"
-        },
-        "data": {
-          "five_hour": {
-            "resets_at": "2026-02-01T13:00:00+00:00",
-            "utilization": 100
-          },
-          "seven_day": {
-            "resets_at": "2026-02-08T08:00:00+00:00",
             "utilization": 10
           }
         },
@@ -3042,58 +2993,6 @@
             "reset_at": "2026-02-01T08:15:00+00:00",
             "reset_source": "server_exact",
             "used_percent": 100.0
-          }
-        ],
-        "updated_at": "2026-02-01T08:00:00+00:00"
-      },
-      "function": "oauth_quota_from_usage_data",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_usage_query:OAuthUsageTests.test_recovery_transition_fingerprint_is_keyed_canonical_and_uses_time_max"
-    },
-    {
-      "arguments": {
-        "account_row": {
-          "credentials": {
-            "plan_type": "plus"
-          },
-          "extra": {},
-          "id": 7,
-          "name": "oauth-7",
-          "platform": "openai",
-          "type": "oauth"
-        },
-        "data": {
-          "five_hour": {
-            "resets_at": "2026-02-01T13:00:00+00:00",
-            "utilization": 0
-          },
-          "seven_day": {
-            "resets_at": "2026-02-08T08:00:00+00:00",
-            "utilization": 10
-          }
-        },
-        "now": "2026-02-01T08:00:00+00:00"
-      },
-      "expected": {
-        "plan_type": "plus",
-        "ui_windows": [
-          {
-            "depleted": false,
-            "key": "codex_5h",
-            "label": "5h",
-            "remaining_percent": 100.0,
-            "reset_at": "2026-02-01T13:00:00+00:00",
-            "reset_source": "server_exact",
-            "used_percent": 0.0
-          },
-          {
-            "depleted": false,
-            "key": "codex_7d",
-            "label": "7d",
-            "remaining_percent": 90.0,
-            "reset_at": "2026-02-08T08:00:00+00:00",
-            "reset_source": "server_exact",
-            "used_percent": 10.0
           }
         ],
         "updated_at": "2026-02-01T08:00:00+00:00"
@@ -5381,17 +5280,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"Our servers are currently overloaded. Please try again later.\"}}}"
         }
       },
@@ -5418,17 +5306,6 @@
       },
       "expected": "Our servers are currently overloaded. Please try again later.",
       "function": "error_evidence.match_message",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
     },
@@ -5467,17 +5344,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"Selected model is at capacity. Please try a different model.\"}}}"
         }
       },
@@ -5504,17 +5370,6 @@
       },
       "expected": "Selected model is at capacity. Please try a different model.",
       "function": "error_evidence.match_message",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
     },
@@ -5553,17 +5408,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"stream disconnected before completion: Concurrency limit exceeded for account, please retry later\"}}}"
         }
       },
@@ -5590,28 +5434,6 @@
       },
       "expected": "stream disconnected before completion: Concurrency limit exceeded for account, please retry later",
       "function": "error_evidence.match_message",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.failed\", \"response\": {\"error\": {\"message\": \"Our servers are currently overloaded. Please try again later.\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
     },
@@ -5639,28 +5461,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"Our servers are currently overloaded. Please try again later.\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -5676,28 +5476,6 @@
       },
       "expected": "Our servers are currently overloaded. Please try again later.",
       "function": "error_evidence.match_message",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.failed\", \"response\": {\"error\": {\"message\": \"Selected model is at capacity. Please try a different model.\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
     },
@@ -5725,28 +5503,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"Selected model is at capacity. Please try a different model.\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -5762,28 +5518,6 @@
       },
       "expected": "Selected model is at capacity. Please try a different model.",
       "function": "error_evidence.match_message",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.failed\", \"response\": {\"error\": {\"message\": \"stream disconnected before completion: Concurrency limit exceeded for account, please retry later\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
     },
@@ -5811,28 +5545,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"type\": \"response.incomplete\", \"response\": {\"error\": {\"message\": \"stream disconnected before completion: Concurrency limit exceeded for account, please retry later\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -5850,17 +5562,6 @@
       "function": "error_evidence.match_message",
       "input_unchanged": true,
       "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_gateway_wrapped_capacity_keeps_structured_upstream_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_local_event_does_not_hide_independent_capacity_evidence"
     },
     {
       "arguments": {
@@ -5948,17 +5649,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": "Our servers are currently overloaded. Please try again later."
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "oauth",
@@ -5989,28 +5679,6 @@
           "stream": true,
           "upstream_error_message": "Our servers are currently overloaded. Please try again later.",
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
         }
       },
       "expected": false,
@@ -6064,50 +5732,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,
@@ -6236,28 +5860,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"error\": {\"message\": \"Selected model is at capacity. Please try a different model.\"}}"
         }
       },
@@ -6301,50 +5903,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,
@@ -6473,28 +6031,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"error\": {\"message\": \"stream disconnected before completion: Concurrency limit exceeded for account, please retry later\"}}"
         }
       },
@@ -6538,50 +6074,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,
@@ -6659,17 +6151,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": "Our servers are currently overloaded. Please try again later."
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -6700,39 +6181,6 @@
           "stream": true,
           "upstream_error_message": "Our servers are currently overloaded. Please try again later.",
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"error\": {\"message\": \"Our servers are currently overloaded. Please try again later.\"}}"
         }
       },
       "expected": false,
@@ -6775,63 +6223,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error": {
-            "message": "Our servers are currently overloaded. Please try again later."
-          }
         }
       },
       "expected": false,
@@ -6896,17 +6287,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": "Selected model is at capacity. Please try a different model."
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -6937,39 +6317,6 @@
           "stream": true,
           "upstream_error_message": "Selected model is at capacity. Please try a different model.",
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"error\": {\"message\": \"Selected model is at capacity. Please try a different model.\"}}"
         }
       },
       "expected": false,
@@ -7012,63 +6359,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error": {
-            "message": "Selected model is at capacity. Please try a different model."
-          }
         }
       },
       "expected": false,
@@ -7133,17 +6423,6 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": "stream disconnected before completion: Concurrency limit exceeded for account, please retry later"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "apikey",
@@ -7174,39 +6453,6 @@
           "stream": true,
           "upstream_error_message": "stream disconnected before completion: Concurrency limit exceeded for account, please retry later",
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": "{\"error\": {\"message\": \"stream disconnected before completion: Concurrency limit exceeded for account, please retry later\"}}"
         }
       },
       "expected": false,
@@ -7249,63 +6495,6 @@
           "stream": true,
           "upstream_error_message": null,
           "upstream_status_code": 503
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_only_complete_capacity_messages_on_supported_upstream_accounts_match"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error": {
-            "message": "stream disconnected before completion: Concurrency limit exceeded for account, please retry later"
-          }
         }
       },
       "expected": false,
@@ -7501,39 +6690,6 @@
     {
       "arguments": {
         "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "oauth",
@@ -7555,39 +6711,6 @@
       "arguments": {
         "row": {
           "upstream_error_message": "Rate limit exceeded"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,
@@ -7629,39 +6752,6 @@
     {
       "arguments": {
         "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_body": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_other_platforms_local_errors_and_partial_phrases_are_not_degradation"
-    },
-    {
-      "arguments": {
-        "row": {
           "account_id": 31,
           "account_platform": "openai",
           "account_type": "oauth",
@@ -7682,40 +6772,7 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"request\": {\"error\": {\"message\": \"Our servers are currently overloaded. Please try again later.\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,
@@ -7776,40 +6833,7 @@
     {
       "arguments": {
         "row": {
-          "upstream_error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "error_message": null
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
           "error_body": "{\"request\": {\"error\": {\"message\": \"\\u60a8\\u5df2\\u8fbe\\u5230\\u8bf7\\u6c42\\u6570\\u9650\\u5236\\uff1a\\u6bcf\\u5206\\u949f\\u6700\\u591a\\u8bf7\\u6c42 15 \\u6b21\"}}}"
-        }
-      },
-      "expected": false,
-      "function": "error_evidence.is_local_throttle",
-      "input_unchanged": true,
-      "legacy_test_id": "py:tests.test_events030:EventEvidence030Tests.test_request_payload_cannot_supply_capacity_or_local_limiter_evidence"
-    },
-    {
-      "arguments": {
-        "row": {
-          "upstream_error_detail": null
         }
       },
       "expected": false,

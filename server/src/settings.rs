@@ -241,7 +241,7 @@ impl Settings {
         let model = configured("oauth_recovery_test_model_id");
         let model = string(&model).trim();
         oauth["oauth_recovery_test_model_id"] = if model.is_empty() {
-            crate::model_verdict::DEFAULT_TEST_MODEL
+            crate::model_verdict::LEGACY_DEGRADED_MODEL
         } else {
             model
         }
@@ -306,18 +306,11 @@ impl Settings {
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
                 .ok_or_else(|| Error::new(503, "未配置数据库连接"))?,
-            bind: env
-                .get("SUB2OPS_BIND")
-                .map(|v| v.trim())
-                .filter(|v| !v.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}:{}",
-                        get("HOST", "0.0.0.0"),
-                        get("PORT", &get("APP_PORT", "18081"))
-                    )
-                }),
+            bind: format!(
+                "{}:{}",
+                get("HOST", "0.0.0.0"),
+                get("PORT", &get("APP_PORT", "18081"))
+            ),
             audit_path: get("AUDIT_PATH", "/data/audit.jsonl").into(),
             usage_path: usage_path(env),
             oauth_path,

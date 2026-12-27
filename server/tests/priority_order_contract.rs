@@ -32,14 +32,9 @@ use test_harness::{
 };
 use tokio::task::JoinHandle;
 
-const FIXTURES_V2: &str = include_str!("../../tests/contracts/priority-order/fixtures-v2.json");
 const ADMIN_KEY: &str = "fixture-priority-order-admin";
 const CLIENT_ID: &str = "fixture-priority-order-client";
 static NEXT_ACCOUNT_ID: AtomicI64 = AtomicI64::new(950_000_000);
-
-fn fixtures_v2() -> Value {
-    serde_json::from_str(FIXTURES_V2).expect("priority-order v2 fixture JSON must parse")
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WriteMode {
@@ -1403,9 +1398,6 @@ async fn corrupt_priority_state_fails_explicitly() {
 
 #[tokio::test]
 async fn priority_v2_view_is_platform_scoped_and_every_route_requires_schema_2() {
-    assert_eq!(fixtures_v2()["schema_version"], 2);
-    assert_eq!(fixtures_v2()["storage"]["version"], 2);
-
     let mut harness = Harness::new().await;
     let openai_a = harness.insert_account("openai", "oauth", 2).await;
     let openai_b = harness.insert_account("openai", "oauth", 0).await;

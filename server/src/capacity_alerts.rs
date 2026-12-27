@@ -443,7 +443,7 @@ impl CapacityAlerts {
         Ok((mem.cursor, seen_ids))
     }
     fn collect_polled(&self, rows: &[Value], advance: bool, at: DateTime<Utc>) -> Result<()> {
-        let has_match = {
+        {
             let (rev, state) = self.store.shared_snapshot_versioned()?;
             let disk_cursor = integer(&state["cursor"]).unwrap_or(0);
             let mut guard = self.cursor_mem.lock().unwrap_or_else(|e| e.into_inner());
@@ -503,9 +503,7 @@ impl CapacityAlerts {
                 });
                 return Ok(());
             }
-            true
-        };
-        debug_assert!(has_match);
+        }
         let mem_snapshot = self
             .cursor_mem
             .lock()

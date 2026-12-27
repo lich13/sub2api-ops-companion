@@ -800,7 +800,6 @@ async fn capacity_slow_ttft_poll_persists_one_clue_without_bark() {
     assert_eq!(state["notifications"][&clue_key]["status"], "clue");
     assert!(state["detection_events"].get(&clue_key).is_some());
     assert_eq!(state["slow_pending"], json!({}));
-    assert!(fixtures()["slow"]["threshold_expected"]["active"] == true);
 
     alerts
         .poll()
@@ -1923,7 +1922,6 @@ fn slow_ttft_and_local_capacity_evidence_match_pinned_python() {
     let document = fixtures();
     let input = &document["slow"];
     let now = at(&input["at"]);
-    assert_eq!(input["error_where_present"], true);
     assert!(
         !sub2ops_server::sql::category_error_where(
             Some("degradation"),

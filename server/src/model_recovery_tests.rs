@@ -79,7 +79,7 @@ fn global_detection_model_has_its_own_default() {
     assert_eq!(settings.oauth["model_detection_model_id"], "gpt-6-luna");
     assert_eq!(
         settings.oauth["oauth_recovery_test_model_id"],
-        crate::model_verdict::DEFAULT_TEST_MODEL
+        crate::model_verdict::LEGACY_DEGRADED_MODEL
     );
     assert_ne!(
         settings.oauth["model_detection_model_id"],

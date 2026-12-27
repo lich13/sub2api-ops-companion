@@ -421,58 +421,12 @@ ROUTE_PROBES = [
     RouteProbe("POST", API + "/actions/bark-test"),
 ]
 
-# The settlement admin API as the desktop route table declares it: the member
-# inbox is absent and the three CSV downloads carry dot-free names.
-SETTLEMENT_PREVIEW = "0123456789abcdef0123456789abcdef"
+# A read, a write and a path with parameters of the settlement admin API: the
+# Rust tests of both route tables cover the rest.
 SETTLEMENT_ROUTES = [
-    ("GET", "/me"),
-    ("GET", "/bootstrap"),
     ("GET", "/overview"),
-    ("GET", "/catalog"),
-    ("GET", "/history"),
-    ("GET", "/audit"),
-    ("GET", "/audit-export"),
-    ("GET", "/operations/status"),
-    ("GET", "/accounts/state"),
     ("PUT", "/accounts/4001/free"),
-    ("POST", "/accounts/4001/upgrade-paid"),
-    ("GET", "/account-deletions"),
-    ("POST", "/account-deletions/1/retry"),
-    ("POST", "/account-deletions/1/cancel"),
-    ("GET", "/vendors"),
-    ("POST", "/vendors"),
-    ("POST", "/vendors/1/members"),
-    ("POST", "/vendors/1/renew"),
-    ("POST", "/vendors/1/archive"),
-    ("PATCH", "/vendor-periods/1"),
-    ("POST", "/vendor-periods/1/start-confirm"),
-    ("POST", "/vendor-periods/1/bill-previews"),
     ("POST", "/vendor-periods/1/bill-confirm"),
-    ("POST", "/vendor-periods/1/void"),
-    ("GET", f"/vendor-periods/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
-    ("POST", "/cycles"),
-    ("GET", "/cycles/1"),
-    ("PATCH", "/cycles/1"),
-    ("GET", "/cycles/1/start-candidate"),
-    ("POST", "/cycles/1/start-confirm"),
-    ("POST", "/cycles/1/bill-previews"),
-    ("POST", "/cycles/1/bill-confirm"),
-    ("GET", f"/cycles/1/bill-previews/{SETTLEMENT_PREVIEW}/unmatched-export"),
-    ("POST", "/previews"),
-    ("GET", "/expenses"),
-    ("POST", "/expenses"),
-    ("GET", "/expenses/1"),
-    ("PATCH", "/expenses/1"),
-    ("POST", "/settlements"),
-    ("POST", "/settlements/1/void"),
-    ("GET", "/netting/balances"),
-    ("GET", "/netting/balances/1/2"),
-    ("GET", "/netting/payments"),
-    ("POST", "/netting/payments"),
-    ("GET", "/netting/payments/1"),
-    ("GET", "/orders"),
-    ("GET", "/orders/1"),
-    ("POST", "/orders/1/actions"),
 ]
 ROUTE_PROBES += [
     RouteProbe(method, API + "/settlement" + path, None if method == "GET" else {})
@@ -753,12 +707,7 @@ class ContractSuite:
 
     def _request_schema_rejections(self) -> dict[str, object]:
         fixture = json.loads((ROOT / "tests/contracts/request-fixtures.json").read_text())
-        all_cases = fixture["invalid_http_cases"]
-        # The frozen cases still reject legacy model_id types. The global-model
-        # API accepts and ignores that field; lifecycle contracts verify the
-        # effective model on a real fixture account instead.
-        cases = [case for case in all_cases
-                 if case.get("rust_difference", {}).get("behavior") != "legacy_model_id_accepted_and_ignored"]
+        cases = fixture["invalid_http_cases"]
         state_before = self.expect_status("GET", API + "/account-operations", (200,),
                                           headers=self.admin_headers()).body
         calls_before = self.mocks.snapshot() if self.mocks else None
@@ -777,7 +726,6 @@ class ContractSuite:
         require(state_before == state_after, "invalid requests changed the operation state")
         require(calls_before == calls_after, "schema rejection must precede authentication and domain HTTP")
         return {"invalid_requests": len(cases), "private_input_echoed": False,
-                "accepted_legacy_model_id_cases": len(all_cases) - len(cases),
                 "state_unchanged": True, "external_calls": 0 if calls_before is not None else "unmeasured"}
 
     def _unknown_route(self) -> dict[str, object]:

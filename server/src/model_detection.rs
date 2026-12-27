@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     model_target,
     model_tests::{ModelTests, ACTIVE},
-    model_verdict::{classify, scored_as_upstream},
+    model_verdict::{classify, scored_as_upstream, LEGACY_DEGRADED_MODEL},
     oauth_monitor::Monitor,
     store::Store,
 };
@@ -15,11 +15,10 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub use crate::model_verdict::LEGACY_TARGET as TARGET;
 pub fn defaults() -> Value {
     json!({
         "enabled":false, "interval_minutes":15, "model_id":crate::settings::DEFAULT_DETECTION_MODEL, "model_override":null,
-        "verdict_mode":"strict", "degraded_model_id":TARGET,
+        "verdict_mode":"strict", "degraded_model_id":LEGACY_DEGRADED_MODEL,
         "generation":0, "next_at":null, "status":"disabled", "reason":"",
         "job_id":null, "hold":false,
         "schedule_mode":"smart", "min_interval_minutes":5,

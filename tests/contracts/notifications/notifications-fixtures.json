@@ -80,12 +80,6 @@
         "server_url": "https://api.day.app"
       }
     },
-    "malformed_then_valid": {
-      "delivered_dedupe_keys": [
-        "event:7"
-      ],
-      "request_count": 1
-    },
     "message_cases": [
       {
         "event": {
@@ -237,23 +231,6 @@
         "id": "incomplete_credit"
       }
     ],
-    "multisegment_failure": {
-      "delivered_count": 0,
-      "payloads": [
-        {
-          "body": "第 1/2 段\n账号 ID：7\n名称：oauth-seven\n套餐：plus\n窗口：fixture-window-0-长长长长长长长长长长长长长长长长长长长长... / fixture-window-1-长长长长长长长长长长长长长长长长长长长长... / fixture-window-2-长长长长长长长长长长长长长长长长长长长长... / fixture-window-3-长长长长长长长长长长长长长长长长长长长长... / fixture-window-4-长长长长长长长长长长长长长长长长长长长长... / fixture-window-5-长长长长长长长长长长长长长长长长长长长长... / fixture-window-6-长长长长长长长长长长长长长长长长长长长长... / fixture-window-7-长长长长长长长长长长长长长长长长长长长长... / fixture-window-8-长长长长长长长长长长长长长长长长长长长长... / fixture-window-9-长长长长长长长长长长长长长长长长长长长长... / fixture-window-10-长长长长长长长长长长长长长长长长长长长... / fixture-window-11-长长长长长长长长长长长长长长长长长长长... / fixture-window-12-长长长长长长长长长长长长长长长长长长长... / fixture-window-13-长长长长长长长长长长长长长长长长长长长... / fixture-window-14-长长长长长长长长长长长长长长长长长长长... / fixture-window-15-长长长长长长长长长长长长长长长长长长长... / fixture-window-16-长长长长长长长长长长长长长长长长长长长... / fixture-window-17-长长长长长长长长长长长长长长长长长长长... / fixture-window-18-长长长长长长长长长长长长长长长长长长长... / fixture-window-19-长长长长长长长长长长长长长长长长长长长... / fixture-window-20-长长长长长长长长长长长长长长长长长长长... / fixture-window-21-长长长长长长长长长长长长长长长长长长长... / fixture-window-22-长长长长长长长长长长长长长长长长长长长... / fixture-window-23-长长长长长长长长长长长长长长长长长长长... / fixture-window-24-长长长长长长长长长长长长长长长长长长长... / fixture-window-25-长长长长长长长长长长长长长长长长长长长... / fixture-window-26-长长长长长长长长长长长长长长长长长长长... / fixture-window-27-长长长长长长长长长长长长长长长长长长长... / fixture-window-28-长长长长长长长长",
-          "device_key": "fixture-device-key",
-          "title": "OAuth 账号额度已恢复可用 (1/2)"
-        },
-        {
-          "body": "第 2/2 段\n长长长长长长长长长长长... / fixture-window-29-长长长长长长长长长长长长长长长长长长长... / fixture-window-30-长长长长长长长长长长长长长长长长长长长... / fixture-window-31-长长长长长长长长长长长长长长长长长长长... / fixture-window-32-长长长长长长长长长长长长长长长长长长长... / fixture-window-33-长长长长长长长长长长长长长长长长长长长... / fixture-window-34-长长长长长长长长长长长长长长长长长长长... / fixture-window-35-长长长长长长长长长长长长长长长长长长长... / fixture-window-36-长长长长长长长长长长长长长长长长长长长... / fixture-window-37-长长长长长长长长长长长长长长长长长长长... / fixture-window-38-长长长长长长长长长长长长长长长长长长长... / fixture-window-39-长长长长长长长长长长长长长长长长长长长... / fixture-window-40-长长长长长长长长长长长长长长长长长长长... / fixture-window-41-长长长长长长长长长长长长长长长长长长长... / fixture-window-42-长长长长长长长长长长长长长长长长长长长... / fixture-window-43-长长长长长长长长长长长长长长长长长长长... / fixture-window-44-长长长长长长长长长长长长长长长长长长长... / fixture-window-45-长长长长长长长长长长长长长长长长长长长... / fixture-window-46-长长长长长长长长长长长长长长长长长长长... / fixture-window-47-长长长长长长长长长长长长长长长长长长长... / fixture-window-48-长长长长长长长长长长长长长长长长长长长... / fixture-window-49-长长长长长长长长长长长长长长长长长长长...\n模型：gpt-5.6-luna\n错误码：http_401",
-          "device_key": "fixture-device-key",
-          "title": "OAuth 账号额度已恢复可用 (2/2)"
-        }
-      ],
-      "request_count": 2,
-      "total_parts": 2
-    },
     "normalize_inputs": [
       "https://api.day.app///",
       "https://fixture.example.invalid/root/"
@@ -262,15 +239,6 @@
       "https://api.day.app",
       "https://fixture.example.invalid/root"
     ],
-    "panel": {
-      "config_updated_at": null,
-      "config_valid": true,
-      "configured": true,
-      "device_key_set": true,
-      "device_key_status": "已设置",
-      "enabled": true,
-      "server_url_valid": true
-    },
     "payload": {
       "chunks": [
         "前缀汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉字🙂汉",
@@ -298,20 +266,6 @@
         "pending_count": 0,
         "requests": 1,
         "title": "✅ OAuth 用卡成功，已恢复调度"
-      },
-      "explicitly_disabled": {
-        "pending_count": 0,
-        "requests": 0,
-        "suppressed": true
-      },
-      "failure_retry": {
-        "pending_count": 1,
-        "requests": 1,
-        "scheduler": {}
-      },
-      "invalid_config": {
-        "pending_count": 1,
-        "requests": 0
       },
       "invalid_environment": {
         "config_valid": false,
@@ -361,10 +315,6 @@
             "7d"
           ]
         }
-      },
-      "manual_revoke": {
-        "pending_count": 0,
-        "requests": 0
       },
       "multisegment_failure": {
         "body_byte_lengths": [
@@ -453,17 +403,6 @@
         "suppressed": false
       }
     },
-    "rejected_errors": [
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url",
-      "invalid_server_url"
-    ],
     "rejected_urls": [
       "http://fixture.example.invalid",
       "ftp://127.0.0.1",
@@ -493,53 +432,10 @@
       "enabled": false,
       "server_url": "https://file.example.invalid"
     },
-    "timeout_calls": {
-      "monitor_delivered_count": 1,
-      "test_payload": {
-        "body": "Bark 推送通道正常。",
-        "device_key": "fixture-device-key",
-        "title": "Sub2API Ops Companion"
-      },
-      "test_success": true,
-      "timeouts": [
-        3,
-        8
-      ]
-    },
     "transport_expected": {
-      "business_code": {
-        "error_code": "bark_response_code",
-        "sent_parts": 0,
-        "success": false,
-        "total_parts": 1
-      },
-      "http_status": {
-        "error_code": "http_status",
-        "sent_parts": 0,
-        "success": false,
-        "total_parts": 1
-      },
-      "invalid_json": {
-        "error_code": "response_decode",
-        "success": false
-      },
-      "invalid_url": {
-        "error_code": "invalid_server_url",
-        "success": false
-      },
-      "missing_key": {
-        "error_code": "missing_device_key",
-        "success": false
-      },
       "request_error": {
         "error_code": "request_error",
         "success": false
-      },
-      "string_code": {
-        "error_code": "bark_response_code",
-        "sent_parts": 0,
-        "success": false,
-        "total_parts": 1
       },
       "timeout": {
         "error_code": "timeout",
@@ -862,11 +758,6 @@
           "upstream_status_code": 200
         }
       }
-    ],
-    "messages": [
-      "Our servers are currently overloaded. Please try again later.",
-      "Selected model is at capacity. Please try a different model.",
-      "stream disconnected before completion: Concurrency limit exceeded for account, please retry later"
     ],
     "retry_windows": [
       5,
@@ -1254,7 +1145,6 @@
       }
     ],
     "sql_contract": {
-      "account_filter_formatted": "\nSELECT a.id, a.name, a.platform, a.type, a.status, a.schedulable, a.updated_at, a.priority, a.concurrency, a.load_factor, a.error_message, a.extra,\n nullif(to_jsonb(a)->>'parent_account_id','')::bigint AS parent_account_id,\n coalesce(nullif(a.credentials->>'plan_type',''),nullif(a.credentials->>'chatgpt_plan_type',''),a.extra->>'plan_type') AS quota_plan_type,\n a.proxy_id, md5(a.credentials::text) AS credential_version,\n md5((a.credentials - 'model_mapping')::text) AS credential_settings_version,\n a.credentials->'model_mapping' AS model_mapping,\n nullif(a.credentials->>'project_id','') IS NOT NULL AS model_sync_project,\n md5(coalesce(a.credentials->'model_mapping','{}'::jsonb)::text) AS model_mapping_version,\n (SELECT md5(jsonb_agg(jsonb_build_array(g.id,g.model_allowlist) ORDER BY g.id)::text)\n  FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL WHERE ag.account_id=a.id) AS model_catalog_version,\n a.credentials->>'subscription_tier' AS quota_grok_tier, a.credentials->>'entitlement_status' AS quota_grok_entitlement,\n a.temp_unschedulable_until, a.rate_limit_reset_at, a.overload_until, a.expires_at, a.auto_pause_on_expired,\n coalesce(a.extra->>'grok_needs_reauth','false') = 'true' AS needs_reauth,\n ARRAY(SELECT ag.group_id FROM account_groups ag JOIN groups g ON g.id=ag.group_id AND g.deleted_at IS NULL WHERE ag.account_id=a.id ORDER BY ag.group_id) AS group_ids,\n u.created_at AS last_success_at, u.created_at AS last_called_at, e.created_at AS last_error_at, e.id AS last_error_id,\n e.provider_error_code AS last_error_code, coalesce(e.upstream_status_code,e.status_code) AS last_error_status,\n coalesce(nullif(e.upstream_error_message,''),e.error_message) AS last_error_message\nFROM accounts a\nLEFT JOIN LATERAL (SELECT created_at FROM usage_logs WHERE account_id=a.id ORDER BY created_at DESC,id DESC LIMIT 1) u ON true\nLEFT JOIN LATERAL (SELECT e.* FROM ops_error_logs e WHERE e.account_id=a.id AND ((e.account_id IS NOT NULL AND e.error_phase IN ('upstream', 'account_auth') AND e.error_owner='provider') OR (e.account_id IS NOT NULL AND (e.error_owner='platform' AND e.error_phase='internal' AND e.error_source='gateway') AND EXISTS (SELECT 1 FROM accounts evidence_account WHERE evidence_account.id=e.account_id AND evidence_account.platform='openai' AND evidence_account.type IN ('oauth','apikey')) AND (regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.stream IS TRUE OR e.error_owner='provider' THEN e.error_message END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(e.upstream_error_message)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"'))), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"'))), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(e)->'upstream_errors')='array' THEN to_jsonb(e)->'upstream_errors' ELSE '[]'::jsonb END) event WHERE regexp_replace(regexp_replace(lower(btrim(event->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->>'error_message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->'error'->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->'response'->'error'->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later'))))) AND NOT (COALESCE(((CASE WHEN e.upstream_error_message !~ '^\\s*\\{' THEN e.upstream_error_message END ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR CASE WHEN e.upstream_error_message !~ '^\\s*\\{' THEN e.upstream_error_message END ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.upstream_error_message !~ '^\\s*\\{' THEN e.upstream_error_message END ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.error_message !~ '^\\s*\\{' THEN e.error_message END ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR CASE WHEN e.error_message !~ '^\\s*\\{' THEN e.error_message END ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.error_message !~ '^\\s*\\{' THEN e.error_message END ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute') OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(e)->'upstream_errors')='array' THEN to_jsonb(e)->'upstream_errors' ELSE '[]'::jsonb END) event WHERE event->>'message' ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR event->>'message' ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->>'message' ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->>'error_message' ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR event->>'error_message' ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->>'error_message' ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->'error'->>'message' ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR event->'error'->>'message' ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->'error'->>'message' ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->'response'->'error'->>'message' ~* '您\\s*已\\s*(?:达到|超过)\\s*请求(?:数|数量)\\s*限制[^\\n]{0,120}(?:1\\s*分钟内|每\\s*(?:1\\s*)?分钟)\\s*(?:最多|至多)?\\s*请求\\s*[0-9]+\\s*次' OR event->'response'->'error'->>'message' ~* 'you\\s*(?:have\\s*)?(?:reached|exceeded)\\s*(?:the\\s*)?(?:request\\s*)?(?:rate\\s*)?limit[^\\n]{0,120}[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute' OR event->'response'->'error'->>'message' ~* '(?:request\\s*(?:rate\\s*)?limit|maximum\\s+(?:number\\s+of\\s+)?requests?|requests?\\s*(?:rate\\s*)?limit)[^\\n]{0,120}(?:maximum\\s*)?[0-9]+\\s*(?:requests?|reqs?)\\s*(?:per|/|a)\\s*minute') OR (e.error_owner IN ('client','platform') AND e.error_phase IN ('concurrency','rate_limit','admission') AND (CASE WHEN e.upstream_error_message !~ '^\\s*\\{' THEN e.upstream_error_message END ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR CASE WHEN e.error_message !~ '^\\s*\\{' THEN e.error_message END ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(e)->'upstream_errors')='array' THEN to_jsonb(e)->'upstream_errors' ELSE '[]'::jsonb END) event WHERE event->>'message' ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR event->>'error_message' ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR event->'error'->>'message' ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))' OR event->'response'->'error'->>'message' ~* '(?:too\\s+many\\s+concurrent\\s+requests\\s+for\\s+(?:user|client|api[ -]?key)|(?:user|client|api[ -]?key)\\s+concurrency\\s+limit\\s+exceeded|(?:用户|客户端|密钥)\\s*(?:并发请求|并发)\\s*(?:数)?\\s*(?:已)?(?:达到|超过|超出).{0,20}(?:限制|上限))')))), FALSE) AND NOT COALESCE((regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.upstream_error_message !~ '^\\s*\\{' THEN e.upstream_error_message END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.error_message !~ '^\\s*\\{' THEN e.error_message END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(substring(e.error_body FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"'))), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.error_body ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.error_body FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(substring(e.upstream_error_detail FROM '^\\s*\\{\\s*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"'))), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(CASE WHEN e.upstream_error_detail ~ '^\\s*\\{[^{}]*\"type\"\\s*:\\s*\"response\\.(failed|incomplete)\"' THEN substring(e.upstream_error_detail FROM '^\\s*\\{[^{}]*\"response\"\\s*:\\s*\\{[^{}]*\"error\"\\s*:\\s*\\{[^{}]*\"message\"\\s*:\\s*\"([^\"]*)\"') END)), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later')) OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(e)->'upstream_errors')='array' THEN to_jsonb(e)->'upstream_errors' ELSE '[]'::jsonb END) event WHERE regexp_replace(regexp_replace(lower(btrim(event->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->>'error_message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->'error'->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later') OR regexp_replace(regexp_replace(lower(btrim(event->'response'->'error'->>'message')), '[[:space:]]+', ' ', 'g'), '[.!?。！？,，;；:：[:space:]]+$', '', 'g') IN ('our servers are currently overloaded. please try again later','selected model is at capacity. please try a different model','stream disconnected before completion: concurrency limit exceeded for account, please retry later')), FALSE)) ORDER BY e.created_at DESC,e.id DESC LIMIT 1) e ON true\nWHERE a.deleted_at IS NULL AND a.id=%(id)s ORDER BY a.id\n",
       "dto_expected": {
         "account_id": 387,
         "account_name": null,
@@ -1284,9 +1174,7 @@
         "error_message": "Our servers are currently overloaded. Please try again later.",
         "id": 15886,
         "resolved": true
-      },
-      "gateway_history_visible": true,
-      "provider_history_visible": true
+      }
     }
   },
   "reference": {

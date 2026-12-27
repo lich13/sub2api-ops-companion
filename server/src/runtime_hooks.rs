@@ -263,7 +263,7 @@ impl operations::Backend for Hooks {
         let model = if truthy(configured) {
             text(configured).trim().to_owned()
         } else {
-            crate::model_verdict::DEFAULT_TEST_MODEL.to_owned()
+            crate::model_verdict::LEGACY_DEGRADED_MODEL.to_owned()
         };
         Ok((model, limits.recovery))
     }

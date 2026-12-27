@@ -28,7 +28,7 @@ use sub2ops_server::{
     compat::{account_version, datetime, integer, parse_datetime},
     db::Database,
     model_detection,
-    model_verdict::classify,
+    model_verdict::{classify, LEGACY_DEGRADED_MODEL},
     oauth_state::Update,
     runtime::Runtime,
     settings::Settings,
@@ -2274,7 +2274,7 @@ async fn automatic_verdict_compares_the_forwarded_model_after_every_group() {
         json!({"id":"gpt-6-astra","name":"fixture requested model"}),
         json!({"id":"claude-opus-4.8","name":"fixture forwarded model"}),
         json!({"id":"gpt-6-luna","name":"fixture model"}),
-        json!({"id":model_detection::TARGET,"name":"fixture legacy target"}),
+        json!({"id":LEGACY_DEGRADED_MODEL,"name":"fixture legacy target"}),
     ]);
     let row = harness.seed_account("oauth", true, json!({})).await;
     let id = integer(&row["id"]).unwrap();
@@ -4446,7 +4446,7 @@ async fn missing_result_report_variants_never_clear_marks_or_create_outbox_event
             "lower-family-sample" => {
                 job["groups"][0]["report"] = one_group_result("grok-4.7")["report"].clone()
             }
-            "target-aggregate" => job["report"]["prediction"] = model_detection::TARGET.into(),
+            "target-aggregate" => job["report"]["prediction"] = LEGACY_DEGRADED_MODEL.into(),
             "empty-report" => job["report"]["used_outputs"] = 0.into(),
             "missing-prediction" => job["report"]["prediction"] = Value::Null,
             "unscorable-sample" => {
@@ -4500,9 +4500,9 @@ async fn missing_result_report_variants_never_clear_marks_or_create_outbox_event
 #[tokio::test]
 async fn non_degraded_and_empty_automatic_reports_create_no_disposition_notification() {
     let harness = Harness::new(sample(0)).await;
-    let mut empty = one_group_result(model_detection::TARGET);
+    let mut empty = one_group_result(LEGACY_DEGRADED_MODEL);
     empty["report"]["used_outputs"] = 0.into();
-    let mut compatible = one_group_result(model_detection::TARGET);
+    let mut compatible = one_group_result(LEGACY_DEGRADED_MODEL);
     compatible["bank_version"] = json!({"compat":{"exact":false}});
     let cases = [
         ("non-degraded", one_group_result("gpt-6-luna"), "normal"),
@@ -4729,7 +4729,7 @@ async fn control_store_failure_before_verdict_leaves_mark_schedule_and_outbox_un
     let control = harness.runtime().detection.control(id).unwrap();
     let mark = harness.runtime().detection.mark(id).unwrap();
     let job = with(
-        one_group_result(model_detection::TARGET),
+        one_group_result(LEGACY_DEGRADED_MODEL),
         json!({
             "id":"fixture-control-save-failure",
             "account_id":id,
@@ -4782,7 +4782,7 @@ async fn manual_generation_change_rejects_a_stale_verdict_without_any_dispositio
     let before = harness.runtime().detection.control(id).unwrap();
     let mark = harness.runtime().detection.mark(id).unwrap();
     let stale_job = with(
-        one_group_result(model_detection::TARGET),
+        one_group_result(LEGACY_DEGRADED_MODEL),
         json!({
             "id":"fixture-stale-verdict-job",
             "account_id":id,
