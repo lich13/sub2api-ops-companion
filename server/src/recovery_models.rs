@@ -315,7 +315,9 @@ impl Detection {
         let blocked = match self.tests.lm_bank.active().await {
             Err(_) => "指纹库暂不可用",
             Ok(bank) if !scored_as_upstream(&bank.version) => return Ok(compatible_bank_hold()),
-            Ok(bank) if relaxed(&value) && !lm_contains(&bank, &value) => "指纹库缺少降智判定模型",
+            Ok(bank) if relaxed(&value) && !lm_contains(&bank.models(), &value) => {
+                "指纹库缺少降智判定模型"
+            }
             Ok(_) => "",
         };
         if !blocked.is_empty() {

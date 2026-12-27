@@ -229,7 +229,9 @@ fn interruption(job: &Value, error: &str, at: Value) -> Value {
 }
 impl ModelTests {
     fn check_policy_bank(policy: &Value, lm: &Snapshot) -> Result<()> {
-        if crate::model_verdict::relaxed(policy) && !crate::model_verdict::lm_contains(lm, policy) {
+        if crate::model_verdict::relaxed(policy)
+            && !crate::model_verdict::lm_contains(&lm.models(), policy)
+        {
             return Err(Error::new(422, "当前指纹库无法识别指定的降智模型"));
         }
         Ok(())

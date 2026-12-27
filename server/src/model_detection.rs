@@ -237,9 +237,9 @@ impl Detection {
             .or_else(|| parse_datetime(&value["candidate_recheck_at"]))
     }
     pub(crate) async fn bank_ready(&self, control: &Value) -> bool {
-        self.tests.lm_bank.active().await.is_ok_and(|bank| {
+        self.tests.lm_bank.models().await.is_ok_and(|models| {
             !crate::model_verdict::relaxed(control)
-                || crate::model_verdict::lm_contains(&bank, control)
+                || crate::model_verdict::lm_contains(&models, control)
         })
     }
     pub fn audit(&self, event: &str, value: Value) {
@@ -687,8 +687,7 @@ impl Detection {
         let count = self.monitor.config.current()?["model_detection_platforms"]
             [string(&row["platform"])]["sample_count"]
             .clone();
-        let ready = self.bank_ready(&value).await;
-        if !allowed || !ready {
+        if !allowed || !self.bank_ready(&value).await {
             let reason = if !allowed {
                 "所选模型不在当前账号上游模型目录中"
             } else {

@@ -221,7 +221,7 @@ impl Snapshot {
         )
     }
     /// The models the bank tells apart, by upstream's id and name.
-    fn models(&self) -> Value {
+    pub(crate) fn models(&self) -> Value {
         self.detector
             .models()
             .iter()
@@ -376,6 +376,9 @@ pub struct Bank {
     jobs: Store,
     root: PathBuf,
     snapshots: Arc<Mutex<Snapshots>>,
+    /// Held to load a revision or to change the files of one. What only looks
+    /// at `snapshots` does not wait for that.
+    loading: Arc<Mutex<()>>,
     sync_lock: Arc<tokio::sync::Mutex<()>>,
     sync_error: Arc<Mutex<Option<String>>>,
     tasks: crate::tasks::Tasks,
@@ -393,6 +396,7 @@ impl Bank {
             root,
             jobs,
             snapshots: Arc::new(Mutex::new(Snapshots::default())),
+            loading: Arc::new(Mutex::new(())),
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_error: Arc::new(Mutex::new(None)),
             tasks: crate::tasks::Tasks::supervised(supervisor),
@@ -420,16 +424,11 @@ impl Bank {
         if !valid_revision(revision) {
             return Err(unavailable());
         }
-        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
-        let active = self.revision()?;
-        cache.active = cache.history.get(&active).and_then(Weak::upgrade);
-        cache
-            .history
-            .retain(|_, snapshot| snapshot.strong_count() > 0);
-        if let Some(snapshot) = cache.history.get(revision).and_then(Weak::upgrade) {
-            if revision == active {
-                cache.last_used = Some(Instant::now());
-            }
+        if let Some(snapshot) = self.loaded(revision)? {
+            return Ok(snapshot);
+        }
+        let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(snapshot) = self.loaded(revision)? {
             return Ok(snapshot);
         }
         let path = self.root.join(revision);
@@ -438,14 +437,29 @@ impl Bank {
         } else {
             Arc::new(Snapshot::load(&path, &cached_meta(&path, revision)?)?)
         };
+        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .history
             .insert(revision.into(), Arc::downgrade(&loaded));
-        if revision == active {
+        if self.revision().is_ok_and(|active| active == revision) {
             cache.active = Some(loaded.clone());
             cache.last_used = Some(Instant::now());
         }
         Ok(loaded)
+    }
+    /// A revision that is loaded already, which counts as a use of it.
+    fn loaded(&self, revision: &str) -> Result<Option<Arc<Snapshot>>> {
+        let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+        let active = self.revision()?;
+        cache.active = cache.history.get(&active).and_then(Weak::upgrade);
+        cache
+            .history
+            .retain(|_, snapshot| snapshot.strong_count() > 0);
+        let snapshot = cache.history.get(revision).and_then(Weak::upgrade);
+        if snapshot.is_some() && revision == active {
+            cache.last_used = Some(Instant::now());
+        }
+        Ok(snapshot)
     }
     /// The version and models of a revision, without loading it.
     async fn metadata(&self, revision: String) -> Result<(Value, Value)> {
@@ -467,6 +481,23 @@ impl Bank {
         }))
         .await
         .map_err(|_| unavailable())?
+    }
+    /// The version and models of the bank a new job would run on, without
+    /// loading it or counting as a use. A download that no longer reads is
+    /// given up here as well: see `active`.
+    async fn active_metadata(&self) -> Result<(Value, Value)> {
+        let revision = self.revision()?;
+        match self.metadata(revision.clone()).await {
+            Err(_) if revision != REVISION => {
+                self.adopt_bundled(&revision)?;
+                self.metadata(self.revision()?).await
+            }
+            read => read,
+        }
+    }
+    /// The models a new job could tell apart, by upstream's id and name.
+    pub(crate) async fn models(&self) -> Result<Value> {
+        Ok(self.active_metadata().await?.1)
     }
     pub async fn load(&self, revision: String) -> Result<Arc<Snapshot>> {
         let this = self.clone();
@@ -546,6 +577,8 @@ impl Bank {
         })?;
         if moved {
             let keep = {
+                // What is being loaded is kept as well.
+                let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
                 let mut cache = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
                 cache.active = None;
                 cache.last_used = None;
@@ -569,15 +602,7 @@ impl Bank {
             .is_ok_and(|snapshot| !superseded(&snapshot.version["built_at"]))
     }
     pub async fn public(&self) -> Result<Value> {
-        let revision = self.revision()?;
-        let (version, models) = match self.metadata(revision.clone()).await {
-            // As a job would find it: see `active`.
-            Err(_) if revision != REVISION => {
-                self.adopt_bundled(&revision)?;
-                self.metadata(self.revision()?).await?
-            }
-            read => read?,
-        };
+        let (version, models) = self.active_metadata().await?;
         let state = self.state.read_shared()?;
         let syncing = self.sync_lock.try_lock().is_err();
         let sync_error = self
@@ -772,8 +797,7 @@ impl Bank {
         // build, gives way to the one just read and goes with this directory.
         let replaced = tempfile::tempdir_in(&self.root)?;
         {
-            // Revisions are loaded under this lock.
-            let _loading = self.snapshots.lock().unwrap_or_else(|e| e.into_inner());
+            let _loading = self.loading.lock().unwrap_or_else(|e| e.into_inner());
             let dest = self.root.join(revision);
             if dest.exists() {
                 std::fs::rename(&dest, replaced.path().join(revision))?;
@@ -1524,7 +1548,7 @@ mod tests {
     }
     #[tokio::test]
     async fn a_cache_damaged_while_in_use_gives_way_to_bundled_and_is_fetched_again() {
-        for read in ["status", "job", "update"] {
+        for read in ["status", "ready", "job", "update"] {
             let root = tempfile::tempdir().unwrap();
             let bank = test_bank(root.path());
             let revision = "1".repeat(40);
@@ -1541,6 +1565,10 @@ mod tests {
                     assert_eq!(status["source"], "bundled");
                     assert_eq!(status["synced_at"], Value::Null);
                 }
+                "ready" => {
+                    assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+                    assert_eq!(bank.revision().unwrap(), REVISION);
+                }
                 "job" => assert_eq!(bank.active().await.unwrap().version["revision"], REVISION),
                 _ => {}
             }
@@ -1555,6 +1583,51 @@ mod tests {
             assert_eq!(bank.active().await.unwrap().version["revision"], revision);
             assert!(!upstream.update(&bank).await.unwrap(), "{read}");
         }
+    }
+    #[tokio::test]
+    async fn the_models_are_read_without_loading_the_bank_or_keeping_it_warm() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let upstream = Upstream::pinned().serve(&"1".repeat(40)).await;
+        for downloaded in [false, true] {
+            if downloaded {
+                assert!(upstream.update(&bank).await.unwrap());
+            }
+            let bank = test_bank(root.path());
+            assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+            let used = || bank.snapshots.lock().unwrap().last_used;
+            assert!(bank.snapshots.lock().unwrap().history.is_empty());
+            assert!(used().is_none());
+
+            bank.active().await.unwrap();
+            let loaded = used();
+            assert!(loaded.is_some());
+            assert_eq!(bank.models().await.unwrap(), manifest()["models"]);
+            assert_eq!(used(), loaded);
+            bank.evict_idle(Duration::ZERO);
+            assert!(bank.snapshots.lock().unwrap().active.is_none());
+        }
+    }
+    #[test]
+    fn a_revision_is_loaded_once_while_its_status_stays_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let bank = test_bank(root.path());
+        let loading = bank.loading.lock().unwrap();
+        let snapshots = std::thread::scope(|scope| {
+            let loads = [(); 3].map(|()| scope.spawn(|| bank.snapshot(REVISION).unwrap()));
+            // Neither waits for the loads, which wait here.
+            bank.evict_idle(IDLE_TTL);
+            let models = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(bank.models());
+            assert_eq!(models.unwrap(), manifest()["models"]);
+            drop(loading);
+            loads.map(|load| load.join().unwrap())
+        });
+        assert!(snapshots
+            .iter()
+            .all(|snapshot| Arc::ptr_eq(snapshot, &snapshots[0])));
     }
     #[tokio::test]
     async fn the_bundled_revision_is_read_from_this_build_whatever_an_earlier_one_left() {

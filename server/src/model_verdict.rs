@@ -214,11 +214,13 @@ pub(crate) fn matches(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-pub(crate) fn lm_contains(bank: &crate::lm_detector::Snapshot, value: &Value) -> bool {
+/// Whether the models of a bank, by id and name, include the one a control
+/// takes for degraded.
+pub(crate) fn lm_contains(models: &Value, value: &Value) -> bool {
     let target = target(value);
-    bank.detector.models().iter().any(|model| {
-        !model.display_name.contains('/')
-            && (matches(&model.id, target) || matches(&model.display_name, target))
+    models.as_array().into_iter().flatten().any(|model| {
+        let (id, name) = (string(&model["id"]), string(&model["name"]));
+        !name.contains('/') && (matches(id, target) || matches(name, target))
     })
 }
 
