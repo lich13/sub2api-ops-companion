@@ -318,7 +318,7 @@ struct SettlementTests {
 
         let api = SettlementAPI()
         let body: JSONValue = .object(["action": .string("mark_paid"), "version": .int(1)])
-        func markPaid() async throws -> SettlementMutationReply {
+        func markPaid() async throws -> JSONValue {
             try await api.send(.post, SettlementPath.orderActions(9001), body: body)
         }
 
@@ -326,7 +326,7 @@ struct SettlementTests {
         outcomes.withLock { $0 = [Self.failure("http_error", status: 503), Self.failure("network_unavailable", status: nil), nil] }
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
-        #expect(try await markPaid() == SettlementMutationReply(id: 1, version: 2))
+        #expect(try await markPaid() == .object(["id": .int(1), "version": .int(2)]))
         // The answered request released its key; the same request sent again is a new write.
         _ = try await markPaid()
         // A definite 4xx also releases the key.
@@ -334,7 +334,7 @@ struct SettlementTests {
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
         _ = try await markPaid()
         // A different body never shares a key.
-        try await api.sendVoid(.post, SettlementPath.orderActions(9001), body: .object(["action": .string("mark_paid"), "version": .int(2)]))
+        let _: JSONValue = try await api.send(.post, SettlementPath.orderActions(9001), body: .object(["action": .string("mark_paid"), "version": .int(2)]))
         let _: SettlementOrderList = try await api.get(SettlementPath.orders, query: [URLQueryItem(name: "scope", value: "all")])
 
         let seen = calls.withLock { $0 }
@@ -447,10 +447,10 @@ struct SettlementTests {
         #expect(calls.withLock { $0.map(\.path) } == ["/settlement/catalog"] && store.catalog?.users.count == 3)
         calls.withLock { $0 = [] }
 
-        let reply: SettlementMutationReply = try await store.mutate(
+        let reply: JSONValue = try await store.mutate(
             .post, SettlementPath.accountDeletionRetry(5), body: .object(["version": .int(2)]), refreshing: [.deletions]
         )
-        #expect(reply.version == 2 && store.deletions.count == 2)
+        #expect(reply["version"] == .int(2) && store.deletions.count == 2)
         #expect(calls.withLock { $0.map(\.path) } == ["/settlement/account-deletions/5/retry", "/settlement/account-deletions"])
 
         calls.withLock { $0 = [] }

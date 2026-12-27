@@ -176,14 +176,6 @@ public struct RecoveryDetectionTabView: View {
             }
         }
         .onAppear { syncFromServer(force: false) }
-        .onChange(of: store.connectionKey) { _, _ in
-            draft = [:]
-            changes = [:]
-            conflict = false
-            seededRevision = ""
-            busy = false
-            syncFromServer(force: true)
-        }
         .onChange(of: serverRevision) { _, _ in syncFromServer(force: false) }
     }
 
@@ -209,8 +201,7 @@ public struct RecoveryDetectionTabView: View {
                 label: "测活模型",
                 value: draft["oauth_recovery_test_model_id"]?.stringValue ?? "",
                 accounts: store.accounts,
-                online: store.state.online,
-                connectionKey: store.connectionKey
+                online: store.state.online
             ) { v in
                 setField("oauth_recovery_test_model_id", .string(v))
             }
@@ -222,8 +213,7 @@ public struct RecoveryDetectionTabView: View {
                 label: "自动检测模型",
                 value: draft["model_detection_model_id"]?.stringValue ?? "",
                 accounts: store.accounts,
-                online: store.state.online,
-                connectionKey: store.connectionKey
+                online: store.state.online
             ) { v in
                 setField("model_detection_model_id", .string(v))
             }

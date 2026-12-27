@@ -4,7 +4,6 @@ import SwiftUI
 public struct Sub2ApiVersionCardView: View {
     public let active: Bool
     public let online: Bool
-    public var connectionKey: String
     public var knownVersion: String
     public var embedded: Bool
     public var onRuntimeChanged: (() -> Void)?
@@ -17,20 +16,17 @@ public struct Sub2ApiVersionCardView: View {
     @State private var targetVersion: String = ""
     @State private var messageText: String = ""
     @State private var errorText: String = ""
-    @State private var boundConnectionKey: String = ""
     @State private var generation: UInt64 = 0
 
     public init(
         active: Bool,
         online: Bool,
-        connectionKey: String = "",
         knownVersion: String = "",
         embedded: Bool = false,
         onRuntimeChanged: (() -> Void)? = nil
     ) {
         self.active = active
         self.online = online
-        self.connectionKey = connectionKey
         self.knownVersion = knownVersion
         self.embedded = embedded
         self.onRuntimeChanged = onRuntimeChanged
@@ -151,25 +147,9 @@ public struct Sub2ApiVersionCardView: View {
             }
         }
         .onAppear {
-            if boundConnectionKey.isEmpty {
-                boundConnectionKey = connectionKey
-            }
             if !knownVersion.isEmpty && version.isEmpty {
                 version = knownVersion
             }
-        }
-        .onChange(of: connectionKey) { _, next in
-            guard boundConnectionKey != next else { return }
-            boundConnectionKey = next
-            generation &+= 1
-            busy = false
-            version = knownVersion
-            info = nil
-            needRestart = false
-            waitingRestart = false
-            targetVersion = ""
-            messageText = ""
-            errorText = ""
         }
         .onChange(of: knownVersion) { _, next in
             if !next.isEmpty { version = next }
@@ -179,7 +159,7 @@ public struct Sub2ApiVersionCardView: View {
             waitingRestart = false
             busy = false
         }
-        .task(id: "\(connectionKey):\(waitingRestart):\(active)") {
+        .task(id: "\(waitingRestart):\(active)") {
             guard waitingRestart, active else {
                 if !active { waitingRestart = false }
                 return

@@ -7,7 +7,6 @@ public struct ProxyManagementTabView: View {
     public let store: AppStore
     public let active: Bool
     public let online: Bool
-    public let connectionKey: String
 
     enum ModalKind: Identifiable {
         case edit(ProxyManagedRow?)
@@ -72,7 +71,6 @@ public struct ProxyManagementTabView: View {
     @State var credentialsModalToken: UInt64?
     @State private var viewportWidth: CGFloat = 1100
     @State private var hoverCoordinator = ProxyRowHoverCoordinator()
-    @State private var lastConnectionKey: String = ""
 
     private static let statusLabels: [String: String] = [
         "active": "启用", "inactive": "停用", "expired": "已到期", "error": "异常",
@@ -84,11 +82,10 @@ public struct ProxyManagementTabView: View {
         "pass": "通过", "warn": "警告", "fail": "失败", "challenge": "挑战",
     ]
 
-    public init(store: AppStore, active: Bool, online: Bool, connectionKey: String) {
+    public init(store: AppStore, active: Bool, online: Bool) {
         self.store = store
         self.active = active
         self.online = online
-        self.connectionKey = connectionKey
     }
 
     private var selectedRows: [ProxyManagedRow] {
@@ -149,19 +146,7 @@ public struct ProxyManagementTabView: View {
             page = 1
             appliedSearch = trimmed
         }
-        .task(id: "\(connectionKey):\(active):\(online):\(page):\(pageSize):\(appliedSearch):\(protocolFilter):\(statusFilter):\(sortBy):\(sortOrder)") {
-            if lastConnectionKey != connectionKey {
-                lastConnectionKey = connectionKey
-                pageData = .empty
-                selectedIds = []
-                qualityById = [:]
-                errorText = ""
-                messageText = ""
-                busyLabel = ""
-                search = ""
-                appliedSearch = ""
-                page = 1
-            }
+        .task(id: "\(active):\(online):\(page):\(pageSize):\(appliedSearch):\(protocolFilter):\(statusFilter):\(sortBy):\(sortOrder)") {
             guard active, online else { return }
             await loadPage()
         }

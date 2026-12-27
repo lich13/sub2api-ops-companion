@@ -92,11 +92,6 @@ public final class SettlementAPI {
         try await get(path, query: query)
     }
 
-    /// A write whose reply is not needed.
-    public func sendVoid(_ method: Method, _ path: String, body: JSONValue = .null) async throws {
-        let _: JSONValue = try await send(method, path, body: body)
-    }
-
     public func send<T: Decodable & Sendable>(
         _ method: Method,
         _ path: String,

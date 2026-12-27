@@ -52,7 +52,7 @@ struct FeaturesParityTests {
             RustBridge.shared.setMockHandler(nil)
         }
         let window = SyntheticClick.host(
-            ProxyManagementTabView(store: store, active: true, online: true, connectionKey: "k"),
+            ProxyManagementTabView(store: store, active: true, online: true),
             size: CGSize(width: 1000, height: 420)
         )
         defer { SyntheticClick.teardown(window) }
@@ -292,6 +292,62 @@ struct FeaturesParityTests {
         #expect(Sub2ApiVersionCardView.runtimeChanged(previous: "0.2.0", current: "v0.2.1"))
         #expect(!Sub2ApiVersionCardView.runtimeChanged(previous: "v0.2.1", current: "0.2.1"))
         #expect(!Sub2ApiVersionCardView.runtimeChanged(previous: "", current: "0.2.1"))
+    }
+
+    /// The pages keep no reset of their own: the connection-keyed `.id` in `PageContentRouterView` rebuilds them.
+    @Test("Switching the instance drops what was typed for the previous one", arguments: [AppPage.features, .settings])
+    @MainActor
+    func instanceSwitchRebuildsPages(page: AppPage) async throws {
+        let interval = OSAllocatedUnfairLock(initialState: 11)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard payload.contains(#""/config""#) else { return "null" }
+            // Both instances report the same revisions, so only the switch itself tells them apart.
+            return """
+            {"oauth":{"revision":"r1","oauth_early_reset_enabled":true,"oauth_early_reset_interval_seconds":\(interval.withLock { $0 })},
+             "bark":{"revision":"r1","enabled":true,"device_key":"","device_key_set":true}}
+            """
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        func connect(_ host: String, revision: UInt64) {
+            store.applyViewState(ViewState(
+                connection_revision: revision, connected: true, online: true,
+                snapshot: Snapshot(observed_at: "2026-12-01T08:00:00Z", accounts: [Account(id: 7, name: "Codex-Prod-01")]),
+                preferences: Preferences(base_url: "https://\(host).example.invalid")
+            ))
+        }
+        store.ready = true
+        store.page = page
+        connect("a", revision: 1)
+        let window = SyntheticClick.host(MainShellView(store: store), size: CGSize(width: 1310, height: 860))
+        defer { SyntheticClick.teardown(window) }
+        func fields(_ view: NSView? = window.contentView) -> [NSTextField] {
+            guard let view else { return [] }
+            if let field = view as? NSTextField, field.isEditable { return [field] }
+            return view.subviews.flatMap { fields($0) }
+        }
+        func eventually(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<150 {
+                if condition() { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        func shows(_ text: String) -> Bool { fields().contains { $0.stringValue == text } }
+
+        let original = page == .features ? "11" : ""
+        #expect(try await eventually { shows(original) })
+        let field = try #require(fields().first { $0.stringValue == original })
+        window.makeFirstResponder(field)
+        (field.currentEditor() as? NSTextView)?.insertText("77", replacementRange: NSRange(location: 0, length: original.count))
+        #expect(try await eventually { shows("77") })
+
+        interval.withLock { $0 = 22 }
+        connect("b", revision: 2)
+        #expect(try await eventually { shows(page == .features ? "22" : "") && !shows("77") })
     }
 
     @Test("Deleting a saved instance asks first and only removes the local key after confirmation")

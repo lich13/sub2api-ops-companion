@@ -649,7 +649,6 @@ public struct Sub2ApiConfigTabView: View {
             Sub2ApiVersionCardView(
                 active: active,
                 online: online,
-                connectionKey: connectionKey,
                 knownVersion: controller.session.document?.version ?? "",
                 embedded: true
             ) {

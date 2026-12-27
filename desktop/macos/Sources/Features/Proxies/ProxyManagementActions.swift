@@ -74,10 +74,6 @@ extension ProxyManagementTabView {
         )
     }
 
-    private func buildQueryString(exporting: Bool = false) -> String {
-        listQuery.encoded(exporting: exporting)
-    }
-
     nonisolated static func qualityResultMessage(_ q: ProxyQualityResult) -> String {
         var lines = ["\(q.grade) · \(Int(q.score.rounded()))/100"]
         if !q.summary.isEmpty { lines.append(q.summary) }
@@ -97,7 +93,7 @@ extension ProxyManagementTabView {
             if store.connectionKey == capturedKey { loading = false }
         }
         do {
-            let r: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?\(buildQueryString())")
+            let r: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?\(listQuery.encoded())")
             guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
             if r.pages > 0 && page > r.pages {
                 page = r.pages

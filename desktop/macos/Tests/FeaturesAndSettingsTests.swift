@@ -244,7 +244,7 @@ struct FeaturesAndSettingsTests {
         defer { store.stop() }
         let probe = WidthProbe()
         // Offline keeps the page empty, which is the layout that used to grow.
-        let view = ProxyManagementTabView(store: store, active: true, online: false, connectionKey: "k")
+        let view = ProxyManagementTabView(store: store, active: true, online: false)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.value = $0 }
         let window = SyntheticClick.host(view, size: CGSize(width: 1000, height: 420))
         defer { SyntheticClick.teardown(window) }

@@ -71,8 +71,7 @@ public struct FeaturesPageView: View {
                             ProxyManagementTabView(
                                 store: store,
                                 active: isActive && selectedTab == .ip,
-                                online: store.state.online,
-                                connectionKey: store.connectionKey
+                                online: store.state.online
                             )
                         }
                     }
