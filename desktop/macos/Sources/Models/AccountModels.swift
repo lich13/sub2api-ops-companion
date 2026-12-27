@@ -8,7 +8,6 @@ extension AccountRecord: Identifiable {
     public var statusText: String { status ?? "" }
     public var errorMessageText: String { error_message ?? "" }
     public var isSuccessAfterError: Bool { success_after_error ?? false }
-    public var resolvedUsageWindows: [UsageWindowRecord] { usage?.windows ?? usage_windows ?? [] }
 
     public init(
         id: Int,
@@ -37,7 +36,6 @@ extension AccountRecord: Identifiable {
         last_error_status: Int? = nil,
         error_message: String = "",
         success_after_error: Bool = false,
-        usage_windows: [UsageWindowRecord]? = [],
         usage: UsageSummaryRecord? = nil,
         degradation_mark: DegradationMarkRecord? = nil,
         model_detection: ModelDetectionSummaryRecord? = nil,
@@ -73,7 +71,6 @@ extension AccountRecord: Identifiable {
             last_error_status: last_error_status,
             error_message: error_message,
             success_after_error: success_after_error,
-            usage_windows: usage_windows,
             usage: usage,
             recovery_monitor: recovery_monitor,
             auto_reset_credit: auto_reset_credit

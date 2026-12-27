@@ -278,9 +278,9 @@ public struct TestDialogSheet: View {
         BeijingTime.parseBeijingLocal(raw, requireSeconds: false)
     }
 
-    public static func nextCycleAppointmentDate(usage: UsageSummary?, windows: [UsageWindow], now: Date = Date()) -> Date? {
+    public static func nextCycleAppointmentDate(usage: UsageSummary?, now: Date = Date()) -> Date? {
         let quota = usage?.key_quota?.state == "ok" ? usage?.key_quota : nil
-        var rawResets: [String] = (usage?.windows ?? windows)
+        var rawResets: [String] = (usage?.windows ?? [])
             .filter { $0.status != "error" && $0.status != "unknown" }
             .compactMap(\.reset_at)
         if let plans = quota?.plans {

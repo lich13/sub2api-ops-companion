@@ -215,7 +215,6 @@ struct FeaturesAndSettingsTests {
             "blockers": [],
             "version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "operation_versions": {},
-            "usage_windows": [],
             "model_detection": {
               "status": "unavailable",
               "error": "upstream model detection state degraded"

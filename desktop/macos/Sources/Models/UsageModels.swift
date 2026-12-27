@@ -555,7 +555,7 @@ public final class NativeUsageReader {
             status: base?.status,
             message: base?.message,
             balances: base?.balances,
-            windows: base?.windows ?? account.usage_windows ?? [],
+            windows: base?.windows ?? [],
             today: base?.today,
             actions: base?.actions ?? ["query_usage"],
             reset_credits: base?.reset_credits,

@@ -29,7 +29,7 @@ public struct UsageCellView: View {
     }
 
     private var windows: [UsageWindow] {
-        summary?.windows ?? account.usage_windows ?? []
+        summary?.windows ?? []
     }
 
     /// API Key accounts refresh from the balance row instead of a generic 查询 button.

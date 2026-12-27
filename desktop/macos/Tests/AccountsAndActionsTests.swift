@@ -197,7 +197,7 @@ struct AccountsAndActionsTests {
 
         let now = BeijingTime.parseISO("2026-11-17T11:00:00Z")!
         let win = UsageWindow(key: "5h", label: "5h", used_percent: 80, reset_at: "2026-11-17T12:00:00Z")
-        let nextAppt = TestDialogSheet.nextCycleAppointmentDate(usage: nil, windows: [win], now: now)
+        let nextAppt = TestDialogSheet.nextCycleAppointmentDate(usage: UsageSummary(branch: "oauth", windows: [win]), now: now)
         #expect(nextAppt == BeijingTime.parseISO("2026-11-17T12:00:03Z"))
 
         // TableColumnMetrics follows responsive.css: fixed middle columns, only actions absorb extra width,
@@ -846,7 +846,7 @@ struct AccountsAndActionsTests {
         #expect(legacyName.key == .recent)
     }
 
-    @Test("RFC 3986 query encoding, trailing slash trimming, TPS formatting, status labels and usage_windows optional decode")
+    @Test("RFC 3986 query encoding, trailing slash trimming, TPS formatting and status labels")
     @MainActor
     func coreFormattingAndDecodeRegressions() throws {
         #expect("abc+def=1&2/3%4 5".rfc3986QueryEncoded == "abc%2Bdef%3D1%262%2F3%254%205")
@@ -865,51 +865,6 @@ struct AccountsAndActionsTests {
         let recordJson = Data(#"{"id":1,"output_tokens":155,"duration_ms":1000,"request_type":"stream"}"#.utf8)
         let record = try JSONDecoder().decode(UsageRecord.self, from: recordJson)
         #expect(RecordFormatting.outputRate(record) == "155.0 tok/s")
-
-        // Omitted usage_windows (post-cutover server) decodes cleanly and uses usage.windows
-        let modernJson = Data(#"""
-        {
-          "id": 9,
-          "name": "Modern",
-          "priority": 1,
-          "platform": "openai",
-          "type": "oauth",
-          "schedulable": true,
-          "available": true,
-          "group_ids": [],
-          "blockers": [],
-          "version": "v1",
-          "operation_versions": {},
-          "usage": {
-            "branch": "oauth",
-            "windows": [{"key": "5h", "label": "5h", "status": "ok", "source": "upstream", "used_percent": 42}],
-            "actions": []
-          }
-        }
-        """#.utf8)
-        let modernAcc = try JSONDecoder().decode(Account.self, from: modernJson)
-        #expect(modernAcc.usage_windows == nil)
-        #expect(modernAcc.resolvedUsageWindows.map(\.used_percent) == [42])
-
-        // Legacy payload with only usage_windows still works
-        let legacyJson = Data(#"""
-        {
-          "id": 10,
-          "name": "Legacy",
-          "priority": 1,
-          "platform": "openai",
-          "type": "oauth",
-          "schedulable": true,
-          "available": true,
-          "group_ids": [],
-          "blockers": [],
-          "version": "v1",
-          "operation_versions": {},
-          "usage_windows": [{"key": "5h", "label": "5h", "status": "ok", "source": "upstream", "used_percent": 77}]
-        }
-        """#.utf8)
-        let legacyAcc = try JSONDecoder().decode(Account.self, from: legacyJson)
-        #expect(legacyAcc.resolvedUsageWindows.map(\.used_percent) == [77])
 
         // Expired rate limit countdown yields "等待状态刷新"
         let past = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-10))

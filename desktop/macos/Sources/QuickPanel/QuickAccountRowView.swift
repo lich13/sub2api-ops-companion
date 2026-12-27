@@ -99,7 +99,7 @@ public struct QuickAccountRowView: View {
     public var body: some View {
         let restriction = QuickAccountStatusHelper.restriction(for: account)
         let isRestricted = !restriction.isEmpty
-        let windows = usage?.windows ?? account?.usage_windows ?? []
+        let windows = usage?.windows ?? []
         let canRecover = account?.recoverable == true
 
         HStack(alignment: .center, spacing: 8) {

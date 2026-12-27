@@ -69,7 +69,7 @@ public struct ProxyManagementTabView: View {
     @State var qualityById: [Int: ProxyQualityResult] = [:]
     @State var credentialsModalToken: UInt64?
     @State private var viewportWidth: CGFloat = 1100
-    @State private var hoverCoordinator = ProxyRowHoverCoordinator()
+    @State private var hoverCoordinator = RowHoverCoordinator()
 
     private static let statusLabels: [String: String] = [
         "active": "启用", "inactive": "停用", "expired": "已到期", "error": "异常",
@@ -702,49 +702,10 @@ public struct ProxyManagementTabView: View {
     }
 }
 
-@MainActor
-private final class ProxyRowHoverCoordinator {
-    private struct Listener {
-        let token: UUID
-        let setHovered: (Bool) -> Void
-    }
-
-    private var hoveredRowId: Int?
-    private var listeners: [Int: [Listener]] = [:]
-
-    func register(rowId: Int, setHovered: @escaping (Bool) -> Void) -> UUID {
-        let token = UUID()
-        listeners[rowId, default: []].append(Listener(token: token, setHovered: setHovered))
-        setHovered(hoveredRowId == rowId)
-        return token
-    }
-
-    func unregister(rowId: Int, token: UUID?) {
-        guard let token else { return }
-        listeners[rowId]?.removeAll { $0.token == token }
-        if listeners[rowId]?.isEmpty == true {
-            listeners.removeValue(forKey: rowId)
-        }
-    }
-
-    func setHover(rowId: Int, hovering: Bool) {
-        let next: Int? = hovering ? rowId : (hoveredRowId == rowId ? nil : hoveredRowId)
-        guard next != hoveredRowId else { return }
-        let prev = hoveredRowId
-        hoveredRowId = next
-        if let prev, let prevListeners = listeners[prev] {
-            for item in prevListeners { item.setHovered(false) }
-        }
-        if let next, let nextListeners = listeners[next] {
-            for item in nextListeners { item.setHovered(true) }
-        }
-    }
-}
-
 private struct ProxyRowHoverSurface<Content: View>: View {
     let rowId: Int
     let isSelected: Bool
-    let coordinator: ProxyRowHoverCoordinator
+    let coordinator: RowHoverCoordinator
     @ViewBuilder let content: () -> Content
 
     @State private var isHovered: Bool = false
