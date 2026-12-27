@@ -220,6 +220,14 @@ struct AccountStatusParityTests {
         #expect(AccountsPageSession.decodeSavedConnectionBatch(nil) == SavedConnectionBatch())
     }
 
+    /// Emptying a suite leaves its property list behind; it is deleted once that write has landed.
+    private static func removeDefaults(_ defaults: UserDefaults, suite: String) {
+        defaults.removePersistentDomain(forName: suite)
+        defaults.synchronize()
+        let file = URL.libraryDirectory.appending(path: "Preferences/\(suite).plist")
+        try? FileManager.default.removeItem(at: file)
+    }
+
     @Test("Batch connection test keeps submission, batch and visibility per instance across restarts")
     @MainActor
     func connectionBatchPersistence() async throws {
@@ -255,7 +263,7 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            defaults.removePersistentDomain(forName: suite)
+            Self.removeDefaults(defaults, suite: suite)
         }
         let key = store.connectionKey
         let storageKey = AccountsPageSession.connectionBatchStorageKey(baseURL: "https://a.example.invalid/sub2ops")
@@ -355,7 +363,7 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            defaults.removePersistentDomain(forName: suite)
+            Self.removeDefaults(defaults, suite: suite)
         }
         let session = AccountsPageSession(defaults: defaults)
         await session.startBatchConnectionTest(accounts, store: store)
@@ -403,7 +411,7 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            defaults.removePersistentDomain(forName: suite)
+            Self.removeDefaults(defaults, suite: suite)
         }
 
         // A transient failure keeps the saved batch and offers 重新读取; recover still runs.

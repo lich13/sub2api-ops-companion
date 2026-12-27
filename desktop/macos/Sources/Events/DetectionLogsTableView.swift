@@ -54,13 +54,12 @@ public struct DetectionLogsTableView: View {
     public let online: Bool
     public let connectionKey: String
     public var active: Bool
-    public var onSelectLog: ((DetectionLog) -> Void)?
+    public let onSelectLog: (DetectionLog) -> Void
 
     @State private var feed = DetectionLogStore()
-    @State private var fallbackSelectedRow: DetectionLog? = nil
     @State private var viewportWidth: CGFloat = 1100
 
-    public init(online: Bool, connectionKey: String, active: Bool = true, onSelectLog: ((DetectionLog) -> Void)? = nil) {
+    public init(online: Bool, connectionKey: String, active: Bool = true, onSelectLog: @escaping (DetectionLog) -> Void) {
         self.online = online
         self.connectionKey = connectionKey
         self.active = active
@@ -68,76 +67,64 @@ public struct DetectionLogsTableView: View {
     }
 
     public var body: some View {
-        ZStack {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("\(feed.items.count) 条记录")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("\(feed.items.count) 条记录")
+                    .font(DS.fontCompact)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.muted)
+                Spacer()
+                Button("刷新记录") {
+                    Task { await feed.load(replace: true, online: online) }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                .disabled(!online || feed.loading)
+            }
+
+            if !feed.error.isEmpty {
+                HStack(spacing: 8) {
+                    Text(feed.error)
                         .font(DS.fontCompact)
-                        .monospacedDigit()
-                        .foregroundStyle(DS.muted)
-                    Spacer()
-                    Button("刷新记录") {
+                        .foregroundStyle(DS.bad)
+                    Button("重试") {
                         Task { await feed.load(replace: true, online: online) }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!online || feed.loading)
-                }
-
-                if !feed.error.isEmpty {
-                    HStack(spacing: 8) {
-                        Text(feed.error)
-                            .font(DS.fontCompact)
-                            .foregroundStyle(DS.bad)
-                        Button("重试") {
-                            Task { await feed.load(replace: true, online: online) }
-                        }
-                        .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        headerRow
-                        Rectangle().fill(DS.line).frame(height: 1)
-                        if feed.items.isEmpty {
-                            LinearEmptyState(
-                                icon: feed.error.isEmpty ? "doc.plaintext" : "exclamationmark.triangle",
-                                message: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用")
-                            )
-                        } else {
-                            ForEach(Array(feed.items.enumerated()), id: \.element.job_id) { idx, row in
-                                DetectionLogRowView(row: row, extraWidth: extraWidth) {
-                                    if let onSelectLog {
-                                        onSelectLog(row)
-                                    } else {
-                                        fallbackSelectedRow = row
-                                    }
-                                }
-                                if idx < feed.items.count - 1 {
-                                    Rectangle().fill(DS.hairline).frame(height: 0.5)
-                                }
-                            }
-                        }
-                    }
-                    .frame(minWidth: max(1041, viewportWidth), maxWidth: .infinity, alignment: .leading)
-                }
-                .focusEffectDisabled()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
-                .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
-
-                if feed.cursor != nil {
-                    Button(feed.loading ? "加载中…" : "加载更早记录") {
-                        Task { await feed.load(replace: false, online: online) }
-                    }
-                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!online || feed.loading)
                 }
             }
 
-            if let selectedRow = fallbackSelectedRow {
-                DetectionLogDetailModal(row: selectedRow, online: online) {
-                    self.fallbackSelectedRow = nil
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    headerRow
+                    Rectangle().fill(DS.line).frame(height: 1)
+                    if feed.items.isEmpty {
+                        LinearEmptyState(
+                            icon: feed.error.isEmpty ? "doc.plaintext" : "exclamationmark.triangle",
+                            message: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用")
+                        )
+                    } else {
+                        ForEach(Array(feed.items.enumerated()), id: \.element.job_id) { idx, row in
+                            DetectionLogRowView(row: row, extraWidth: extraWidth) {
+                                onSelectLog(row)
+                            }
+                            if idx < feed.items.count - 1 {
+                                Rectangle().fill(DS.hairline).frame(height: 0.5)
+                            }
+                        }
+                    }
                 }
+                .frame(minWidth: max(1041, viewportWidth), maxWidth: .infinity, alignment: .leading)
+            }
+            .focusEffectDisabled()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+            .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
+
+            if feed.cursor != nil {
+                Button(feed.loading ? "加载中…" : "加载更早记录") {
+                    Task { await feed.load(replace: false, online: online) }
+                }
+                .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                .disabled(!online || feed.loading)
             }
         }
         .task(id: "\(connectionKey):\(online):\(active)") {

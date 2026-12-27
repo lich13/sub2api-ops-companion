@@ -291,7 +291,7 @@ private struct EventTabProbeView: View {
     var body: some View {
         VStack {
             RecoveryHistoryView(online: true, connectionKey: "k", active: probe.active)
-            DetectionLogsTableView(online: true, connectionKey: "k", active: probe.active)
+            DetectionLogsTableView(online: true, connectionKey: "k", active: probe.active) { _ in }
         }
     }
 }

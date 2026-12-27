@@ -4,13 +4,6 @@ import Observation
 public enum AccountSortKey: String, CaseIterable, Codable, Sendable {
     case recent
     case priority
-
-    public var label: String {
-        switch self {
-        case .recent: return "最近调用"
-        case .priority: return "优先级"
-        }
-    }
 }
 
 public struct AccountSortOption: Codable, Sendable, Equatable {

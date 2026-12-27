@@ -19,16 +19,14 @@ public struct EventsPageView: View {
         }
     }
 
-    public var padContainer: Bool
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
     @State private var degradationFeed = ErrorFeedStore(category: .degradation)
     @State private var otherFeed = ErrorFeedStore(category: .other)
 
-    public init(store: AppStore, initialTab: Tab = .degradation, padContainer: Bool = false, horizontalPadding: CGFloat = 24) {
+    public init(store: AppStore, initialTab: Tab = .degradation, horizontalPadding: CGFloat = 24) {
         self.store = store
-        self.padContainer = padContainer
         self.horizontalPadding = horizontalPadding
         self._selectedTab = State(initialValue: initialTab)
         self._visitedTabs = State(initialValue: [initialTab])
@@ -56,8 +54,8 @@ public struct EventsPageView: View {
                     }
                 )
             }
-            .padding(.horizontal, padContainer ? horizontalPadding : 0)
-            .padding(.top, padContainer ? 18 : 0)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 18)
 
             ZStack(alignment: .topLeading) {
                 if visitedTabs.contains(.degradation) {
@@ -100,9 +98,9 @@ public struct EventsPageView: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // Like the web feeds, a tab reloads from the top each time it becomes active again.
         .task(id: "\(store.connectionKey):\(selectedTab.rawValue):\(store.state.online)") {
             degradationFeed.bind(connectionKey: store.connectionKey)
@@ -118,18 +116,14 @@ public struct EventsPageView: View {
         }
     }
 
-    @ViewBuilder
     private func scrollablePanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let inner = content()
-            .padding(.horizontal, padContainer ? horizontalPadding : 0)
-            .padding(.bottom, padContainer ? 28 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if padContainer {
-            ScrollView { inner }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            inner
+        ScrollView {
+            content()
+                .padding(.horizontal, horizontalPadding)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func errorCategoryPanel(feed: ErrorFeedStore, category: String, emptyLabel: String) -> some View {
