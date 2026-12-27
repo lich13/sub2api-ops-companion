@@ -53,7 +53,7 @@ public struct ProxyManagementTabView: View {
         return filtered ? "没有符合条件的 IP" : "暂无 IP"
     }
 
-    @State var pageData: ProxyManagedPage = .empty
+    @State var list = ProxyListModel()
     @State var search: String = ""
     @State var appliedSearch: String = ""
     @State var protocolFilter: String = ""
@@ -63,7 +63,6 @@ public struct ProxyManagementTabView: View {
     @State var page: Int = 1
     @State var pageSize: Int = 20
     @State var selectedIds: Set<Int> = []
-    @State var loading: Bool = false
     @State var busyLabel: String = ""
     @State var errorText: String = ""
     @State var messageText: String = ""
@@ -87,6 +86,9 @@ public struct ProxyManagementTabView: View {
         self.active = active
         self.online = online
     }
+
+    private var pageData: ProxyManagedPage { list.pageData }
+    private var loading: Bool { list.loading }
 
     private var selectedRows: [ProxyManagedRow] {
         pageData.items.filter { selectedIds.contains($0.id) }

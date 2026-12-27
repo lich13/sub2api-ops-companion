@@ -245,6 +245,54 @@ struct RecordsAndEventsTests {
         let afterClose = reads.withLock { $0 }
         try await Task.sleep(for: settle)
         #expect(reads.withLock { $0 } == afterClose)
+        // Back online the same panel picks the update up again.
+        view.rootView = panel("second")
+        #expect(await waitFor { reads.withLock { $0 >= afterClose + 3 } })
+    }
+
+    @Test("A bank that comes back into view keeps showing what it read until the next answer")
+    @MainActor
+    func bankKeepsItsStatusWhileAway() async throws {
+        let gate = SettlementReplyGate()
+        RustBridge.shared.setMockHandler { _, payload in
+            payload.contains("/lm-detector/fingerprint-bank") ? try await gate.reply() : "null"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func panel(online: Bool) -> some View {
+            FingerprintBankStatusView(online: online, connectionKey: "first")
+                .padding(16).frame(width: 580, height: 320, alignment: .top).background(DS.surface)
+        }
+        SnapshotRenderUtility.ensureAppKit()
+        let view = NSHostingView(rootView: panel(online: true))
+        let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 580, height: 320),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { SnapshotRenderUtility.teardownWindow(window) }
+        /// The details below the title and its buttons.
+        func details() async throws -> Data {
+            try await Task.sleep(for: .milliseconds(60))
+            view.layoutSubtreeIfNeeded()
+            let area = NSRect(x: 0, y: 60, width: 580, height: 240)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: area))
+            view.cacheDisplay(in: area, to: rep)
+            return Data(bytes: try #require(rep.bitmapData), count: rep.bytesPerRow * rep.pixelsHigh)
+        }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        let empty = try await details()
+        await gate.release(0, #"{"version":{"revision":"567fb2bf8c381a30","sha256":"0","analyzer_version":"lmfpd-0.4.0"},"status":"idle","source":"remote","result":"updated","error":"","models":[]}"#)
+        var shown = empty
+        #expect(await SettlementCycleTestKit.eventually {
+            shown = (try? await details()) ?? empty
+            return shown != empty
+        })
+        view.rootView = panel(online: false)
+        #expect(try await details() == shown)
+        view.rootView = panel(online: true)
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        #expect(try await details() == shown)
+        await gate.fail(1, RustBridgeError("已离开"))
     }
 
     @Test("Detection logs word their conclusions as the test dialog does, older records included")

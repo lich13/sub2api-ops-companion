@@ -27,10 +27,10 @@ public struct RecoveryAccountsPickerView: View {
         }
     }
 
-    private var filteredAccounts: [Account] {
+    private func filtered(_ eligible: [Account]) -> [Account] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return eligibleAccounts }
-        return eligibleAccounts.filter {
+        guard !q.isEmpty else { return eligible }
+        return eligible.filter {
             $0.name.lowercased().contains(q) || "\($0.id)".contains(q)
         }
     }
@@ -60,6 +60,8 @@ public struct RecoveryAccountsPickerView: View {
     }
 
     public var body: some View {
+        let eligible = eligibleAccounts
+        let shown = filtered(eligible)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -81,8 +83,8 @@ public struct RecoveryAccountsPickerView: View {
                 )
             }
 
-            if filteredAccounts.isEmpty {
-                Text(eligibleAccounts.isEmpty ? "暂无可分配的 OpenAI OAuth 账号" : "未匹配到账号")
+            if shown.isEmpty {
+                Text(eligible.isEmpty ? "暂无可分配的 OpenAI OAuth 账号" : "未匹配到账号")
                     .font(DS.fontCompact)
                     .foregroundStyle(DS.muted)
                     .padding(12)
@@ -113,7 +115,7 @@ public struct RecoveryAccountsPickerView: View {
 
                     LinearBoundedScrollView(maxHeight: 220) {
                         VStack(spacing: 0) {
-                            ForEach(Array(filteredAccounts.enumerated()), id: \.element.id) { idx, acc in
+                            ForEach(Array(shown.enumerated()), id: \.element.id) { idx, acc in
                                 let isConn = connectionIds.contains(acc.id)
                                 let isModel = modelIds.contains(acc.id)
                                 HStack {
@@ -143,7 +145,7 @@ public struct RecoveryAccountsPickerView: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .frame(height: 36)
-                                if idx < filteredAccounts.count - 1 {
+                                if idx < shown.count - 1 {
                                     Rectangle().fill(DS.line).frame(height: 1)
                                 }
                             }
