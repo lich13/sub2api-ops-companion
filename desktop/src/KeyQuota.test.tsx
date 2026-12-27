@@ -17,6 +17,8 @@ vi.mock("./bridge", () => ({ api: vi.fn() }));
 vi.mock("./accountOperations", () => ({ accountOperation: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root, container: HTMLDivElement;
+// Reads outlive the cell, so each test has an account state of its own.
+let run = 0;
 const plan = (values: Partial<QuotaPlan> = {}): QuotaPlan => ({
   name: "钱包余额",
   unit: "USD",
@@ -60,7 +62,7 @@ const account = (values: Partial<Account> = {}) =>
     name: "Fixture",
     type: "apikey",
     version: "fixture-version",
-    operation_versions: { usage: "fixture-identity" },
+    operation_versions: { usage: `fixture-identity-${run}` },
     usage: usage(),
     ...values,
   }) as Account;
@@ -90,6 +92,7 @@ const advance = async (ms: number) =>
 const readCalls = () =>
   vi.mocked(api).mock.calls.filter(([, path]) => path === "/accounts/1/usage");
 beforeEach(() => {
+  run += 1;
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-10-24T00:00:00Z"));
   vi.clearAllMocks();
