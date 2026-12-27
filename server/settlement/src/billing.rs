@@ -408,43 +408,20 @@ pub(crate) fn reconcile_compact(
         true,
     )
 }
-// Diagnostics are opt-in: legacy result serialization and billing digests stay unchanged.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reconcile_core(
-    rows: &[BillRow],
-    usage: &[UsageRow],
+/// The local usage a bill row belongs to, as indices into the usage given.
+pub(crate) enum Place {
+    Usage(usize),
+    /// Several candidates, or one that another row claims too.
+    Ambiguous(Vec<usize>),
+    Missing,
+}
+/// Match bill rows to local usage one to one: by request ID, otherwise by model,
+/// tokens and a time at most five seconds apart.
+pub(crate) fn match_rows(
+    rows: &[&BillRow],
+    usage: &[&UsageRow],
     details: &BTreeMap<i64, RequestDetail>,
-    start: &str,
-    end: &str,
-    mode: &str,
-    diagnostics: bool,
-    include_matched_json: bool,
-    include_detail_rows: bool,
-    collect_usages: bool,
-) -> Result<(Value, Vec<MatchedUsage>)> {
-    if !["proportional", "matched_only"].contains(&mode) {
-        return Err(Error::invalid("账单分摊方式无效"));
-    }
-    let mut included: Vec<(&BillRow, Decimal)> = Vec::with_capacity(rows.len());
-    let mut outside: Vec<&BillRow> = Vec::new();
-    let mut outside_total = Decimal::zero();
-    let mut total = Decimal::zero();
-    for r in rows {
-        let amt = Decimal::parse(&r.amount)?;
-        if r.created_at.as_str() >= start && r.created_at.as_str() < end {
-            total.add(&amt);
-            if !diagnostics {
-                total.round_in_place(60);
-            }
-            included.push((r, amt));
-        } else {
-            outside_total.add(&amt);
-            if !diagnostics {
-                outside_total.round_in_place(60);
-            }
-            outside.push(r);
-        }
-    }
+) -> Result<Vec<Place>> {
     let mut by_id: HashMap<&str, IdHits> = HashMap::with_capacity(usage.len());
     for (idx, local) in usage.iter().enumerate() {
         if let Some(detail) = details.get(&local.id) {
@@ -456,10 +433,10 @@ pub(crate) fn reconcile_core(
             }
         }
     }
-    let mut identified: Vec<Option<&[usize]>> = Vec::with_capacity(included.len());
+    let mut identified: Vec<Option<&[usize]>> = Vec::with_capacity(rows.len());
     let mut id_uses = vec![0_u32; usage.len()];
     let mut identified_count = 0_usize;
-    for (r, _) in &included {
+    for r in rows {
         if let Some(g) = by_id.get(r.request_id.as_str()) {
             let slice = g.as_slice();
             identified.push(Some(slice));
@@ -473,8 +450,8 @@ pub(crate) fn reconcile_core(
     }
     let mut fallback: Vec<Vec<usize>> = Vec::new();
     let mut fallback_uses: Vec<u32> = Vec::new();
-    if identified_count < included.len() {
-        fallback.resize_with(included.len(), Vec::new);
+    if identified_count < rows.len() {
+        fallback.resize_with(rows.len(), Vec::new);
         fallback_uses.resize(usage.len(), 0);
         let mut reserved = vec![false; usage.len()];
         for g in identified.iter().flatten() {
@@ -483,8 +460,8 @@ pub(crate) fn reconcile_core(
             }
         }
         let mut needed_sigs: HashSet<Signature<'_>> =
-            HashSet::with_capacity(included.len() - identified_count);
-        for (i, (r, _)) in included.iter().enumerate() {
+            HashSet::with_capacity(rows.len() - identified_count);
+        for (i, r) in rows.iter().enumerate() {
             if identified[i].is_none() {
                 needed_sigs.insert(Signature {
                     model: &r.model,
@@ -524,7 +501,7 @@ pub(crate) fn reconcile_core(
         for group in by_tokens.values_mut() {
             group.sort_unstable();
         }
-        for (i, (r, _)) in included.iter().enumerate() {
+        for (i, r) in rows.iter().enumerate() {
             if identified[i].is_some() {
                 continue;
             }
@@ -543,6 +520,63 @@ pub(crate) fn reconcile_core(
             }
         }
     }
+    Ok(identified
+        .into_iter()
+        .enumerate()
+        .map(|(i, group)| {
+            let (group, uses): (&[usize], &[u32]) = if let Some(g) = group {
+                (g, &id_uses)
+            } else {
+                (&fallback[i], &fallback_uses)
+            };
+            match group {
+                [] => Place::Missing,
+                [local] if uses[*local] == 1 => Place::Usage(*local),
+                _ => Place::Ambiguous(group.to_vec()),
+            }
+        })
+        .collect())
+}
+// Diagnostics are opt-in: legacy result serialization and billing digests stay unchanged.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_core(
+    rows: &[BillRow],
+    usage: &[UsageRow],
+    details: &BTreeMap<i64, RequestDetail>,
+    start: &str,
+    end: &str,
+    mode: &str,
+    diagnostics: bool,
+    include_matched_json: bool,
+    include_detail_rows: bool,
+    collect_usages: bool,
+) -> Result<(Value, Vec<MatchedUsage>)> {
+    if !["proportional", "matched_only"].contains(&mode) {
+        return Err(Error::invalid("账单分摊方式无效"));
+    }
+    let mut included: Vec<(&BillRow, Decimal)> = Vec::with_capacity(rows.len());
+    let mut outside: Vec<&BillRow> = Vec::new();
+    let mut outside_total = Decimal::zero();
+    let mut total = Decimal::zero();
+    for r in rows {
+        let amt = Decimal::parse(&r.amount)?;
+        if r.created_at.as_str() >= start && r.created_at.as_str() < end {
+            total.add(&amt);
+            if !diagnostics {
+                total.round_in_place(60);
+            }
+            included.push((r, amt));
+        } else {
+            outside_total.add(&amt);
+            if !diagnostics {
+                outside_total.round_in_place(60);
+            }
+            outside.push(r);
+        }
+    }
+    let rows_included: Vec<&BillRow> = included.iter().map(|(r, _)| *r).collect();
+    let candidates: Vec<&UsageRow> = usage.iter().collect();
+    let places = match_rows(&rows_included, &candidates, details)?;
     let mut matched_refs = Vec::with_capacity(included.len());
     let mut matched_usages = if collect_usages {
         Vec::with_capacity(included.len())
@@ -552,14 +586,9 @@ pub(crate) fn reconcile_core(
     let mut unmatched_refs = Vec::new();
     let mut ambiguous = std::collections::BTreeSet::new();
     let mut weights: BTreeMap<i64, Decimal> = BTreeMap::new();
-    for (i, (r, amt)) in included.into_iter().enumerate() {
-        let (group, uses): (&[usize], &[u32]) = if let Some(g) = identified[i] {
-            (g, &id_uses)
-        } else {
-            (&fallback[i], &fallback_uses)
-        };
-        if group.len() == 1 && uses[group[0]] == 1 {
-            let local = &usage[group[0]];
+    for ((r, amt), place) in included.into_iter().zip(places) {
+        if let Place::Usage(local) = place {
+            let local = &usage[local];
             matched_refs.push(MatchedBillRowRef::new(r, local.id, local.user_id));
             let weight = weights.entry(local.user_id).or_insert_with(Decimal::zero);
             weight.add(&amt);
@@ -575,17 +604,15 @@ pub(crate) fn reconcile_core(
                 });
             }
         } else {
-            if diagnostics {
-                ambiguous.extend(group.iter().map(|i| usage[*i].id));
-            }
-            unmatched_refs.push(UnmatchedBillRowRef::new(
-                r,
-                if group.is_empty() {
-                    "missing"
-                } else {
-                    "ambiguous"
-                },
-            ));
+            let reason = if let Place::Ambiguous(group) = place {
+                if diagnostics {
+                    ambiguous.extend(group.iter().map(|i| usage[*i].id));
+                }
+                "ambiguous"
+            } else {
+                "missing"
+            };
+            unmatched_refs.push(UnmatchedBillRowRef::new(r, reason));
         }
     }
     let mut matched_amount = Decimal::zero();
