@@ -220,19 +220,19 @@ struct AccountStatusParityTests {
         #expect(AccountsPageSession.decodeSavedConnectionBatch(nil) == SavedConnectionBatch())
     }
 
-    /// Emptying a suite leaves its property list behind; it is deleted once that write has landed.
-    private static func removeDefaults(_ defaults: UserDefaults, suite: String) {
-        defaults.removePersistentDomain(forName: suite)
-        defaults.synchronize()
-        let file = URL.libraryDirectory.appending(path: "Preferences/\(suite).plist")
-        try? FileManager.default.removeItem(at: file)
+    /// Defaults that stay in memory. A suite would leave its property list in the user's Library: the
+    /// system writes it seconds after the suite was used, even when it was removed by then.
+    private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+        private var values: [String: Any] = [:]
+        override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
+        override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+        override func removeObject(forKey defaultName: String) { values[defaultName] = nil }
     }
 
     @Test("Batch connection test keeps submission, batch and visibility per instance across restarts")
     @MainActor
     func connectionBatchPersistence() async throws {
-        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         let version = String(repeating: "a", count: 64)
         let account = Account(id: 11, name: "Codex", operation_versions: ["test": version])
         let store = Self.onlineStore(baseURL: "https://a.example.invalid/sub2ops", revision: 1, accounts: [account])
@@ -263,7 +263,6 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            Self.removeDefaults(defaults, suite: suite)
         }
         let key = store.connectionKey
         let storageKey = AccountsPageSession.connectionBatchStorageKey(baseURL: "https://a.example.invalid/sub2ops")
@@ -349,8 +348,7 @@ struct AccountStatusParityTests {
     @Test("Batch connection test refuses more than 1000 accounts before submitting")
     @MainActor
     func connectionBatchLimit() async throws {
-        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         let accounts = (1...1001).map { Account(id: $0, name: "A\($0)") }
         let store = Self.onlineStore(baseURL: "https://a.example.invalid", revision: 1, accounts: accounts)
         let posts = OSAllocatedUnfairLock(initialState: 0)
@@ -363,7 +361,6 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            Self.removeDefaults(defaults, suite: suite)
         }
         let session = AccountsPageSession(defaults: defaults)
         await session.startBatchConnectionTest(accounts, store: store)
@@ -378,8 +375,7 @@ struct AccountStatusParityTests {
     @Test("A pruned batch (HTTP 404) is forgotten, a transient read error stays retryable and only blocks 测试连接")
     @MainActor
     func prunedConnectionBatchIsForgotten() async throws {
-        let suite = "sub2ops-status-parity-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
+        let defaults = MemoryDefaults()
         let version = String(repeating: "a", count: 64)
         let account = Account(id: 31, name: "Codex", recoverable: true, operation_versions: ["test": version, "recover": "rv"])
         let store = Self.onlineStore(baseURL: "https://a.example.invalid", revision: 1, accounts: [account])
@@ -411,7 +407,6 @@ struct AccountStatusParityTests {
         defer {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
-            Self.removeDefaults(defaults, suite: suite)
         }
 
         // A transient failure keeps the saved batch and offers 重新读取; recover still runs.
