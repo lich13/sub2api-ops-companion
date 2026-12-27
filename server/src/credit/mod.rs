@@ -378,12 +378,15 @@ impl CreditController {
         }
         Ok(Some(saved))
     }
+    /// The evidence `candidate_ready_with_depletion` reads. With automatic use
+    /// off that is only of an account with a task under way.
     pub(crate) async fn depletion_batch_for<R: std::borrow::Borrow<Value>>(
         &self,
         rows: &[R],
         at: DateTime<Utc>,
         state: &Value,
     ) -> Result<std::collections::BTreeMap<i64, Value>> {
+        let enabled = self.hooks.config()?["oauth_auto_reset_credit_enabled"] == true;
         let mut needed_rows = Vec::new();
         let mut saved_by_id = std::collections::BTreeMap::new();
         for item in rows {
@@ -391,6 +394,13 @@ impl CreditController {
             let Some(id) = integer(&row["id"]) else {
                 continue;
             };
+            let task = &state["scheduler"][id.to_string()]["auto_reset_credit"];
+            let under_way = truthy(task)
+                && !rules::manual(task)
+                && !matches!(string(&task["stage"]), "finished" | "recovered" | "closed");
+            if !enabled && !under_way {
+                continue;
+            }
             if let Some(saved) = self.depletion_saved_if_eligible(row, at, false, state)? {
                 needed_rows.push(row.clone());
                 saved_by_id.insert(id, saved);

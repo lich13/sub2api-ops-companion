@@ -2052,6 +2052,38 @@ async fn seed_credit(h: &Harness) -> (i64, Value) {
     (id, row)
 }
 
+#[tokio::test]
+async fn exhaustion_is_read_ahead_for_automatic_use_or_a_task_under_way() {
+    let h = Harness::new().await;
+    let (id, row) = seed_credit(&h).await;
+    let credits = &h.runtime.monitor.credits;
+    let state = h.runtime.monitor.store.shared_snapshot().unwrap();
+    for (enabled, task, read) in [
+        (true, Value::Null, true),
+        (false, Value::Null, false),
+        (false, json!({"stage":"testing","policy_version":1}), true),
+        (false, json!({"stage":"finished","policy_version":1}), false),
+        (false, json!({"stage":"manual","source":"manual"}), false),
+    ] {
+        h.runtime
+            .config
+            .oauth
+            .transaction(|raw| {
+                raw["oauth_auto_reset_credit_enabled"] = enabled.into();
+                Ok(())
+            })
+            .unwrap();
+        let mut state = Value::clone(&state);
+        state["scheduler"][id.to_string()]["auto_reset_credit"] = task.clone();
+        let evidence = credits
+            .depletion_batch_for(&[&row], h.now(), &state)
+            .await
+            .unwrap();
+        assert_eq!(evidence.contains_key(&id), read, "{enabled} {task}");
+    }
+    h.close().await;
+}
+
 async fn credit_cycle(h: &Harness, id: i64) {
     let row = h.runtime.monitor.row(id).await.unwrap();
     h.runtime
