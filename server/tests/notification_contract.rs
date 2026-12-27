@@ -2657,6 +2657,119 @@ async fn slow_poll_cache_ignores_non_openai_traffic_catches_out_of_order_commits
 }
 
 #[tokio::test]
+async fn slow_polls_save_only_a_change_and_report_an_episode_once_across_a_restart() {
+    let _serial = DB_TEST_LOCK.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let cfg = settings(
+        root.path(),
+        database_url(),
+        json!({"enabled":false,"device_key":"","server_url":""}),
+        true,
+        "http://127.0.0.1:9".into(),
+    );
+    let db = Database::open(&database_url()).await.unwrap();
+    let id = account_id();
+    insert_account(&db, id, "fixture-slow-episode", "oauth", None, false).await;
+    let t0 = Utc::now() - Duration::hours(1);
+    let alerts = CapacityAlerts::new(db.clone(), &cfg);
+    seed_capacity_baseline(&alerts, t0 - Duration::hours(2));
+    let base: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0)::bigint FROM usage_logs")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let call = |index: i64, seconds: i64, first_token_ms: i64| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO usage_logs(id,account_id,created_at,model,stream,first_token_ms,duration_ms,output_tokens,inbound_endpoint,image_count) \
+                 VALUES ($1,$2,$3,'gpt-5.4',true,$4,$5,32,'/v1/responses',0)",
+            )
+            .bind(base + index)
+            .bind(id)
+            .bind(t0 + Duration::seconds(seconds))
+            .bind(first_token_ms)
+            .bind(first_token_ms + 500)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let path = root.path().join("capacity-alert-state.json");
+    let saved = || std::fs::read(&path).unwrap();
+    let key = id.to_string();
+    let reported = |alerts: &CapacityAlerts| {
+        let state = alerts.store.shared_snapshot().unwrap();
+        let prefix = format!("slow:{id}:");
+        let mut events = state["detection_events"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter_map(|key| key.strip_prefix(&prefix))
+            .map(|sample| sample.parse::<i64>().unwrap() - base)
+            .collect::<Vec<_>>();
+        events.sort_unstable();
+        (events, state["slow_ttft"][&key].clone())
+    };
+
+    for index in 1..=10 {
+        call(index, index, 15_000).await;
+    }
+    alerts.poll().await.unwrap();
+    let (events, state) = reported(&alerts);
+    assert_eq!(events, [10]);
+    assert_eq!(state["last_sample_id"], base + 10);
+    assert_eq!(
+        (&state["active"], &state["alerted"]),
+        (&json!(true), &json!(true))
+    );
+
+    // Slow calls that follow, also after a restart, belong to the episode.
+    let before = saved();
+    call(11, 11, 15_000).await;
+    alerts.poll().await.unwrap();
+    assert_eq!(saved(), before);
+    let restarted = CapacityAlerts::new(db.clone(), &cfg);
+    call(12, 12, 15_000).await;
+    restarted.poll().await.unwrap();
+    assert_eq!(saved(), before);
+    assert_eq!(reported(&restarted).0, [10]);
+
+    // A fast one ends it, and more of them change nothing else.
+    call(13, 13, 2_000).await;
+    restarted.poll().await.unwrap();
+    let (events, state) = reported(&restarted);
+    assert_eq!(events, [10]);
+    assert_eq!(
+        (&state["active"], &state["alerted"]),
+        (&json!(false), &json!(false))
+    );
+    let before = saved();
+    call(14, 14, 2_000).await;
+    restarted.poll().await.unwrap();
+    assert_eq!(saved(), before);
+
+    // The next slow one starts another, which is reported once as well.
+    call(16, 16, 15_000).await;
+    restarted.poll().await.unwrap();
+    let (events, state) = reported(&restarted);
+    assert_eq!(events, [10, 16]);
+    assert_eq!(state["last_sample_id"], base + 16);
+    let before = saved();
+    // One that is recorded late and out of order changes nothing.
+    call(15, 15, 15_000).await;
+    restarted.poll().await.unwrap();
+    restarted.poll().await.unwrap();
+    assert_eq!(saved(), before);
+
+    sqlx::query("DELETE FROM usage_logs WHERE account_id=$1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
 async fn capacity_forward_cursor_pagination_and_slow_poll_failure_backoff() {
     let _serial = DB_TEST_LOCK.lock().await;
     let capture = CaptureServer::start(vec![]).await;
