@@ -1532,12 +1532,12 @@ fn use_compatible_bank(h: &Harness) {
     fs::create_dir_all(root.join(&revision)).unwrap();
     let bundled = crate::lm_detector::manifest();
     let mut files = json!({});
-    for name in [
-        "unified_bank.json",
-        "shared_detector.bin",
-        "tokenizer_bank.json",
+    for (name, file) in [
+        ("unified_bank.json", "unified_bank.compact.json"),
+        ("shared_detector.bin", "shared_detector.bin"),
+        ("tokenizer_bank.json", "tokenizer_bank.json"),
     ] {
-        fs::copy(source.join(name), root.join(&revision).join(name)).unwrap();
+        fs::copy(source.join(file), root.join(&revision).join(file)).unwrap();
         files[name] = bundled["files"][format!("data/{name}")].clone();
     }
     let manifest =

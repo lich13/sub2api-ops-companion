@@ -388,7 +388,8 @@
     "data/unified_bank.json": {
       "sha256": "1968cc40427d4f6b437c7630975fe60e58eb010bd53ae15e325bf34eaaae7899",
       "git_blob": "a66681bfb399d6bd33134f6f51b1ee71c71de29c",
-      "bytes": 22479507
+      "bytes": 22479507,
+      "compact_sha256": "79e35aca9f52a8911ca3b771cd3d8553c33886e2750f66dd6b4960655b6e0dec"
     },
     "data/shared_detector.bin": {
       "sha256": "3910a6041914fdcee18b55bbd7e210a1d59164087365d81e934023549a8b0a82",

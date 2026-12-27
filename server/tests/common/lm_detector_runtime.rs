@@ -187,16 +187,16 @@ fn activate_compatible_bank(h: &RuntimeHarness) -> String {
     let directory = root.join(&revision);
     std::fs::create_dir_all(&directory).unwrap();
     let mut files = json!({});
-    for name in [
-        "unified_bank.json",
-        "shared_detector.bin",
-        "tokenizer_bank.json",
+    for (name, file) in [
+        ("unified_bank.json", "unified_bank.compact.json"),
+        ("shared_detector.bin", "shared_detector.bin"),
+        ("tokenizer_bank.json", "tokenizer_bank.json"),
     ] {
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("resources/lm-detector")
-                .join(name),
-            directory.join(name),
+                .join(file),
+            directory.join(file),
         )
         .unwrap();
         files[name] = manifest["files"][format!("data/{name}")].clone();
