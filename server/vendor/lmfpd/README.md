@@ -13,6 +13,6 @@ This subset retains upstream scoring, challenge generation, number parsing and p
 
 The manifest pins the scoring, challenge, codec and tokenizer sources independently of SDK transport changes. A downloaded revision keeps the scoring files and SDK version upstream had at it; it is used when this SDK reads its data, and marked compatible rather than exact when those files are not the pinned ones or its SDK version is not the pinned one.
 
-The server build verifies the full source data and embeds only the bank fields the scorer reads, together with the unchanged detector and tokenizer data. The conformance fixture (`tests/contracts/lm-detector/analyze.json`) compares the offline scorer with the original SDK on the paired data, for the full and the embedded bank alike.
+Of upstream's bank the repository keeps only the fields the scorer reads (`unified_bank.compact.json`); the detector and tokenizer data are unchanged. `scripts/sync_fingerprints.py` checks the full bank when it is downloaded and records the hashes of both, and the server build verifies the kept files against them. The conformance fixture (`tests/contracts/lm-detector/analyze.json`) compares the offline scorer with the original SDK on the paired data.
 
 `scripts/sync_fingerprints.py` brings this directory, the manifest, the bundled data and that fixture to another upstream revision; see `docs/model-detection.md`.
