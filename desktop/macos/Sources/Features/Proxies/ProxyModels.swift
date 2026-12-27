@@ -10,8 +10,10 @@ extension ProxyRowReply: Identifiable {
     public var protocolName: String { self.protocol }
 
     public var formattedAddress: String {
-        let clean = host.replacingOccurrences(of: "^\\[|\\]$", with: "", options: .regularExpression)
-        return host.contains(":") ? "[\(clean)]:\(port)" : "\(host):\(port)"
+        guard host.contains(":") else { return "\(host):\(port)" }
+        let open = host.hasPrefix("[") ? "" : "["
+        let close = host.hasSuffix("]") ? "" : "]"
+        return "\(open)\(host)\(close):\(port)"
     }
 
     public func fullURL(credentials: ProxyCredentialsDTO?) -> String {
@@ -124,8 +126,18 @@ public enum ProxyDataParser {
         return ProxyLineParseOutput(proxies: proxies, errors: errors, duplicates: duplicates)
     }
 
+    private static let importLimit = 8_000_000
+
+    /// Reads and parses a picked file off the main thread. One that is too large is not read at all.
+    public static func readImport(_ url: URL) async throws -> JSONValue {
+        guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 <= importLimit else {
+            throw RustBridgeError("文件超过 8 MB")
+        }
+        return try parseImport(String(contentsOf: url, encoding: .utf8))
+    }
+
     public static func parseImport(_ text: String) throws -> JSONValue {
-        if text.utf8.count > 8_000_000 {
+        if text.utf8.count > importLimit {
             throw RustBridgeError("文件超过 8 MB")
         }
         guard let data = text.data(using: .utf8),

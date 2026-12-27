@@ -308,14 +308,6 @@ public struct SettlementNetPaymentList: Decodable, Sendable, Equatable {
     public var payments: [SettlementNetBalance]
 }
 
-// MARK: - Mutation replies
-
-/// Most writes answer `{id, version}`; either may be absent. Decode `JSONValue` for the richer replies.
-public struct SettlementMutationReply: Decodable, Sendable, Equatable {
-    public var id: Int?
-    public var version: Int?
-}
-
 /// Reply of `GET /cycles/{id}/start-candidate`.
 public struct SettlementStartCandidate: Decodable, Sendable, Equatable {
     public struct Usage: Decodable, Sendable, Equatable {

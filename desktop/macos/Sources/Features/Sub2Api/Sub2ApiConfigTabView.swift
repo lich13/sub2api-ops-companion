@@ -195,6 +195,11 @@ public final class Sub2ApiConfigController {
     public private(set) var loadSeq: UInt64 = 0
     public private(set) var statusSeq: UInt64 = 0
     public private(set) var statusChecked: Bool = false
+    /// Whether the page reads the configuration the next time it is on screen: after leaving the
+    /// tab or going offline, and until a read succeeds.
+    @ObservationIgnored var loadDue: Bool = true
+    /// The running read drops the draft with its answer, so nothing may be entered until then.
+    @ObservationIgnored private var loadResetsDraft: Bool = false
     public var confirmModalToken: UInt64? = nil
 
     public var busy: Bool { loadingBusy || mutatingBusy }
@@ -202,8 +207,15 @@ public final class Sub2ApiConfigController {
 
     public init() {}
 
+    /// Whether checking and applying wait. Both need the document of the last read.
     public func isBlocked(online: Bool) -> Bool {
-        busy || isOperationRunning || !online || session.document?.editable != true
+        busy || isInputLocked(online: online)
+    }
+
+    /// Whether the fields are read-only. Reading the document again in the background leaves them open.
+    public func isInputLocked(online: Bool) -> Bool {
+        mutatingBusy || (loadingBusy && loadResetsDraft)
+            || isOperationRunning || !online || session.document?.editable != true
     }
 
     @discardableResult
@@ -213,6 +225,7 @@ public final class Sub2ApiConfigController {
         loadSeq &+= 1
         statusSeq &+= 1
         statusChecked = false
+        loadDue = true
         loadingBusy = false
         mutatingBusy = false
         confirmModalToken = nil
@@ -244,8 +257,10 @@ public final class Sub2ApiConfigController {
         statusSeq &+= 1
     }
 
-    func beginLoad() -> UInt64 {
+    func beginLoad(resetDraft: Bool) -> UInt64 {
         loadSeq &+= 1
+        loadDue = true
+        loadResetsDraft = resetDraft
         loadingBusy = true
         return loadSeq
     }
@@ -315,9 +330,14 @@ public final class Sub2ApiConfigController {
 /// Matches `Sub2ApiConfig` in `desktop/src/Sub2ApiConfig.tsx`.
 public struct Sub2ApiConfigTabView: View {
     public let store: AppStore
+    /// The tab is the one on screen. Entering it reads the configuration.
     public let active: Bool
+    /// False while the app is in the background; coming back does not read the configuration again.
+    public let foreground: Bool
     public let online: Bool
     public let connectionKey: String
+
+    private var visible: Bool { active && foreground }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -603,9 +623,10 @@ public struct Sub2ApiConfigTabView: View {
         scrollTargetPath = nil
     }
 
-    public init(store: AppStore, active: Bool, online: Bool, connectionKey: String) {
+    public init(store: AppStore, active: Bool, foreground: Bool, online: Bool, connectionKey: String) {
         self.store = store
         self.active = active
+        self.foreground = foreground
         self.online = online
         self.connectionKey = connectionKey
     }
@@ -647,9 +668,8 @@ public struct Sub2ApiConfigTabView: View {
             Rectangle().fill(DS.line).frame(height: 1)
 
             Sub2ApiVersionCardView(
-                active: active,
+                active: visible,
                 online: online,
-                connectionKey: connectionKey,
                 knownVersion: controller.session.document?.version ?? "",
                 embedded: true
             ) {
@@ -738,13 +758,13 @@ public struct Sub2ApiConfigTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
         .onAppear {
-            controller.didAppear(active: active)
+            controller.didAppear(active: visible)
             bindConnectionIfNeeded()
         }
         .onDisappear {
             controller.didDisappear()
         }
-        .onChange(of: active) { _, next in
+        .onChange(of: visible) { _, next in
             controller.setActive(next)
         }
         .onChange(of: connectionKey) { _, _ in
@@ -759,16 +779,18 @@ public struct Sub2ApiConfigTabView: View {
             let needle = next.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             expandedDescriptions.formUnion(Self.fieldsExpandedForSearch(doc, needle: needle))
         }
-        .task(id: "\(connectionKey):\(active):\(online)") {
+        .task(id: "\(connectionKey):\(active):\(foreground):\(online)") {
             bindConnectionIfNeeded()
-            controller.setActive(active)
-            guard active else { return }
+            controller.setActive(visible)
+            if !active || !online { controller.loadDue = true }
+            guard visible else { return }
             let capturedKey = store.connectionKey
-            if online && !controller.isOperationRunning {
+            if online && controller.loadDue && !controller.isOperationRunning {
                 async let statusRefresh: Void = controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
                 async let configLoad: Void = loadConfig(resetDraft: false, protectDraft: true)
                 _ = await (statusRefresh, configLoad)
             } else {
+                let known = controller.session.hostOp
                 if online || !controller.statusChecked {
                     await controller.refreshOperationStatus(capturedKey: capturedKey, store: store)
                 }
@@ -776,13 +798,15 @@ public struct Sub2ApiConfigTabView: View {
                       controller.boundConnectionKey == capturedKey,
                       store.connectionKey == capturedKey
                 else { return }
-                if online && !controller.isOperationRunning {
+                // Another client applied a change while this one was in the background.
+                if controller.session.hostOp != known { controller.loadDue = true }
+                if online && controller.loadDue && !controller.isOperationRunning {
                     await loadConfig(resetDraft: false, protectDraft: true)
                 }
             }
         }
-        .task(id: "\(connectionKey):\(isOperationRunning)") {
-            guard isOperationRunning else { return }
+        .task(id: "\(connectionKey):\(isOperationRunning):\(visible)") {
+            guard isOperationRunning, visible else { return }
             controller.invalidateStatusReads()
             let capturedKey = store.connectionKey
             while !Task.isCancelled
@@ -963,6 +987,7 @@ public struct Sub2ApiConfigTabView: View {
         let activeGroupLabel = doc.catalog.groups.first(where: { $0.id == selectedGroup })?.label ?? selectedGroup
         let isSearching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let issuesByPath = Self.issuesByField(controller.session.issues, fields: doc.catalog.fields)
+        let editable = !controller.isInputLocked(online: online)
         let prefixJumps = isSearching ? [] : groupJumpPrefixes(for: fields)
 
         return ScrollViewReader { scrollProxy in
@@ -1040,8 +1065,19 @@ public struct Sub2ApiConfigTabView: View {
                         LinearEmptyState(icon: "magnifyingglass", message: "当前筛选下没有匹配的配置字段")
                     } else {
                         ForEach(Array(fields.enumerated()), id: \.element.id) { idx, field in
-                            fieldRow(field, doc: doc, fieldIssues: issuesByPath[field.path] ?? [])
-                                .id(field.path)
+                            Sub2ApiConfigFieldRow(
+                                field: field,
+                                runtime: doc.values[field.path],
+                                change: controller.session.draft[field.path],
+                                editable: editable,
+                                issues: issuesByPath[field.path] ?? [],
+                                children: doc.catalog.internalChildrenByPath[field.path] ?? [],
+                                isNoteOpen: expandedDescriptions.contains(field.path),
+                                isRevealed: revealedPaths.contains(field.path),
+                                page: self
+                            )
+                            .equatable()
+                            .id(field.path)
                             if idx < fields.count - 1 {
                                 Rectangle().fill(DS.hairline).frame(height: 0.5)
                             }
@@ -1153,247 +1189,12 @@ public struct Sub2ApiConfigTabView: View {
         return runtime?.effective ?? field.default_value
     }
 
-    private func fieldRow(_ field: CatalogField, doc: ConfigDocumentDTO, fieldIssues: [HostFieldIssue]) -> some View {
-        let runtime = doc.values[field.path]
-        let change = controller.session.draft[field.path]
-        let configured = change != nil ? (change?.remove != true) : (runtime?.configured == true)
-        let overridden = runtime?.environment != nil
-        let fieldEditable = !isBlocked && field.editable && runtime?.editable != false && !overridden
-        let effectiveVal = Self.effectiveFieldValue(field: field, runtime: runtime, change: change)
-        let summaryLine = field.summaryLine
-        let children = doc.catalog.internalChildrenByPath[field.path] ?? []
-        let isNoteOpen = expandedDescriptions.contains(field.path)
-        let sourceText: String = {
-            if let envName = runtime?.environment { return "环境变量 \(envName)" }
-            if field.status == "reserved" { return "保留字段 · 只读" }
-            if !field.editable || runtime?.editable == false { return "只读" }
-            if configured { return "config.yaml 已配置" }
-            return field.has_default ? "使用默认值" : "未配置"
-        }()
-
-        return HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(summaryLine)
-                    .font(DS.fontBodySemibold)
-                    .foregroundStyle(DS.ink)
-
-                Text(verbatim: field.path)
-                    .font(DS.fontMono12)
-                    .foregroundStyle(DS.muted)
-                    .textSelection(.enabled)
-
-                HStack(spacing: 8) {
-                    Text(field.type_label)
-                        .foregroundStyle(DS.muted)
-                    Text(sourceText)
-                        .foregroundStyle(overridden ? DS.warn : DS.muted)
-                    if let change {
-                        let diffBadge: (label: String, fg: Color, bg: Color) = {
-                            if change.remove { return ("恢复默认", DS.bad, DS.badBg) }
-                            if runtime?.configured != true { return ("新增", DS.good, DS.goodBg) }
-                            return ("修改", DS.accent, DS.accentBg)
-                        }()
-                        Text(diffBadge.label)
-                            .font(DS.fontResetTimeSemibold)
-                            .foregroundStyle(diffBadge.fg)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(diffBadge.bg)
-                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
-                    }
-                }
-                .font(DS.fontResetTime)
-
-                Button {
-                    if isNoteOpen {
-                        expandedDescriptions.remove(field.path)
-                    } else {
-                        expandedDescriptions.insert(field.path)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isNoteOpen ? "chevron.down" : "chevron.right")
-                            .font(DS.iconFont(9, weight: .semibold))
-                        Text(children.isEmpty ? "完整说明" : "完整说明与内部字段（\(children.count)）")
-                            .font(DS.fontResetTime)
-                    }
-                    .foregroundStyle(DS.muted)
-                    .padding(.top, 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.linearPlain)
-
-                if isNoteOpen {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(field.description)
-                            .font(DS.fontResetTime)
-                            .foregroundStyle(DS.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Text("允许范围：\(field.range.isEmpty ? "官方未声明额外范围" : field.range)")
-                            .font(DS.fontResetTime)
-                            .foregroundStyle(DS.muted)
-
-                        ForEach(children) { child in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: child.path)
-                                    .font(DS.fontMono11)
-                                    .foregroundStyle(DS.ink)
-                                Text(child.description)
-                                    .font(DS.fontResetTime)
-                                    .foregroundStyle(DS.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Text("\(child.type_label) · \(child.range)")
-                                    .font(DS.fontUsageStat)
-                                    .foregroundStyle(DS.muted)
-                            }
-                            .padding(6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(DS.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
-                        }
-
-                        HStack(spacing: 12) {
-                            if let url = URL(string: field.source_url),
-                               let scheme = url.scheme?.lowercased(),
-                               scheme == "http" || scheme == "https"
-                            {
-                                Button {
-                                    NSWorkspace.shared.open(url)
-                                } label: {
-                                    Text("官方源码")
-                                        .font(DS.fontResetTimeSemibold)
-                                        .foregroundStyle(DS.accent)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.linearPlain)
-                            }
-                            if fieldEditable, !configured, field.has_default, let defVal = field.default_value {
-                                Button("写入默认值") {
-                                    setFieldValue(field, defVal, explicit: true)
-                                }
-                                .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(DS.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 6) {
-                fieldInputControl(field: field, value: effectiveVal, change: change, editable: fieldEditable)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("默认: \(field.default_text.isEmpty ? "\"\"" : field.default_text)")
-                    Text("范围: \(field.range.isEmpty ? "官方未声明额外范围" : field.range)")
-                }
-                .font(DS.fontResetTime)
-                .foregroundStyle(DS.muted)
-
-                if (runtime?.configured == true && fieldEditable) || change != nil {
-                    HStack(spacing: 8) {
-                        if runtime?.configured == true && fieldEditable && change?.remove != true {
-                            Button("恢复默认") {
-                                let shouldReload = controller.session.removeField(field.path, configured: runtime?.configured == true)
-                                if shouldReload {
-                                    Task { await loadConfig(resetDraft: true, protectDraft: false) }
-                                }
-                            }
-                            .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                        }
-                        if change != nil {
-                            Button("撤销修改") {
-                                let shouldReload = controller.session.undoField(field.path)
-                                if shouldReload {
-                                    Task { await loadConfig(resetDraft: true, protectDraft: false) }
-                                }
-                            }
-                            .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
-                        }
-                    }
-                }
-
-                ForEach(fieldIssues) { iss in
-                    Text(iss.message).font(DS.fontResetTime).foregroundStyle(DS.bad)
-                }
-            }
-            .frame(width: 320, alignment: .leading)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .background(change != nil ? DS.accentBg.opacity(0.28) : DS.clear)
+    func toggleNote(_ path: String) {
+        if expandedDescriptions.remove(path) == nil { expandedDescriptions.insert(path) }
     }
 
-    @ViewBuilder
-    private func fieldInputControl(
-        field: CatalogField,
-        value: JSONValue?,
-        change: DraftChange?,
-        editable: Bool
-    ) -> some View {
-        if field.type == "boolean" || field.type == "bool" {
-            let b = value?.boolValue ?? false
-            HStack(spacing: 8) {
-                LinearSwitch(isOn: b, disabled: !editable, label: field.path) {
-                    setFieldValue(field, .bool(!b))
-                }
-                Text(b ? "开启" : "关闭")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.muted)
-            }
-            .frame(height: 28)
-        } else if let choices = field.choices, !choices.isEmpty {
-            let cur = value?.stringValue ?? ""
-            LinearSelect(
-                label: cur.isEmpty ? "未设置" : cur,
-                accessibilityTitle: field.path,
-                height: DS.controlHeight,
-                expandWidth: true,
-                monospaced: true,
-                mutedLabel: cur.isEmpty,
-                disabled: !editable,
-                entries: choices.map { opt in
-                    LinearMenuEntry(id: opt, title: opt, checked: cur == opt) {
-                        setFieldValue(field, .string(opt))
-                    }
-                }
-            )
-        } else if field.type == "array" || field.type == "object" {
-            let rawText = change?.rawStructuredText ?? LightYAML.stringify(value)
-            ConfigStructuredEditorView(textValue: rawText, editable: editable) { txt in
-                let parsed = LightYAML.parseStructured(txt, expectedType: field.type)
-                controller.session.draft[field.path] = DraftChange(
-                    path: field.path,
-                    remove: false,
-                    value: parsed.value,
-                    rawStructuredText: txt
-                )
-            }
-        } else {
-            let str = change?.rawScalarText ?? scalarString(value)
-            let isSecret = field.sensitive && !revealedPaths.contains(field.path)
-            let promptText: String = if value == nil {
-                "未配置"
-            } else if field.default_text == "\"\"" || field.default_text.isEmpty {
-                "空字符串"
-            } else {
-                field.default_text
-            }
-            ConfigScalarEditorView(
-                textValue: str,
-                prompt: promptText,
-                isSecret: isSecret,
-                isSensitive: field.sensitive,
-                editable: editable,
-                onToggleSecret: {
-                    if isSecret { revealedPaths.insert(field.path) } else { revealedPaths.remove(field.path) }
-                },
-                onTextChange: { setScalarText(field, $0) }
-            )
-        }
+    func toggleReveal(_ path: String) {
+        if revealedPaths.remove(path) == nil { revealedPaths.insert(path) }
     }
 
     private var bottomActionBar: some View {
@@ -1517,16 +1318,5 @@ public struct Sub2ApiConfigTabView: View {
             .disabled(ctl.mutatingBusy)
         }
         .sub2opsDialogFocus(canBackdropDismiss: !ctl.mutatingBusy, onEscape: { if !ctl.mutatingBusy { dismiss() } })
-    }
-
-    private func scalarString(_ v: JSONValue?) -> String {
-        guard let v else { return "" }
-        switch v {
-        case .string(let s): return s
-        case .int(let i): return "\(i)"
-        case .double(let d): return "\(d)"
-        case .bool(let b): return b ? "true" : "false"
-        default: return ""
-        }
     }
 }

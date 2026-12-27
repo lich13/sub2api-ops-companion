@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 import SwiftUI
@@ -278,13 +279,18 @@ struct SettlementTests {
     }
 
     @Test("Write signatures ignore key order and tell requests apart")
-    func signatures() {
-        let a = SettlementAPI.signature(method: "POST", path: "/settlement/cycles", body: .object(["b": .int(1), "a": .string("x")]))
-        let b = SettlementAPI.signature(method: "POST", path: "/settlement/cycles", body: .object(["a": .string("x"), "b": .int(1)]))
-        #expect(a == b)
-        #expect(a != SettlementAPI.signature(method: "POST", path: "/settlement/cycles", body: .object(["a": .string("x"), "b": .int(2)])))
-        #expect(a != SettlementAPI.signature(method: "PATCH", path: "/settlement/cycles", body: .object(["a": .string("x"), "b": .int(1)])))
-        #expect(a != SettlementAPI.signature(method: "POST", path: "/settlement/cycles/1", body: .object(["a": .string("x"), "b": .int(1)])))
+    func signatures() async {
+        func signature(_ method: String, _ path: String, _ body: [String: JSONValue]) async -> SHA256.Digest {
+            await SettlementAPI.signature(method: method, path: path, body: .object(body))
+        }
+        let base = await signature("POST", "/settlement/cycles", ["b": .int(1), "a": .string("x")])
+        let same = await signature("POST", "/settlement/cycles", ["a": .string("x"), "b": .int(1)])
+        let others = [
+            await signature("POST", "/settlement/cycles", ["a": .string("x"), "b": .int(2)]),
+            await signature("PATCH", "/settlement/cycles", ["a": .string("x"), "b": .int(1)]),
+            await signature("POST", "/settlement/cycles/1", ["a": .string("x"), "b": .int(1)]),
+        ]
+        #expect(base == same && !others.contains(base) && Set(others).count == 3)
     }
 
     @Test("An idempotency key is kept only while the outcome of a write is unknown")
@@ -318,7 +324,7 @@ struct SettlementTests {
 
         let api = SettlementAPI()
         let body: JSONValue = .object(["action": .string("mark_paid"), "version": .int(1)])
-        func markPaid() async throws -> SettlementMutationReply {
+        func markPaid() async throws -> JSONValue {
             try await api.send(.post, SettlementPath.orderActions(9001), body: body)
         }
 
@@ -326,7 +332,7 @@ struct SettlementTests {
         outcomes.withLock { $0 = [Self.failure("http_error", status: 503), Self.failure("network_unavailable", status: nil), nil] }
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
-        #expect(try await markPaid() == SettlementMutationReply(id: 1, version: 2))
+        #expect(try await markPaid() == .object(["id": .int(1), "version": .int(2)]))
         // The answered request released its key; the same request sent again is a new write.
         _ = try await markPaid()
         // A definite 4xx also releases the key.
@@ -334,7 +340,7 @@ struct SettlementTests {
         await #expect(throws: RustBridgeError.self) { try await markPaid() }
         _ = try await markPaid()
         // A different body never shares a key.
-        try await api.sendVoid(.post, SettlementPath.orderActions(9001), body: .object(["action": .string("mark_paid"), "version": .int(2)]))
+        let _: JSONValue = try await api.send(.post, SettlementPath.orderActions(9001), body: .object(["action": .string("mark_paid"), "version": .int(2)]))
         let _: SettlementOrderList = try await api.get(SettlementPath.orders, query: [URLQueryItem(name: "scope", value: "all")])
 
         let seen = calls.withLock { $0 }
@@ -428,6 +434,94 @@ struct SettlementTests {
         #expect(store.error([.orders]).isEmpty && store.error([.expenses]) == "http_error")
     }
 
+    @Test("A late bootstrap fills in what is missing but never replaces a newer read of the account groups")
+    func lateBootstrap() async throws {
+        let gate = SettlementReplyGate()
+        let failing = OSAllocatedUnfairLock(initialState: false)
+        SettlementCycleTestKit.install { call in
+            switch call.path {
+            case "/settlement/bootstrap":
+                return try await gate.reply()
+            case "/settlement/vendors?view=summary":
+                if failing.withLock({ $0 }) { throw Self.failure("http_error", status: 503) }
+                return SettlementFixtures.vendors.replacingOccurrences(of: "示例账号组", with: "新账号组")
+            default:
+                return nil
+            }
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+
+        let store = SettlementStore()
+        let first = Task { await store.refresh([.overview]) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        await store.refresh([.vendors])
+        #expect(store.vendors.map(\.name) == ["新账号组"])
+        await gate.release(0, SettlementFixtures.bootstrap)
+        await first.value
+        #expect(store.vendors.map(\.name) == ["新账号组"] && store.hasLoaded([.overview, .vendors, .accountState]))
+        #expect(store.overview?.accounts.count == 5 && store.accountState?.revision == "000042")
+
+        // An error from before the bootstrap is gone with its answer; a later one stays.
+        let other = SettlementStore()
+        failing.withLock { $0 = true }
+        await other.refresh([.vendors])
+        #expect(!other.error([.vendors]).isEmpty)
+        let second = Task { await other.refresh([.overview]) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(1, SettlementFixtures.bootstrap)
+        await second.value
+        #expect(other.errors.isEmpty && other.vendors.map(\.name) == ["示例账号组"])
+    }
+
+    @Test("Coming back during the first read shows its answer instead of waiting for the next one")
+    func firstAnswerWins() async throws {
+        let gate = SettlementReplyGate()
+        SettlementCycleTestKit.install { call in
+            call.path == "/settlement/bootstrap" ? try await gate.reply() : nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let store = SettlementStore()
+        let left = Task { await store.refresh([.overview]) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        let back = Task { await store.refresh([.overview]) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(0, SettlementFixtures.bootstrap)
+        await left.value
+        #expect(store.hasLoaded([.overview, .vendors, .accountState]) && store.isLoading([.overview]))
+        await gate.fail(1, Self.failure("http_error", status: 503))
+        await back.value
+        #expect(store.overview?.accounts.count == 5 && store.error([.overview]) == "http_error")
+        #expect(!store.isLoading([.overview]))
+    }
+
+    @Test("Reading the same data again notifies nobody; changed data does")
+    func equalDataIsNotWrittenAgain() async throws {
+        let renamed = OSAllocatedUnfairLock(initialState: false)
+        SettlementCycleTestKit.install { call in
+            guard call.path == "/settlement/overview", renamed.withLock({ $0 }) else { return nil }
+            return SettlementFixtures.overview.replacingOccurrences(of: "示例账号 A", with: "改名账号")
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let all = Set(SettlementStore.Resource.allCases)
+        let store = SettlementStore()
+        await store.refresh(all)
+        await store.refresh(all)
+
+        let notified = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking {
+            _ = (store.overview, store.vendors, store.accountState, store.catalog, store.history, store.orders)
+            _ = (store.netBalances, store.netPayments, store.expenses, store.deletions, store.status)
+            _ = (store.loaded, store.errors)
+        } onChange: {
+            notified.withLock { $0 += 1 }
+        }
+        await store.refresh(all)
+        #expect(store.errors.isEmpty && notified.withLock { $0 } == 0)
+        renamed.withLock { $0 = true }
+        await store.refresh([.overview])
+        #expect(notified.withLock { $0 } == 1)
+    }
+
     @Test("A write re-reads what it changes, also after a conflict")
     func storeMutateRefreshes() async throws {
         let calls = OSAllocatedUnfairLock(initialState: [SettlementFixtures.Call]())
@@ -447,10 +541,10 @@ struct SettlementTests {
         #expect(calls.withLock { $0.map(\.path) } == ["/settlement/catalog"] && store.catalog?.users.count == 3)
         calls.withLock { $0 = [] }
 
-        let reply: SettlementMutationReply = try await store.mutate(
+        let reply: JSONValue = try await store.mutate(
             .post, SettlementPath.accountDeletionRetry(5), body: .object(["version": .int(2)]), refreshing: [.deletions]
         )
-        #expect(reply.version == 2 && store.deletions.count == 2)
+        #expect(reply["version"] == .int(2) && store.deletions.count == 2)
         #expect(calls.withLock { $0.map(\.path) } == ["/settlement/account-deletions/5/retry", "/settlement/account-deletions"])
 
         calls.withLock { $0 = [] }

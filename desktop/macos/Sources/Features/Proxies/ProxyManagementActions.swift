@@ -2,6 +2,32 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The page of the IP list on screen. A reply is dropped once a newer request has started.
+@MainActor
+@Observable
+final class ProxyListModel {
+    private(set) var pageData: ProxyManagedPage = .empty
+    private(set) var loading = false
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    /// Reads one page and shows it unless it lies past the last one. Nil when the reply is no longer wanted.
+    func load(_ query: ProxyManagementTabView.ListQuery) async throws -> ProxyManagedPage? {
+        generation &+= 1
+        let captured = generation
+        loading = true
+        defer { if generation == captured { loading = false } }
+        do {
+            let reply: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?\(query.encoded())")
+            guard generation == captured, !Task.isCancelled else { return nil }
+            if reply.pages == 0 || query.page <= reply.pages { pageData = reply }
+            return reply
+        } catch {
+            guard generation == captured, !Task.isCancelled else { return nil }
+            throw error
+        }
+    }
+}
+
 extension ProxyManagementTabView {
     struct ListQuery: Equatable {
         var sortBy: String
@@ -74,10 +100,6 @@ extension ProxyManagementTabView {
         )
     }
 
-    private func buildQueryString(exporting: Bool = false) -> String {
-        listQuery.encoded(exporting: exporting)
-    }
-
     nonisolated static func qualityResultMessage(_ q: ProxyQualityResult) -> String {
         var lines = ["\(q.grade) · \(Int(q.score.rounded()))/100"]
         if !q.summary.isEmpty { lines.append(q.summary) }
@@ -91,22 +113,16 @@ extension ProxyManagementTabView {
     func loadPage() async {
         guard online else { return }
         let capturedKey = store.connectionKey
-        loading = true
         errorText = ""
-        defer {
-            if store.connectionKey == capturedKey { loading = false }
-        }
         do {
-            let r: ProxyManagedPage = try await RustBridge.shared.api("GET", "/proxy-management?\(buildQueryString())")
-            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+            guard let r = try await list.load(listQuery), store.connectionKey == capturedKey else { return }
             if r.pages > 0 && page > r.pages {
                 page = r.pages
                 return
             }
-            pageData = r
             selectedIds = selectedIds.intersection(Set(r.items.map(\.id)))
         } catch {
-            if !Task.isCancelled && store.connectionKey == capturedKey {
+            if store.connectionKey == capturedKey {
                 errorText = error.localizedDescription
             }
         }
@@ -288,11 +304,13 @@ extension ProxyManagementTabView {
         errorText = ""
         messageText = ""
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            let val = try ProxyDataParser.parseImport(text)
+            let val = try await ProxyDataParser.readImport(url)
+            guard store.connectionKey == capturedKey else { return }
             presentModal(.confirmImport(val))
         } catch {
-            errorText = error.localizedDescription
+            if store.connectionKey == capturedKey {
+                errorText = error.localizedDescription
+            }
         }
     }
 

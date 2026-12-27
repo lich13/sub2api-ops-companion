@@ -6,7 +6,6 @@ public struct AccountModelFieldView: View {
     public let value: String
     public let accounts: [Account]
     public let online: Bool
-    public let connectionKey: String
     public let onChange: @MainActor (String) -> Void
 
     @State private var textValue: String
@@ -14,7 +13,6 @@ public struct AccountModelFieldView: View {
     @State private var models: [ModelOption] = []
     @State private var loading: Bool = false
     @State private var errorText: String = ""
-    @State private var lastConnectionKey: String = ""
     @State private var pickerOpen: Bool = false
     @State private var pickerQuery: String = ""
     @State private var pickerButtonHovered: Bool = false
@@ -24,14 +22,12 @@ public struct AccountModelFieldView: View {
         value: String,
         accounts: [Account],
         online: Bool,
-        connectionKey: String,
         onChange: @escaping @MainActor (String) -> Void
     ) {
         self.label = label
         self.value = value
         self.accounts = accounts
         self.online = online
-        self.connectionKey = connectionKey
         self.onChange = onChange
         self._textValue = State(initialValue: value)
     }
@@ -197,16 +193,7 @@ public struct AccountModelFieldView: View {
                     .foregroundStyle(DS.bad)
             }
         }
-        .task(id: "\(connectionKey):\(online):\(selectedAccountId)") {
-            if lastConnectionKey != connectionKey {
-                lastConnectionKey = connectionKey
-                selectedAccountId = 0
-                models = []
-                errorText = ""
-                pickerOpen = false
-                pickerQuery = ""
-            }
-            ModelDirectoryStore.shared.bindConnection(connectionKey)
+        .task(id: "\(online):\(selectedAccountId)") {
             guard online, selectedAccountId > 0 else { return }
             await loadModels(accountId: selectedAccountId, refresh: false)
         }
@@ -221,18 +208,15 @@ public struct AccountModelFieldView: View {
 
     private func loadModels(accountId: Int, refresh: Bool) async {
         guard online, accountId > 0 else { return }
-        let capturedKey = lastConnectionKey.isEmpty ? connectionKey : lastConnectionKey
         loading = true
         errorText = ""
-        defer {
-            if lastConnectionKey == capturedKey { loading = false }
-        }
+        defer { loading = false }
         do {
             let list = try await ModelDirectoryStore.shared.readModels(accountId: accountId, refresh: refresh)
-            guard !Task.isCancelled, lastConnectionKey == capturedKey, selectedAccountId == accountId else { return }
+            guard !Task.isCancelled, selectedAccountId == accountId else { return }
             models = list
         } catch {
-            guard !Task.isCancelled, lastConnectionKey == capturedKey, selectedAccountId == accountId else { return }
+            guard !Task.isCancelled, selectedAccountId == accountId else { return }
             if ModelDirectoryStore.isRevoked(error) {
                 models = []
                 errorText = "所选账号认证已失效，请切换其他账号或直接输入模型 ID"

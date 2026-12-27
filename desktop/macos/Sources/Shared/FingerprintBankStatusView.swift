@@ -58,7 +58,7 @@ public struct FingerprintBankStatusView: View {
 
     public var body: some View {
         FingerprintBankPanel(online: online, isOpen: startsOpen, pollInterval: pollInterval, onStatus: onStatus)
-            .id("\(connectionKey):\(online)")
+            .id(connectionKey)
     }
 }
 
@@ -146,7 +146,13 @@ private struct FingerprintBankPanel: View {
                     .foregroundStyle(DS.muted)
             }
         }
-        .task { if online { await perform(.read) } }
+        .task(id: online) {
+            // Offline or behind another page nothing follows the bank; what was read stays on
+            // screen until the next read replaces it.
+            action?.cancel()
+            run = nil
+            if online { await perform(.read) }
+        }
         .onDisappear { action?.cancel() }
     }
 
@@ -242,7 +248,7 @@ private struct FingerprintBankPanel: View {
         run = next
         failure = nil
         restored = false
-        // A panel that comes back starts over, and owns the state by the time this one ends.
+        // Whoever cancelled this run owns the state by the time it ends.
         defer { if !Task.isCancelled { run = nil } }
         var step = next
         do {

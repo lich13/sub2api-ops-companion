@@ -325,8 +325,8 @@ struct SettlementSettleTests {
         let server = Server()
         server.install()
         defer { RustBridge.shared.setMockHandler(nil) }
-        let (model, _) = await model()
-        #expect(model.blockReason == nil && model.itemCount == 2)
+        let (model, settlement) = await model()
+        #expect(model.blockReason == nil && model.request(settlement.cyclesById).ids == [2001])
         model.edit { $0.setRenewal(try! Kit.cycle(), true) }
         #expect(await model.requestSettlement() == nil)
         let confirmation = try #require(model.activeConfirmation)

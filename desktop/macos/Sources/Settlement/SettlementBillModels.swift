@@ -45,7 +45,7 @@ final class SettlementCycleBillModel {
 
     var usesBill: Bool { Self.usesBill(cycle) }
     var usesUpstream: Bool { upstream?.basis == "auto" }
-    var hasUpload: Bool { !csv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasUpload: Bool { csv.contains { !$0.isWhitespace } }
 
     /// A change of the basis that is not confirmed yet; the settle dialog refuses to submit over it.
     var hasDraft: Bool {
@@ -295,7 +295,7 @@ final class SettlementGroupBillModel {
     var startConfirmed: Bool { period.isStartConfirmed }
     var hasSavedBasis: Bool { SettlementGroupRules.hasSavedBasis(period) }
     var usesBill: Bool { manual.source != SettlementManualBilling.localOnly }
-    var hasUpload: Bool { !csv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var hasUpload: Bool { csv.contains { !$0.isWhitespace } }
     var hasDraft: Bool { preview != nil || hasUpload || manual.basis != committedBasis }
 
     /// Follows the period, its members and the end time. The ambiguous rows and their selection

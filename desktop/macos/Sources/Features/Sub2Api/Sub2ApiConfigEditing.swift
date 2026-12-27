@@ -64,7 +64,7 @@ extension Sub2ApiConfigController {
         guard online, boundConnectionKey == capturedKey, store == nil || store?.connectionKey == capturedKey else {
             return nil
         }
-        let seq = beginLoad()
+        let seq = beginLoad(resetDraft: resetDraft)
         session.errorText = ""
         defer {
             finishLoad(seq, capturedKey: capturedKey, store: store)
@@ -73,6 +73,7 @@ extension Sub2ApiConfigController {
             let next: Sub2ApiConfigTabView.ConfigDocumentDTO = try await RustBridge.shared.api("GET", "/sub2api-config")
             guard !Task.isCancelled, isCurrentLoad(seq, capturedKey: capturedKey, store: store) else { return nil }
             session.applyLoaded(next, resetDraft: resetDraft, protectDraft: protectDraft)
+            loadDue = false
             return next.catalog.groups.first?.id
         } catch is CancellationError {
             return nil
@@ -134,6 +135,9 @@ extension Sub2ApiConfigController {
                 if openConfirm && canPresentConfirmModal(seq, capturedKey: capturedKey, store: store) {
                     onPresentConfirm()
                 }
+            } else if res.errors.contains(where: \.path.isEmpty) {
+                // The file or the process may have changed since it was read; if so, this locks the draft.
+                _ = await loadConfig(online: online, capturedKey: capturedKey, store: store, resetDraft: false)
             }
         } catch {
             guard !Task.isCancelled,
@@ -261,6 +265,28 @@ extension Sub2ApiConfigTabView {
         }
         controller.session.issues.removeAll()
         controller.session.messageText = ""
+    }
+
+    func setStructuredText(_ field: CatalogField, _ text: String) {
+        let parsed = LightYAML.parseStructured(text, expectedType: field.type)
+        controller.session.draft[field.path] = DraftChange(
+            path: field.path,
+            remove: false,
+            value: parsed.value,
+            rawStructuredText: text
+        )
+    }
+
+    func removeField(_ path: String, configured: Bool) {
+        if controller.session.removeField(path, configured: configured) { reloadDroppingDraft() }
+    }
+
+    func undoField(_ path: String) {
+        if controller.session.undoField(path) { reloadDroppingDraft() }
+    }
+
+    private func reloadDroppingDraft() {
+        Task { await loadConfig(resetDraft: true, protectDraft: false) }
     }
 
     func bindConnectionIfNeeded() {

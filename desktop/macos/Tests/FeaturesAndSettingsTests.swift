@@ -244,7 +244,7 @@ struct FeaturesAndSettingsTests {
         defer { store.stop() }
         let probe = WidthProbe()
         // Offline keeps the page empty, which is the layout that used to grow.
-        let view = ProxyManagementTabView(store: store, active: true, online: false, connectionKey: "k")
+        let view = ProxyManagementTabView(store: store, active: true, online: false)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { probe.value = $0 }
         let window = SyntheticClick.host(view, size: CGSize(width: 1000, height: 420))
         defer { SyntheticClick.teardown(window) }
@@ -684,6 +684,201 @@ struct FeaturesAndSettingsTests {
         await applyTask.value
         #expect(store.windowModalView != nil)
         #expect(store.windowModalToken == tokenB)
+    }
+
+    @Test("The IP list keeps the answer to its newest filter, stays loading until it is there, and is not replaced by a page past the end")
+    @MainActor
+    func proxyListDropsLateReplies() async throws {
+        let gate = SettlementReplyGate()
+        RustBridge.shared.setMockHandler { _, _ in try await gate.reply() }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async -> Bool { await SettlementCycleTestKit.eventually { await gate.waiting == count } }
+        func reply(total: Int, pages: Int = 1) -> String {
+            #"{"items":[],"page":1,"page_size":20,"total":\#(total),"pages":\#(pages)}"#
+        }
+        var query = ProxyManagementTabView.ListQuery(
+            sortBy: "id", sortOrder: "desc", page: 1, pageSize: 20, search: "", protocolFilter: "", statusFilter: ""
+        )
+        let list = ProxyListModel()
+        let first = Task { [query] in try await list.load(query) }
+        #expect(await waiting(1))
+        query.search = "hk"
+        let failing = Task { [query] in try await list.load(query) }
+        #expect(await waiting(2))
+        query.search = "hk-1"
+        let newest = Task { [query] in try await list.load(query) }
+        #expect(await waiting(3))
+
+        await gate.release(0, reply(total: 90))
+        await gate.fail(1, RustBridgeError("旧筛选读取失败"))
+        #expect(try await first.value == nil)
+        #expect(try await failing.value == nil)
+        #expect(list.loading && list.pageData == .empty)
+        await gate.release(2, reply(total: 2))
+        #expect(try await newest.value?.total == 2)
+        #expect(!list.loading && list.pageData.total == 2)
+
+        query.page = 5
+        let past = Task { [query] in try await list.load(query) }
+        #expect(await waiting(4))
+        await gate.release(3, reply(total: 1, pages: 1))
+        #expect(try await past.value?.pages == 1)
+        #expect(list.pageData.total == 2)
+    }
+
+    @Test("An IP import file is measured before it is read, and IPv6 hosts are shown in brackets once")
+    func proxyImportFileAndAddress() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sub2ops-import-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"{"proxies":[{"name":"HK-1","protocol":"socks5","host":"198.51.100.2","port":1080}]}"#.utf8).write(to: url)
+        #expect(try await ProxyDataParser.readImport(url)["proxies"]?.arrayValue?.count == 1)
+        try Data(count: 8_000_001).write(to: url)
+        await #expect(throws: RustBridgeError("文件超过 8 MB")) { try await ProxyDataParser.readImport(url) }
+
+        func address(_ host: String) throws -> String {
+            let row = #"{"id":1,"name":"HK-1","protocol":"socks5","host":"\#(host)","port":1080,"status":"active","username_set":false,"password_set":false}"#
+            return try JSONDecoder().decode(ProxyManagedRow.self, from: Data(row.utf8)).formattedAddress
+        }
+        #expect(try address("hk.example.invalid") == "hk.example.invalid:1080")
+        #expect(try address("::1") == "[::1]:1080")
+        #expect(try address("[::1]") == "[::1]:1080")
+    }
+
+    private nonisolated static func configDocument(revision: String) -> String {
+        #"{"available":true,"editable":true,"revision":"\#(revision)","runtime_revision":"run-1","catalog":{"version":"1","revision":"c1","groups":[{"id":"server","label":"服务"}],"fields":[{"path":"server.host","group":"server","type":"string","editable":true}]}}"#
+    }
+
+    @Test("Reading the configuration again leaves the fields open, holds checking and applying, and locks a draft that fell behind")
+    @MainActor
+    func configRereadKeepsInputOpen() async throws {
+        let gate = SettlementReplyGate()
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let revision = OSAllocatedUnfairLock(initialState: "rev-1")
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("/sub2api-config/validate") {
+                return #"{"valid":false,"errors":[{"path":"","message":"文件已变化，请刷新配置"}]}"#
+            }
+            if held.withLock({ $0 }) { return try await gate.reply() }
+            return Self.configDocument(revision: revision.withLock { $0 })
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async -> Bool { await SettlementCycleTestKit.eventually { await gate.waiting == count } }
+
+        let ctl = Sub2ApiConfigController()
+        ctl.bindConnection("a")
+        #expect(ctl.isInputLocked(online: true))
+        _ = await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: false)
+        #expect(!ctl.isInputLocked(online: true) && !ctl.isBlocked(online: true) && ctl.isInputLocked(online: false))
+
+        held.withLock { $0 = true }
+        let reread = Task { await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: false) }
+        #expect(await waiting(1))
+        #expect(!ctl.isInputLocked(online: true) && ctl.isBlocked(online: true))
+        let change = Sub2ApiConfigTabView.DraftChange(path: "server.host", remove: false, value: .string("host.example.invalid"))
+        ctl.session.draft["server.host"] = change
+        await gate.release(0, Self.configDocument(revision: "rev-1"))
+        _ = await reread.value
+        #expect(!ctl.session.conflicted && ctl.session.draft["server.host"] == change && !ctl.isBlocked(online: true))
+
+        // The host refuses a check of an outdated file; reading it again locks the draft and says why.
+        held.withLock { $0 = false }
+        revision.withLock { $0 = "rev-2" }
+        await ctl.validateChanges(online: true, capturedKey: "a", store: nil, openConfirm: true) {
+            Issue.record("a refused check must not lead to applying")
+        }
+        #expect(ctl.session.conflicted && ctl.session.document?.reason.contains("远程配置或运行态已变更") == true)
+        #expect(ctl.isInputLocked(online: true) && ctl.session.draft["server.host"] == change && ctl.session.issues.count == 1)
+
+        // A read that drops the draft keeps the fields closed until it has answered.
+        let needsReload = ctl.session.discardAll()
+        #expect(needsReload)
+        _ = await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: true)
+        held.withLock { $0 = true }
+        let refresh = Task { await ctl.loadConfig(online: true, capturedKey: "a", store: nil, resetDraft: true) }
+        #expect(await waiting(2))
+        #expect(ctl.isInputLocked(online: true))
+        await gate.release(1, Self.configDocument(revision: "rev-2"))
+        _ = await refresh.value
+        #expect(!ctl.isInputLocked(online: true) && !ctl.isBlocked(online: true))
+    }
+
+    private struct ConfigTabHost: View {
+        let store: AppStore
+
+        var body: some View {
+            Sub2ApiConfigTabView(
+                store: store,
+                active: store.page == .features,
+                foreground: store.state.foreground != false,
+                online: store.state.online,
+                connectionKey: store.connectionKey
+            )
+        }
+    }
+
+    @Test("Coming back to the foreground reads the operation but not the configuration, and resumes following a running one")
+    @MainActor
+    func configForegroundReturn() async throws {
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let operation = OSAllocatedUnfairLock(initialState: #"{"status":"idle","message":""}"#)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard let path = SettlementFixtures.call(payload)?.path, path.hasPrefix("/sub2api-config") else { return "{}" }
+            paths.withLock { $0.append(path) }
+            return path.hasSuffix("/operation") ? operation.withLock { $0 } : Self.configDocument(revision: "rev-1")
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        func apply(foreground: Bool = true, online: Bool = true) {
+            store.applyViewState(ViewState(
+                foreground: foreground, connected: true, online: online,
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            ))
+        }
+        func reads() -> (config: Int, operation: Int) {
+            paths.withLock { seen in
+                (seen.count { $0 == "/sub2api-config" }, seen.count { $0 == "/sub2api-config/operation" })
+            }
+        }
+        func eventually(_ config: Int, _ operation: Int) async -> Bool {
+            let reached = await SettlementCycleTestKit.eventually { reads() == (config, operation) }
+            try? await Task.sleep(for: .milliseconds(40))
+            return reached && reads() == (config, operation)
+        }
+        store.page = .features
+        apply()
+        let window = SyntheticClick.host(ConfigTabHost(store: store), size: CGSize(width: 1000, height: 700))
+        defer { SyntheticClick.teardown(window) }
+        #expect(await eventually(1, 1))
+
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(40))
+        apply()
+        #expect(await eventually(1, 2))
+        // Entering the tab and reconnecting both read it again.
+        store.page = .accounts
+        try await Task.sleep(for: .milliseconds(40))
+        store.page = .features
+        #expect(await eventually(2, 3))
+        apply(online: false)
+        try await Task.sleep(for: .milliseconds(40))
+        apply()
+        #expect(await eventually(3, 4))
+
+        // Another client restarts the host: followed while visible, left alone in the background.
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(40))
+        operation.withLock { $0 = #"{"status":"restarting","message":"正在重启"}"# }
+        apply()
+        #expect(await eventually(3, 5))
+        apply(foreground: false)
+        try await Task.sleep(for: .milliseconds(1_700))
+        #expect(reads() == (3, 5))
+        operation.withLock { $0 = #"{"status":"succeeded","message":"已完成"}"# }
+        apply()
+        #expect(await eventually(4, 6))
     }
 
     @Test("Sub2ApiConfigController preserves local draft and marks conflict when external operation succeeds, and only clears draft on own apply")

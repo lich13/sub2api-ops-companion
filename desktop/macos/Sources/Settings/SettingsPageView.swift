@@ -59,14 +59,6 @@ public struct SettingsPageView: View {
             .frame(maxWidth: 820)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: store.connectionKey) { _, _ in
-            barkDraft = [:]
-            barkDeviceKey = ""
-            barkChanges = [:]
-            barkBusy = false
-            barkConflict = false
-            seededBarkRev = ""
-        }
         .task(id: "\(store.connectionKey):\(store.state.online)") {
             if store.state.online && store.config == nil {
                 await store.reloadConfig()
