@@ -12,9 +12,8 @@ public struct GroupsPageView: View {
     @State private var saving: Bool = false
     @State private var expandedDraftList: Bool = false
     @State private var statusMessage: String = ""
-    @State private var hoveredZone: GroupMembershipZone? = nil
-    @State private var poolDropTargeted: Bool = false
-    @State private var batchRequest: IdempotentRequest? = nil
+    @State private var dropHighlight = GroupDropHighlight()
+    @State private var submission = GroupBatchSubmission()
 
     public init(store: AppStore) {
         self.store = store
@@ -337,36 +336,7 @@ public struct GroupsPageView: View {
         drafts: [Int: GroupDraftEntry]
     ) -> some View {
         ZStack {
-            GeometryReader { geo in
-                let outlineW = pair.count > 1 ? geo.size.width * (2.0 / 3.0) : geo.size.width
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 28)
-                        .fill(DS.groupLeftFill)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 28)
-                                .strokeBorder(
-                                    hoveredZone == .left || hoveredZone == .both ? DS.accent : DS.groupLeftBorder,
-                                    lineWidth: hoveredZone == .left || hoveredZone == .both ? 1.5 : 1
-                                )
-                        )
-                        .frame(width: outlineW)
-                    if pair.count > 1 {
-                        HStack {
-                            Spacer()
-                            RoundedRectangle(cornerRadius: 28)
-                                .fill(DS.groupRightFill)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 28)
-                                        .strokeBorder(
-                                            hoveredZone == .right || hoveredZone == .both ? DS.groupTeal : DS.groupRightBorder,
-                                            lineWidth: hoveredZone == .right || hoveredZone == .both ? 1.5 : 1
-                                        )
-                                )
-                                .frame(width: outlineW)
-                        }
-                    }
-                }
-            }
+            GroupOutlinesView(paired: pair.count > 1, highlight: dropHighlight)
 
             if pair.count == 1 {
                 zoneColumn(platform: platform, zone: .left, title: groupName(pair[0], groupById: groupById), items: partitioned.leftItems, accentTitle: false, pair: pair, groupById: groupById, drafts: drafts)
@@ -410,7 +380,6 @@ public struct GroupsPageView: View {
         drafts: [Int: GroupDraftEntry]
     ) -> some View {
         let visible = items.filter(matchesQuery)
-        let isHover = hoveredZone == zone
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(title)
@@ -438,19 +407,9 @@ public struct GroupsPageView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(isHover ? DS.accentBg.opacity(0.65) : DS.clear)
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.modalRadius)
-                .strokeBorder(isHover ? DS.accent : DS.clear, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DS.modalRadius))
-        .dropDestination(for: String.self) { dropped, _ in
-            guard let first = dropped.first, let id = Int(first) else { return false }
+        .modifier(GroupZoneDropModifier(zone: zone, highlight: dropHighlight) { id in
             move(accountId: id, platform: platform, to: zone)
-            return true
-        } isTargeted: { targeted in
-            hoveredZone = targeted ? zone : (hoveredZone == zone ? nil : hoveredZone)
-        }
+        })
     }
 
     private func poolGrid(
@@ -492,24 +451,9 @@ public struct GroupsPageView: View {
             }
         }
         .padding(8)
-        .background(poolDropTargeted && title == "待分组" ? DS.accentBg.opacity(0.45) : DS.clear)
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.cardRadius)
-                .strokeBorder(
-                    poolDropTargeted && title == "待分组" ? DS.accent : DS.clear,
-                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
-                )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
-        .dropDestination(for: String.self) { dropped, _ in
-            guard let first = dropped.first, let id = Int(first) else { return false }
+        .modifier(GroupPoolDropModifier(highlights: title == "待分组") { id in
             move(accountId: id, platform: platform, to: .none)
-            return true
-        } isTargeted: { targeted in
-            if title == "待分组" {
-                poolDropTargeted = targeted
-            }
-        }
+        })
     }
 
     private func accountCard(
@@ -524,40 +468,16 @@ public struct GroupsPageView: View {
             GroupDraftLogic.hasConflict(draft: $0, accountById: store.accountById, groupById: groupById)
         } ?? false
 
-        var moveEntries: [LinearMenuEntry] = []
-        if let first = pair.first {
-            let firstName = groupName(first, groupById: groupById)
-            moveEntries.append(
-                LinearMenuEntry(
-                    id: "left",
-                    title: pair.count > 1 ? "移入 仅 \(firstName)" : "移入 \(firstName)"
-                ) {
-                    move(accountId: account.id, platform: platform, to: .left)
-                }
-            )
-        }
-        if pair.count > 1 {
-            moveEntries.append(LinearMenuEntry(id: "both", title: "移入 两组共有") {
-                move(accountId: account.id, platform: platform, to: .both)
-            })
-            moveEntries.append(LinearMenuEntry(id: "right", title: "移入 仅 \(groupName(pair[1], groupById: groupById))") {
-                move(accountId: account.id, platform: platform, to: .right)
-            })
-        }
-        moveEntries.append(.separator())
-        moveEntries.append(LinearMenuEntry(id: "none", title: "移出当前组（待分组）") {
-            move(accountId: account.id, platform: platform, to: .none)
-        })
-
         return GroupAccountCardView(
             account: account,
             store: store,
             saving: saving,
-            pairEmpty: pair.isEmpty,
+            pairNames: pair.map { groupName($0, groupById: groupById) },
             isDirty: dirty != nil,
             isConflict: conflict,
-            moveEntries: moveEntries
+            onMove: { move(accountId: account.id, platform: platform, to: $0) }
         )
+        .equatable()
     }
 
     private func draftFooterPanel(platform: String, pending: [GroupDraftEntry], groupById: [Int: Group]) -> some View {
@@ -699,11 +619,6 @@ public struct GroupsPageView: View {
                 ]),
             ]
         }
-        let request = IdempotentRequest.reusing(
-            batchRequest,
-            signature: IdempotentRequest.signature(of: .array(targets.map(JSONValue.object)))
-        )
-        batchRequest = request
         let track: @MainActor (OperationBatch) -> Void = { batch in
             guard store.connectionKey == capturedKey else { return }
             let progress = GroupDraftLogic.batchProgress(
@@ -725,12 +640,7 @@ public struct GroupsPageView: View {
             }
         }
         do {
-            let initial = try await store.operations.submitBatch(
-                action: "groups",
-                accounts: targets,
-                requestId: request.id
-            )
-            _ = try await store.operations.followBatch(initial: initial, onUpdate: track)
+            try await submission.run(store.operations, accounts: targets, onUpdate: track)
         } catch {
             if store.connectionKey == capturedKey {
                 statusMessage = error.localizedDescription
@@ -742,16 +652,130 @@ public struct GroupsPageView: View {
     }
 }
 
-private struct GroupAccountCardView: View {
+/// The zone a dragged account is over. It is its own object so that a drag redraws the outlines and
+/// that zone, not the page.
+@MainActor
+@Observable
+private final class GroupDropHighlight {
+    var zone: GroupMembershipZone?
+}
+
+private struct GroupOutlinesView: View {
+    let paired: Bool
+    let highlight: GroupDropHighlight
+
+    var body: some View {
+        let leftLit = highlight.zone == .left || highlight.zone == .both
+        let rightLit = highlight.zone == .right || highlight.zone == .both
+        GeometryReader { geo in
+            let outlineW = paired ? geo.size.width * (2.0 / 3.0) : geo.size.width
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 28)
+                    .fill(DS.groupLeftFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 28)
+                            .strokeBorder(leftLit ? DS.accent : DS.groupLeftBorder, lineWidth: leftLit ? 1.5 : 1)
+                    )
+                    .frame(width: outlineW)
+                if paired {
+                    HStack {
+                        Spacer()
+                        RoundedRectangle(cornerRadius: 28)
+                            .fill(DS.groupRightFill)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 28)
+                                    .strokeBorder(rightLit ? DS.groupTeal : DS.groupRightBorder, lineWidth: rightLit ? 1.5 : 1)
+                            )
+                            .frame(width: outlineW)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct GroupZoneDropModifier: ViewModifier {
+    let zone: GroupMembershipZone
+    let highlight: GroupDropHighlight
+    let onDrop: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        let isHover = highlight.zone == zone
+        content
+            .background(isHover ? DS.accentBg.opacity(0.65) : DS.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.modalRadius)
+                    .strokeBorder(isHover ? DS.accent : DS.clear, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: DS.modalRadius))
+            .dropDestination(for: String.self) { dropped, _ in
+                guard let first = dropped.first, let id = Int(first) else { return false }
+                onDrop(id)
+                return true
+            } isTargeted: { targeted in
+                if targeted {
+                    highlight.zone = zone
+                } else if highlight.zone == zone {
+                    highlight.zone = nil
+                }
+            }
+    }
+}
+
+private struct GroupPoolDropModifier: ViewModifier {
+    let highlights: Bool
+    let onDrop: (Int) -> Void
+
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(isTargeted ? DS.accentBg.opacity(0.45) : DS.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.cardRadius)
+                    .strokeBorder(isTargeted ? DS.accent : DS.clear, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: DS.cardRadius))
+            .dropDestination(for: String.self) { dropped, _ in
+                guard let first = dropped.first, let id = Int(first) else { return false }
+                onDrop(id)
+                return true
+            } isTargeted: { targeted in
+                isTargeted = highlights && targeted
+            }
+    }
+}
+
+private struct GroupAccountCardView: View, Equatable {
     let account: Account
     @Bindable var store: AppStore
     let saving: Bool
-    let pairEmpty: Bool
+    /// Names of the groups shown side by side, left first.
+    let pairNames: [String]
     let isDirty: Bool
     let isConflict: Bool
-    let moveEntries: [LinearMenuEntry]
+    let onMove: @MainActor @Sendable (GroupMembershipZone) -> Void
 
     @State private var hovered: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.account == b.account && a.saving == b.saving && a.pairNames == b.pairNames
+            && a.isDirty == b.isDirty && a.isConflict == b.isConflict
+    }
+
+    private var moveEntries: [LinearMenuEntry] {
+        var entries: [LinearMenuEntry] = []
+        if let first = pairNames.first {
+            entries.append(LinearMenuEntry(id: "left", title: pairNames.count > 1 ? "移入 仅 \(first)" : "移入 \(first)") { onMove(.left) })
+        }
+        if pairNames.count > 1 {
+            entries.append(LinearMenuEntry(id: "both", title: "移入 两组共有") { onMove(.both) })
+            entries.append(LinearMenuEntry(id: "right", title: "移入 仅 \(pairNames[1])") { onMove(.right) })
+        }
+        entries.append(.separator())
+        entries.append(LinearMenuEntry(id: "none", title: "移出当前组（待分组）") { onMove(.none) })
+        return entries
+    }
 
     private var statusHint: String? {
         if !account.schedulable { return "调度已关闭" }
@@ -767,7 +791,7 @@ private struct GroupAccountCardView: View {
                     useGripIcon: true,
                     boxWidth: 20,
                     boxSize: 26,
-                    disabled: !store.state.online || saving || pairEmpty,
+                    disabled: !store.state.online || saving || pairNames.isEmpty,
                     entries: moveEntries
                 )
 

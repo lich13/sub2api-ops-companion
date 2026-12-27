@@ -799,7 +799,7 @@ public struct AccountsPageView: View {
         .onChange(of: "\(query)|\(groupFilter)|\(platformFilter)|\(typeFilter)|\(statusFilter)") { _, _ in
             session.selectedIds.removeAll()
         }
-        .task(id: "\(store.connectionKey):\(store.state.snapshot_revision ?? 0):\(store.state.online):\(isForeground)") {
+        .task(id: "\(store.connectionKey):\(store.snapshotRevision):\(store.state.online):\(isForeground)") {
             session.bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
             nativeUsage.bindConnection(store.connectionKey)
             nativeUsage.enqueueIfNeeded(

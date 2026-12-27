@@ -630,6 +630,63 @@ struct DialogParityTests {
         #expect(ModelFingerprintResultView.earlyEnd(marked) == "首组命中降智规则，提前完成")
     }
 
+    @Test("A model test still running when the connection drops is followed again once it returns")
+    @MainActor
+    func modelTestResumesAfterReconnecting() async {
+        let id = "0123456789abcdef0123456789abcdef"
+        let job = { (status: String) in
+            #"{"id":"\#(id)","account_id":7,"status":"\#(status)","requested_model":"gpt-a","engine":"lm_detector","planned_groups":1,"completed_groups":0,"concurrency":1,"groups":[]}"#
+        }
+        let running = job("running"), completed = job("completed")
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let policyReads = OSAllocatedUnfairLock(initialState: 0)
+        let refreshes = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { command, payload in
+            if command == "refresh" { refreshes.withLock { $0 += 1 } }
+            if payload.contains("/accounts/7/models") { return #"[{"id":"gpt-a","display_name":"A"}]"# }
+            if payload.contains("/accounts/7/model-detection") {
+                policyReads.withLock { $0 += 1 }
+                return #"{"account_id":7,"version":"v1","enabled":false,"schedule_mode":"smart","interval_minutes":60,"min_interval_minutes":5,"global_model_id":"gpt-a","model_id":"gpt-a","model_source":"global","status":"disabled"}"#
+            }
+            if payload.contains("/accounts/7/model-tests/latest") { return running }
+            if payload.contains("/model-tests/\(id)") {
+                polls.withLock { $0 += 1 }
+                return finished.withLock { $0 } ? completed : running
+            }
+            return "{}"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let account = Account(id: 7, name: "A")
+        func state(online: Bool) -> ViewState {
+            ViewState(
+                foreground: true, connection_revision: 1, snapshot_revision: 1, connected: true, online: online,
+                snapshot: Snapshot(observed_at: "", accounts: [account]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop() }
+        store.applyViewState(state(online: true))
+        let window = SyntheticClick.host(ModelTestSheet(account: account, store: store, onClose: {}), size: CGSize(width: 660, height: 760))
+        defer { SyntheticClick.teardown(window) }
+        #expect(await Self.waitUntil { polls.withLock { $0 } > 0 })
+
+        store.applyViewState(state(online: false))
+        // Longer than the pause between two polls.
+        try? await Task.sleep(for: .milliseconds(900))
+        let before = polls.withLock { $0 }
+        try? await Task.sleep(for: .milliseconds(900))
+        #expect(polls.withLock { $0 } == before)
+
+        finished.withLock { $0 = true }
+        store.applyViewState(state(online: true))
+        #expect(await Self.waitUntil { polls.withLock { $0 } == before + 1 })
+        try? await Task.sleep(for: .milliseconds(900))
+        #expect(polls.withLock { $0 } == before + 1)
+        #expect(policyReads.withLock { $0 } == 2 && refreshes.withLock { $0 } == 1)
+    }
+
     @Test("No more groups are sampled at once than there are")
     func modelTestConcurrencyIsLimitedByGroups() {
         #expect(ModelTestSheet.effectiveConcurrency(3, sampleCount: 1) == 1)

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import os
 import Testing
@@ -311,6 +312,61 @@ struct PriorityParityTests {
         #expect(ended.platforms.last?.last_task?.id == "t0")
     }
 
+    @Test("A priority list asked for before a newer one is dropped when it arrives last")
+    @MainActor
+    func supersededPriorityReadIsDropped() async {
+        /// The task each reply names is followed by the page, which tells the shown reply apart.
+        let lists = ["old", "new"].map { id in
+            let running = task(id, status: "running")
+            return PriorityViewEnvelope(
+                platforms: [PriorityPlatformGroup(platform: "openai", items: accounts, last_task: running)],
+                active_task: running
+            )
+        }
+        let encoder = JSONEncoder()
+        let replies = lists.map { String(decoding: try! encoder.encode($0), as: UTF8.self) }
+        let tasks = lists.map { String(decoding: try! encoder.encode($0.active_task), as: UTF8.self) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let first = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        let followed = OSAllocatedUnfairLock(initialState: [String]())
+        RustBridge.shared.setMockHandler { _, payload in
+            for (id, body) in zip(["old", "new"], tasks) where payload.contains("/account-priority-orders/\(id)") {
+                followed.withLock { $0.append(id) }
+                return body
+            }
+            guard payload.contains("/account-priorities") else { return "null" }
+            if reads.withLock({ $0 += 1; return $0 }) == 1 {
+                await withCheckedContinuation { waiting in first.withLock { $0 = waiting } }
+                return replies[0]
+            }
+            return replies[1]
+        }
+        func state(online: Bool) -> ViewState {
+            ViewState(
+                foreground: true, connection_revision: 1, snapshot_revision: 1, connected: true, online: online,
+                snapshot: Snapshot(observed_at: "", accounts: [Account(id: 1, name: "A")]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        store.applyViewState(state(online: true))
+        store.page = .priorities
+        let window = SyntheticClick.host(PrioritiesPageView(store: store), size: CGSize(width: 1000, height: 600))
+        defer { SyntheticClick.teardown(window) }
+        #expect(await waitFor { first.withLock { $0 != nil } })
+
+        // The connection drops and returns while the first read is still on its way.
+        store.applyViewState(state(online: false))
+        try? await Task.sleep(for: .milliseconds(50))
+        store.applyViewState(state(online: true))
+        #expect(await waitFor { followed.withLock { $0.contains("new") } })
+        first.withLock { $0 }?.resume()
+        followed.withLock { $0 = [] }
+        #expect(await waitFor { followed.withLock { $0.count > 1 } })
+        #expect(followed.withLock { !$0.contains("old") })
+    }
+
     @Test("Row hints use the live account's state, blocker and status label")
     func accountHints() {
         let account = PriorityAccount(id: 1, name: "A", platform: "openai", priority: 1, status: "error")
@@ -339,6 +395,37 @@ struct PriorityParityTests {
             Account(id: 1, name: "安徽"),
         ])
         #expect(sorted.map(\.id) == [1, 5, 4, 2, 3])
+    }
+
+    @Test("Retrying a group change finds the batch whose reply was lost, and starts anew once it has failed")
+    @MainActor
+    func groupBatchRetries() async throws {
+        let ids = OSAllocatedUnfairLock(initialState: [String]())
+        let failed = OperationHeader(id: "op-1", account_id: 1, account_name: "A", action: "groups", status: "failed", reason: "分组已删除", result: nil)
+        let reply = String(decoding: try JSONEncoder().encode(BatchHeader(batch_id: "b", items: [failed], pending: 0)), as: UTF8.self)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard payload.contains("/account-operations/batch"),
+                  let sent = try? JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8)),
+                  let id = sent["body"]?["request_id"]?.stringValue
+            else { return "null" }
+            let count = ids.withLock { $0.append(id); return $0.count }
+            if count == 1 { throw RustBridgeError("网络中断") }
+            return reply
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let submission = GroupBatchSubmission()
+        let operations = OperationStore()
+        let accounts: [[String: JSONValue]] = [["account_id": .int(1), "expected_version": .string("v1")]]
+        var results = [String]()
+        func submit() async throws {
+            try await submission.run(operations, accounts: accounts) { results.append($0.items.map(\.status).joined()) }
+        }
+        await #expect(throws: RustBridgeError.self) { try await submit() }
+        try await submit()
+        try await submit()
+        let sent = ids.withLock { $0 }
+        #expect(sent.count == 3 && sent[0] == sent[1] && sent[1] != sent[2])
+        #expect(results == ["failed", "failed"])
     }
 
     @Test("Saving groups clears verified drafts as they finish and reports the rest as queued")

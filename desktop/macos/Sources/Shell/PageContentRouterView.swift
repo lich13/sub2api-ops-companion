@@ -48,7 +48,7 @@ public struct PageContentRouterView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             case .events:
-                EventsPageView(store: store, padContainer: true, horizontalPadding: hPad)
+                EventsPageView(store: store, horizontalPadding: hPad)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             case .accounts:
@@ -74,7 +74,6 @@ public struct PageContentRouterView: View {
                     FeaturesPageView(
                         store: store,
                         isActive: store.page == .features,
-                        padContainer: true,
                         horizontalPadding: hPad
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

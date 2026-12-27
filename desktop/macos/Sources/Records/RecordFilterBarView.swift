@@ -19,7 +19,8 @@ public struct RecordOptionPickerView: View {
     public let active: Bool
     public let selected: RecordOption?
     public var userId: Int? = nil
-    public var localOptions: [RecordOption]? = nil
+    /// Read while the list is open only, so the button does not follow the accounts.
+    public var localOptions: () -> [RecordOption] = { [] }
     public var onOpenChange: (Bool) -> Void
     public let onSelect: (RecordOption?) -> Void
 
@@ -34,7 +35,7 @@ public struct RecordOptionPickerView: View {
         active: Bool,
         selected: RecordOption?,
         userId: Int? = nil,
-        localOptions: [RecordOption]? = nil,
+        localOptions: @escaping () -> [RecordOption] = { [] },
         onOpenChange: @escaping (Bool) -> Void = { _ in },
         onSelect: @escaping (RecordOption?) -> Void
     ) {
@@ -67,7 +68,7 @@ public struct RecordOptionPickerView: View {
         if kind == .accounts {
             let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let idMatch = parsedPositiveId
-            return (localOptions ?? []).filter { opt in
+            return localOptions().filter { opt in
                 guard !opt.deleted else { return false }
                 if needle.isEmpty { return true }
                 if let idMatch, opt.id == idMatch { return true }
@@ -205,6 +206,9 @@ public struct RecordOptionPickerView: View {
             }
             .onChange(of: query) { search() }
             .onChange(of: userId) { search() }
+            .onChange(of: active) {
+                if directory.items.isEmpty { search() }
+            }
             .onDisappear {
                 directory.stop()
                 onOpenChange(false)
@@ -354,7 +358,9 @@ final class RecordOptionDirectory {
                 self.cursor = page.next_cursor
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
+                if (error as? RustBridgeError)?.ignored != true {
+                    self.error = error.localizedDescription
+                }
             }
             self.loading = false
         }

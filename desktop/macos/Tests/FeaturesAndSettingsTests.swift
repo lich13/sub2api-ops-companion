@@ -268,7 +268,7 @@ struct FeaturesAndSettingsTests {
             RustBridge.shared.setMockHandler(nil)
         }
         store.page = .settings
-        for stamp in ["2026-11-17T09:15:00Z", "2026-11-17T09:15:02Z"] {
+        func apply(_ stamp: String) {
             store.applyViewState(ViewState(
                 connected: true,
                 online: true,
@@ -276,12 +276,14 @@ struct FeaturesAndSettingsTests {
                 preferences: Preferences(base_url: "https://a.example.invalid")
             ))
         }
+        apply("2026-11-17T09:15:00Z")
+        apply("2026-11-17T09:15:02Z")
         try await Task.sleep(for: .milliseconds(30))
         #expect(reads.withLock { $0 } == 0)
 
         await store.reloadConfig()
         #expect(store.config == nil && store.configError == "配置读取失败" && store.toast.isEmpty)
-        store.applyViewState(store.state)
+        apply("2026-11-17T09:15:04Z")
         try await Task.sleep(for: .milliseconds(30))
         #expect(reads.withLock { $0 } == 1)
 

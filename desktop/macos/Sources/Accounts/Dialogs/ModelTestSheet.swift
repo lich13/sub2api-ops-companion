@@ -353,7 +353,7 @@ public struct ModelTestSheet: View {
                                 .foregroundStyle(DS.bad)
                             Button("重试") {
                                 Task {
-                                    if policyVersion.isEmpty {
+                                    if policyVersion.isEmpty && !policyDirty {
                                         _ = await loadDetectionPolicy(capturedDialogSeq: lifecycle.dialogSeq)
                                     } else {
                                         await savePolicy(refreshVersion: true)
@@ -463,9 +463,13 @@ public struct ModelTestSheet: View {
         .onDisappear {
             lifecycle.close()
         }
-        .task {
-            lifecycle.open(connectionKey: store.connectionKey)
-            initializeFromPreferences()
+        // Also after a reconnection: the task's polling ended with the connection, and what was read
+        // before it may have changed.
+        .task(id: store.state.online) {
+            if lifecycle.boundConnectionKey.isEmpty {
+                lifecycle.open(connectionKey: store.connectionKey)
+                initializeFromPreferences()
+            }
             await loadInitialData()
         }
     }
@@ -513,7 +517,7 @@ public struct ModelTestSheet: View {
 
     private func loadDetectionPolicy(capturedDialogSeq: UInt64) async -> ModelDetectionReply? {
         policyLoading = true
-        policyError = ""
+        if !policyDirty { policyError = "" }
         defer {
             if lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey) {
                 policyLoading = false
@@ -524,11 +528,14 @@ public struct ModelTestSheet: View {
             guard !Task.isCancelled,
                   lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
             else { return nil }
-            policyVersion = policy.version
             let loadedMode = policy.verdict_mode ?? "strict"
             let loadedTarget = policy.degraded_model_id ?? DefaultModelId.legacyDegraded.rawValue
-            verdictMode = loadedMode
-            degradedTarget = loadedTarget
+            // A rule that is not saved yet stays, with the error that offers to save it again.
+            if !policyDirty {
+                verdictMode = loadedMode
+                degradedTarget = loadedTarget
+            }
+            policyVersion = policy.version
             savedVerdictMode = loadedMode
             savedDegradedTarget = loadedTarget
             return policy
@@ -543,11 +550,17 @@ public struct ModelTestSheet: View {
     }
 
     private func loadLatestJob(capturedDialogSeq: UInt64, capturedKey: String) async -> ModelTestJob? {
+        if let job, !job.isTerminal {
+            startPollingJob(id: job.id, connectionKey: capturedKey)
+            return job
+        }
         do {
             let latest: ModelTestJob? = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/model-tests/latest")
             guard !Task.isCancelled,
                   lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
             else { return nil }
+            // One was started here in the meantime.
+            guard !isRunning else { return job }
             if let latest {
                 job = latest
                 if !latest.isTerminal {
@@ -573,6 +586,7 @@ public struct ModelTestSheet: View {
             policyLoading = false
             return
         }
+        error = ""
         async let modelsFetch = loadModels(refresh: false)
         async let policyFetch = loadDetectionPolicy(capturedDialogSeq: capturedDialogSeq)
         async let latestFetch = loadLatestJob(capturedDialogSeq: capturedDialogSeq, capturedKey: capturedKey)
@@ -580,7 +594,7 @@ public struct ModelTestSheet: View {
         guard !Task.isCancelled,
               lifecycle.isDialogActive(dialogSeq: capturedDialogSeq, connectionKey: store.connectionKey)
         else { return }
-        guard !userSelectedModel else { return }
+        guard !userSelectedModel, !submitting else { return }
         let latestRunning = latest.map { !$0.isTerminal } ?? false
         selectedModel = Self.resolveSelectedModel(
             models: loadedModels ?? models,

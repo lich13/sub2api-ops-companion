@@ -274,7 +274,6 @@ public enum PriorityDraftLogic {
     public static func canEditPlatform(
         online: Bool,
         hasView: Bool,
-        loading: Bool,
         settingParallelism: String,
         query: String,
         conflict: Bool,
@@ -284,7 +283,6 @@ public enum PriorityDraftLogic {
     ) -> Bool {
         online
             && hasView
-            && !loading
             && settingParallelism.isEmpty
             && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !conflict

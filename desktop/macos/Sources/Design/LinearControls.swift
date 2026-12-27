@@ -406,19 +406,22 @@ public struct LinearCheckbox: View {
     }
 
     public var body: some View {
+        let opacity = disabled ? 0.45 : 1.0
         Button(action: onToggle) {
             HStack(spacing: 6) {
                 ZStack {
                     RoundedRectangle(cornerRadius: DS.badgeRadius)
                         .fill(isChecked ? DS.accent : DS.surface)
                         .frame(width: 15, height: 15)
+                        .linearDisabledOpacity(opacity)
                     RoundedRectangle(cornerRadius: DS.badgeRadius)
-                        .strokeBorder(isChecked ? DS.accent : (hovered && !disabled ? DS.accent : DS.lineStrong), lineWidth: 1.2)
+                        .strokeBorder(isChecked ? DS.clear : (hovered && !disabled ? DS.accent : DS.lineStrong), lineWidth: 1.2)
                         .frame(width: 15, height: 15)
+                        .linearDisabledOpacity(opacity)
                     if isChecked {
                         Image(systemName: "checkmark")
                             .font(DS.iconFont(9, weight: .bold))
-                            .foregroundStyle(DS.onPrimary)
+                            .foregroundStyle(disabled ? DS.onFillDisabled : DS.onPrimary)
                     }
                 }
                 if let label {
@@ -426,13 +429,13 @@ public struct LinearCheckbox: View {
                         .font(DS.fontCompact)
                         .foregroundStyle(DS.ink)
                         .lineLimit(1)
+                        .linearDisabledOpacity(opacity)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
-        .linearDisabledOpacity(disabled ? 0.45 : 1.0)
         .onHover { hovered = $0 }
         .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(isChecked ? "已选中" : "未选中")

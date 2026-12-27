@@ -20,6 +20,7 @@ public extension CursorFeedStore where Item == Recovery, Cursor == Int {
 }
 
 public struct RecoveryHistoryView: View {
+    public let feed: RecoveryFeedStore
     public let online: Bool
     public let connectionKey: String
     public var initialItems: [Recovery]
@@ -27,16 +28,17 @@ public struct RecoveryHistoryView: View {
     /// IDs of the accounts still listed; like `RecoveryHistory.tsx`, rows of other accounts are hidden.
     public var accountIds: Set<Int>?
 
-    @State private var feed = RecoveryFeedStore()
     @State private var viewportWidth: CGFloat = 1100
 
     public init(
+        feed: RecoveryFeedStore,
         online: Bool,
         connectionKey: String,
         initialItems: [Recovery] = [],
         active: Bool = true,
         accountIds: Set<Int>? = nil
     ) {
+        self.feed = feed
         self.online = online
         self.connectionKey = connectionKey
         self.initialItems = initialItems
@@ -59,14 +61,11 @@ public struct RecoveryHistoryView: View {
         return byId.values.sorted { $0.recordId > $1.recordId }
     }
 
-    private var displayItems: [Recovery] {
-        Self.mergedItems(feed: feed.items, latest: initialItems, accountIds: accountIds)
-    }
-
     public var body: some View {
+        let rows = Self.mergedItems(feed: feed.items, latest: initialItems, accountIds: accountIds)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(displayItems.count) 条记录")
+                Text("\(rows.count) 条记录")
                     .font(DS.fontCompact)
                     .monospacedDigit()
                     .foregroundStyle(DS.muted)
@@ -91,7 +90,7 @@ public struct RecoveryHistoryView: View {
                 }
             }
 
-            if displayItems.isEmpty {
+            if rows.isEmpty {
                 LinearEmptyState(
                     icon: "clock.arrow.circlepath",
                     message: feed.loading ? "正在读取恢复记录…" : "暂无自动恢复记录"
@@ -102,9 +101,9 @@ public struct RecoveryHistoryView: View {
                     VStack(spacing: 0) {
                         headerRow
                         Rectangle().fill(DS.line).frame(height: 1)
-                        ForEach(Array(displayItems.enumerated()), id: \.element.recordId) { idx, row in
+                        ForEach(Array(rows.enumerated()), id: \.element.recordId) { idx, row in
                             RecoveryHistoryRowView(row: row)
-                            if idx < displayItems.count - 1 {
+                            if idx < rows.count - 1 {
                                 Rectangle().fill(DS.hairline).frame(height: 0.5)
                             }
                         }
@@ -125,7 +124,6 @@ public struct RecoveryHistoryView: View {
             }
         }
         .task(id: "\(connectionKey):\(online):\(active)") {
-            feed.bind(connectionKey: connectionKey)
             guard active else { return }
             await feed.load(replace: true, online: online)
         }

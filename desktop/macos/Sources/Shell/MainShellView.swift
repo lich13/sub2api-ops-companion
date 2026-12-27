@@ -318,7 +318,7 @@ public struct MainShellView: View {
             let baseMsg = store.state.error.isEmpty ? "正在读取云端状态" : store.state.error
             OfflineObservedBannerText(
                 baseMessage: baseMsg,
-                hasSnapshot: store.state.snapshot != nil,
+                hasSnapshot: store.hasSnapshot,
                 clock: store.observedClock
             )
             Spacer()
@@ -334,7 +334,7 @@ public struct MainShellView: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(DS.iconFont(12, weight: .medium))
                 .foregroundStyle(DS.bad)
-            Text(store.state.snapshot == nil ? store.stateError : "\(store.stateError)，当前显示上次同步的数据")
+            Text(!store.hasSnapshot ? store.stateError : "\(store.stateError)，当前显示上次同步的数据")
                 .font(DS.fontPriorityMeta)
                 .foregroundStyle(DS.bad)
             Spacer()
@@ -369,7 +369,7 @@ public struct MainShellView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if store.state.snapshot == nil {
+        } else if !store.hasSnapshot {
             ScrollView {
                 VStack(spacing: 16) {
                     Image(systemName: "powerplug")

@@ -127,6 +127,111 @@ struct RecordsAndEventsTests {
         #expect(await waitFor { feed.items.map(\.id) == [11] && feed.newCount == 0 })
     }
 
+    @Test("Leaving the records page keeps its list, and returning asks only for what is newer")
+    @MainActor
+    func recordsOutliveTheirPage() async {
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let lateReply = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        let hold = OSAllocatedUnfairLock(initialState: false)
+        RustBridge.shared.setMockHandler { _, payload in
+            paths.withLock { $0.append(payload) }
+            if payload.contains("after_id=") { return #"{"new_count":0,"latest_id":10}"# }
+            if hold.withLock({ $0 }) {
+                await withCheckedContinuation { reply in lateReply.withLock { $0 = reply } }
+                return #"{"items":[{"id":99}],"next_cursor":null,"latest_id":99,"observed_at":"2026-11-20T00:09:00Z"}"#
+            }
+            return #"{"items":[{"id":10}],"next_cursor":"more","latest_id":10,"observed_at":"2026-11-20T00:01:00Z"}"#
+        }
+        let feed = RecordFeedStore()
+        defer { feed.stop(); RustBridge.shared.setMockHandler(nil) }
+        feed.bind(connectionKey: "a", query: "limit=50", active: true)
+        #expect(await waitFor { feed.items.map(\.id) == [10] })
+
+        // Left while a manual refresh is on its way.
+        hold.withLock { $0 = true }
+        let refresh = Task { await feed.refresh() }
+        #expect(await waitFor { lateReply.withLock { $0 != nil } && feed.loading })
+        feed.stop()
+        #expect(!feed.loading && feed.items.map(\.id) == [10])
+        lateReply.withLock { $0 }?.resume()
+        #expect(await refresh.value == false)
+        #expect(feed.items.map(\.id) == [10] && feed.latestId == 10)
+
+        paths.withLock { $0 = [] }
+        feed.bind(connectionKey: "a", query: "limit=50", active: true)
+        #expect(!feed.loading && feed.items.map(\.id) == [10] && feed.cursor == "more")
+        #expect(await waitFor { !paths.withLock { $0.isEmpty } })
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(paths.withLock { $0.count == 1 && $0[0].contains("after_id=10") })
+    }
+
+    @Test("Requests refused while the app is in the background leave no error behind")
+    @MainActor
+    func backgroundRefusalIsNoError() async {
+        let refuse = OSAllocatedUnfairLock(initialState: false)
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { _, payload in
+            asked.withLock { $0 += 1 }
+            if refuse.withLock({ $0 }) { throw RustBridgeError("应用在后台", code: "background") }
+            return #"{"items":[{"id":10}],"next_cursor":"more","latest_id":10,"observed_at":"2026-11-20T00:01:00Z"}"#
+        }
+        let feed = RecordFeedStore()
+        defer { feed.stop(); RustBridge.shared.setMockHandler(nil) }
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { feed.items.map(\.id) == [10] && !feed.loading })
+
+        refuse.withLock { $0 = true }
+        await feed.loadMore()
+        #expect(feed.pageError.isEmpty && !feed.loading && feed.cursor == "more")
+        #expect(await feed.refresh() == false)
+        let before = asked.withLock { $0 }
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { asked.withLock { $0 } > before })
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(feed.error.isEmpty && feed.items.map(\.id) == [10])
+    }
+
+    @Test("Switching the instance drops its own filters before the records are asked for again")
+    @MainActor
+    func recordFiltersFollowTheInstance() {
+        func state(_ revision: UInt64, _ host: String) -> ViewState {
+            ViewState(
+                connection_revision: revision, snapshot_revision: revision, connected: true, online: true,
+                snapshot: Snapshot(observed_at: "", accounts: []), preferences: Preferences(base_url: "https://\(host).example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop() }
+        store.applyViewState(state(1, "a"))
+        let session = store.records
+        session.range = BeijingDateLogic.presetRange(.days7)
+        session.platform = "openai"
+        session.appliedModel = "gpt"
+        session.account = RecordOption(id: 7, name: "Main")
+        session.user = RecordOption(id: 23, name: nil)
+        session.apiKey = RecordOption(id: 31, name: nil)
+        session.listOffset = 400
+        #expect(session.queryString.contains("account_id=7") && session.queryString.contains("user_id=23") && session.queryString.contains("api_key_id=31"))
+        let range = session.range
+
+        store.applyViewState(state(2, "b"))
+        #expect(session.account == nil && session.user == nil && session.apiKey == nil && session.listOffset == 0)
+        #expect(session.platform == "openai" && session.appliedModel == "gpt" && session.range == range)
+        #expect(!session.queryString.contains("_id="))
+    }
+
+    @Test("A record list returns to the row it was left at")
+    func recordListOffsets() throws {
+        let rows = try JSONDecoder().decode([UsageRecord].self, from: Data(#"[{"id":3},{"id":2},{"id":1}]"#.utf8)).map(RecordTableRow.init)
+        func row(_ offset: CGFloat, latency: Bool = false) -> Int? {
+            RecordTableRow.id(at: offset, in: rows, model: false, latency: latency)
+        }
+        #expect(row(0) == nil)
+        #expect(row(38) == 3 && row(38.5) == 2 && row(77) == 1)
+        #expect(row(42, latency: true) == 3 && row(42.5, latency: true) == 2)
+        #expect(row(500) == nil)
+    }
+
     @Test("Event feeds page by cursor, merge by their own rule, and empty on a connection switch")
     @MainActor
     func cursorFeedsMergePagesAndResetPerConnection() async {
@@ -164,6 +269,48 @@ struct RecordsAndEventsTests {
 
         recoveries.bind(connectionKey: "b")
         #expect(recoveries.items.isEmpty && recoveries.cursor == nil)
+    }
+
+    @Test("The lists of the events page outlive the page, but not the instance they were read from")
+    @MainActor
+    func eventFeedsOutliveTheirPage() async {
+        let replies = OSAllocatedUnfairLock(initialState: 0)
+        let reload = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard payload.contains("/recoveries") else { return #"{"items":[],"next_cursor":null}"# }
+            if replies.withLock({ $0 += 1; return $0 }) > 1 {
+                await withCheckedContinuation { reply in reload.withLock { $0 = reply } }
+                return #"{"items":[{"id":5,"account_id":1},{"id":4,"account_id":1}],"next_cursor":null}"#
+            }
+            return #"{"items":[{"id":4,"account_id":1}],"next_cursor":null}"#
+        }
+        func state(_ revision: UInt64) -> ViewState {
+            ViewState(
+                connection_revision: revision, snapshot_revision: revision, connected: true, online: true,
+                snapshot: Snapshot(observed_at: "", accounts: [Account(id: 1, name: "Main")]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            )
+        }
+        let store = AppStore()
+        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        store.applyViewState(state(1))
+        let feed = store.eventFeeds.recoveries
+        let page = { EventsPageView(store: store, initialTab: .recoveries) }
+        let size = CGSize(width: 1100, height: 600)
+
+        let first = SyntheticClick.host(page(), size: size)
+        #expect(await waitFor { feed.items.map(\.recordId) == [4] && !feed.loading })
+        SyntheticClick.teardown(first)
+
+        let second = SyntheticClick.host(page(), size: size)
+        defer { SyntheticClick.teardown(second) }
+        #expect(await waitFor { reload.withLock { $0 != nil } })
+        #expect(feed.items.map(\.recordId) == [4] && feed.loading)
+        reload.withLock { $0 }?.resume()
+        #expect(await waitFor { feed.items.map(\.recordId) == [5, 4] })
+
+        store.applyViewState(state(2))
+        #expect(feed.items.isEmpty)
     }
 
     @Test("Render native short and scrollable record dropdowns when snapshot output is enabled")

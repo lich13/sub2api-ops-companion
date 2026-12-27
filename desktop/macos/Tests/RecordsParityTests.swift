@@ -287,11 +287,12 @@ private final class EventTabProbe {
 
 private struct EventTabProbeView: View {
     let probe: EventTabProbe
+    @State private var feeds = EventFeeds()
 
     var body: some View {
         VStack {
-            RecoveryHistoryView(online: true, connectionKey: "k", active: probe.active)
-            DetectionLogsTableView(online: true, connectionKey: "k", active: probe.active)
+            RecoveryHistoryView(feed: feeds.recoveries, online: true, connectionKey: "k", active: probe.active)
+            DetectionLogsTableView(feed: feeds.logs, online: true, connectionKey: "k", active: probe.active) { _ in }
         }
     }
 }

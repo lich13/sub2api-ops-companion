@@ -20,7 +20,6 @@ public struct FeaturesPageView: View {
 
     /// False while the page is retained but hidden behind another top-level page.
     public var isActive: Bool
-    public var padContainer: Bool
     public var horizontalPadding: CGFloat
     @State private var selectedTab: Tab
     @State private var visitedTabs: Set<Tab>
@@ -29,12 +28,10 @@ public struct FeaturesPageView: View {
         store: AppStore,
         initialTab: Tab = .recovery,
         isActive: Bool = true,
-        padContainer: Bool = false,
         horizontalPadding: CGFloat = 24
     ) {
         self.store = store
         self.isActive = isActive
-        self.padContainer = padContainer
         self.horizontalPadding = horizontalPadding
         self._selectedTab = State(initialValue: initialTab)
         self._visitedTabs = State(initialValue: [initialTab])
@@ -51,11 +48,11 @@ public struct FeaturesPageView: View {
 
                 ObservedHeaderLabel(clock: store.observedClock)
             }
-            .padding(.horizontal, padContainer ? horizontalPadding : 0)
-            .padding(.top, padContainer ? 18 : 0)
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, 18)
 
             tabBar
-                .padding(.horizontal, padContainer ? horizontalPadding : 0)
+                .padding(.horizontal, horizontalPadding)
 
             ZStack(alignment: .topLeading) {
                 if visitedTabs.contains(.recovery) {
@@ -85,15 +82,15 @@ public struct FeaturesPageView: View {
                             online: store.state.online,
                             connectionKey: store.connectionKey
                         )
-                        .padding(.horizontal, padContainer ? horizontalPadding : 0)
-                        .padding(.bottom, padContainer ? 16 : 0)
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.bottom, 16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: padContainer ? .infinity : nil, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: "\(store.connectionKey):\(store.state.online)") {
             if store.state.online && store.config == nil {
                 await store.reloadConfig()
@@ -101,18 +98,14 @@ public struct FeaturesPageView: View {
         }
     }
 
-    @ViewBuilder
     private func scrollableTabBody<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        let inner = content()
-            .padding(.horizontal, padContainer ? horizontalPadding : 0)
-            .padding(.bottom, padContainer ? 28 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if padContainer {
-            ScrollView { inner }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            inner
+        ScrollView {
+            content()
+                .padding(.horizontal, horizontalPadding)
+                .padding(.bottom, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var tabBar: some View {

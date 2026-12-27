@@ -4,13 +4,11 @@ import SwiftUI
 public struct LinearTabItem<ID: Hashable & Sendable>: Identifiable, Sendable {
     public let id: ID
     public let label: String
-    public var count: Int?
     public var dot: Bool
 
-    public init(id: ID, label: String, count: Int? = nil, dot: Bool = false) {
+    public init(id: ID, label: String, dot: Bool = false) {
         self.id = id
         self.label = label
-        self.count = count
         self.dot = dot
     }
 }
@@ -56,12 +54,6 @@ public struct LinearUnderlineTabs<ID: Hashable & Sendable>: View {
                         Text(item.label)
                             .font(selected ? DS.fontBodySemibold : DS.fontBodyMedium)
                             .foregroundStyle(selected ? DS.accent : (hovered ? DS.ink : DS.muted))
-                        if let count = item.count {
-                            Text("\(count)")
-                                .font(DS.fontPriorityMeta)
-                                .monospacedDigit()
-                                .foregroundStyle(selected ? DS.accent : DS.muted)
-                        }
                         if item.dot {
                             Circle()
                                 .fill(DS.accent)
@@ -139,12 +131,6 @@ public struct LinearSegmentedTabs<ID: Hashable & Sendable>: View {
                     Text(item.label)
                         .font(active ? DS.fontCompactSemibold : DS.fontCompactMedium)
                         .foregroundStyle(active ? DS.ink : (hovered && !disabled ? DS.ink : DS.muted))
-                    if let count = item.count {
-                        Text("\(count)")
-                            .font(DS.fontPriorityMeta)
-                            .monospacedDigit()
-                            .foregroundStyle(DS.muted)
-                    }
                     if item.dot {
                         Circle()
                             .fill(DS.accent)

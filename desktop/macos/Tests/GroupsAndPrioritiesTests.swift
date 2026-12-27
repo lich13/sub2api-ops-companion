@@ -80,7 +80,6 @@ struct GroupsAndPrioritiesTests {
         let canEditWhileFiltered = PriorityDraftLogic.canEditPlatform(
             online: true,
             hasView: true,
-            loading: false,
             settingParallelism: "",
             query: "Editable",
             conflict: false,
@@ -92,7 +91,6 @@ struct GroupsAndPrioritiesTests {
         let canEditWhileOffline = PriorityDraftLogic.canEditPlatform(
             online: false,
             hasView: true,
-            loading: false,
             settingParallelism: "",
             query: "",
             conflict: false,

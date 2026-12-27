@@ -17,6 +17,9 @@ public struct PrioritiesPageView: View {
     @State var settingParallelism: String = ""
     @State var error: String = ""
     @State private var surfaceWidth: CGFloat = 1133
+    @State private var contentHeight: CGFloat = 0
+    /// Counts the reads, so that only the newest one is shown.
+    @State var readSeq: UInt64 = 0
     @State var resultTasks: [String: Task<Void, Never>] = [:]
 
     nonisolated static let taskLabels: [String: String] = [
@@ -52,15 +55,6 @@ public struct PrioritiesPageView: View {
         return PriorityDraftLogic.sortPlatforms(groups)
     }
 
-    private var activeTabPlatform: String {
-        if platforms.contains(where: { $0.platform == selectedTab }) { return selectedTab }
-        return platforms.first?.platform ?? ""
-    }
-
-    private var useMultiColumn: Bool {
-        PriorityDraftLogic.shouldUseMultiColumn(platforms: platforms, availableWidth: surfaceWidth)
-    }
-
     private var activeTask: PriorityTask? {
         view?.active_task
     }
@@ -80,7 +74,6 @@ public struct PrioritiesPageView: View {
         return PriorityDraftLogic.canEditPlatform(
             online: store.state.online,
             hasView: view != nil,
-            loading: loading,
             settingParallelism: settingParallelism,
             query: query,
             conflict: conflict,
@@ -105,6 +98,49 @@ public struct PrioritiesPageView: View {
     }
 
     public var body: some View {
+        // A real container, so that switching what is inside does not restart the tasks below.
+        VStack(alignment: .leading, spacing: 0) {
+            if store.page == .priorities {
+                content
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            } else {
+                // The height the list had keeps the scroll position while it is not drawn.
+                Color.clear.frame(height: contentHeight)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
+        .onChange(of: totalChangesCount) { _, count in
+            store.priorityChangesCount = count
+        }
+        .onDisappear {
+            for t in resultTasks.values { t.cancel() }
+            resultTasks = [:]
+        }
+        .onChange(of: isPollingVisible) { _, visible in
+            if visible && store.state.online && !loading && submittingPlatform.isEmpty {
+                Task { await readPriorities() }
+            }
+        }
+        .task(id: "\(store.connectionKey):\(store.state.online)") {
+            if store.state.online {
+                await readPriorities()
+            }
+        }
+        .task(id: "\(store.connectionKey):\(activeTask?.id ?? ""):\(store.state.online):\(isPollingVisible)") {
+            guard let task = activeTask, task.isPending, store.state.online, isPollingVisible else { return }
+            await pollActiveTask(id: task.id)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let platforms = platforms
+        let activeTabPlatform = platforms.contains(where: { $0.platform == selectedTab })
+            ? selectedTab
+            : (platforms.first?.platform ?? "")
+        let useMultiColumn = PriorityDraftLogic.shouldUseMultiColumn(platforms: platforms, availableWidth: surfaceWidth)
+
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
                 Text("优先级")
@@ -204,29 +240,6 @@ public struct PrioritiesPageView: View {
                     .frame(maxWidth: .infinity, alignment: .top)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
-        .onChange(of: totalChangesCount) { _, count in
-            store.priorityChangesCount = count
-        }
-        .onDisappear {
-            for t in resultTasks.values { t.cancel() }
-            resultTasks = [:]
-        }
-        .onChange(of: isPollingVisible) { _, visible in
-            if visible && store.state.online && !loading && submittingPlatform.isEmpty {
-                Task { await readPriorities() }
-            }
-        }
-        .task(id: "\(store.connectionKey):\(store.state.online)") {
-            if store.state.online {
-                await readPriorities()
-            }
-        }
-        .task(id: "\(store.connectionKey):\(activeTask?.id ?? ""):\(store.state.online):\(isPollingVisible)") {
-            guard let task = activeTask, task.isPending, store.state.online, isPollingVisible else { return }
-            await pollActiveTask(id: task.id)
-        }
     }
 
     private func platformColumn(_ group: PriorityPlatformGroup, availableWidth: CGFloat) -> some View {
@@ -284,7 +297,7 @@ public struct PrioritiesPageView: View {
                             label: "减少\(PlatformMeta.priorityName(platform))并列值",
                             size: 10,
                             boxSize: 24,
-                            disabled: width <= 1 || draft != nil || !editing || isBusy
+                            disabled: width <= 1 || draft != nil || !editing || loading || isBusy
                         ) {
                             Task { await updateParallelism(group: group, next: width - 1) }
                         }
@@ -300,7 +313,7 @@ public struct PrioritiesPageView: View {
                             label: "增加\(PlatformMeta.priorityName(platform))并列值",
                             size: 10,
                             boxSize: 24,
-                            disabled: width >= 8 || draft != nil || !editing || isBusy
+                            disabled: width >= 8 || draft != nil || !editing || loading || isBusy
                         ) {
                             Task { await updateParallelism(group: group, next: width + 1) }
                         }
@@ -441,7 +454,7 @@ public struct PrioritiesPageView: View {
                             Label(submittingPlatform == platform ? "正在提交…" : "应用变更", systemImage: "checkmark")
                         }
                         .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
-                        .disabled(!editing || isBusy || !blocked.isEmpty || changes.isEmpty)
+                        .disabled(!editing || loading || isBusy || !blocked.isEmpty || changes.isEmpty)
                     }
 
                     if activeTask?.isPending == true && activeTask?.platform != platform {
