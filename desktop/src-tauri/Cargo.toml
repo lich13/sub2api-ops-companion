@@ -7,7 +7,7 @@ rust-version = "1.99"
 
 [lib]
 name = "sub2ops_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
 # Keep the build helpers and runtime on the same reviewed Tauri release family.
@@ -35,13 +35,6 @@ tauri-plugin-autostart = "2"
 [dev-dependencies]
 sha2 = "0.10"
 tempfile = "3"
-
-[patch.crates-io]
-glib = { path = "vendor/glib" }
-glib-macros = { path = "vendor/glib-macros" }
-gtk3-macros = { path = "vendor/gtk3-macros" }
-tauri-plugin-opener = { path = "vendor/tauri-plugin-opener" }
-tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance" }
 
 [profile.dev]
 strip = "debuginfo"
