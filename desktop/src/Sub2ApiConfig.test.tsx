@@ -8,6 +8,12 @@ import { structuredText, structuredValue } from "./sub2apiStructuredYaml";
 import { configPreview } from "./sub2apiConfigPreview";
 import { api, command } from "./bridge";
 vi.mock("./bridge", () => ({ api: vi.fn(), command: vi.fn() }));
+const numberField = vi.hoisted(() => vi.fn());
+vi.mock("./NumberFieldInput", async (original) => {
+  const actual = await original<typeof import("./NumberFieldInput")>();
+  numberField.mockImplementation(actual.NumberFieldInput);
+  return { ...actual, NumberFieldInput: numberField };
+});
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let container: HTMLDivElement, root: Root, fixture: ConfigDocument;
 const button = (text: string) =>
@@ -155,6 +161,52 @@ it("refreshes runtime identity on reopening and stops stale drafts", async () =>
   expect(container.textContent).toContain("文件或运行进程已变更");
   expect(input("gateway.scheduling.load_batch_cache_ttl_ms").value).toBe("300");
   expect(button("应用并重启").disabled).toBe(true);
+});
+it("leaves the fields open during a reread and renders only the changed one", async () => {
+  const original = vi.mocked(api).getMockImplementation()!;
+  let answer: ((value: ConfigDocument) => void) | undefined;
+  await act(async () => root.render(<Sub2ApiConfig active online />));
+  vi.mocked(api).mockImplementation((...args) =>
+    args[1] === "/sub2api-config"
+      ? (new Promise<ConfigDocument>((resolve) => {
+          answer = resolve;
+        }) as never)
+      : original(...args),
+  );
+  const reopen = async () => {
+    await act(async () => root.render(<Sub2ApiConfig active={false} online />));
+    await act(async () => root.render(<Sub2ApiConfig active online />));
+  };
+  const path = "gateway.scheduling.load_batch_cache_ttl_ms";
+  await fill(input("搜索配置字段"), "gateway.scheduling");
+  numberField.mockClear();
+
+  await reopen();
+  const changed = structuredClone(fixture);
+  changed.values[path] = {
+    ...changed.values[path],
+    configured: true,
+    yaml: 450,
+    effective: 450,
+  };
+  changed.revision = "c".repeat(64);
+  await act(async () => answer!(changed));
+  expect(input(path).value).toBe("450");
+  expect(
+    container.querySelectorAll(".config-field input").length,
+  ).toBeGreaterThan(1);
+  expect(
+    new Set(numberField.mock.calls.map(([props]) => props["aria-label"])),
+  ).toEqual(new Set([path]));
+
+  await reopen();
+  expect(input(path).disabled).toBe(false);
+  await fill(input(path), "300");
+  expect(button("检查配置").disabled).toBe(true);
+  expect(button("应用并重启").disabled).toBe(true);
+  await act(async () => answer!(structuredClone(changed)));
+  expect(input(path).value).toBe("300");
+  expect(button("应用并重启").disabled).toBe(false);
 });
 it("locates field validation errors and keeps the draft", async () => {
   const original = vi.mocked(api).getMockImplementation()!;

@@ -14,6 +14,7 @@ import { ProxyDialog } from "./ProxyDialogs";
 import { NumberFieldInput } from "./NumberFieldInput";
 import { SwitchControl } from "./SwitchControl";
 import { useDocumentVisible } from "./useDocumentVisible";
+import { deepSameJson } from "./viewState";
 import "./sub2api-config.css";
 
 type ConfigField = {
@@ -513,6 +514,26 @@ const ConfigFieldRow = memo(function ConfigFieldRow({
   );
 });
 
+/** Keeps what a reread did not change, so only the rows of changed fields render. */
+function shareUnchanged(old: ConfigDocument, next: ConfigDocument) {
+  const values: ConfigDocument["values"] = {};
+  let same = Object.keys(old.values).length === Object.keys(next.values).length;
+  for (const [path, value] of Object.entries(next.values)) {
+    values[path] = deepSameJson(old.values[path], value)
+      ? old.values[path]
+      : value;
+    same &&= values[path] === old.values[path];
+  }
+  return {
+    ...next,
+    catalog:
+      old.catalog.revision === next.catalog.revision
+        ? old.catalog
+        : next.catalog,
+    values: same ? old.values : values,
+  };
+}
+
 export default function Sub2ApiConfig({
   active,
   online,
@@ -524,7 +545,9 @@ export default function Sub2ApiConfig({
 }) {
   const [response, setResponse] = useState<ConfigRead | null>(null),
     [draft, setDraft] = useState<Record<string, Change>>({});
-  const document = response?.available ? response : null;
+  const document = response?.available ? response : null,
+    catalog = document?.catalog,
+    values = document?.values;
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState("all"),
     [group, setGroup] = useState("server"),
@@ -533,6 +556,7 @@ export default function Sub2ApiConfig({
   const rootRef = useRef<HTMLElement>(null),
     fieldsRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false),
+    [reading, setReading] = useState(false),
     [error, setError] = useState(""),
     [issues, setIssues] = useState<Issue[]>([]),
     [message, setMessage] = useState("");
@@ -558,12 +582,16 @@ export default function Sub2ApiConfig({
   }, []);
   async function load(reset = false, protectDraft = false) {
     const seq = ++loadSeq.current;
-    setBusy(true);
+    // A reread leaves the fields open; only checking and applying wait for it.
+    if (reset || !documentRef.current) setBusy(true);
+    else setReading(true);
     setError("");
     try {
-      const next = await api<ConfigRead>("GET", "/sub2api-config");
+      let next = await api<ConfigRead>("GET", "/sub2api-config");
       if (alive.current && seq === loadSeq.current) {
         const currentDoc = documentRef.current;
+        if (currentDoc && next.available)
+          next = shareUnchanged(currentDoc, next);
         if (reset || !Object.keys(draftRef.current).length)
           conflicted.current = false;
         else if (
@@ -590,14 +618,17 @@ export default function Sub2ApiConfig({
         }
       }
     } catch (e) {
-      if (alive.current && seq === loadSeq.current) {
+      if (alive.current && seq === loadSeq.current && !ignoredFailure(e)) {
         setError(errorText(e));
         setResponse((old) =>
           old ? { ...old, editable: false, reason: errorText(e) } : old,
         );
       }
     } finally {
-      if (alive.current && seq === loadSeq.current) setBusy(false);
+      if (alive.current && seq === loadSeq.current) {
+        setBusy(false);
+        setReading(false);
+      }
     }
   }
   const refreshDocument = useEffectEvent(() => {
@@ -702,11 +733,12 @@ export default function Sub2ApiConfig({
     };
   }, [applying, connectionKey, pageVisible]);
   const fieldByPath = useMemo(
-    () => new Map(document?.catalog.fields.map((f) => [f.path, f]) ?? []),
-    [document],
+    () => new Map(catalog?.fields.map((f) => [f.path, f]) ?? []),
+    [catalog],
   );
   const changes = Object.values(draft),
-    blocked = busy || applying || !online || !document?.editable;
+    blocked = busy || applying || !online || !document?.editable,
+    sendBlocked = blocked || reading;
   const edit = useCallback(
     (field: ConfigField, value: unknown, explicit = false) => {
       const numeric = field.type === "integer" || field.type === "number";
@@ -741,7 +773,7 @@ export default function Sub2ApiConfig({
     };
   }
   async function validate(openConfirm: boolean) {
-    if (blocked || !changes.length) return;
+    if (sendBlocked || !changes.length) return;
     const resolvedChanges: Change[] = [];
     const localIssues: Issue[] = [];
     let normalizedDraft: Record<string, Change> | null = null;
@@ -837,7 +869,7 @@ export default function Sub2ApiConfig({
     }
   }
   async function apply() {
-    if (blocked) return;
+    if (sendBlocked) return;
     statusSeq.current += 1;
     setBusy(true);
     setError("");
@@ -880,7 +912,7 @@ export default function Sub2ApiConfig({
     const index = new Map<string, string>();
     const children = new Map<string, ConfigField[]>();
     const groupTotals = new Map<string, number>();
-    const catalogFields = document?.catalog.fields ?? [];
+    const catalogFields = catalog?.fields ?? [];
     for (const f of catalogFields) {
       index.set(f.path, `${f.path} ${f.description}`.toLowerCase());
       if (!f.internal) {
@@ -902,7 +934,7 @@ export default function Sub2ApiConfig({
       if (total >= 24) split.add(gid);
     }
     return { searchIndex: index, childrenByPath: children, splitGroups: split };
-  }, [document]);
+  }, [catalog]);
   const needle = query.trim().toLowerCase();
   const matches = useCallback(
     (field: ConfigField) =>
@@ -912,9 +944,9 @@ export default function Sub2ApiConfig({
   const configuredOnly = filter === "configured";
   const changedOnly = filter === "changed";
   const baseFields = useMemo(() => {
-    if (!document) return [];
-    return document.catalog.fields.filter((field) => {
-      const value = document.values[field.path];
+    if (!catalog || !values) return [];
+    return catalog.fields.filter((field) => {
+      const value = values[field.path];
       return (
         !field.internal &&
         field.status === "supported" &&
@@ -927,14 +959,14 @@ export default function Sub2ApiConfig({
         (!configuredOnly || value?.configured)
       );
     });
-  }, [document, needle, matches, childrenByPath, configuredOnly]);
+  }, [catalog, values, needle, matches, childrenByPath, configuredOnly]);
   const fields = useMemo(
     () =>
       changedOnly ? baseFields.filter((f) => !!draft[f.path]) : baseFields,
     [baseFields, changedOnly, draft],
   );
   const issuesByPath = useMemo(() => {
-    if (!issues.length || !document) return new Map<string, Issue[]>();
+    if (!issues.length) return new Map<string, Issue[]>();
     const map = new Map<string, Issue[]>();
     for (const issue of issues) {
       if (!issue.path) continue;
@@ -947,7 +979,7 @@ export default function Sub2ApiConfig({
       }
     }
     return map;
-  }, [issues, document, fieldByPath]);
+  }, [issues, fieldByPath]);
   const { groupCounts, fieldsByGroup } = useMemo(() => {
     const counts = new Map<string, number>();
     const grouped = new Map<
@@ -972,13 +1004,8 @@ export default function Sub2ApiConfig({
     return { groupCounts: counts, fieldsByGroup: grouped };
   }, [fields, splitGroups]);
   const groups = useMemo(
-    () =>
-      document
-        ? document.catalog.groups.filter(
-            (g) => (groupCounts.get(g.id) ?? 0) > 0,
-          )
-        : [],
-    [document, groupCounts],
+    () => catalog?.groups.filter((g) => (groupCounts.get(g.id) ?? 0) > 0) ?? [],
+    [catalog, groupCounts],
   );
   const aggregate = !!needle || filter !== "all";
   const selectedGroup = aggregate
@@ -1091,10 +1118,12 @@ export default function Sub2ApiConfig({
           <button
             type="button"
             className="config-refresh"
-            disabled={busy || applying || !online || changes.length > 0}
+            disabled={
+              busy || reading || applying || !online || changes.length > 0
+            }
             onClick={() => void load(true)}
           >
-            <RefreshCw size={15} className={busy ? "spin" : ""} />
+            <RefreshCw size={15} className={busy || reading ? "spin" : ""} />
             <span>刷新</span>
           </button>
         </header>
@@ -1359,7 +1388,7 @@ export default function Sub2ApiConfig({
           <div className="config-footer-actions">
             <button
               type="button"
-              disabled={blocked || !changes.length}
+              disabled={sendBlocked || !changes.length}
               onClick={() => void validate(false)}
             >
               检查配置
@@ -1367,7 +1396,7 @@ export default function Sub2ApiConfig({
             <button
               type="button"
               className="primary"
-              disabled={blocked || !changes.length}
+              disabled={sendBlocked || !changes.length}
               onClick={() => void validate(true)}
             >
               应用并重启
@@ -1439,7 +1468,7 @@ export default function Sub2ApiConfig({
             <button
               type="button"
               className="primary"
-              disabled={blocked}
+              disabled={sendBlocked}
               onClick={() => void apply()}
             >
               确认应用并重启
