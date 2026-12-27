@@ -140,8 +140,12 @@ public struct OfflineObservedBannerText: View {
 public final class AppStore {
     public let observedClock = ObservedClock()
 
-    public private(set) var state: ViewState = ViewState()
-    /// Why `state` could not be brought up to date; empty while it is current.
+    public private(set) var state = ViewStateHeader(ViewState())
+    public private(set) var snapshotRevision: UInt64 = 0
+    public private(set) var hasSnapshot: Bool = false
+    /// What the collections below were last derived from; views read those instead.
+    @ObservationIgnored private var snapshot: Snapshot?
+    /// Why the state could not be brought up to date; empty while it is current.
     public private(set) var stateError: String = ""
     public private(set) var stateResyncing: Bool = false
     public var ready: Bool = false
@@ -229,11 +233,11 @@ public final class AppStore {
         deletedAccountToken &+= 1
         guard !ids.isSubset(of: removedAccountIds) else { return }
         removedAccountIds.formUnion(ids)
-        syncDerivedCollections(from: state.snapshot)
+        syncDerivedCollections()
     }
 
     public var connectionKey: String {
-        "\(state.preferences.base_url):\(state.connected):\(state.connection_revision ?? 0)"
+        state.connectionKey
     }
 
     public var savedConnections: [SavedConnection] {
@@ -257,15 +261,12 @@ public final class AppStore {
     public private(set) var groups: [Group] = []
     public private(set) var activeGroups: [Group] = []
     public private(set) var errors: [OpsError] = []
+    public private(set) var recoveries: [Recovery] = []
 
     private var lastOpsStateSeq: UInt64 = 0
     private static let bridgeLogger = Logger(subsystem: DS.logSubsystem, category: "bridge")
 
-    private func syncDerivedCollections(from snapshot: Snapshot?) {
-        let nextObserved = snapshot?.observed_at ?? ""
-        if observedClock.raw != nextObserved {
-            observedClock.raw = nextObserved
-        }
+    private func syncDerivedCollections() {
         var nextAccounts = snapshot?.accounts ?? []
         if !removedAccountIds.isEmpty {
             let listed = Set(nextAccounts.map(\.id))
@@ -299,6 +300,10 @@ public final class AppStore {
         let nextErrors = (snapshot?.errors ?? []).sorted { ($0.id ?? 0) > ($1.id ?? 0) }
         if errors != nextErrors {
             errors = nextErrors
+        }
+        let nextRecoveries = snapshot?.recoveries ?? []
+        if recoveries != nextRecoveries {
+            recoveries = nextRecoveries
         }
     }
 
@@ -401,40 +406,33 @@ public final class AppStore {
             stateError = ""
         }
         let oldKey = connectionKey
-        let nextKey = "\(next.preferences.base_url):\(next.connected):\(next.connection_revision ?? 0)"
-        if oldKey != nextKey && !removedAccountIds.isEmpty {
+        let header = ViewStateHeader(next)
+        let revision = next.snapshot_revision ?? 0
+        if oldKey != header.connectionKey && !removedAccountIds.isEmpty {
             removedAccountIds = []
         }
-        let sameSnapshotContent = oldKey == nextKey
-            && state.snapshot != nil
+        let sameSnapshotContent = oldKey == header.connectionKey
+            && snapshot != nil
             && next.snapshot != nil
-            && (state.snapshot_revision ?? 0) != 0
-            && state.snapshot_revision == next.snapshot_revision
+            && snapshotRevision != 0
+            && snapshotRevision == revision
 
-        if sameSnapshotContent, let preserved = state.snapshot {
-            let latestObserved = next.snapshot?.observed_at ?? preserved.observed_at
-            if observedClock.raw != latestObserved {
-                observedClock.raw = latestObserved
+        if state != header {
+            state = header
+        }
+        let observed = next.snapshot?.observed_at ?? ""
+        if observedClock.raw != observed {
+            observedClock.raw = observed
+        }
+        if !sameSnapshotContent {
+            snapshot = next.snapshot
+            if hasSnapshot != (snapshot != nil) {
+                hasSnapshot = snapshot != nil
             }
-            let headerChanged = state.connected != next.connected
-                || state.online != next.online
-                || state.initializing != next.initializing
-                || state.foreground != next.foreground
-                || state.error != next.error
-                || state.preferences != next.preferences
-                || state.connection_revision != next.connection_revision
-                || state.snapshot_revision != next.snapshot_revision
-                || state.key_quota_fast_read != next.key_quota_fast_read
-                || state.operation_long_poll != next.operation_long_poll
-                || state.settlement != next.settlement
-            if headerChanged {
-                var merged = next
-                merged.snapshot = preserved
-                state = merged
+            if snapshotRevision != revision {
+                snapshotRevision = revision
             }
-        } else {
-            state = next
-            syncDerivedCollections(from: next.snapshot)
+            syncDerivedCollections()
         }
 
         if page == .settlement && !state.settlement {

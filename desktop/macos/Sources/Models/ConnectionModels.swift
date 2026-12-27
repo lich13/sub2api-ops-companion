@@ -238,3 +238,34 @@ public struct ViewState: Codable, Sendable, Equatable {
         }
     }
 }
+
+/// A `ViewState` without its snapshot, so that a new snapshot does not count as a change of it.
+public struct ViewStateHeader: Sendable, Equatable {
+    public let foreground: Bool?
+    public let initializing: Bool?
+    public let connection_revision: UInt64?
+    public let connected: Bool
+    public let online: Bool
+    public let error: String
+    public let preferences: Preferences
+    public let key_quota_fast_read: Bool
+    public let operation_long_poll: Bool
+    public let settlement: Bool
+
+    public init(_ state: ViewState) {
+        foreground = state.foreground
+        initializing = state.initializing
+        connection_revision = state.connection_revision
+        connected = state.connected
+        online = state.online
+        error = state.error
+        preferences = state.preferences
+        key_quota_fast_read = state.key_quota_fast_read
+        operation_long_poll = state.operation_long_poll
+        settlement = state.settlement
+    }
+
+    public var connectionKey: String {
+        "\(preferences.base_url):\(connected):\(connection_revision ?? 0)"
+    }
+}

@@ -372,7 +372,7 @@ struct BridgeAndLayoutTests {
         send(event(revision: 8, online: false, snapshot: nil))
         #expect(await waitFor { stateReads.withLock { $0 } == 2 && !store.stateResyncing })
         #expect(store.accounts.map(\.id) == [7])
-        #expect(store.state.snapshot != nil && store.state.online)
+        #expect(store.hasSnapshot && store.state.online)
         #expect(store.stateError == "响应数据解析失败")
 
         // The same unreadable snapshot is not asked for again.
@@ -388,6 +388,45 @@ struct BridgeAndLayoutTests {
         #expect(await waitFor { !store.state.online })
         #expect(store.accounts.map(\.id) == [7, 8])
         #expect(stateReads.withLock { $0 } == 3)
+    }
+
+    @Test("The connection header, the snapshot's revision and its contents are observed apart")
+    @MainActor
+    func stateIsObservedInParts() {
+        func state(revision: UInt64, accounts: [Int] = [1], recoveries: [Recovery] = [], pinned: Bool = false, observed: String = "2026-12-01T00:00:00Z") -> ViewState {
+            ViewState(
+                connection_revision: 1,
+                snapshot_revision: revision,
+                connected: true,
+                online: true,
+                snapshot: Snapshot(observed_at: observed, accounts: accounts.map { Account(id: $0, name: "#\($0)") }, recoveries: recoveries),
+                preferences: Preferences(base_url: "https://a.example.invalid", pinned: pinned)
+            )
+        }
+        let store = AppStore()
+        defer { store.stop() }
+        store.applyViewState(state(revision: 1))
+
+        /// Which parts notify when `next` is applied.
+        func changed(by next: ViewState) -> Set<String> {
+            let seen = OSAllocatedUnfairLock(initialState: Set<String>())
+            func watch(_ name: String, _ read: () -> Void) {
+                withObservationTracking(read) { _ = seen.withLock { $0.insert(name) } }
+            }
+            watch("header") { _ = store.state }
+            watch("revision") { _ = store.snapshotRevision }
+            watch("accounts") { _ = store.accounts }
+            watch("recoveries") { _ = store.recoveries }
+            watch("clock") { _ = store.observedClock.raw }
+            store.applyViewState(next)
+            return seen.withLock { $0 }
+        }
+        #expect(changed(by: state(revision: 2, accounts: [1, 2])) == ["revision", "accounts"])
+        #expect(changed(by: state(revision: 2, accounts: [1, 2], pinned: true)) == ["header"])
+        #expect(changed(by: state(revision: 2, accounts: [1, 2], pinned: true, observed: "2026-12-01T00:00:02Z")) == ["clock"])
+        let recovery = try? JSONDecoder().decode(Recovery.self, from: Data(#"{"id":5,"account_id":1}"#.utf8))
+        #expect(changed(by: state(revision: 3, accounts: [1, 2], recoveries: [recovery].compactMap { $0 }, pinned: true, observed: "2026-12-01T00:00:02Z")) == ["revision", "recoveries"])
+        #expect(store.recoveries.map(\.recordId) == [5])
     }
 
     @Test("ViewState reuses cached Snapshot on snapshot_unchanged and unchanged revision while updating observed_at and invalidating on change")

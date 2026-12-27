@@ -78,7 +78,7 @@ public struct EventsPageView: View {
                             RecoveryHistoryView(
                                 online: store.state.online,
                                 connectionKey: store.connectionKey,
-                                initialItems: store.state.snapshot?.recoveries ?? [],
+                                initialItems: store.recoveries,
                                 active: selectedTab == .recoveries,
                                 accountIds: Set(store.accountById.keys)
                             )
