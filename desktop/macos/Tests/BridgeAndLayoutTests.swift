@@ -797,15 +797,15 @@ struct BridgeAndLayoutTests {
         #expect(store.state.key_quota_fast_read)
         #expect(store.operations.operationLongPoll)
 
-        // Value-equatable pendingCountByAccount stays stable across non-count event updates
+        // pendingLabelByAccount stays put across updates that do not change what a row shows
         store.operations.setOperations([
             Operation(id: "op-a", account_id: 1, account_name: "Codex", action: "test", status: "running"),
         ])
-        #expect(store.operations.pendingCountByAccount == [1: 1])
+        #expect(store.operations.pendingLabelByAccount == [1: "1 项待办"])
         store.operations.setOperations([
             Operation(id: "op-a", account_id: 1, account_name: "Codex", action: "test", status: "checking"),
         ])
-        #expect(store.operations.pendingCountByAccount == [1: 1])
+        #expect(store.operations.pendingLabelByAccount == [1: "1 项待办"])
 
         // Long-poll followOperation sends ?after_event=...&wait_ms=1500 and applies adaptive backoff if a fast (<50ms) reply makes no progress
         let seenPaths = OSAllocatedUnfairLock<[String]>(initialState: [])

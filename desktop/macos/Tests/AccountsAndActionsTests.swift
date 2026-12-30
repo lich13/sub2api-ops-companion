@@ -343,6 +343,7 @@ struct AccountsAndActionsTests {
                 DS.surface
                 UsageCellView(
                     account: account,
+                    parentUsageVersion: "",
                     store: store,
                     nativeUsage: NativeUsageReader(),
                     onOpenKeyQuotaSettings: { _ in }

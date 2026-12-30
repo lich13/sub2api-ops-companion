@@ -1012,7 +1012,7 @@ public struct AccountsPageView: View {
         }
     }
 
-    public struct TableColumnMetrics {
+    public struct TableColumnMetrics: Equatable, Sendable {
         public let selectW: CGFloat = 16
         public let nameW: CGFloat
         public let paramsW: CGFloat = 106
@@ -1045,11 +1045,12 @@ public struct AccountsPageView: View {
     private func accountsTable(rows: [Account]) -> some View {
         let isBound = session.connectionKey == store.connectionKey
         let allSelected = isBound && !rows.isEmpty && rows.allSatisfy { session.selectedIds.contains($0.id) }
-        let pendingCountByAccount = store.operations.pendingCountByAccount
+        let pendingLabelByAccount = store.operations.pendingLabelByAccount
+        let accountById = store.accountById
+        let busyRecoverIds = store.busyRecoverAccountIds
         let metrics = TableColumnMetrics(containerWidth: max(320, viewportWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > viewportWidth + 0.5
         let online = store.state.online
-        let busyRecoverIds = store.busyRecoverAccountIds
         let lastRowId = rows.last?.id
 
         let tableContent = VStack(spacing: 0) {
@@ -1157,8 +1158,9 @@ public struct AccountsPageView: View {
                         ForEach(rows) { account in
                             AccountTableRowView(
                                 account: account,
+                                parentUsageVersion: NativeUsageReader.parentUsageVersion(of: account, in: accountById),
                                 checked: isBound && session.selectedIds.contains(account.id),
-                                pendingCount: pendingCountByAccount[account.id] ?? 0,
+                                pendingLabel: pendingLabelByAccount[account.id],
                                 online: online,
                                 scheduleOn: store.shownSchedulable(account),
                                 scheduleBusy: store.isScheduleBusy(account.id),
@@ -1174,6 +1176,7 @@ public struct AccountsPageView: View {
                                     session.selectedIds.insert(account.id)
                                 }
                             }
+                            .equatable()
                             if account.id != lastRowId {
                                 Rectangle().fill(DS.hairline).frame(height: 1)
                             }
@@ -1270,10 +1273,13 @@ private final class AccountFilterCache {
     }
 }
 
-private struct AccountTableRowView: View {
+/// Everything the row draws comes in as a value and is compared, so a snapshot recomputes only the rows it
+/// changed. Readings of the account's own usage reach `UsageCellView` through its slot instead.
+struct AccountTableRowView: View, Equatable {
     let account: Account
+    let parentUsageVersion: String
     let checked: Bool
-    let pendingCount: Int
+    let pendingLabel: String?
     let online: Bool
     let scheduleOn: Bool
     let scheduleBusy: Bool
@@ -1285,6 +1291,13 @@ private struct AccountTableRowView: View {
     let onToggleSelected: () -> Void
 
     @State private var isHovered: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.account == b.account && a.parentUsageVersion == b.parentUsageVersion && a.checked == b.checked
+            && a.pendingLabel == b.pendingLabel && a.online == b.online && a.scheduleOn == b.scheduleOn
+            && a.scheduleBusy == b.scheduleBusy && a.recoverBusy == b.recoverBusy
+            && a.nameExpanded == b.nameExpanded && a.metrics == b.metrics
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: metrics.gap) {
@@ -1311,9 +1324,7 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
                     .lineLimit(1)
                 DegradationBadgeView(account: account)
-                if pendingCount > 0,
-                   let pendingLabel = AccountsPageView.pendingBadgeLabel(store.operations.pendingByAccount[account.id] ?? [])
-                {
+                if let pendingLabel {
                     Button {
                         store.operations.isOpen = true
                     } label: {
@@ -1337,6 +1348,7 @@ private struct AccountTableRowView: View {
 
             UsageCellView(
                 account: account,
+                parentUsageVersion: parentUsageVersion,
                 store: store,
                 nativeUsage: nativeUsage,
                 onOpenKeyQuotaSettings: { target in
@@ -1473,14 +1485,5 @@ extension AccountsPageView {
         if let code = account.last_error_code, !code.isEmpty { return code }
         if let status = account.last_error_status { return "HTTP \(status)" }
         return "上游错误"
-    }
-
-    /// Mirrors `AccountOperationStatus` in `OperationPanel.tsx`.
-    public nonisolated static func pendingBadgeLabel(_ pending: [Operation]) -> String? {
-        guard !pending.isEmpty else { return nil }
-        let needsConfirmation = pending.contains {
-            $0.status == "needs_confirmation" || $0.repeat_state == "needs_confirmation"
-        }
-        return needsConfirmation ? "操作需确认" : "\(pending.count) 项待办"
     }
 }

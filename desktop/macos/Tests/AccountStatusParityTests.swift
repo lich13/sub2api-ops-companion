@@ -105,10 +105,10 @@ struct AccountStatusParityTests {
             repeat_mode: "quota_cycle",
             repeat_state: "needs_confirmation"
         )
-        #expect(AccountsPageView.pendingBadgeLabel([]) == nil)
-        #expect(AccountsPageView.pendingBadgeLabel([queued, running]) == "2 项待办")
-        #expect(AccountsPageView.pendingBadgeLabel([queued, confirm]) == "操作需确认")
-        #expect(AccountsPageView.pendingBadgeLabel([repeatConfirm]) == "操作需确认")
+        #expect(OperationStore.pendingLabel([]) == nil)
+        #expect(OperationStore.pendingLabel([queued, running]) == "2 项待办")
+        #expect(OperationStore.pendingLabel([queued, confirm]) == "操作需确认")
+        #expect(OperationStore.pendingLabel([repeatConfirm]) == "操作需确认")
     }
 
     @Test("Scheduling parameters accept the server ranges and only explicit verification")
