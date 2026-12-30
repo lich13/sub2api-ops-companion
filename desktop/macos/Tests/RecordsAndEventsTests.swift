@@ -53,16 +53,17 @@ struct RecordsAndEventsTests {
         #expect(RecordColumnSpec.userColumnWidth + 1 + RecordColumnSpec.dataWidth(columns: defaultCols) <= 1124)
     }
 
-    @Test("Records pagination loads the next page 200pt before the footer scrolls into view")
+    @Test("Records pagination loads the next page one viewport before the footer, once the list is scrolled")
     func recordsPaginationLookahead() {
-        #expect(RecordPagination.footerNear(footerMinY: 800, viewportHeight: 600))
-        #expect(!RecordPagination.footerNear(footerMinY: 800.5, viewportHeight: 600))
+        #expect(RecordPagination.footerNear(footerMinY: 1200, viewportHeight: 600))
+        #expect(!RecordPagination.footerNear(footerMinY: 1200.5, viewportHeight: 600))
         #expect(RecordPagination.footerNear(footerMinY: 120, viewportHeight: 600))
 
-        #expect(RecordPagination.autoLoads(footerNear: true, active: true, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: false, active: true, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: true, active: false, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: true, active: true, detailOpen: true))
+        #expect(RecordPagination.autoLoads(footerNear: true, scrolled: true, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: false, scrolled: true, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: false, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: true, active: false, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: true, active: true, detailOpen: true))
     }
 
     @MainActor
@@ -100,6 +101,82 @@ struct RecordsAndEventsTests {
             try await Task.sleep(for: .milliseconds(30))
             #expect(directory.items.map(\.id) == [7] && directory.cursor == nil && !directory.loading)
         }
+    }
+
+    @Test("The line above the records says when they are not the ones asked for")
+    func recordNotices() {
+        #expect(RecordNotice.current(online: true, error: "", previousRows: true) == nil)
+        #expect(RecordNotice.current(online: true, error: "超时", previousRows: false) == RecordNotice(text: "超时", failed: true))
+        #expect(RecordNotice.current(online: true, error: "超时", previousRows: true) == RecordNotice(text: "读取失败，仍显示上次筛选的记录：超时", failed: true))
+        #expect(RecordNotice.current(online: false, error: "超时", previousRows: false) == RecordNotice(text: "连接已断开，显示已读取记录", failed: false))
+        #expect(RecordNotice.current(online: false, error: "", previousRows: true) == RecordNotice(text: "连接已断开，仍显示上次筛选的记录", failed: false))
+    }
+
+    @Test("Replies older than the records shown change nothing, and only a read somebody waits for shows as loading")
+    @MainActor
+    func lateRecordRepliesAreDropped() async {
+        // Heads, deltas and pages wait here, by the order they were asked for.
+        let held = OSAllocatedUnfairLock(initialState: [(path: String, reply: CheckedContinuation<String, Never>)]())
+        let holding = OSAllocatedUnfairLock(initialState: false)
+        func head(_ id: Int, cursor: String = "null") -> String {
+            #"{"items":[{"id":\#(id)}],"next_cursor":\#(cursor),"latest_id":\#(id),"observed_at":"2026-11-20T00:01:00Z"}"#
+        }
+        let first = head(10, cursor: #""more""#)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard holding.withLock({ $0 }) else { return first }
+            return await withCheckedContinuation { reply in held.withLock { $0.append((payload, reply)) } }
+        }
+        let feed = RecordFeedStore()
+        defer { feed.stop(); RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async { #expect(await waitFor { held.withLock { $0.count == count } }) }
+        func answer(_ index: Int, _ body: String) { held.withLock { $0.remove(at: index).reply }.resume(returning: body) }
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { feed.items.map(\.id) == [10] && !feed.loading })
+        holding.withLock { $0 = true }
+
+        // An automatic head shows nowhere; the refresh pressed meanwhile overtakes it.
+        feed.bind(query: "limit=50", active: true)
+        await waiting(1)
+        answer(0, #"{"new_count":1,"latest_id":11}"#)
+        await waiting(1)
+        #expect(!feed.loading && !feed.loadingMore)
+        var refresh = Task { await feed.refresh() }
+        await waiting(2)
+        #expect(feed.loading)
+        answer(1, head(12, cursor: #""more""#))
+        #expect(await refresh.value)
+        #expect(feed.items.map(\.id) == [12] && !feed.loading)
+        answer(0, head(11))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(feed.items.map(\.id) == [12] && feed.latestId == 12 && feed.cursor == "more")
+
+        // A count of what is newer than a head no longer shown.
+        feed.bind(query: "limit=50", active: true)
+        await waiting(1)
+        refresh = Task { await feed.refresh() }
+        await waiting(2)
+        answer(1, head(13, cursor: #""more""#))
+        #expect(await refresh.value)
+        answer(0, #"{"new_count":5,"latest_id":17}"#)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(feed.newCount == 0 && feed.items.map(\.id) == [13] && held.withLock { $0.isEmpty })
+
+        // A refresh works while a page is read, and the page is dropped.
+        let page = Task { await feed.loadMore() }
+        await waiting(1)
+        #expect(feed.loadingMore && !feed.loading)
+        refresh = Task { await feed.refresh() }
+        await waiting(2)
+        #expect(!feed.loadingMore && feed.loading)
+        answer(1, head(14, cursor: #""more""#))
+        #expect(await refresh.value)
+        answer(0, head(9))
+        await page.value
+        #expect(feed.items.map(\.id) == [14] && feed.cursor == "more" && !feed.loadingMore)
+
+        // Another instance leaves nothing to look at.
+        feed.bind(connectionKey: "b", query: "limit=50", active: false)
+        #expect(feed.items.isEmpty && feed.previousItems.isEmpty && !feed.loading)
     }
 
     @Test("New records wait during reading and refresh the head on return to the top")
@@ -210,26 +287,14 @@ struct RecordsAndEventsTests {
         session.account = RecordOption(id: 7, name: "Main")
         session.user = RecordOption(id: 23, name: nil)
         session.apiKey = RecordOption(id: 31, name: nil)
-        session.listOffset = 400
+        session.feed.topRow = 400
         #expect(session.queryString.contains("account_id=7") && session.queryString.contains("user_id=23") && session.queryString.contains("api_key_id=31"))
         let range = session.range
 
         store.applyViewState(state(2, "b"))
-        #expect(session.account == nil && session.user == nil && session.apiKey == nil && session.listOffset == 0)
+        #expect(session.account == nil && session.user == nil && session.apiKey == nil && session.feed.topRow == nil)
         #expect(session.platform == "openai" && session.appliedModel == "gpt" && session.range == range)
         #expect(!session.queryString.contains("_id="))
-    }
-
-    @Test("A record list returns to the row it was left at")
-    func recordListOffsets() throws {
-        let rows = try JSONDecoder().decode([UsageRecord].self, from: Data(#"[{"id":3},{"id":2},{"id":1}]"#.utf8)).map(RecordTableRow.init)
-        func row(_ offset: CGFloat, latency: Bool = false) -> Int? {
-            RecordTableRow.id(at: offset, in: rows, model: false, latency: latency)
-        }
-        #expect(row(0) == nil)
-        #expect(row(38) == 3 && row(38.5) == 2 && row(77) == 1)
-        #expect(row(42, latency: true) == 3 && row(42.5, latency: true) == 2)
-        #expect(row(500) == nil)
     }
 
     @Test("Event feeds page by cursor, merge by their own rule, and empty on a connection switch")

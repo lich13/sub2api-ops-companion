@@ -1,8 +1,8 @@
 import Foundation
 import Observation
 
-/// What the records page keeps while another page is shown: its filters, the records read so far and
-/// how far down they were scrolled. The page itself is rebuilt each time it is entered.
+/// What the records page keeps while another page is shown: its filters and the records read so far.
+/// The page itself is rebuilt each time it is entered.
 @MainActor
 @Observable
 public final class RecordsPageSession {
@@ -15,7 +15,6 @@ public final class RecordsPageSession {
     public var modelInput: String = ""
     public var appliedModel: String = ""
     public var mismatchOnly: Bool = false
-    @ObservationIgnored public var listOffset: CGFloat = 0
 
     public init() {}
 
@@ -24,7 +23,6 @@ public final class RecordsPageSession {
         account = nil
         user = nil
         apiKey = nil
-        listOffset = 0
         feed.reset()
     }
 

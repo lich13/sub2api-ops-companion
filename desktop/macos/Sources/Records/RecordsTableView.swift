@@ -6,53 +6,23 @@ import SwiftUI
 struct RecordsTableView: View, Equatable {
     let store: AppStore
     let columns: [RecordColumnSpec]
-    let scrollReset: Int
     let onScrolled: (Bool) -> Void
     let onFooterNear: (Bool) -> Void
 
-    @State private var scrollOffset = RecordScrollOffsetState()
-    @State private var rightPaneWidth: CGFloat = 980
-    @State private var hoverCoordinator = RowHoverCoordinator()
-    /// Where the list was when the page was left, until it has been scrolled there again.
-    @State private var restoredOffset: CGFloat
-
     private var feed: RecordFeedStore { store.records.feed }
-
-    init(
-        store: AppStore,
-        columns: [RecordColumnSpec],
-        scrollReset: Int,
-        onScrolled: @escaping (Bool) -> Void,
-        onFooterNear: @escaping (Bool) -> Void
-    ) {
-        self.store = store
-        self.columns = columns
-        self.scrollReset = scrollReset
-        self.onScrolled = onScrolled
-        self.onFooterNear = onFooterNear
-        self._restoredOffset = State(initialValue: store.records.listOffset)
-    }
 
     /// The closures only write the page's own state, so they do not count.
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.store === b.store && a.columns == b.columns && a.scrollReset == b.scrollReset
+        a.store === b.store && a.columns == b.columns
     }
 
     var body: some View {
-        let hasModelCol = columns.contains(.model)
-        let hasLatencyCol = columns.contains(.latency)
-        let effectiveDataWidth = max(RecordColumnSpec.dataWidth(columns: columns), rightPaneWidth)
-        let rows = feed.items
-        let lastRowId = rows.last?.id
+        let outdated = !feed.previousItems.isEmpty
+        let rows = outdated ? feed.previousItems : feed.items
 
-        VStack(spacing: 0) {
-            RecordsPinnedHeaderView(
-                hasApiKeyCol: columns.contains(.apiKey),
-                trailingCols: columns.filter { $0 != .apiKey },
-                effectiveDataWidth: effectiveDataWidth,
-                scrollOffset: scrollOffset,
-                onRightPaneWidth: { rightPaneWidth = $0 }
-            )
+        WideTable(minRowWidth: RecordRowLayout.fixedWidth + RecordColumnSpec.dataWidth(columns: columns)) { metrics in
+            let layout = RecordRowLayout(columns: columns, metrics: metrics)
+            RecordsHeaderView(layout: layout)
 
             Rectangle().fill(DS.line).frame(height: 1)
 
@@ -61,87 +31,11 @@ struct RecordsTableView: View, Equatable {
                     icon: feed.error.isEmpty ? "doc.text.magnifyingglass" : "exclamationmark.triangle",
                     message: feed.loading ? "正在读取记录…" : (feed.error.isEmpty ? "暂无记录" : "记录暂不可用")
                 )
+                .centeredInPane(metrics)
                 Spacer(minLength: 0)
             } else {
-                // Vertically scrollable table body keeping left User column sticky & right columns horizontally scrollable
-                GeometryReader { viewport in
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            VStack(spacing: 0) {
-                                HStack(alignment: .top, spacing: 0) {
-                                    LazyVStack(spacing: 0) {
-                                        ForEach(rows) { item in
-                                            RecordUserRowCell(
-                                                row: item.record,
-                                                rowHeight: item.height(model: hasModelCol, latency: hasLatencyCol),
-                                                hoverCoordinator: hoverCoordinator
-                                            ) {
-                                                openDetail(item)
-                                            }
-                                            .equatable()
-
-                                            if item.id != lastRowId {
-                                                Rectangle().fill(DS.hairline).frame(height: 0.5)
-                                            }
-                                        }
-                                    }
-                                    .frame(width: RecordColumnSpec.userColumnWidth)
-
-                                    Rectangle().fill(DS.line).frame(width: 1)
-
-                                    ScrollView(.horizontal) {
-                                        VStack(spacing: 0) {
-                                            GeometryReader { geo in
-                                                DS.clear.preference(
-                                                    key: RecordsHScrollOffsetKey.self,
-                                                    value: max(0, -geo.frame(in: .named("recordsHScroll")).minX)
-                                                )
-                                            }
-                                            .frame(height: 0)
-
-                                            LazyVStack(spacing: 0) {
-                                                ForEach(rows) { item in
-                                                    RecordDataRowCell(
-                                                        item: item,
-                                                        columns: columns,
-                                                        effectiveDataWidth: effectiveDataWidth,
-                                                        hoverCoordinator: hoverCoordinator,
-                                                        onTap: { openDetail(item) }
-                                                    )
-                                                    .equatable()
-
-                                                    if item.id != lastRowId {
-                                                        Rectangle().fill(DS.hairline).frame(height: 0.5)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .coordinateSpace(name: "recordsHScroll")
-                                    .onPreferenceChange(RecordsHScrollOffsetKey.self) { next in
-                                        if abs(next - scrollOffset.x) >= 0.5 {
-                                            scrollOffset.x = next
-                                        }
-                                    }
-                                }
-
-                                RecordsFooterView(feed: feed, viewportHeight: viewport.size.height)
-                            }
-                            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("recordsVScroll")).minY < -8 } action: { onScrolled($0) }
-                            .onGeometryChange(for: CGFloat.self) { -$0.frame(in: .named("recordsVScroll")).minY } action: { offset in
-                                if restoredOffset == 0 { store.records.listOffset = offset }
-                            }
-                        }
-                        .coordinateSpace(name: "recordsVScroll")
-                        .id(scrollReset)
-                        .onAppear {
-                            let row = RecordTableRow.id(at: restoredOffset, in: rows, model: hasModelCol, latency: hasLatencyCol)
-                            restoredOffset = 0
-                            if let row { proxy.scrollTo(row, anchor: .topLeading) }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                RecordsListView(store: store, rows: rows, outdated: outdated, layout: layout, onScrolled: onScrolled)
+                    .id(feed.listRevision)
             }
         }
         .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
@@ -149,21 +43,105 @@ struct RecordsTableView: View, Equatable {
         // by the empty state.
         .onPreferenceChange(RecordsFooterNearKey.self) { onFooterNear($0) }
     }
+}
 
-    private func openDetail(_ item: RecordTableRow) {
-        store.openRecordDetail(id: item.id, seed: item.record)
+/// What every row of the table is laid out by.
+private struct RecordRowLayout: Equatable {
+    /// The user column and the line after it.
+    static let fixedWidth = RecordColumnSpec.userColumnWidth + 1
+
+    let columns: [RecordColumnSpec]
+    let metrics: WideTableMetrics
+
+    var dataWidth: CGFloat { metrics.rowWidth - Self.fixedWidth }
+}
+
+private struct RecordsListView: View {
+    let store: AppStore
+    let rows: [RecordTableRow]
+    /// The rows are those of an earlier query, faded and out of reach until the current one answers.
+    let outdated: Bool
+    let layout: RecordRowLayout
+    let onScrolled: (Bool) -> Void
+
+    /// Where the list was when it was left, until it has been scrolled there again.
+    @State private var leftAt: Int?
+
+    init(
+        store: AppStore,
+        rows: [RecordTableRow],
+        outdated: Bool,
+        layout: RecordRowLayout,
+        onScrolled: @escaping (Bool) -> Void
+    ) {
+        self.store = store
+        self.rows = rows
+        self.outdated = outdated
+        self.layout = layout
+        self.onScrolled = onScrolled
+        let topRow = store.records.feed.topRow
+        self._leftAt = State(initialValue: topRow == rows.first?.id ? nil : topRow)
+    }
+
+    var body: some View {
+        let lastRowId = rows.last?.id
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                WideTableRows(metrics: layout.metrics) {
+                    VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows) { item in
+                                RecordRowView(
+                                    item: item,
+                                    layout: layout,
+                                    last: item.id == lastRowId,
+                                    onTap: { store.openRecordDetail(id: item.id, seed: item.record) },
+                                    onTop: { rowReachedTop(item.id, proxy) }
+                                )
+                                .equatable()
+                            }
+                        }
+                        .opacity(outdated ? 0.45 : 1)
+                        .allowsHitTesting(!outdated)
+
+                        if !outdated {
+                            RecordsFooterView(
+                                feed: store.records.feed,
+                                metrics: layout.metrics,
+                                viewportHeight: viewport.size.height
+                            )
+                        }
+                    }
+                    .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView(axis: .vertical)).minY < -8 } action: { onScrolled($0) }
+                }
+                .onAppear {
+                    if let leftAt { proxy.scrollTo(leftAt, anchor: .top) }
+                }
+            }
+        }
+    }
+
+    /// The layout passes of a list that has just appeared can undo its first scroll, so it is repeated
+    /// until the first row has made way.
+    private func rowReachedTop(_ id: Int, _ proxy: ScrollViewProxy) {
+        if let leftAt, id == rows.first?.id {
+            proxy.scrollTo(leftAt, anchor: .top)
+            return
+        }
+        if leftAt != nil { leftAt = nil }
+        store.records.feed.topRow = id
     }
 }
 
 /// The paging row under the list, apart from it because it follows the loading state.
 private struct RecordsFooterView: View {
     let feed: RecordFeedStore
+    let metrics: WideTableMetrics
     let viewportHeight: CGFloat
 
     var body: some View {
         Rectangle().fill(DS.line).frame(height: 1)
         HStack(spacing: 8) {
-            Spacer()
             if !feed.pageError.isEmpty {
                 Text(feed.pageError)
                     .font(DS.fontCompact)
@@ -172,28 +150,32 @@ private struct RecordsFooterView: View {
                     Task { await feed.loadMore(retry: true) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+            } else if feed.loading || feed.loadingMore {
+                Text("正在读取…")
+                    .font(DS.fontResetTime)
+                    .foregroundStyle(DS.muted)
             } else if feed.cursor != nil {
-                if feed.loading {
-                    Text("正在读取…")
-                        .font(DS.fontResetTime)
-                        .foregroundStyle(DS.muted)
+                // For a window too tall to scroll its first page.
+                Button("加载更多") {
+                    Task { await feed.loadMore() }
                 }
-            } else if !feed.loading {
+                .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
+            } else {
                 Text("已全部加载")
                     .font(DS.fontResetTime)
                     .foregroundStyle(DS.muted)
             }
-            Spacer()
         }
+        .frame(maxWidth: .infinity, minHeight: DS.controlHeightCompact)
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(minHeight: 28)
+        .padding(.vertical, 6)
+        .centeredInPane(metrics)
         .background(
             GeometryReader { geo in
                 DS.clear.preference(
                     key: RecordsFooterNearKey.self,
                     value: RecordPagination.footerNear(
-                        footerMinY: geo.frame(in: .named("recordsVScroll")).minY,
+                        footerMinY: geo.frame(in: .scrollView(axis: .vertical)).minY,
                         viewportHeight: viewportHeight
                     )
                 )
@@ -202,56 +184,38 @@ private struct RecordsFooterView: View {
     }
 }
 
-@MainActor
-@Observable
-private final class RecordScrollOffsetState {
-    var x: CGFloat = 0
-}
-
-private struct RecordsPinnedHeaderView: View {
-    let hasApiKeyCol: Bool
-    let trailingCols: [RecordColumnSpec]
-    let effectiveDataWidth: CGFloat
-    let scrollOffset: RecordScrollOffsetState
-    let onRightPaneWidth: @MainActor (CGFloat) -> Void
+private struct RecordsHeaderView: View {
+    let layout: RecordRowLayout
 
     var body: some View {
-        let userColWidth = RecordColumnSpec.userColumnWidth
-        let headerHeight = DS.tableHeaderHeight
         HStack(spacing: 0) {
-            Text("用户")
-                .font(DS.fontTableHeader)
-                .foregroundStyle(DS.muted)
-                .padding(.horizontal, RecordColumnSpec.userCellPadding)
-                .frame(width: userColWidth, height: headerHeight, alignment: .leading)
+            HStack(spacing: 0) {
+                Text("用户")
+                    .font(DS.fontTableHeader)
+                    .foregroundStyle(DS.muted)
+                    .padding(.horizontal, RecordColumnSpec.userCellPadding)
+                    .frame(width: RecordColumnSpec.userColumnWidth, height: DS.tableHeaderHeight, alignment: .leading)
+                    .background(DS.surfaceSubtle)
+                Rectangle().fill(DS.line).frame(width: 1, height: DS.tableHeaderHeight)
+            }
+            .heldAtPaneEdge(layout.metrics)
 
-            Rectangle().fill(DS.line).frame(width: 1, height: headerHeight)
-
-            DS.clear
-                .frame(maxWidth: .infinity, minHeight: headerHeight, maxHeight: headerHeight)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onRightPaneWidth($0) }
-                .overlay(alignment: .leading) {
-                    HStack(spacing: RecordColumnSpec.columnSpacing) {
-                        if hasApiKeyCol {
-                            headerCell("API 密钥", width: RecordColumnSpec.apiKey.width)
-                        }
-                        headerCell("时间", width: RecordColumnSpec.timeColumnWidth)
-                        ForEach(trailingCols, id: \.rawValue) { col in
-                            headerCell(
-                                col.label,
-                                width: col.width,
-                                trailing: col == .cost || col == .tokens || col == .latency
-                            )
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, RecordColumnSpec.cellPadding)
-                    .frame(width: effectiveDataWidth, height: headerHeight, alignment: .leading)
-                    .offset(x: -scrollOffset.x)
+            HStack(spacing: RecordColumnSpec.columnSpacing) {
+                if layout.columns.contains(.apiKey) {
+                    headerCell("API 密钥", width: RecordColumnSpec.apiKey.width)
                 }
-                .clipped()
+                headerCell("时间", width: RecordColumnSpec.timeColumnWidth)
+                ForEach(layout.columns.filter { $0 != .apiKey }, id: \.rawValue) { col in
+                    headerCell(
+                        col.label,
+                        width: col.width,
+                        trailing: col == .cost || col == .tokens || col == .latency
+                    )
+                }
+            }
+            .padding(.horizontal, RecordColumnSpec.cellPadding)
         }
-        .frame(height: headerHeight)
+        .frame(width: layout.metrics.tableWidth, height: DS.tableHeaderHeight, alignment: .leading)
         .background(DS.surfaceSubtle)
     }
 
@@ -267,13 +231,6 @@ private struct RecordsFooterNearKey: PreferenceKey {
     static let defaultValue: Bool = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) {
         value = value || nextValue()
-    }
-}
-
-private struct RecordsHScrollOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
 
@@ -324,22 +281,51 @@ struct RecordTypeBadges: View {
     }
 }
 
-/// Equal for equal values: `onTap` only opens this row's detail.
-private struct RecordUserRowCell: View, Equatable {
-    let row: UsageRecord
-    let rowHeight: CGFloat
-    let hoverCoordinator: RowHoverCoordinator
+/// Equal for equal values: the closures only name this row.
+private struct RecordRowView: View, Equatable {
+    let item: RecordTableRow
+    let layout: RecordRowLayout
+    let last: Bool
     let onTap: () -> Void
+    /// Called when the row becomes the one at the top of the pane.
+    let onTop: () -> Void
 
     @State private var isHovered: Bool = false
-    @State private var listenerToken: UUID?
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.row == b.row && a.rowHeight == b.rowHeight
+        a.item == b.item && a.layout == b.layout && a.last == b.last
     }
 
     var body: some View {
-        Button(action: onTap) {
+        let height = item.height(model: layout.columns.contains(.model), latency: layout.columns.contains(.latency))
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    userCell(height: height)
+                    Rectangle().fill(DS.line).frame(width: 1)
+                }
+                .heldAtPaneEdge(layout.metrics)
+                dataCells(height: height)
+            }
+            .frame(height: height)
+            .onHover { isHovered = $0 }
+
+            if !last {
+                Rectangle().fill(DS.hairline).frame(height: 0.5)
+            }
+        }
+        // One point down, where a row scrolled to the top still is after rounding.
+        .onGeometryChange(for: Bool.self) { geometry in
+            let frame = geometry.frame(in: .scrollView(axis: .vertical))
+            return frame.minY <= 1 && frame.maxY > 1
+        } action: { atTop in
+            if atTop { onTop() }
+        }
+    }
+
+    private func userCell(height: CGFloat) -> some View {
+        let row = item.record
+        return Button(action: onTap) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.user_name ?? row.user_email ?? "#\(row.user_id)")
                     .font(DS.fontCompactSemibold)
@@ -351,43 +337,17 @@ private struct RecordUserRowCell: View, Equatable {
                     .foregroundStyle(DS.muted)
             }
             .padding(.horizontal, RecordColumnSpec.userCellPadding)
-            .frame(width: RecordColumnSpec.userColumnWidth, height: rowHeight, alignment: .leading)
+            .frame(width: RecordColumnSpec.userColumnWidth, height: height, alignment: .leading)
             .background(isHovered ? DS.rowHover : DS.surface)
             .contentShape(Rectangle())
         }
         .buttonStyle(.linearPlain)
         .help("\(row.user_name ?? row.user_email ?? "用户") #\(row.user_id)")
-        .onAppear {
-            listenerToken = hoverCoordinator.register(rowId: row.id) { isHovered = $0 }
-        }
-        .onDisappear {
-            hoverCoordinator.unregister(rowId: row.id, token: listenerToken)
-            listenerToken = nil
-        }
-        .onHover { hov in
-            hoverCoordinator.setHover(rowId: row.id, hovering: hov)
-        }
-    }
-}
-
-/// Equal for equal values: `onTap` only opens this row's detail.
-private struct RecordDataRowCell: View, Equatable {
-    let item: RecordTableRow
-    let columns: [RecordColumnSpec]
-    let effectiveDataWidth: CGFloat
-    let hoverCoordinator: RowHoverCoordinator
-    let onTap: () -> Void
-
-    @State private var isHovered: Bool = false
-    @State private var listenerToken: UUID?
-
-    nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.item == b.item && a.columns == b.columns && a.effectiveDataWidth == b.effectiveDataWidth
     }
 
-    var body: some View {
+    private func dataCells(height: CGFloat) -> some View {
         HStack(spacing: RecordColumnSpec.columnSpacing) {
-            if columns.contains(.apiKey) {
+            if layout.columns.contains(.apiKey) {
                 cellView(.apiKey)
             }
             Text(BeijingTime.fullTime(item.record.created_at))
@@ -396,29 +356,14 @@ private struct RecordDataRowCell: View, Equatable {
                 .lineLimit(1)
                 .foregroundStyle(DS.muted)
                 .frame(width: RecordColumnSpec.timeColumnWidth, alignment: .leading)
-            ForEach(columns.filter { $0 != .apiKey }, id: \.rawValue) { col in
+            ForEach(layout.columns.filter { $0 != .apiKey }, id: \.rawValue) { col in
                 cellView(col)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, RecordColumnSpec.cellPadding)
-        .frame(
-            width: effectiveDataWidth,
-            height: item.height(model: columns.contains(.model), latency: columns.contains(.latency)),
-            alignment: .leading
-        )
+        .frame(width: layout.dataWidth, height: height, alignment: .leading)
         .background(isHovered ? DS.rowHover : DS.surface)
         .contentShape(Rectangle())
-        .onAppear {
-            listenerToken = hoverCoordinator.register(rowId: item.id) { isHovered = $0 }
-        }
-        .onDisappear {
-            hoverCoordinator.unregister(rowId: item.id, token: listenerToken)
-            listenerToken = nil
-        }
-        .onHover { hov in
-            hoverCoordinator.setHover(rowId: item.id, hovering: hov)
-        }
         .onTapGesture(perform: onTap)
     }
 

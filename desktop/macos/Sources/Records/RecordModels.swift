@@ -232,18 +232,36 @@ extension RecordColumnId {
     }
 }
 
-/// Scroll-to-load rule of the records table, matching the 200px root margin the web
-/// front end gives its pagination observer.
+/// Scroll-to-load rule of the records table: the next page is read while the rows left are still one
+/// viewport away, so that scrolling on rarely has to wait for it.
 public enum RecordPagination {
-    public static let lookahead: CGFloat = 200
-
     /// `footerMinY` is the top of the pagination row measured from the top of the viewport.
     public static func footerNear(footerMinY: CGFloat, viewportHeight: CGFloat) -> Bool {
-        footerMinY <= viewportHeight + lookahead
+        footerMinY <= viewportHeight * 2
     }
 
-    public static func autoLoads(footerNear: Bool, active: Bool, detailOpen: Bool) -> Bool {
-        footerNear && active && !detailOpen
+    /// Only once the list has been scrolled down: in a tall window the footer is near from the start,
+    /// and a second page would end the automatic refreshes nobody has scrolled away from.
+    public static func autoLoads(footerNear: Bool, scrolled: Bool, active: Bool, detailOpen: Bool) -> Bool {
+        footerNear && scrolled && active && !detailOpen
+    }
+}
+
+/// The line above the records table that says why its rows may not be the ones asked for.
+public struct RecordNotice: Sendable, Equatable {
+    public let text: String
+    public let failed: Bool
+
+    /// `previousRows`: the table still shows what an earlier filter found.
+    public static func current(online: Bool, error: String, previousRows: Bool) -> RecordNotice? {
+        if !online {
+            return RecordNotice(
+                text: previousRows ? "连接已断开，仍显示上次筛选的记录" : "连接已断开，显示已读取记录",
+                failed: false
+            )
+        }
+        guard !error.isEmpty else { return nil }
+        return RecordNotice(text: previousRows ? "读取失败，仍显示上次筛选的记录：\(error)" : error, failed: true)
     }
 }
 

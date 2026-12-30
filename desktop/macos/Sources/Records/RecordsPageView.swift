@@ -6,7 +6,6 @@ public struct RecordsPageView: View {
     @State private var scrolled = false
     @State private var openFilters = Set<String>()
     @State private var datePending = false
-    @State private var scrollReset = 0
     @State private var footerNear: Bool = false
 
     public init(store: AppStore) {
@@ -27,7 +26,7 @@ public struct RecordsPageView: View {
     }
 
     private var autoLoadKey: String {
-        "\(footerNear):\(active):\(overlayOpen):\(feed.loading):\(feed.cursor ?? ""):\(feed.items.count)"
+        "\(footerNear):\(scrolled):\(active):\(overlayOpen):\(feed.loading):\(feed.loadingMore):\(feed.cursor ?? ""):\(feed.items.count)"
     }
 
     private var shownColumns: [RecordColumnSpec] {
@@ -43,29 +42,9 @@ public struct RecordsPageView: View {
             filterToolbar
             summaryAndActionsBar
 
-            if !feed.error.isEmpty {
-                HStack(spacing: 8) {
-                    Text(feed.error)
-                        .font(DS.fontCompact)
-                        .foregroundStyle(DS.bad)
-                    Button("重试") {
-                        Task { await refreshRecords() }
-                    }
-                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                    .disabled(!active || feed.loading)
-                }
-            }
-
-            if !store.state.online {
-                Text("连接已断开，显示已读取记录")
-                    .font(DS.fontCompact)
-                    .foregroundStyle(DS.warn)
-            }
-
             RecordsTableView(
                 store: store,
                 columns: shownColumns,
-                scrollReset: scrollReset,
                 onScrolled: { scrolled = $0 },
                 onFooterNear: { footerNear = $0 }
             )
@@ -95,11 +74,7 @@ public struct RecordsPageView: View {
                 session.account = kept
             }
         }
-        .onChange(of: "\(store.connectionKey):\(session.queryString)") {
-            scrolled = false
-            session.listOffset = 0
-            scrollReset += 1
-        }
+        .onChange(of: feed.listRevision) { scrolled = false }
         .task(id: "\(active):\(session.range.preset?.rawValue ?? "")") {
             guard active, session.range.preset != nil else { return }
             while !Task.isCancelled {
@@ -116,7 +91,10 @@ public struct RecordsPageView: View {
         // ignores calls without a cursor, while loading, or after a page error.
         .onChange(of: autoLoadKey, initial: true) {
             guard RecordPagination.autoLoads(
-                footerNear: footerNear, active: active, detailOpen: overlayOpen || LinearMenuTracking.isTracking
+                footerNear: footerNear,
+                scrolled: scrolled,
+                active: active,
+                detailOpen: overlayOpen || LinearMenuTracking.isTracking
             ) else { return }
             Task { await feed.loadMore() }
         }
@@ -207,10 +185,35 @@ public struct RecordsPageView: View {
         if datePending, let preset = session.range.preset {
             datePending = false
             session.range = BeijingDateLogic.presetRange(preset)
-        } else if await feed.refresh() {
-            scrolled = false
-            scrollReset += 1
+        } else {
+            await feed.refresh()
         }
+    }
+
+    /// Between the total and the actions, so that it comes and goes without moving the table.
+    private var noticeSlot: some View {
+        HStack(spacing: 8) {
+            if let notice = RecordNotice.current(
+                online: store.state.online, error: feed.error, previousRows: !feed.previousItems.isEmpty
+            ) {
+                Text(notice.text)
+                    .font(DS.fontCompact)
+                    .foregroundStyle(notice.failed ? DS.bad : DS.warn)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(notice.text)
+                if notice.failed {
+                    Button("重试") {
+                        Task { await refreshRecords() }
+                    }
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .fixedSize()
+                    .disabled(!active || feed.loading)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .layoutPriority(-1)
     }
 
     private var summaryAndActionsBar: some View {
@@ -235,7 +238,7 @@ public struct RecordsPageView: View {
                 }
             }
 
-            Spacer()
+            noticeSlot
 
             if !feed.items.isEmpty {
                 Text("\(feed.items.count) 条")
@@ -290,6 +293,7 @@ public struct RecordsPageView: View {
                 }
             )
         }
+        .frame(height: DS.controlHeightCompact)
     }
 
 }
