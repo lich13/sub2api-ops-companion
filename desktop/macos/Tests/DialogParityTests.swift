@@ -778,6 +778,104 @@ struct DialogParityTests {
         await gate.release(1, running.replacingOccurrences(of: "running", with: "cancelled"))
     }
 
+    // MARK: - Keepalive
+
+    static func keepalive(_ enabled: Bool, _ version: String) -> String {
+        #"{"account_id":7,"enabled":\#(enabled),"version":"\#(version)","status":"\#(enabled ? "waiting" : "disabled")","reason":"","paused_reason":"","generation":1,"restore_count":0,"budget_used":0}"#
+    }
+
+    @Test("The keepalive switch follows the server until it is changed, then keeps the version it started from")
+    func keepaliveDraftFollowsUntouched() throws {
+        func reply(_ enabled: Bool, _ version: String) throws -> AccountKeepalive {
+            try JSONDecoder().decode(AccountKeepalive.self, from: Data(Self.keepalive(enabled, version).utf8))
+        }
+        var draft = KeepaliveDraft()
+        #expect(!draft.isDirty && draft.version == nil)
+        draft.follow(try reply(false, "v1"))
+        draft.follow(try reply(true, "v2"))
+        #expect(draft.enabled && draft.version == "v2" && !draft.isDirty)
+        draft.enabled = false
+        draft.follow(try reply(true, "v3"))
+        #expect(!draft.enabled && draft.version == "v2" && draft.isDirty, "a change made elsewhere has to come back as a conflict")
+        draft.follow(try reply(false, "v4"))
+        #expect(!draft.enabled && draft.version == "v4" && !draft.isDirty, "nothing is left to save")
+    }
+
+    @Test("An unsaved keepalive switch survives lost connections and failed reads, and late replies are dropped")
+    @MainActor
+    func keepaliveDraftSurvivesReconnects() async throws {
+        let gate = SettlementReplyGate()
+        let saves = OSAllocatedUnfairLock<[JSONValue?]>(initialState: [])
+        RustBridge.shared.setMockHandler { _, payload in
+            let (method, path) = Self.request(payload)
+            guard path == "/accounts/7/keepalive" else { return "null" }
+            if method == "PUT" {
+                let body = (try? JSONDecoder().decode([String: JSONValue].self, from: Data(payload.utf8)))?["body"]
+                saves.withLock { $0.append(body) }
+                throw RustBridgeError(failure: BridgeFailure(code: "conflict", status: 409, message: "保活设置已变化", request_id: nil))
+            }
+            return try await gate.reply()
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let account = Account(id: 7, name: "A")
+        let store = AppStore()
+        defer { store.stop() }
+        func apply(online: Bool) {
+            store.applyViewState(ViewState(
+                connection_revision: 1, snapshot_revision: 1, connected: true, online: online,
+                snapshot: Snapshot(observed_at: "", accounts: [account]),
+                preferences: Preferences(base_url: "https://a.example.invalid")
+            ))
+        }
+        func reads(_ count: Int) async -> Bool { await SettlementCycleTestKit.eventually { await gate.waiting == count } }
+        func save() async -> JSONValue? {
+            // The reply a test released has to be on screen before the button is free.
+            try? await Task.sleep(for: .milliseconds(60))
+            let before = saves.withLock { $0.count }
+            await stage.pressLastButton()
+            _ = await Self.waitUntil { saves.withLock { $0.count } == before + 1 }
+            return saves.withLock { $0.last ?? nil }
+        }
+        apply(online: true)
+        let stage = DialogStage(KeepaliveSheet(account: account, store: store, onClose: {}), width: 480)
+        defer { stage.close() }
+
+        // The first read is overtaken by the one after a short disconnection.
+        #expect(await reads(1))
+        apply(online: false)
+        try await Task.sleep(for: .milliseconds(60))
+        apply(online: true)
+        #expect(await reads(2))
+        await gate.release(1, Self.keepalive(false, "v2"))
+        try await Task.sleep(for: .milliseconds(60))
+        await gate.release(0, Self.keepalive(true, "v1"))
+        #expect(await save() == .object(["enabled": .bool(false), "expected_version": .string("v2")]))
+
+        // The switch is on the first row below the header.
+        await stage.press(CGPoint(x: 480 - 20 - 12 - 16, y: 112))
+        for round in 0..<2 {
+            apply(online: false)
+            try await Task.sleep(for: .milliseconds(60))
+            apply(online: true)
+            #expect(await reads(3 + round * 2))
+            await gate.fail(2 + round * 2, RustBridgeError("读取失败"))
+            try await Task.sleep(for: .milliseconds(60))
+            #expect(await save() == .object(["enabled": .bool(true), "expected_version": .string("v2")]))
+            apply(online: false)
+            try await Task.sleep(for: .milliseconds(60))
+            apply(online: true)
+            #expect(await reads(4 + round * 2))
+            await gate.release(3 + round * 2, Self.keepalive(false, "v3"))
+            #expect(await save() == .object(["enabled": .bool(true), "expected_version": .string("v2")]))
+        }
+
+        // Reading again on purpose gives the change up and starts from the new version.
+        await stage.press(fromLeft: 60, fromBottom: 14 + DS.controlHeight / 2)
+        #expect(await reads(7))
+        await gate.release(6, Self.keepalive(false, "v3"))
+        #expect(await save() == .object(["enabled": .bool(false), "expected_version": .string("v3")]))
+    }
+
     @Test("No more groups are sampled at once than there are")
     func modelTestConcurrencyIsLimitedByGroups() {
         #expect(ModelTestSheet.effectiveConcurrency(3, sampleCount: 1) == 1)
