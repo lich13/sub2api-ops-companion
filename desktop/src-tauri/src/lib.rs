@@ -24,8 +24,8 @@ mod fixture;
 #[cfg(any(mobile, test))]
 mod updater;
 use api_http::{
-    http_detailed, http_detailed_raw, http_snapshot, HttpFailure, RequestSpec, SnapshotFetch,
-    SnapshotLimits,
+    http_detailed, http_detailed_raw, http_snapshot, HttpFailure, ReadLimits, RequestSpec,
+    SnapshotFetch, SnapshotLimits,
 };
 
 pub(crate) const RELEASES: &str = "https://github.com/lich13/sub2api-ops-companion/releases";
@@ -171,9 +171,11 @@ struct Attempt {
 }
 
 struct Runtime {
-    client: std::sync::Mutex<reqwest::Client>,
+    /// Numbered, so that a failure can name the one it happened on.
+    client: std::sync::Mutex<(u64, reqwest::Client)>,
     new_client: fn() -> reqwest::Result<reqwest::Client>,
     snapshot_limits: SnapshotLimits,
+    read_limits: ReadLimits,
     view: Mutex<ViewState>,
     key: Mutex<Option<String>>,
     snapshot_etag: Mutex<Option<String>>,
@@ -193,17 +195,21 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn client(&self) -> reqwest::Client {
+    fn client(&self) -> (u64, reqwest::Client) {
         self.client
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    /// Requests in flight stay on the client they started with.
-    fn renew_client(&self) {
-        if let Ok(next) = (self.new_client)() {
-            *self.client.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    /// Replaces the client that a request broke off on, unless another failure
+    /// already has. Requests in flight stay on the client they started with.
+    fn renew_client(&self, used: u64) {
+        let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
+        if client.0 == used {
+            if let Ok(next) = (self.new_client)() {
+                *client = (used + 1, next);
+            }
         }
     }
 
@@ -662,7 +668,7 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
     let Some(key) = key.filter(|_| !base.is_empty()) else {
         return;
     };
-    let client = state.client();
+    let (used, client) = state.client();
     let log_path = state.path.with_file_name("network-diagnostics.log");
     let snapshot = active_read(
         state,
@@ -748,7 +754,7 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             if error.interrupted() {
                 // PING takes longer to give up a dead HTTP/2 connection than the
                 // next read is away, and that read must not end up on it again.
-                state.renew_client();
+                state.renew_client(used);
             }
             apply_failure(&mut view, error);
             if !view.online || capabilities_changed {
@@ -863,7 +869,7 @@ async fn connect_with(
     store: Option<impl std::future::Future<Output = Result<(), String>>>,
     publish: impl FnOnce(&mut ViewState),
 ) -> Result<(), HttpFailure> {
-    let client = state.client();
+    let (_, client) = state.client();
     let log_path = state.path.with_file_name("network-diagnostics.log");
     let (capabilities, snapshot) = tokio::join!(
         active_read(
@@ -1068,6 +1074,45 @@ async fn api_request(
     .map(tauri::ipc::Response::new)
 }
 
+/// The reply as JSON text. A plain read that breaks off before the server gave a
+/// status is sent once more, on a new connection, and both tries share one
+/// budget. A write never is. Whatever cancels this ends both tries.
+async fn send_request(
+    state: &Runtime,
+    generation: u64,
+    base: &str,
+    key: &str,
+    mut spec: RequestSpec<'_>,
+    log: &Path,
+) -> Result<String, HttpFailure> {
+    let started = std::time::Instant::now();
+    let mut repeatable = api_http::repeatable(spec.method, spec.path);
+    if repeatable {
+        spec.headers = Some(state.read_limits.first);
+        spec.total = Some(state.read_limits.total);
+    }
+    loop {
+        let (used, client) = state.client();
+        let result = http_detailed_raw(&client, base, key, spec, log).await;
+        let Err(error) = &result else {
+            return result;
+        };
+        if error.interrupted() {
+            state.renew_client(used);
+        }
+        if !repeatable
+            || !error.unanswered()
+            || generation != state.generation.load(Ordering::SeqCst)
+            || !state.foreground.load(Ordering::SeqCst)
+        {
+            return result;
+        }
+        repeatable = false;
+        spec.headers = None;
+        spec.total = Some(state.read_limits.total.saturating_sub(started.elapsed()));
+    }
+}
+
 /// `connection_revision` names the connection on the screen the request comes
 /// from. The reply is JSON text.
 async fn api_request_with(
@@ -1117,16 +1162,15 @@ async fn api_request_with(
             .ok_or_else(|| HttpFailure::new("missing_credentials", "尚未连接"))?;
         (view.preferences.base_url.clone(), key, generation)
     };
-    let client = state.client();
     let log = state.path.with_file_name("network-diagnostics.log");
     let spec = RequestSpec {
         method: &method,
         path: &path,
-        body,
+        body: body.as_ref(),
         idempotency_key: idempotency_key.as_deref(),
         ..Default::default()
     };
-    let request = http_detailed_raw(&client, &base, &key, spec, &log);
+    let request = send_request(state, generation, &base, &key, spec, &log);
     #[cfg(target_os = "macos")]
     let result = if record_read {
         state.record_activity.read(request).await
@@ -1263,6 +1307,7 @@ async fn check_updates(
     let releases = active_read(&state, async {
         let response = state
             .client()
+            .1
             .get("https://api.github.com/repos/lich13/sub2api-ops-companion/releases?per_page=20")
             .header("User-Agent", "Sub2Ops")
             .send()
@@ -1478,9 +1523,10 @@ pub fn run() {
         #[cfg(not(target_os = "macos"))]
         let initial_active = true;
         let state = Arc::new(Runtime {
-            client: std::sync::Mutex::new(api_http::build_client()?),
+            client: std::sync::Mutex::new((0, api_http::build_client()?)),
             new_client: api_http::build_client,
             snapshot_limits: api_http::SNAPSHOT_LIMITS,
+            read_limits: api_http::READ_LIMITS,
             foreground: AtomicBool::new(true),
             read_epoch: watch::channel(0).0,
             #[cfg(target_os = "macos")]
@@ -1617,9 +1663,10 @@ mod tests {
     use super::*;
     fn runtime() -> Runtime {
         Runtime {
-            client: reqwest::Client::new().into(),
+            client: (0, reqwest::Client::new()).into(),
             new_client: || reqwest::Client::builder().no_proxy().build(),
             snapshot_limits: api_http::SNAPSHOT_LIMITS,
+            read_limits: api_http::READ_LIMITS,
             view: Mutex::new(ViewState::default()),
             key: Mutex::new(None),
             snapshot_etag: Mutex::new(None),
@@ -2237,7 +2284,7 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let mut state = runtime();
-        state.renew_client();
+        state.renew_client(0);
         state.path = dir.path().join("preferences.json");
         *state.key.lock().await = Some("fixture-admin-key".into());
         {
@@ -2403,20 +2450,186 @@ mod tests {
         Ok(())
     }
 
+    fn http2_client(ping_timeout: Duration) -> reqwest::Result<reqwest::Client> {
+        api_http::client_builder(Duration::from_millis(50), ping_timeout)
+            .no_proxy()
+            .http2_prior_knowledge()
+            .build()
+    }
+
+    /// PING gives a dead connection up well after the next read, as in real life.
+    fn patient_client() -> reqwest::Result<reqwest::Client> {
+        http2_client(Duration::from_secs(20))
+    }
+
+    /// PING ends what waits on a dead connection long before its own timeout.
+    fn eager_client() -> reqwest::Result<reqwest::Client> {
+        http2_client(Duration::from_millis(100))
+    }
+
+    /// Connected to an instance that treats requests as scripted. Its client is
+    /// number 1, and a read without a status is given up after 200 ms.
+    async fn scripted_runtime(
+        dir: &tempfile::TempDir,
+        script: &'static [&'static [fixture::Reply]],
+        new_client: fn() -> reqwest::Result<reqwest::Client>,
+    ) -> (Runtime, fixture::Requests) {
+        let (base, requests) = fixture::http2(script).await;
+        let mut state = connected_runtime(dir, &base).await;
+        state.new_client = new_client;
+        state.renew_client(0);
+        state.snapshot_limits.headers = Duration::from_millis(500);
+        state.read_limits.first = Duration::from_millis(200);
+        (state, requests)
+    }
+
+    async fn sent(requests: &fixture::Requests, count: usize) {
+        while requests.lock().unwrap().len() < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn call(state: &Runtime, method: &str, path: &str) -> Result<String, HttpFailure> {
+        api_request_with(state, method.into(), path.into(), None, None, None).await
+    }
+
+    fn logged_failures(state: &Runtime) -> usize {
+        std::fs::read_to_string(state.path.with_file_name("network-diagnostics.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_read_without_a_status_is_sent_once_more_on_a_new_connection() {
+        use fixture::Reply::{Dead, Full};
+        let dir = tempfile::tempdir().unwrap();
+        let (state, requests) = scripted_runtime(&dir, &[&[Dead], &[Full]], patient_client).await;
+        call(&state, "GET", "/settlement/overview").await.unwrap();
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["0 /settlement/overview", "1 /settlement/overview"]
+        );
+        assert_eq!(logged_failures(&state), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let script: &[&[_]] = &[&[Dead], &[Dead], &[Full]];
+        let (mut state, requests) = scripted_runtime(&dir, script, patient_client).await;
+        state.read_limits.total = Duration::from_millis(400);
+        let started = std::time::Instant::now();
+        let error = call(&state, "GET", "/config").await.unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(error.code, "network_timeout");
+        assert_eq!(*requests.lock().unwrap(), ["0 /config", "1 /config"]);
+        assert_eq!(logged_failures(&state), 2);
+        // The second failure has made way for the next read as well.
+        state.read_limits = api_http::READ_LIMITS;
+        call(&state, "GET", "/settlement/overview").await.unwrap();
+        assert_eq!(state.client().0, 3);
+    }
+
+    #[tokio::test]
+    async fn other_requests_that_break_off_are_not_sent_again_but_free_the_next_from_the_connection(
+    ) {
+        use fixture::Reply::{Dead, Full, Stall};
+        let first = |script, method, path, code| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut state, requests) = scripted_runtime(&dir, script, eager_client).await;
+            state.read_limits.total = Duration::from_millis(400);
+            assert_eq!(call(&state, method, path).await.unwrap_err().code, code);
+            assert_eq!(*requests.lock().unwrap(), [format!("0 {path}")]);
+            assert_eq!(state.client().0, 2);
+            state.read_limits = api_http::READ_LIMITS;
+            call(&state, "GET", "/settlement/overview").await.unwrap();
+            assert_eq!(
+                requests.lock().unwrap().last().unwrap(),
+                "1 /settlement/overview"
+            );
+        };
+        const DEAD: &[&[fixture::Reply]] = &[&[Dead], &[Full]];
+        // A write, reads with a timeout of their own, and one after the status.
+        first(DEAD, "POST", "/actions/bark-test", "network_timeout").await;
+        first(DEAD, "GET", "/accounts/7/usage", "network_timeout").await;
+        first(DEAD, "GET", "/sub2api-config", "network_timeout").await;
+        const STALL: &[&[fixture::Reply]] = &[&[Stall], &[Full]];
+        first(STALL, "GET", "/settlement/history", "body_timeout").await;
+    }
+
+    #[tokio::test]
+    async fn a_read_is_not_sent_again_once_its_connection_or_the_foreground_is_gone() {
+        use fixture::Reply::{Dead, Full};
+        const SCRIPT: &[&[fixture::Reply]] = &[&[Dead], &[Full]];
+        // Long enough for a second try to show.
+        let second = Duration::from_millis(300);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, requests) = scripted_runtime(&dir, SCRIPT, patient_client).await;
+        let (result, ()) = tokio::join!(call(&state, "GET", "/settlement/overview"), async {
+            sent(&requests, 1).await;
+            disconnect_with(&state, |_| stored(), |_| {}).await.unwrap();
+        });
+        assert_eq!(result.unwrap_err().code, "connection_changed");
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        // Android cancels every read, macOS those of the records.
+        let dir = tempfile::tempdir().unwrap();
+        let (state, requests) = scripted_runtime(&dir, SCRIPT, patient_client).await;
+        let base = state.view.lock().await.preferences.base_url.clone();
+        let spec = RequestSpec {
+            method: "GET",
+            path: "/settlement/overview",
+            ..Default::default()
+        };
+        let log = dir.path().join("network.log");
+        let request = send_request(&state, 0, &base, "fixture-old-key", spec, &log);
+        let (result, ()) = tokio::join!(active_read(&state, request), async {
+            sent(&requests, 1).await;
+            state.foreground.store(false, Ordering::SeqCst);
+            state.read_epoch.send_modify(|epoch| *epoch += 1);
+        });
+        assert_eq!(result.unwrap_err().code, "background");
+        tokio::time::sleep(second).await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        #[cfg(target_os = "macos")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, requests) = scripted_runtime(&dir, SCRIPT, patient_client).await;
+            state.record_activity.set_active(true);
+            let (result, ()) = tokio::join!(call(&state, "GET", "/usage-records"), async {
+                sent(&requests, 1).await;
+                state.record_activity.set_active(false);
+            });
+            assert_eq!(result.unwrap_err().code, "background");
+            tokio::time::sleep(second).await;
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_that_fail_together_replace_the_client_once() {
+        use fixture::Reply::{Dead, Full};
+        let dir = tempfile::tempdir().unwrap();
+        let script: &[&[_]] = &[&[Dead], &[Full, Full, Full]];
+        let (state, requests) = scripted_runtime(&dir, script, patient_client).await;
+        let read = || call(&state, "GET", "/settlement/overview");
+        let (a, b, c, ()) = tokio::join!(read(), read(), read(), refresh_with(&state, |_, _| {}));
+        for result in [a, b, c] {
+            result.unwrap();
+        }
+        assert_eq!(state.view.lock().await.failures, 1);
+        assert_eq!(state.client().0, 2);
+        assert_eq!(requests.lock().unwrap()[1..], ["1 /settlement/overview"; 3]);
+    }
+
     #[tokio::test]
     async fn one_dead_connection_does_not_take_the_app_offline() {
         use fixture::Reply::{Dead, Full};
         let (base, requests) = fixture::http2(&[&[Full, Dead], &[Full, Full]]).await;
         let dir = tempfile::tempdir().unwrap();
         let mut state = connected_runtime(&dir, &base).await;
-        // PING gives the connection up well after the next read, as in real life.
-        state.new_client = || {
-            api_http::client_builder(Duration::from_millis(100), Duration::from_secs(20))
-                .no_proxy()
-                .http2_prior_knowledge()
-                .build()
-        };
-        state.renew_client();
+        state.new_client = patient_client;
+        state.renew_client(0);
         state.snapshot_limits.headers = Duration::from_millis(500);
         let published = AtomicU64::new(0);
         let refresh = || {
@@ -2464,7 +2677,7 @@ mod tests {
                 .timeout(Duration::from_millis(100))
                 .build()
         };
-        state.renew_client();
+        state.renew_client(0);
         for (online, published) in [(true, 0), (false, 1), (false, 1)] {
             let count = AtomicU64::new(0);
             refresh_with(&state, |view, _| {

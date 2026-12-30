@@ -7,7 +7,7 @@ use tokio::{
     sync::watch,
 };
 
-/// How a snapshot request is treated; any other one is answered in full.
+/// How a request is treated; one for the capabilities is answered in full.
 #[derive(Clone, Copy)]
 pub(crate) enum Reply {
     Full,
@@ -37,10 +37,10 @@ fn route(path: &str) -> &str {
     path.strip_prefix("/api/desktop/v1").unwrap_or(path)
 }
 
-type Requests = Arc<Mutex<Vec<String>>>;
+pub(crate) type Requests = Arc<Mutex<Vec<String>>>;
 
-/// HTTP/2 without TLS. `script[n]` treats the snapshot requests of connection `n`
-/// in turn; requests are listed as `<connection> <route>`.
+/// HTTP/2 without TLS. `script[n]` treats the requests of connection `n` in turn;
+/// they are listed as `<connection> <route>`.
 pub(crate) async fn http2(script: &'static [&'static [Reply]]) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -58,8 +58,8 @@ pub(crate) async fn http2(script: &'static [&'static [Reply]]) -> (String, Reque
                     let route = route(request.uri().path()).to_owned();
                     log.lock().unwrap().push(format!("{number} {route}"));
                     let reply = match route.as_str() {
-                        "/snapshot" => *script.next().expect("a scripted reply"),
-                        _ => Reply::Full,
+                        "/capabilities" => Reply::Full,
+                        _ => *script.next().expect("a scripted reply"),
                     };
                     if matches!(reply, Reply::Dead) {
                         // The connection stays open, but nobody looks after it.
