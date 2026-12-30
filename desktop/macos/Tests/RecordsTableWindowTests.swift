@@ -46,11 +46,16 @@ struct RecordsTableWindowTests {
         }
     }
 
+    /// Jumps close to `point` and moves the rest of the way in steps, as scrolling does: after a jump
+    /// alone, macOS 15 can leave the row at the top out until the list moves again.
     @MainActor
     private func scroll(_ view: NSScrollView, to point: CGPoint) async {
-        view.contentView.scroll(to: point)
-        view.reflectScrolledClipView(view.contentView)
-        try? await Task.sleep(for: .milliseconds(120))
+        for left in stride(from: CGFloat(600), through: 0, by: -200) {
+            view.contentView.scroll(to: CGPoint(x: max(0, point.x - left), y: max(0, point.y - left)))
+            view.reflectScrolledClipView(view.contentView)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        try? await Task.sleep(for: .milliseconds(100))
     }
 
     @MainActor
@@ -98,6 +103,12 @@ struct RecordsTableWindowTests {
         return store.selectedRecordId
     }
 
+    /// Whether the list is back at `row`. macOS 15 corrects the estimated heights of the rows above
+    /// after the list went there, which can leave a sliver of the row before in sight.
+    private static func near(_ row: Int, _ shown: Int?) -> Bool {
+        shown.map { abs($0 - row) <= 1 } ?? false
+    }
+
     @MainActor
     private static func onlineStore() -> AppStore {
         let store = AppStore()
@@ -112,19 +123,23 @@ struct RecordsTableWindowTests {
     @Test("A thousand records build only the rows in sight, whether or not the table scrolls sideways")
     @MainActor
     func recordsBuildOnlyVisibleRows() async throws {
+        let short = await store(records: Self.page(60))
         let store = await store(records: Self.page(1000))
-        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        defer { short.stop(); store.stop(); RustBridge.shared.setMockHandler(nil) }
         for width in [CGFloat(720), 1240] {
+            let shortWindow = table(short, CGSize(width: width, height: 600))
+            // How many views a row takes differs between systems; that a long list takes no more does not.
+            let limit = viewCount(shortWindow) * 3 / 2
+            SyntheticClick.teardown(shortWindow)
             let window = table(store, CGSize(width: width, height: 600))
             defer { SyntheticClick.teardown(window) }
             #expect((scroller(in: window, sideways: true) != nil) == (width == 720))
             let rows = try #require(scroller(in: window, sideways: false))
             #expect((rows.documentView?.frame.height ?? 0) > 30_000)
             #expect(rows.contentView.bounds.height < 600)
-            // Each row owns views of its own: all of them would come to 1,000 at the least.
-            #expect(viewCount(window) < 250)
+            #expect(viewCount(window) <= limit)
             await scroll(rows, to: CGPoint(x: 0, y: 25_000))
-            #expect(viewCount(window) < 250)
+            #expect(viewCount(window) <= limit)
         }
     }
 
@@ -169,14 +184,13 @@ struct RecordsTableWindowTests {
         var window = table(store, CGSize(width: 720, height: 600))
         let top = CGPoint(x: 300, y: 33 + 8)
         await scroll(try #require(scroller(in: window, sideways: false)), to: CGPoint(x: 0, y: 27_345))
+        #expect(await waitFor { feed.topRow.map { $0 < 99_500 } == true && opened(window, store, at: top) == feed.topRow })
         let left = try #require(feed.topRow)
-        #expect(left < 99_500)
         // Twice, as a position reached by jumping is only estimated; the second time without sideways scrolling.
         for width in [CGFloat(720), 1240] {
             SyntheticClick.teardown(window)
             window = table(store, CGSize(width: width, height: 600))
-            #expect(await waitFor { feed.topRow == left })
-            #expect(opened(window, store, at: top) == left)
+            #expect(await waitFor { Self.near(left, opened(window, store, at: top)) && Self.near(left, feed.topRow) })
         }
         SyntheticClick.teardown(window)
 
@@ -208,14 +222,18 @@ struct RecordsTableWindowTests {
         window.orderFrontRegardless()
         #expect(await waitFor { scroller(in: window, sideways: false) != nil })
         await scroll(try #require(scroller(in: window, sideways: false)), to: CGPoint(x: 0, y: 5_000))
+        let click = CGPoint(x: 45, y: 33 + 20)
+        #expect(await waitFor {
+            store.records.feed.topRow.map { $0 < 99_950 } == true && opened(window, store, at: click) == store.records.feed.topRow
+        })
         let top = try #require(store.records.feed.topRow)
-        #expect(top < 99_950)
         for width in [CGFloat(720), 800, 1240] {
             window.setContentSize(CGSize(width: width, height: 600))
             try? await Task.sleep(for: .milliseconds(200))
-            #expect((scroller(in: window, sideways: true) != nil) == (width < 1240))
-            #expect(store.records.feed.topRow == top)
-            #expect(opened(window, store, at: CGPoint(x: 45, y: 33 + 20)) == top)
+            #expect(await waitFor { (scroller(in: window, sideways: true) != nil) == (width < 1240) })
+            #expect(await waitFor {
+                Self.near(top, opened(window, store, at: click)) && Self.near(top, store.records.feed.topRow)
+            })
         }
 
         // A few rows, which need no scroller, begin at the same place as many.
