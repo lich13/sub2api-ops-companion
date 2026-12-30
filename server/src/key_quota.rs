@@ -5,6 +5,7 @@ use crate::{
     error::{Error, Result},
     store::{valid_object, Store},
 };
+use ::settlement::key_requests::KeyRequests;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -111,6 +112,7 @@ struct Shared {
     protocols: Mutex<HashMap<(String, bool), ProtocolKind>>,
     auto_permits: Semaphore,
     manual_permits: Semaphore,
+    key_requests: Arc<KeyRequests>,
 }
 #[derive(Clone)]
 pub struct Service {
@@ -213,6 +215,7 @@ impl Service {
                 protocols: Mutex::new(HashMap::new()),
                 auto_permits: Semaphore::new(3),
                 manual_permits: Semaphore::new(6),
+                key_requests: Default::default(),
             }),
             config: Store::new(path, json!({"seconds":60,"accounts":{}}), valid_object),
             tasks: crate::tasks::Tasks::default(),
@@ -227,6 +230,10 @@ impl Service {
     }
     pub(crate) fn supervise(&mut self, supervisor: crate::supervision::Supervisor) {
         self.tasks = crate::tasks::Tasks::supervised(supervisor);
+    }
+    /// Requests to the key endpoints per site, counted together with settlement's.
+    pub(crate) fn key_requests(&self) -> Arc<KeyRequests> {
+        self.shared.key_requests.clone()
     }
     pub async fn close(&self) {
         self.shared.auto_permits.close();

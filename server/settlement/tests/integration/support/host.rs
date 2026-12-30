@@ -1,7 +1,10 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use settlement::{Deletion, FailedAttempt, FailedAttempts, Hooks, OwnRequest, UpstreamAccount};
+use settlement::{
+    Deletion, FailedAttempt, FailedAttempts, Hooks, OwnRequest, UpstreamAccount,
+    key_requests::KeyRequests,
+};
 
 type Delete = Box<dyn FnMut(i64) -> Deletion + Send>;
 
@@ -16,6 +19,7 @@ pub struct FakeHost {
     pub attempts_error: Mutex<Option<&'static str>>,
     /// Its own requests that were not asked for yet.
     pub own_requests: Mutex<Vec<OwnRequest>>,
+    pub key_requests: Arc<KeyRequests>,
     /// Accounts whose deletion was requested, in order.
     pub deletions: Mutex<Vec<i64>>,
     /// Carries out a deletion; without it the outcome stays unknown.
@@ -64,6 +68,10 @@ impl Hooks for FakeHost {
 
     fn own_requests(&self) -> Vec<OwnRequest> {
         std::mem::take(&mut *self.own_requests.lock().unwrap())
+    }
+
+    fn key_requests(&self) -> Arc<KeyRequests> {
+        self.key_requests.clone()
     }
 
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion> {

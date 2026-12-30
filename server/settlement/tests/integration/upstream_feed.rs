@@ -3027,6 +3027,47 @@ async fn key_fetches_started_before_switching_to_token_mode_are_discarded() {
 }
 
 #[tokio::test]
+async fn key_mode_counts_against_the_sites_limit_and_shares_its_pause() {
+    let s = setup().await;
+    let feed = FakeUpstream::start().await;
+    let requests = s.harness.app.service.upstream.key_requests.clone();
+    let site = upstream::site(&feed.base).unwrap();
+    let listings = || {
+        let sent = feed.requests();
+        sent.iter().filter(|r| *r == "/api/log/token").count()
+    };
+    for id in [600, 700, 900] {
+        s.create_cycle(id, "1.00", 0).await;
+        s.list(id, &format!("{}/v1", feed.base), API_KEY, None);
+    }
+    s.discover().await;
+    // The host used all but one of the site's requests.
+    let now = now_unix() as u64;
+    for _ in 0..17 {
+        requests.take(&site, false, now).unwrap();
+    }
+    assert!(s.refresh(600).await);
+    assert_eq!(listings(), 1);
+    // No room: the source pauses as after a 429 and nothing is sent.
+    assert!(!s.refresh(700).await);
+    assert_eq!(s.discovery(700).await["last_error_code"], "http_429");
+    assert_eq!(listings(), 1);
+    let sent = feed.requests().len();
+    assert!(s.refresh(700).await);
+    assert_eq!(feed.requests().len(), sent);
+
+    // A 429 holds back the other accounts and the host at that site.
+    let limited = FakeUpstream::start().await;
+    limited.with(|f| f.limit_key = true);
+    let site = upstream::site(&limited.base).unwrap();
+    s.list(900, &limited.base, API_KEY, None);
+    s.discover().await;
+    assert!(!s.refresh(900).await);
+    let until = requests.blocked_until(&site, false, now).unwrap();
+    assert!((now + 30..now + 60).contains(&until), "{until}");
+}
+
+#[tokio::test]
 async fn upgraded_import_only_sources_keep_their_coverage_when_first_discovered() {
     let s = setup().await;
     let feed = FakeUpstream::start().await;

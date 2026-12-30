@@ -11,8 +11,8 @@ use crate::{
     settlement_admin::{Admin, AdminCall, AdminReply},
 };
 use ::settlement::{
-    config::Config, Call, Deletion, Embedded, FailedAttempt, FailedAttempts, Hooks, OwnRequest,
-    Reply, UpstreamAccount,
+    config::Config, key_requests::KeyRequests, Call, Deletion, Embedded, FailedAttempt,
+    FailedAttempts, Hooks, OwnRequest, Reply, UpstreamAccount,
 };
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -110,7 +110,10 @@ pub async fn cli(arguments: &[String]) -> ::settlement::error::Result<()> {
 
 /// Open the ledger and start the background jobs.
 pub(crate) async fn start(runtime: &Arc<Runtime>, settings: &Settings) -> Result<Arc<Embedded>> {
-    let host = Arc::new(Host(Arc::downgrade(runtime)));
+    let host = Arc::new(Host {
+        runtime: Arc::downgrade(runtime),
+        key_requests: runtime.key_quota.key_requests(),
+    });
     ::settlement::start(settings.config.clone(), Some(host))
         .await
         .map(Arc::new)
@@ -156,14 +159,17 @@ impl Admin for AppAdmin {
 }
 
 /// The runtime as settlement sees it. Weak, because the runtime owns settlement.
-struct Host(Weak<Runtime>);
+struct Host {
+    runtime: Weak<Runtime>,
+    key_requests: Arc<KeyRequests>,
+}
 
 impl Hooks for Host {
     fn upstream_accounts(
         &self,
     ) -> BoxFuture<'_, std::result::Result<Vec<UpstreamAccount>, &'static str>> {
         Box::pin(async move {
-            let runtime = self.0.upgrade().ok_or("stopped")?;
+            let runtime = self.runtime.upgrade().ok_or("stopped")?;
             runtime.settlement_accounts().await.map_err(|error| {
                 if error.status == 503 {
                     "quota_config"
@@ -179,20 +185,24 @@ impl Hooks for Host {
         after: i64,
     ) -> BoxFuture<'_, std::result::Result<FailedAttempts, &'static str>> {
         Box::pin(async move {
-            let runtime = self.0.upgrade().ok_or("stopped")?;
+            let runtime = self.runtime.upgrade().ok_or("stopped")?;
             runtime.failed_attempts(after).await.map_err(|_| "database")
         })
     }
 
     fn own_requests(&self) -> Vec<OwnRequest> {
-        self.0
+        self.runtime
             .upgrade()
             .map_or_else(Vec::new, |runtime| runtime.tests.take_own_requests())
     }
 
+    fn key_requests(&self) -> Arc<KeyRequests> {
+        self.key_requests.clone()
+    }
+
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion> {
         Box::pin(async move {
-            match self.0.upgrade() {
+            match self.runtime.upgrade() {
                 Some(runtime) => runtime.settlement_delete(account_id).await,
                 None => Deletion::Unknown,
             }
