@@ -303,6 +303,47 @@ struct RecordsTableWindowTests {
         #expect(pages.withLock { $0 } == 1)
     }
 
+    @Test("Long event tables build only the rows in sight, and older ones can still be asked for")
+    @MainActor
+    func eventTablesBuildOnlyVisibleRows() async throws {
+        let older = OSAllocatedUnfairLock(initialState: [String]())
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("before") { older.withLock { $0.append(payload) } }
+            if payload.contains("/recoveries") {
+                let rows = (0..<600).map { #"{"id":\#(1000 - $0),"account_id":1,"account_name":"Main"}"# }.joined(separator: ",")
+                return #"{"items":[\#(rows)],"next_cursor":401}"#
+            }
+            let rows = (0..<600).map { i in
+                #"{"job_id":"job-\#(i)","account_id":1,"account_name":"Main","model_id":"gpt-5","created_at":"2026-11-20T00:01:00Z","status":"completed","triggers":["scheduled"],"error":"","details_available":true,"summary":{"outcome":"normal","prediction":"gpt-5","first_prediction":"","analysis_available":true}}"#
+            }.joined(separator: ",")
+            return payload.contains("/detection-logs") ? #"{"items":[\#(rows)],"next_cursor":"job-599"}"# : "null"
+        }
+        let store = AppStore()
+        defer { store.stop(); RustBridge.shared.setMockHandler(nil) }
+        store.applyViewState(ViewState(
+            connection_revision: 1, snapshot_revision: 1, connected: true, online: true,
+            snapshot: Snapshot(observed_at: "", accounts: [Account(id: 1, name: "Main")]),
+            preferences: Preferences(base_url: "https://a.example.invalid")
+        ))
+        for (tab, width) in [(EventsPageView.Tab.recoveries, CGFloat(720)), (.recoveries, 1240), (.logs, 720), (.logs, 1240)] {
+            let window = SyntheticClick.host(EventsPageView(store: store, initialTab: tab), size: CGSize(width: width, height: 600))
+            defer { SyntheticClick.teardown(window) }
+            let feeds = store.eventFeeds
+            #expect(await waitFor {
+                tab == .logs ? feeds.logs.items.count == 600 && !feeds.logs.loading : feeds.recoveries.items.count == 600 && !feeds.recoveries.loading
+            })
+            try? await Task.sleep(for: .milliseconds(150))
+            #expect((scroller(in: window, sideways: true) != nil) == (width == 720))
+            let rows = try #require(scroller(in: window, sideways: false))
+            #expect((rows.documentView?.frame.height ?? 0) > 15_000 && rows.contentView.bounds.height < 600)
+            #expect(viewCount(window) < 250)
+            // 加载更早记录, under the table.
+            older.withLock { $0 = [] }
+            SyntheticClick.click(window, at: CGPoint(x: 60, y: 600 - 16 - 15))
+            #expect(await waitFor { older.withLock { $0.count == 1 } })
+        }
+    }
+
     @Test("A record whose details cannot be read keeps showing what the list knew")
     @MainActor
     func failedDetailKeepsTheRow() throws {

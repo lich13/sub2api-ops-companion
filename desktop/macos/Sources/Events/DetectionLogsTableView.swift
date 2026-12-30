@@ -57,8 +57,6 @@ public struct DetectionLogsTableView: View {
     public var active: Bool
     public let onSelectLog: (DetectionLog) -> Void
 
-    @State private var viewportWidth: CGFloat = 1100
-
     public init(
         feed: DetectionLogStore,
         online: Bool,
@@ -100,31 +98,36 @@ public struct DetectionLogsTableView: View {
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    headerRow
-                    Rectangle().fill(DS.line).frame(height: 1)
-                    if feed.items.isEmpty {
-                        LinearEmptyState(
-                            icon: feed.error.isEmpty ? "doc.plaintext" : "exclamationmark.triangle",
-                            message: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用")
-                        )
-                    } else {
-                        ForEach(Array(feed.items.enumerated()), id: \.element.job_id) { idx, row in
-                            DetectionLogRowView(row: row, extraWidth: extraWidth) {
-                                onSelectLog(row)
-                            }
-                            .equatable()
-                            if idx < feed.items.count - 1 {
-                                Rectangle().fill(DS.hairline).frame(height: 0.5)
+            WideTable(minRowWidth: Self.minRowWidth) { metrics in
+                let extraWidth = metrics.rowWidth - Self.minRowWidth
+                headerRow(extraWidth: extraWidth)
+                Rectangle().fill(DS.line).frame(height: 1)
+                if feed.items.isEmpty {
+                    LinearEmptyState(
+                        icon: feed.error.isEmpty ? "doc.plaintext" : "exclamationmark.triangle",
+                        message: feed.loading ? "正在读取…" : (feed.error.isEmpty ? "暂无自动检测记录" : "记录暂不可用")
+                    )
+                    .centeredInPane(metrics)
+                    Spacer(minLength: 0)
+                } else {
+                    let lastJobId = feed.items.last?.job_id
+                    WideTableRows(metrics: metrics) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(feed.items) { row in
+                                VStack(spacing: 0) {
+                                    DetectionLogRowView(row: row, extraWidth: extraWidth) {
+                                        onSelectLog(row)
+                                    }
+                                    .equatable()
+                                    if row.job_id != lastJobId {
+                                        Rectangle().fill(DS.hairline).frame(height: 0.5)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                .frame(minWidth: max(1041, viewportWidth), maxWidth: .infinity, alignment: .leading)
             }
-            .focusEffectDisabled()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
             .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
 
             if feed.cursor != nil {
@@ -141,11 +144,10 @@ public struct DetectionLogsTableView: View {
         }
     }
 
-    private var extraWidth: CGFloat {
-        max(0, viewportWidth - 1041)
-    }
+    /// What the columns below add up to before the extra width is shared out.
+    private static let minRowWidth: CGFloat = 1048
 
-    private var headerRow: some View {
+    private func headerRow(extraWidth: CGFloat) -> some View {
         HStack(spacing: 7) {
             colHead("结果时间", width: 96)
             colHead("账号", width: 112 + round(extraWidth * 0.25))

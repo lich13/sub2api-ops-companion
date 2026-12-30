@@ -28,8 +28,6 @@ public struct RecoveryHistoryView: View {
     /// IDs of the accounts still listed; like `RecoveryHistory.tsx`, rows of other accounts are hidden.
     public var accountIds: Set<Int>?
 
-    @State private var viewportWidth: CGFloat = 1100
-
     public init(
         feed: RecoveryFeedStore,
         online: Bool,
@@ -97,21 +95,26 @@ public struct RecoveryHistoryView: View {
                 )
                 .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        headerRow
-                        Rectangle().fill(DS.line).frame(height: 1)
-                        ForEach(Array(rows.enumerated()), id: \.element.recordId) { idx, row in
-                            RecoveryHistoryRowView(row: row)
-                            if idx < rows.count - 1 {
-                                Rectangle().fill(DS.hairline).frame(height: 0.5)
+                let lastRowId = rows.last?.recordId
+                WideTable(minRowWidth: Self.minRowWidth) { metrics in
+                    headerRow
+                        .frame(width: metrics.rowWidth)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(DS.surfaceSubtle)
+                    Rectangle().fill(DS.line).frame(height: 1)
+                    WideTableRows(metrics: metrics) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(rows, id: \.recordId) { row in
+                                VStack(spacing: 0) {
+                                    RecoveryHistoryRowView(row: row)
+                                    if row.recordId != lastRowId {
+                                        Rectangle().fill(DS.hairline).frame(height: 0.5)
+                                    }
+                                }
                             }
                         }
                     }
-                    .frame(minWidth: max(960, viewportWidth), maxWidth: .infinity, alignment: .leading)
                 }
-                .focusEffectDisabled()
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
                 .linearSurface(.flat, radius: DS.cardRadius, background: DS.surface)
             }
 
@@ -128,6 +131,9 @@ public struct RecoveryHistoryView: View {
             await feed.load(replace: true, online: online)
         }
     }
+
+    /// What the columns below add up to with the account column at its narrowest.
+    private static let minRowWidth: CGFloat = 1046
 
     private var headerRow: some View {
         HStack(spacing: 12) {
@@ -153,7 +159,6 @@ public struct RecoveryHistoryView: View {
         .foregroundStyle(DS.muted)
         .padding(.horizontal, 14)
         .frame(height: DS.tableHeaderHeight)
-        .background(DS.surfaceSubtle)
     }
 }
 
