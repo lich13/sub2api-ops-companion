@@ -192,7 +192,7 @@ public struct KeyQuotaSettingsSheet: View {
                 hasToken = accSettings.has_access_token
                 accountRevision = accSettings.revision
             } else {
-                let global: KeyQuotaGlobalConfig = try await RustBridge.shared.api("GET", "/config/key-quota")
+                let global = try await NativeUsageReader.shared.readKeyQuotaSettings()
                 let loadedEnabled = global.seconds != 0
                 let loadedSecs = String(global.seconds == 0 ? 60 : global.seconds)
                 autoRefresh = loadedEnabled

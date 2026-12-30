@@ -130,6 +130,7 @@ public final class AccountsPageSession {
         nativeUsage: NativeUsageReader?
     ) {
         guard job.status != "idle", job.status != "running", job.status != "queued" else { return }
+        nativeUsage?.startedQuotaBatch = nil
         nativeUsage?.applyQuotaBatch(job, accounts: store.accounts, accountById: store.accountById)
     }
 
@@ -183,6 +184,8 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = initial
+            // Started here and finished while no page was following it.
+            let finishedAway = nativeUsage?.startedQuotaBatch.map { $0 == initial.id } ?? false
             if initial.status == "running" || initial.status == "queued" {
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
@@ -195,7 +198,7 @@ public final class AccountsPageSession {
                     retryDelayMs: retryDelayMs,
                     autoDismissDelayMs: autoDismissDelayMs
                 )
-            } else if wasActive {
+            } else if wasActive || finishedAway {
                 Self.applyFinishedBatch(initial, store: store, nativeUsage: nativeUsage)
                 scheduleQuotaAutoDismissIfFinished(
                     initial,
@@ -205,6 +208,7 @@ public final class AccountsPageSession {
                 store.refresh()
             } else {
                 // A batch finished before this page saw it is history: neither applied nor shown unless it left failures.
+                nativeUsage?.startedQuotaBatch = nil
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
                 dismissedQuotaJobKey = QuotaRefreshBarView.failures(in: initial).isEmpty
@@ -219,7 +223,6 @@ public final class AccountsPageSession {
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
             else { return }
-            syncedQuotaOnlineKey = capturedKey
             quotaQueryError = error.localizedDescription
         }
     }
@@ -249,6 +252,9 @@ public final class AccountsPageSession {
         }
         do {
             let started: QuotaRefreshHeader = try await RustBridge.shared.api("POST", "/quota-refresh", body: .object([:]))
+            if store.connectionKey == capturedKey {
+                nativeUsage?.startedQuotaBatch = started.id
+            }
             guard quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
@@ -808,6 +814,9 @@ public struct AccountsPageView: View {
                 online: store.state.online && isForeground,
                 keyQuotaActive: isForeground
             )
+        }
+        // Not tied to the snapshot, whose next revision would cancel a slow first read.
+        .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
             await session.syncQuotaRefresh(
                 online: store.state.online,
                 connectionKey: store.connectionKey,
@@ -816,7 +825,7 @@ public struct AccountsPageView: View {
             )
         }
         .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
-            await nativeUsage.driveWhileVisible(store: store, resetThrottle: true) { store.accounts }
+            await nativeUsage.driveWhileVisible(store: store) { store.accounts }
         }
         .onChange(of: nativeUsage.keyQuotaSettings.scheduleKey) { _, _ in
             nativeUsage.enqueueIfNeeded(

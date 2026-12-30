@@ -208,7 +208,6 @@ public struct QuickPanelRootView: View {
                 // gates the reads rather than the main window's foreground state.
                 await NativeUsageReader.shared.driveWhileVisible(
                     store: store,
-                    resetThrottle: false,
                     requiresForeground: false
                 ) {
                     quickApiKeyAccounts
