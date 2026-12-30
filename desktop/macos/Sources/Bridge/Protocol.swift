@@ -83,6 +83,8 @@ public struct KeyQuotaRecord: Codable, Sendable, Equatable {
 	public let source: String?
 	public let checked_at: Double?
 	public let success_at: Double?
+	/// When the key's own quota was read, if the source reads it separately.
+	public let key_success_at: Double?
 	public let retry_at: Double?
 	public let next_refresh_at: Double?
 	public let stale: Bool
@@ -97,11 +99,12 @@ public struct KeyQuotaRecord: Codable, Sendable, Equatable {
 	public let version: String?
 	public let error_code: String?
 
-	public init(state: String, source: String?, checked_at: Double?, success_at: Double?, retry_at: Double?, next_refresh_at: Double?, stale: Bool, error: String?, key_status: String?, plans: [QuotaPlanRecord], subscriptions: [QuotaSubscriptionRecord], expires_at: String?, expires_at_unix: Double?, today: KeyQuotaUsageRecord?, total_usage: KeyQuotaUsageRecord?, version: String?, error_code: String?) {
+	public init(state: String, source: String?, checked_at: Double?, success_at: Double?, key_success_at: Double?, retry_at: Double?, next_refresh_at: Double?, stale: Bool, error: String?, key_status: String?, plans: [QuotaPlanRecord], subscriptions: [QuotaSubscriptionRecord], expires_at: String?, expires_at_unix: Double?, today: KeyQuotaUsageRecord?, total_usage: KeyQuotaUsageRecord?, version: String?, error_code: String?) {
 		self.state = state
 		self.source = source
 		self.checked_at = checked_at
 		self.success_at = success_at
+		self.key_success_at = key_success_at
 		self.retry_at = retry_at
 		self.next_refresh_at = next_refresh_at
 		self.stale = stale

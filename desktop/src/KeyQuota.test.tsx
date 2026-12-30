@@ -215,6 +215,16 @@ it("distinguishes unsupported, unknown and unlimited quota without duplicating a
   );
   expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
   expect(container.textContent?.match(/每日/g)).toHaveLength(1);
+  // The key's own read time shows only when it is older than the balance.
+  const at = Date.now() / 1000;
+  await render(quota({ success_at: at, key_success_at: at }));
+  expect(container.textContent).not.toContain("Key 配额更新");
+  await render(quota({ success_at: at, key_success_at: at - 240 }));
+  expect(
+    [...container.querySelectorAll(".key-quota-updated")].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["更新 10-24 08:00:00", "Key 配额更新 10-24 07:56:00"]);
 });
 it.each([
   [quota({ plans: [plan({ remaining: 0 })] }), "剩余 0 USD"],

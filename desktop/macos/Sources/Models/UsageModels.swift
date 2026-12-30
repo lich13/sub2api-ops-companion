@@ -475,6 +475,7 @@ public final class NativeUsageReader {
             source: previous?.source,
             checked_at: now,
             success_at: previous?.success_at,
+            key_success_at: previous?.key_success_at,
             retry_at: previous?.retry_at,
             next_refresh_at: previous?.next_refresh_at,
             stale: previous?.success_at != nil,

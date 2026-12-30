@@ -163,6 +163,12 @@ public struct KeyQuotaView: View {
         return nil
     }
 
+    /// When the key's quota was read, if that is older than the rest of the reading.
+    static func keyReadTime(_ quota: KeyQuota?) -> String? {
+        guard let key = quota?.key_success_at, let success = quota?.success_at, key < success else { return nil }
+        return time(key)
+    }
+
     static func refreshBlocked(_ quota: KeyQuota?, now: Date = Date()) -> Bool {
         guard let retry = quota?.retry_at else { return false }
         return retry > now.timeIntervalSince1970
@@ -231,6 +237,12 @@ public struct KeyQuotaView: View {
                     .font(DS.fontResetTime)
                     .monospacedDigit()
                     .foregroundStyle(DS.usageTimeInk)
+            }
+            if let keyRead = Self.keyReadTime(quota) {
+                Text("Key 配额更新 \(keyRead)")
+                    .font(DS.fontResetTime)
+                    .monospacedDigit()
+                    .foregroundStyle(DS.muted)
             }
             if Self.isKeyOnly(quota) {
                 mutedLine("账户余额未开放")
