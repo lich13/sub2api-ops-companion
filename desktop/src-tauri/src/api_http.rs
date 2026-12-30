@@ -105,6 +105,10 @@ impl HttpFailure {
             "network_timeout" | "network_unavailable" | "body_timeout" | "body_interrupted"
         )
     }
+    /// It broke off before the server gave a status.
+    pub fn unanswered(&self) -> bool {
+        self.interrupted() && self.status.is_none()
+    }
 }
 impl std::ops::Deref for HttpFailure {
     type Target = sub2ops_protocol::dto::BridgeFailure;
@@ -170,34 +174,61 @@ pub(crate) const SNAPSHOT_LIMITS: SnapshotLimits = SnapshotLimits {
     total: Duration::from_secs(45),
 };
 
+/// How long whoever asked for a read waits for it.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadLimits {
+    /// Until the first try is given up without a status.
+    pub first: Duration,
+    /// In all, the second try included.
+    pub total: Duration,
+    /// A snapshot read that is older gives way to a refresh asked for meanwhile.
+    pub stale: Duration,
+}
+
+pub(crate) const READ_LIMITS: ReadLimits = ReadLimits {
+    first: Duration::from_secs(10),
+    total: Duration::from_secs(20),
+    stale: Duration::from_secs(3),
+};
+
+/// A write is never sent again, so it is given longer than one try of a read.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// With PING, a connection that no longer answers fails its requests and leaves
-/// the pool, even where a local proxy keeps acknowledging the TCP side.
+/// the pool, even where a local proxy keeps acknowledging the TCP side. An idle
+/// one is watched too, so that the next request does not have to find out.
 pub(crate) fn client_builder(
     ping_interval: Duration,
     ping_timeout: Duration,
 ) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
+        // Includes the TLS handshake, which takes up to 9 s on a lossy link.
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(10))
         .http2_keep_alive_interval(ping_interval)
         .http2_keep_alive_timeout(ping_timeout)
+        .http2_keep_alive_while_idle(true)
         .tcp_nodelay(true)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
 }
 
 pub(crate) fn build_client() -> reqwest::Result<reqwest::Client> {
-    client_builder(Duration::from_secs(5), Duration::from_secs(10)).build()
+    client_builder(Duration::from_secs(5), Duration::from_secs(5)).build()
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct RequestSpec<'a> {
     pub method: &'a str,
     pub path: &'a str,
-    pub body: Option<Value>,
+    pub body: Option<&'a Value>,
     pub if_none_match: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
     pub snapshot: Option<SnapshotLimits>,
+    /// Until the status, for a read that is sent again without one.
+    pub headers: Option<Duration>,
+    /// In all, where neither the snapshot nor the route has a limit of its own.
+    pub total: Option<Duration>,
 }
 
 pub(crate) async fn http_snapshot(
@@ -236,7 +267,7 @@ pub(crate) async fn http_detailed(
     let spec = RequestSpec {
         method,
         path,
-        body,
+        body: body.as_ref(),
         ..Default::default()
     };
     match http_detailed_inner(client, base, key, spec, log).await? {
@@ -303,11 +334,21 @@ fn request_timeout(method: &str, path: &str) -> Option<Duration> {
             Some(Duration::from_secs(105))
         }
         r if r.starts_with("/sub2api-config") => Some(Duration::from_secs(65)),
+        // The server gives Sub2API 30 s to ask for its releases.
+        "/sub2api-system/check-updates" => Some(Duration::from_secs(35)),
         _ if model_directory_request(method, path) || method == "DELETE" => {
             Some(Duration::from_secs(20))
         }
         _ => None,
     }
+}
+
+/// Whether a request may be sent again. A route with a timeout of its own has the
+/// server do some work, and the polling repeats the snapshot anyway.
+pub(crate) fn repeatable(method: &str, path: &str) -> bool {
+    method == "GET"
+        && path.split('?').next() != Some("/snapshot")
+        && request_timeout(method, path).is_none()
 }
 
 /// `Err(true)` when the read ran out of time.
@@ -339,6 +380,8 @@ async fn http_detailed_inner(
         if_none_match,
         idempotency_key,
         snapshot,
+        headers,
+        total,
     } = spec;
     let parsed_method =
         reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "请求方式无效")?;
@@ -355,34 +398,39 @@ async fn http_detailed_inner(
     if let Some(timeout) = snapshot
         .map(|limits| limits.total)
         .or_else(|| request_timeout(method, path))
+        .or(total)
+        .or((method != "GET").then_some(WRITE_TIMEOUT))
     {
         req = req.timeout(timeout);
     }
     if let Some(body) = body {
-        req = req.json(&body);
+        req = req.json(body);
     }
-    let mut response = within(snapshot.map(|limits| limits.headers), req.send())
-        .await
-        .map_err(|timed_out| {
-            diagnostic(
-                log,
-                method,
-                path,
-                0,
-                "missing",
-                if timed_out {
-                    "headers_timeout"
-                } else {
-                    "connect"
-                },
-                "-",
-            );
+    let headers = snapshot.map(|limits| limits.headers).or(headers);
+    let timed_out_message = |what: &str| match method {
+        "GET" => format!("{what}超时"),
+        _ => format!("{what}超时，未重放操作"),
+    };
+    let mut response = within(headers, req.send()).await.map_err(|timed_out| {
+        diagnostic(
+            log,
+            method,
+            path,
+            0,
+            "missing",
             if timed_out {
-                HttpFailure::new("network_timeout", "连接超时，未重放操作")
+                "headers_timeout"
             } else {
-                HttpFailure::new("network_unavailable", "连接暂时中断")
-            }
-        })?;
+                "connect"
+            },
+            "-",
+        );
+        if timed_out {
+            HttpFailure::new("network_timeout", timed_out_message("连接"))
+        } else {
+            HttpFailure::new("network_unavailable", "连接暂时中断")
+        }
+    })?;
     let status = response.status().as_u16();
     let etag = response
         .headers()
@@ -436,7 +484,7 @@ async fn http_detailed_inner(
             Ok(None) => break,
             // The status already says that the key was refused.
             Err(_) if snapshot.is_some() && matches!(status, 401 | 403) => break,
-            Err(true) => return Err(fail("body_timeout", "响应读取超时，未重放操作")),
+            Err(true) => return Err(fail("body_timeout", &timed_out_message("响应读取"))),
             Err(false) => return Err(fail("body_interrupted", "响应读取中断")),
         }
     }
@@ -915,40 +963,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn system_update_outlives_the_default_http_timeout_without_replay() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0; 4096];
-            let count = socket.read(&mut request).unwrap();
-            assert!(String::from_utf8_lossy(&request[..count])
-                .starts_with("POST /api/desktop/v1/sub2api-system/update "));
-            std::thread::sleep(Duration::from_millis(120));
-            let body = r#"{"message":"Updated","need_restart":true}"#;
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            assert!(listener.accept().is_err());
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(30))
-            .build()
+    async fn writes_outlive_the_default_http_timeout_without_replay() {
+        for path in ["/sub2api-system/update", "/actions/bark-test"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let count = socket.read(&mut request).unwrap();
+                assert!(String::from_utf8_lossy(&request[..count])
+                    .starts_with(&format!("POST /api/desktop/v1{path} ")));
+                std::thread::sleep(Duration::from_millis(120));
+                let body = r#"{"message":"Updated","need_restart":true}"#;
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                assert!(listener.accept().is_err());
+            });
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(30))
+                .build()
+                .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let result = http(
+                &client,
+                &base,
+                "fixture-key",
+                "POST",
+                path,
+                None,
+                &dir.path().join("network.log"),
+            )
+            .await
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let result = http(
-            &client,
-            &base,
-            "fixture-key",
-            "POST",
-            "/sub2api-system/update",
-            None,
-            &dir.path().join("network.log"),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["need_restart"], true);
-        server.join().unwrap();
+            assert_eq!(result["message"], "Updated");
+            server.join().unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1219,6 +1269,34 @@ mod tests {
             Some(Duration::from_secs(20))
         );
         assert_eq!(request_timeout("GET", "/snapshot"), None);
+    }
+
+    #[test]
+    fn only_reads_without_a_timeout_of_their_own_are_repeatable() {
+        for path in [
+            "/usage-records?after_id=42",
+            "/accounts/7/key-quota",
+            "/account-operations?batch_id=7&wait_ms=1500",
+            "/settlement/overview",
+            "/proxies",
+            "/config",
+        ] {
+            assert!(repeatable("GET", path), "{path}");
+            assert!(!repeatable("POST", path), "{path}");
+        }
+        for path in [
+            "/snapshot",
+            "/accounts/7/usage",
+            "/accounts/7/models?purpose=model_test&refresh=true",
+            "/proxies/7/test",
+            "/proxy-management",
+            "/account-creation/options",
+            "/sub2api-system/check-updates?force=true",
+            "/settlement/audit-export",
+            "/sub2api-config",
+        ] {
+            assert!(!repeatable("GET", path), "{path}");
+        }
     }
 
     #[test]
