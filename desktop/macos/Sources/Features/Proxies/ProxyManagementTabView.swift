@@ -68,7 +68,7 @@ public struct ProxyManagementTabView: View {
     @State var errorText: String = ""
     @State var messageText: String = ""
     @State var qualityById: [Int: ProxyQualityResult] = [:]
-    /// Results of finished requests that wait for the dialog on screen to close.
+    /// Results of finished requests that are not shown yet.
     @State var waitingResults: [ModalKind] = []
     @State private var viewportWidth: CGFloat = 1100
     @State private var hoverCoordinator = RowHoverCoordinator()
@@ -143,9 +143,8 @@ public struct ProxyManagementTabView: View {
                 .padding(.vertical, 12)
         }
         .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
-        .onChange(of: store.windowModalView == nil) { _, closed in
-            guard closed, !waitingResults.isEmpty else { return }
-            presentModal(waitingResults.removeFirst())
+        .onChange(of: canPresentResult) { _, ready in
+            if ready { presentModal(waitingResults.removeFirst()) }
         }
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)

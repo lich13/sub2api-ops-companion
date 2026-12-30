@@ -72,6 +72,12 @@ public struct QuickPanelRootView: View {
                 quickErrorOverlay(detail)
             }
         }
+        .overlay(alignment: .bottom) {
+            if !store.toast.isEmpty {
+                ToastBannerView(store: store)
+                    .padding(10)
+            }
+        }
         .onPreferenceChange(QuickPanelContentHeightKey.self) { bodyHeight in
             let offlineExtra: CGFloat = (store.state.connected && !store.state.online) ? 24 : 0
             let clamped = min(max(bodyHeight + 66 + offlineExtra, DS.quickPanelMinHeight), DS.quickPanelMaxHeight)

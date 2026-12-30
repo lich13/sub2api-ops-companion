@@ -173,6 +173,8 @@ public final class AppStore {
     @ObservationIgnored private var refreshNowGeneration: UInt64 = 0
     private var scheduleChanges: [Int: ScheduleChange] = [:]
     @ObservationIgnored private var scheduleToken: UInt64 = 0
+    /// The last change asked for per account; how an earlier one ended is no news any more.
+    @ObservationIgnored private var latestScheduleToken: [Int: UInt64] = [:]
     /// How long a finished schedule write waits for the snapshot to catch up.
     @ObservationIgnored var scheduleSettleLimit: Duration = .seconds(10)
 
@@ -474,6 +476,7 @@ public final class AppStore {
         connectionModal = nil
         switcherAnchor = nil
         scheduleChanges.removeAll()
+        latestScheduleToken.removeAll()
         busyRecoverAccountIds.removeAll()
         refreshNowGeneration &+= 1
         refreshingNow = false
@@ -829,6 +832,7 @@ public final class AppStore {
         scheduleToken &+= 1
         let token = scheduleToken
         scheduleChanges[account.id] = ScheduleChange(token: token, target: target)
+        latestScheduleToken[account.id] = token
         var writtenAt: String?
         do {
             let result = try await operations.accountOperation(
@@ -840,11 +844,11 @@ public final class AppStore {
             if result?.verified != true {
                 throw RustBridgeError("调度写入未确认，请刷新查看实际状态")
             }
-            guard operations.epoch == capturedEpoch else { return }
+            guard operations.epoch == capturedEpoch, latestScheduleToken[account.id] == token else { return }
             endScheduleWrite(account.id, token: token) { $0.writtenAt = BeijingTime.parseISO(writtenAt) }
             showToast("\(account.name)：\(target ? "已打开" : "已关闭")调度")
         } catch {
-            guard operations.epoch == capturedEpoch else { return }
+            guard operations.epoch == capturedEpoch, latestScheduleToken[account.id] == token else { return }
             endScheduleWrite(account.id, token: token) {
                 $0.target = nil
                 $0.failedReading = observedClock.raw

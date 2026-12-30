@@ -311,11 +311,14 @@ public struct KeyQuotaSettingsSheet: View {
                 let store = self.store
                 Task { await Self.refreshAfterTokenSave(account: acc, store: store, nativeUsage: .shared) }
             } else {
+                let connection = store.connectionKey
                 let updatedGlobal: KeyQuotaGlobalConfig = try await RustBridge.shared.api(
                     "PUT",
                     "/config/key-quota",
                     encodable: GlobalQuotaBody(expected_revision: globalRevision, seconds: secs ?? 0)
                 )
+                // Shared by all pages, and another instance has settings of its own.
+                guard store.connectionKey == connection else { return }
                 globalRevision = updatedGlobal.revision
                 NativeUsageReader.shared.applyKeyQuotaSettings(updatedGlobal)
                 store.refresh()

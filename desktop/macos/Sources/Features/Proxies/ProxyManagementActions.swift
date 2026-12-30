@@ -182,7 +182,6 @@ extension ProxyManagementTabView {
 
     func toggleRowStatus(_ row: ProxyManagedRow) async {
         guard online, list.begin(.status, [row]) else { return }
-        defer { list.end([row]) }
         let capturedKey = store.connectionKey
         let current = list.status(of: row)
         let next = current == "active" ? "inactive" : "active"
@@ -194,10 +193,13 @@ extension ProxyManagementTabView {
                 body: .object(["status": .string(next)])
             )
         } catch {
+            list.end([row])
             list.show(status: current, of: row)
             list.fail(row, error)
             return
         }
+        // Written: from the next read on, the list has the last word.
+        list.end([row])
         guard store.connectionKey == capturedKey else { return }
         messageText = "\(row.name)：状态已更新"
         await loadPage()

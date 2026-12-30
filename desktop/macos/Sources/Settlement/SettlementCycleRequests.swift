@@ -240,4 +240,9 @@ extension SettlementStore {
     }
 
     func currentCycle(_ id: Int) -> SettlementCycle? { cyclesById[id] }
+
+    /// Why a cycle that was open when its button was drawn cannot be edited any more.
+    func closedRefusal(_ cycle: SettlementCycle) -> String? {
+        (currentCycle(cycle.id) ?? cycle).status == "open" ? nil : "该周期已出单，不能修改"
+    }
 }

@@ -310,7 +310,8 @@ public enum SettlementGroupDialogs {
         store: AppStore,
         settlement: SettlementStore
     ) {
-        SettlementModal.present(store: store) { dismiss in
+        // The dialog reads what it needs, but not while an earlier write is still being re-read.
+        SettlementModal.present("账号组", needs: [], store: store, settlement: settlement) { dismiss in
             SettlementGroupManagerSheet(
                 store: store,
                 settlement: settlement,

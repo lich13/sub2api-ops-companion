@@ -967,8 +967,10 @@ struct UsageParityTests {
         let gate = OSAllocatedUnfairLock<[CheckedContinuation<String, Error>]>(initialState: [])
         RustBridge.shared.setMockHandler { _, payload in
             guard Self.route(payload).path == "/config/key-quota" else { return "null" }
-            requests.withLock { $0 += 1 }
-            return try await withCheckedThrowingContinuation { cont in gate.withLock { $0.append(cont) } }
+            return try await withCheckedThrowingContinuation { cont in
+                gate.withLock { $0.append(cont) }
+                requests.withLock { $0 += 1 }
+            }
         }
         let store = AppStore()
         defer {

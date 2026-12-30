@@ -195,6 +195,35 @@ struct SettlementExpenseTests {
         await gate.release(1, SettlementFixtures.expenses)
     }
 
+    @Test("An expense settled or gone since its button was drawn is not opened for editing")
+    func settledExpenseIsRefused() async throws {
+        let drawn: SettlementExpenseCalculation = try SettlementCycleTestKit.decode(SettlementFixtures.expenseOpen)
+        let settled = SettlementFixtures.expenses.replacingOccurrences(
+            of: #""status":"open","version":1"#, with: #""status":"settled","version":2"#
+        )
+        #expect(settled != SettlementFixtures.expenses)
+        for list in [settled, #"{"expenses":[]}"#] {
+            let writes = OSAllocatedUnfairLock<[String]>(initialState: [])
+            SettlementCycleTestKit.install { call in
+                if call.method != "GET" { writes.withLock { $0.append("\(call.method) \(call.path)") } }
+                return call.path == "/settlement/expenses" ? list : nil
+            }
+            defer { RustBridge.shared.setMockHandler(nil) }
+            let settlement = await SettlementCycleTestKit.loadedStore([.expenses, .catalog])
+            let store = DialogParityTests.onlineStore(account: Account(id: 101, name: "示例账号 A"))
+            defer { store.stop() }
+            let stage = DialogStage(WindowModalLayer(store: store), width: 440)
+            defer { stage.close() }
+
+            SettlementExpenseDialogs.presentForm(drawn, store: store, settlement: settlement)
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(store.windowModalView != nil)
+            await stage.pressLastButton()
+            #expect(await SettlementCycleTestKit.eventually { store.windowModalView == nil })
+            #expect(writes.withLock { $0 } == [])
+        }
+    }
+
     @Test("The list and its dialogs render in light and dark")
     func rendering() async throws {
         SettlementFixtures.installMock()

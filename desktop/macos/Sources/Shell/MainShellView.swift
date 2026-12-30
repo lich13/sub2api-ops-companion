@@ -114,7 +114,7 @@ public struct MainShellView: View {
             }
             .overlay(alignment: .bottom) {
                 if !store.toast.isEmpty {
-                    toastBanner
+                    ToastBannerView(store: store)
                         .padding(.bottom, 22)
                 }
             }
@@ -404,22 +404,6 @@ public struct MainShellView: View {
         } else {
             PageContentRouterView(store: store, compact: compact, mainWidth: mainWidth)
         }
-    }
-
-    private var toastBanner: some View {
-        HStack(spacing: 10) {
-            Text(store.toast)
-                .font(DS.fontCompact)
-                .foregroundStyle(DS.ink)
-                .lineLimit(3)
-            LinearIconButton(systemName: "xmark", label: "关闭提示", size: 11, boxSize: 24) {
-                store.toast = ""
-            }
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .linearSurface(.popover, radius: DS.cardRadius, background: DS.surface)
     }
 
     private var discardDraftDialog: some View {

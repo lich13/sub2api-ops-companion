@@ -147,6 +147,33 @@ struct PendingFeedbackTests {
         #expect(store.busyScheduleAccountIds.isEmpty)
     }
 
+    @Test("How an earlier schedule change ended is not reported once a later one has been asked for")
+    @MainActor
+    func scheduleLateReceiptIsSilent() async throws {
+        let before = account(on: true, version: "v-on")
+        for fails in [false, true] {
+            let (store, submissions) = makeStore([before])
+            defer { tearDown(store) }
+
+            let first = Task { await store.toggleSchedulable(before) }
+            #expect(await waitFor { submissions.count == 1 })
+            let after = account(on: false, version: "v-off")
+            store.applyViewState(state([after], revision: 2, second: 11))
+            let second = Task { await store.toggleSchedulable(after) }
+            #expect(await waitFor { submissions.count == 2 })
+            submissions.succeed(1, at: "2026-12-01T00:00:20Z")
+            await second.value
+            #expect(store.toast == "A1：已打开调度")
+            store.applyViewState(state([before], revision: 3, second: 21))
+            #expect(store.busyScheduleAccountIds.isEmpty)
+
+            if fails { submissions.fail(0) } else { submissions.succeed(0) }
+            await first.value
+            #expect(store.toast == "A1：已打开调度")
+            #expect(store.shownSchedulable(before) && !store.isScheduleBusy(1))
+        }
+    }
+
     @Test("Once the write is done, a newer snapshot has the last word even when someone else switched back")
     @MainActor
     func scheduleChangedElsewhere() async throws {

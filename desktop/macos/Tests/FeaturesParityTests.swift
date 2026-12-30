@@ -649,6 +649,53 @@ struct FeaturesParityTests {
         #expect(await DialogParityTests.waitUntil { list.busy.isEmpty && Self.spinners(window).isEmpty })
     }
 
+    /// The IP tab with the page around it, which decides whether it is on screen.
+    struct ProxyTabHost: View {
+        @Observable @MainActor
+        final class Page { var active = true }
+
+        let store: AppStore
+        let list: ProxyListModel
+        let page: Page
+
+        var body: some View { ProxyManagementTabView(store: store, active: page.active, online: true, list: list) }
+    }
+
+    @Test("What a test found waits until the IP tab is on screen without another dialog, one result at a time")
+    @MainActor
+    func proxyResultsWaitForTheTab() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        Self.applyState(store)
+        let list = ProxyListModel()
+        let page = ProxyTabHost.Page()
+        let size = CGSize(width: 1200, height: 420)
+        let window = SyntheticClick.host(ProxyTabHost(store: store, list: list, page: page), size: size)
+        defer {
+            SyntheticClick.teardown(window)
+            store.stop()
+            server.stop()
+        }
+        #expect(await DialogParityTests.waitUntil { list.pageData.items.count == 3 && !list.loading })
+        for row in 1...2 { SyntheticClick.click(window, at: Self.actionPoint(row: row, action: 0, width: size.width)) }
+        #expect(await DialogParityTests.waitUntil { server.requests.count == 2 })
+
+        page.active = false
+        for id in 1...2 { server.answer("POST /proxies/\(id)/test", .failure(RustBridgeError("连接失败"))) }
+        #expect(await DialogParityTests.waitUntil { list.busy.isEmpty })
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(store.windowModalView == nil, "another page is on screen")
+
+        page.active = true
+        #expect(await DialogParityTests.waitUntil { store.windowModalView != nil })
+        store.windowModalView = nil
+        #expect(await DialogParityTests.waitUntil { store.windowModalView != nil }, "the second result follows the first")
+        store.windowModalView = nil
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(store.windowModalView == nil)
+    }
+
     @Test("A batch and a single action never run on the same IP")
     @MainActor
     func proxyBatchExcludesBusyRows() async throws {
@@ -684,7 +731,7 @@ struct FeaturesParityTests {
 
         for id in [1, 2] { server.answer("POST /proxies/\(id)/test", Self.testPassed) }
         await batch.value
-        #expect(list.busy == [3: .quality] && store.windowModalView != nil)
+        #expect(list.busy == [3: .quality])
         server.answer("POST /proxies/3/quality-check", .failure(RustBridgeError("检测失败")))
         await other.value
         #expect(list.busy.isEmpty)
@@ -730,6 +777,14 @@ struct FeaturesParityTests {
         server.set(listFails: false)
         await tab.loadPage()
         #expect(list.status(of: row) == "active")
+
+        // Written, but the list read afterwards has it switched back: that is what counts.
+        let undone = Task { await tab.toggleRowStatus(row) }
+        #expect(await DialogParityTests.waitUntil { server.requests.count == 3 })
+        #expect(list.status(of: row) == "inactive")
+        server.answer(put, .success("null"))
+        await undone.value
+        #expect(list.status(of: row) == "active" && list.busy.isEmpty)
     }
 
     @Test("Deleting an IP runs once per press, keeps the confirmation when it fails and closes it before the list is read")

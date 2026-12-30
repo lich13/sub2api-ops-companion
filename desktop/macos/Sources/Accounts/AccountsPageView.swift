@@ -150,6 +150,9 @@ public final class AccountsPageSession {
         }
     }
 
+    /// Whether the state of the last batch has been read for this connection.
+    var quotaSynced: Bool { syncedQuotaOnlineKey == connectionKey }
+
     public func syncQuotaRefresh(
         online: Bool,
         connectionKey key: String,
@@ -752,7 +755,9 @@ public struct AccountsPageView: View {
                     selectedAccounts: selectedAccounts,
                     online: store.state.online,
                     testBusy: session.connectionBatchBusy,
-                    recoverBusy: session.recoverBusy,
+                    recoverBusy: session.recoverBusy || selectedAccounts.allSatisfy {
+                        $0.recoverable != true || store.busyRecoverAccountIds.contains($0.id)
+                    },
                     onBatchTest: { Task { await session.startBatchConnectionTest(selectedAccounts, store: store) } },
                     onBatchRecover: { Task { await session.runBatchRecover(selectedAccounts, store: store) } },
                     onBatchCredits: { store.accountModal = .batchCredits(selectedAccounts) },
@@ -825,12 +830,16 @@ public struct AccountsPageView: View {
         }
         // Not tied to the snapshot, whose next revision would cancel a slow first read.
         .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
-            await session.syncQuotaRefresh(
-                online: store.state.online,
-                connectionKey: store.connectionKey,
-                store: store,
-                nativeUsage: nativeUsage
-            )
+            while !Task.isCancelled {
+                await session.syncQuotaRefresh(
+                    online: store.state.online,
+                    connectionKey: store.connectionKey,
+                    store: store,
+                    nativeUsage: nativeUsage
+                )
+                guard store.state.online, !session.quotaSynced else { return }
+                try? await Task.sleep(for: .seconds(10))
+            }
         }
         .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
             await nativeUsage.driveWhileVisible(store: store) { store.accounts }

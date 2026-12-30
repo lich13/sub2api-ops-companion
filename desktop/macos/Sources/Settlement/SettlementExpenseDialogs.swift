@@ -10,9 +10,19 @@ enum SettlementExpenseDialogs {
             }
             return
         }
-        SettlementModal.present("修改固定费用", needs: [.expenses], store: store, settlement: settlement) { dismiss in
+        let latest = { settlement.expenses.first { $0.id == item.id } }
+        SettlementModal.present(
+            "修改固定费用",
+            needs: [.expenses],
+            store: store,
+            settlement: settlement,
+            refusal: {
+                guard let latest = latest() else { return "该费用已不存在" }
+                return SettlementExpenseRules.actions(latest).contains(.edit) ? nil : "费用已出单，不能修改"
+            }
+        ) { dismiss in
             SettlementExpenseFormSheet(
-                item: settlement.expenses.first { $0.id == item.id } ?? item,
+                item: latest() ?? item,
                 store: store,
                 settlement: settlement,
                 onClose: dismiss

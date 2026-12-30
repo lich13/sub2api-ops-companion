@@ -16,10 +16,11 @@ extension ProxyManagementTabView {
         }
     }
 
-    /// Shows what a finished request found. A dialog opened meanwhile stays; the result follows when it closes.
-    func presentResult(_ kind: ModalKind) {
-        if store.windowModalView == nil { presentModal(kind) } else { waitingResults.append(kind) }
-    }
+    /// Shows what a finished request found, once this tab is on screen without a dialog. The request ran
+    /// on the view as it was when it began, so only `body` can tell whether that is now.
+    func presentResult(_ kind: ModalKind) { waitingResults.append(kind) }
+
+    var canPresentResult: Bool { active && store.windowModalView == nil && !waitingResults.isEmpty }
 
     @ViewBuilder
     func modalView(_ kind: ModalKind, dismiss: @escaping () -> Void) -> some View {

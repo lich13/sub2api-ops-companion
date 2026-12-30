@@ -21,16 +21,20 @@ enum SettlementModal {
     }
 
     /// Like `present`, but shows the content only once the shared data it reads has arrived and no
-    /// earlier write is still being re-read. `content` runs then, so it should look its record up again.
+    /// earlier write is still being re-read. `content` runs then, so it should look its record up again;
+    /// `refusal` says why that record cannot be opened any more, if so.
     static func present<Content: View>(
         _ title: String,
         needs resources: Set<SettlementStore.Resource>,
         store: AppStore,
         settlement: SettlementStore,
+        refusal: @escaping () -> String? = { nil },
         @ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> Content
     ) {
         present(store: store) { dismiss in
-            SettlementModalGate(title: title, resources: resources, settlement: settlement, dismiss: dismiss) {
+            SettlementModalGate(
+                title: title, resources: resources, settlement: settlement, refusal: refusal, dismiss: dismiss
+            ) {
                 content(dismiss)
             }
         }
@@ -42,13 +46,20 @@ private struct SettlementModalGate<Content: View>: View {
     var title: String
     var resources: Set<SettlementStore.Resource>
     var settlement: SettlementStore
+    var refusal: () -> String?
     var dismiss: () -> Void
     @ViewBuilder var content: () -> Content
     /// Once shown, the content stays: its own write starts the next re-read just before it closes.
     @State private var shown = false
 
     var body: some View {
-        if shown || (settlement.hasLoaded(resources) && settlement.openRereads == 0) {
+        let ready = settlement.hasLoaded(resources) && settlement.openRereads == 0
+        let refused = !shown && ready ? refusal() : nil
+        if let refused {
+            SettlementSheet(title: title, width: 440, closeLabel: "关闭", onClose: dismiss) {
+                SettlementNotice(refused, tone: .warning)
+            }
+        } else if shown || ready {
             content().onAppear { shown = true }
         } else {
             SettlementSheet(title: title, width: 440, closeLabel: "关闭", onClose: dismiss) {

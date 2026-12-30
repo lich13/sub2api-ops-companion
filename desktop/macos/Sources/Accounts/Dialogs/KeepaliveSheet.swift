@@ -183,7 +183,7 @@ public struct KeepaliveSheet: View {
                         error = ""
                     }
                 } catch {
-                    if !Task.isCancelled && (error as? RustBridgeError)?.ignored != true {
+                    if !Task.isCancelled && loadSeq == seq && !saving && (error as? RustBridgeError)?.ignored != true {
                         hadPollError = true
                         Self.logger.warning("Keepalive poll failed: \(error.localizedDescription, privacy: .public)")
                         self.error = error.localizedDescription

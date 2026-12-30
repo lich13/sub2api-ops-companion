@@ -386,6 +386,42 @@ struct SettlementCycleTests {
         await gate.release(2, overview(version: 6))
     }
 
+    @Test("A cycle settled since its button was drawn is not opened for editing")
+    func settledCycleIsRefused() async throws {
+        let writes = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let settled = SettlementFixtures.overview.replacingOccurrences(
+            of: SettlementFixtures.openCycle,
+            with: SettlementFixtures.cycleRow(id: 2001, account: 101, name: "示例账号 A", status: "settled")
+        )
+        #expect(settled != SettlementFixtures.overview)
+        Kit.install { call in
+            if call.method != "GET" { writes.withLock { $0.append("\(call.method) \(call.path)") } }
+            return call.path == "/settlement/overview" ? settled : nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let settlement = await Kit.loadedStore()
+        let store = DialogParityTests.onlineStore(account: Account(id: 101, name: "示例账号 A"))
+        defer { store.stop() }
+        let stage = DialogStage(WindowModalLayer(store: store), width: 440)
+        defer { stage.close() }
+        let drawn = try #require(settlement.currentCycle(2001))
+        await settlement.refresh([.overview])
+        #expect(drawn.status == "open" && settlement.currentCycle(2001)?.status == "settled")
+
+        for open in [
+            { SettlementCycleDialogs.presentCycleForm(accountId: 101, cycle: drawn, store: store, settlement: settlement) },
+            { SettlementCycleDialogs.presentStart(cycle: drawn, startLower: nil, store: store, settlement: settlement) },
+        ] {
+            open()
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(store.windowModalView != nil)
+            // Its only button closes it; the last one of the form would save.
+            await stage.pressLastButton()
+            #expect(await Kit.eventually { store.windowModalView == nil })
+        }
+        #expect(writes.withLock { $0 } == [])
+    }
+
     @Test("The start is confirmed as typed or exactly as looked up")
     func startConfirmBodies() throws {
         let candidate: SettlementStartCandidate = try Kit.decode(SettlementFixtures.startCandidate)
