@@ -616,10 +616,12 @@ async fn only_complete_units_are_kept_and_a_limited_status_does_not_stop_the_key
         assert_eq!((shown.plans[0].unit.as_str(), &shown.error), ("USD", &None));
         assert_eq!(upstream.count(STATUS), expected);
     }
-    // A failed refresh after that keeps the units that were known.
-    upstream.answer(STATUS, 500, None, json!({}));
+    // A failed or empty answer after that keeps the units that were known.
     upstream.advance(6 * 3600);
-    assert_eq!(query().await.unwrap().plans[0].unit, "USD");
+    for code in [500, 200] {
+        upstream.answer(STATUS, code, None, json!({}));
+        assert_eq!(query().await.unwrap().plans[0].unit, "USD");
+    }
 }
 
 #[tokio::test]

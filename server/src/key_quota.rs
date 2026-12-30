@@ -1299,8 +1299,8 @@ fn convert(d: &mut Data, units: &Units) {
     }
 }
 /// Show `data` in the site's display units. They are kept for six hours, and longer
-/// while `/api/status` fails; an answer without them means the raw unit is shown.
-/// A 429 there pauses only that route.
+/// while `/api/status` fails or says nothing; settings without a conversion mean that
+/// the raw unit is shown. A 429 there pauses only that route.
 async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
     let sites = || input.shared.units.lock().unwrap_or_else(|e| e.into_inner());
     let mut site = sites().get(&url).cloned().unwrap_or_default();
@@ -1310,8 +1310,11 @@ async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
     if !fresh && !paused {
         site.failure = None;
         match get(input, "/api/status", url.clone(), None).await {
-            Ok(reply) if reply.status == 200 => {
-                site.units = reply.body.as_ref().and_then(units_of).map(|u| (u, now));
+            Ok(Reply {
+                status: 200,
+                body: Some(body),
+            }) if body["data"].is_object() => {
+                site.units = units_of(&body).map(|u| (u, now));
             }
             Ok(_) => {}
             Err(failure) => site.failure = Some(failure),
