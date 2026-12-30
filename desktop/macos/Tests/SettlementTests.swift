@@ -560,6 +560,48 @@ struct SettlementTests {
         #expect(!SettlementStore.isConflict(Self.failure("http_error", status: 400)))
     }
 
+    @Test("A write can return before its re-read, which still reports its error; a conflict waits for it either way")
+    func storeMutateInBackground() async throws {
+        let gate = SettlementReplyGate()
+        let conflict = OSAllocatedUnfairLock(initialState: false)
+        SettlementCycleTestKit.install { call in
+            if call.path == "/settlement/expenses" { return try await gate.reply() }
+            if call.method != "GET", conflict.withLock({ $0 }) { throw Self.failure("conflict", status: 409) }
+            return nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async -> Bool { await SettlementCycleTestKit.eventually { await gate.waiting == count } }
+        let store = SettlementStore()
+        func write() async throws {
+            try await store.mutateVoid(.patch, SettlementPath.expense(31), refreshing: [.expenses], waitForRefresh: false)
+        }
+
+        try await write()
+        #expect(store.openRereads == 1 && store.expenses.isEmpty, "nothing was read back yet")
+        try await write()
+        #expect(await waiting(2))
+        #expect(store.openRereads == 2 && store.isLoading([.expenses]))
+        await gate.release(1, SettlementFixtures.expenses)
+        #expect(await SettlementCycleTestKit.eventually { store.openRereads == 1 })
+        await gate.fail(0, Self.failure("http_error", status: 503))
+        #expect(await SettlementCycleTestKit.eventually { store.openRereads == 0 })
+        #expect(store.expenses.count == 2 && store.errors.isEmpty, "an older failure does not count against newer data")
+
+        try await write()
+        #expect(await waiting(3))
+        await gate.fail(2, Self.failure("http_error", status: 503))
+        #expect(await SettlementCycleTestKit.eventually { store.openRereads == 0 })
+        #expect(store.error([.expenses]) == "http_error" && store.expenses.count == 2)
+
+        conflict.withLock { $0 = true }
+        let refused = Task { try await write() }
+        #expect(await waiting(4))
+        #expect(store.openRereads == 0 && store.isLoading([.expenses]))
+        await gate.release(3, SettlementFixtures.expenses)
+        await #expect(throws: RustBridgeError.self) { try await refused.value }
+        #expect(!store.isLoading([.expenses]) && store.errors.isEmpty, "the conflict arrives after the new data")
+    }
+
     // MARK: - Capability flag and page shell
 
     @Test("The settlement entry exists only while the server reports the capability")

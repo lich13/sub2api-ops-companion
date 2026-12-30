@@ -159,6 +159,42 @@ struct SettlementExpenseTests {
         #expect(SettlementExpenseRules.voidResources(loaded: [.orders, .netting, .catalog]) == [.expenses, .orders, .netting])
     }
 
+    @Test("The form closes once saved, and opened again it waits for the version that save made")
+    func formReopenedDuringReread() async throws {
+        let gate = SettlementReplyGate()
+        let hold = OSAllocatedUnfairLock(initialState: false)
+        let versions = OSAllocatedUnfairLock<[JSONValue?]>(initialState: [])
+        SettlementCycleTestKit.install { call in
+            if call.method == "PATCH" { versions.withLock { $0.append(call.body["version"]) } }
+            return call.path == "/settlement/expenses" && hold.withLock { $0 } ? try await gate.reply() : nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let settlement = await SettlementCycleTestKit.loadedStore([.expenses, .catalog])
+        let store = DialogParityTests.onlineStore(account: Account(id: 101, name: "示例账号 A"))
+        defer { store.stop() }
+        let stage = DialogStage(WindowModalLayer(store: store), width: 500)
+        defer { stage.close() }
+        let item = try #require(settlement.expenses.first { $0.id == 31 })
+        hold.withLock { $0 = true }
+
+        SettlementExpenseDialogs.presentForm(item, store: store, settlement: settlement)
+        try await Task.sleep(for: .milliseconds(120))
+        await stage.pressLastButton()
+        #expect(await SettlementCycleTestKit.eventually { store.windowModalView == nil })
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+
+        SettlementExpenseDialogs.presentForm(item, store: store, settlement: settlement)
+        try await Task.sleep(for: .milliseconds(120))
+        await gate.release(0, SettlementFixtures.expenses.replacingOccurrences(of: #""version":1"#, with: #""version":2"#))
+        #expect(await SettlementCycleTestKit.eventually { settlement.openRereads == 0 })
+        try await Task.sleep(for: .milliseconds(120))
+        await stage.pressLastButton()
+        #expect(await SettlementCycleTestKit.eventually { store.windowModalView == nil })
+        #expect(versions.withLock { $0 } == [.int(1), .int(2)])
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(1, SettlementFixtures.expenses)
+    }
+
     @Test("The list and its dialogs render in light and dark")
     func rendering() async throws {
         SettlementFixtures.installMock()

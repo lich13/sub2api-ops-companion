@@ -675,7 +675,8 @@ final class SettlementSettleModel {
                 .post,
                 SettlementPath.settlements,
                 body: body,
-                refreshing: settlement.ledgerResources
+                refreshing: settlement.ledgerResources,
+                waitForRefresh: false
             )
             pendingBody = nil
             busy = false

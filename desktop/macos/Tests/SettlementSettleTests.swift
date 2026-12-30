@@ -342,8 +342,31 @@ struct SettlementSettleTests {
         let sent = try #require(server.settlements().first)
         #expect(sent.method == "POST" && sent.body["preview_id"] == .string("pv-1"))
         #expect(sent.body["renewals"]?.arrayValue?.first?["cost"] == .string("120"))
-        #expect(server.count("/settlement/expenses") == 2, "the ledger is read again")
+        #expect(await Kit.eventually { server.count("/settlement/expenses") == 2 }, "the ledger is read again")
         #expect(!model.busy && !model.isRetrying)
+    }
+
+    @Test("A settlement is done once it is written; the ledger is read afterwards")
+    func settleReturnsBeforeReread() async throws {
+        let server = Server()
+        server.install()
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let (model, settlement) = await model()
+        _ = await model.requestSettlement()
+        let gate = SettlementReplyGate()
+        Kit.install { call in
+            if call.path == "/settlement/settlements" { return #"{"id":501,"deletions":[]}"# }
+            return call.method == "GET" ? try await gate.reply() : nil
+        }
+        #expect(await model.confirmSettlement() == "已保存")
+        #expect(!model.busy && !model.isRetrying && settlement.openRereads == 1)
+        // The sheet closes on that message, and with it the preview it would start again.
+        model.close()
+        let count = settlement.ledgerResources.count
+        #expect(await Kit.eventually { await gate.waiting == count })
+        for index in 0..<count { await gate.fail(index, Kit.failure(status: 503, "暂不可用")) }
+        #expect(await Kit.eventually { settlement.openRereads == 0 })
+        #expect(settlement.error([.overview]) == "暂不可用" && settlement.overview != nil)
     }
 
     @Test("After a server failure the same settlement is repeated with the same key")

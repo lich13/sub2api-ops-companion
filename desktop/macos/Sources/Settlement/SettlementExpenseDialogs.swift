@@ -4,8 +4,19 @@ import SwiftUI
 @MainActor
 enum SettlementExpenseDialogs {
     static func presentForm(_ item: SettlementExpenseCalculation?, store: AppStore, settlement: SettlementStore) {
-        SettlementModal.present(store: store) { dismiss in
-            SettlementExpenseFormSheet(item: item, store: store, settlement: settlement, onClose: dismiss)
+        guard let item else {
+            SettlementModal.present(store: store) { dismiss in
+                SettlementExpenseFormSheet(item: nil, store: store, settlement: settlement, onClose: dismiss)
+            }
+            return
+        }
+        SettlementModal.present("修改固定费用", needs: [.expenses], store: store, settlement: settlement) { dismiss in
+            SettlementExpenseFormSheet(
+                item: settlement.expenses.first { $0.id == item.id } ?? item,
+                store: store,
+                settlement: settlement,
+                onClose: dismiss
+            )
         }
     }
 
@@ -202,7 +213,8 @@ struct SettlementExpenseFormSheet: View {
                 source == nil ? .post : .patch,
                 source.map { SettlementPath.expense($0.id) } ?? SettlementPath.expenses,
                 body: draft.body(version: source?.expense.version),
-                refreshing: [.expenses]
+                refreshing: [.expenses],
+                waitForRefresh: false
             )
             guard store.connectionKey == connection else { return }
             store.showToast(source == nil ? "固定费用已新增" : "固定费用已修改")
