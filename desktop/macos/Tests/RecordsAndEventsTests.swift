@@ -383,6 +383,50 @@ struct RecordsAndEventsTests {
         #expect(recoveries.items.isEmpty && recoveries.cursor == nil)
     }
 
+    @Test("A reloaded first page replaces the rows it covers, and older ones stay only when it adjoins them")
+    @MainActor
+    func cursorFeedReloadsItsHead() async {
+        let head = OSAllocatedUnfairLock(initialState: ([Int](), Int?.none))
+        RustBridge.shared.setMockHandler { _, payload in
+            let (ids, next) = payload.contains("before") ? ([2, 1], nil) : head.withLock { $0 }
+            func cursor(_ text: (Int) -> String) -> String { next.map(text) ?? "null" }
+            if payload.contains("/recoveries") {
+                return #"{"items":[\#(ids.map { #"{"id":\#($0)}"# }.joined(separator: ","))],"next_cursor":\#(cursor { "\($0)" })}"#
+            }
+            let logs = ids.map { id in
+                #"{"job_id":"\#(id)","account_id":1,"account_name":"","model_id":"","created_at":"","status":"completed","triggers":[],"error":"","details_available":true,"summary":{"outcome":"normal","prediction":"","first_prediction":"","analysis_available":true}}"#
+            }
+            return #"{"items":[\#(logs.joined(separator: ","))],"next_cursor":\#(cursor { "\"\($0)\"" })}"#
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        /// The list after its first page, optionally the next one, and the first page read again.
+        func reloaded(_ first: [Int], next: Int?, paged: Bool, _ again: [Int], _ nextAgain: Int?) async -> ([Int], Int?) {
+            let recoveries = RecoveryFeedStore()
+            let logs = DetectionLogStore()
+            head.withLock { $0 = (first, next) }
+            await recoveries.load(online: true)
+            await logs.load(online: true)
+            if paged {
+                await recoveries.load(replace: false, online: true)
+                await logs.load(replace: false, online: true)
+            }
+            head.withLock { $0 = (again, nextAgain) }
+            await recoveries.load(online: true)
+            await logs.load(online: true)
+            #expect(logs.items.compactMap { Int($0.job_id) } == recoveries.items.map(\.recordId))
+            #expect(logs.cursor.flatMap(Int.init) == recoveries.cursor)
+            return (recoveries.items.map(\.recordId), recoveries.cursor)
+        }
+        // 4 was deleted; what the new page adjoins stays, with the cursor of the older rows.
+        #expect(await reloaded([5, 4, 3], next: 3, paged: false, [6, 5, 3], 3) == ([6, 5, 3], 3))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [6, 5, 3], 3) == ([6, 5, 3, 2, 1], nil))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [7, 6, 5], 5) == ([7, 6, 5, 4, 3, 2, 1], nil))
+        // Rows may be missing between the two, or the page is all there is.
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [9, 8, 7], 7) == ([9, 8, 7], 7))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [6, 5, 3], nil) == ([6, 5, 3], nil))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [], nil) == ([], nil))
+    }
+
     @Test("The lists of the events page outlive the page, but not the instance they were read from")
     @MainActor
     func eventFeedsOutliveTheirPage() async {

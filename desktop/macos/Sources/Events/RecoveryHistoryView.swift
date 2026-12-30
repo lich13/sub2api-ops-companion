@@ -11,6 +11,7 @@ public extension CursorFeedStore where Item == Recovery, Cursor == Int {
                 let res: CursorPage<Recovery, Int> = try await RustBridge.shared.api("GET", "/recoveries\(suffix)")
                 return (res.items, res.next_cursor)
             },
+            keepingOlderBy: { $0.recordId },
             merge: { shown, page in
                 let existing = Set(shown.compactMap(\.id))
                 return shown + page.filter { $0.id.map { !existing.contains($0) } ?? true }

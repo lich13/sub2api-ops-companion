@@ -15,6 +15,7 @@ public extension CursorFeedStore where Item == DetectionLog, Cursor == String {
                 let res: DetectionLogPageReply = try await RustBridge.shared.api("GET", "/detection-logs?limit=50\(suffix)")
                 return (res.items, res.next_cursor)
             },
+            keepingOlderBy: { $0.job_id },
             merge: { shown, page in
                 var seen = Set(shown.map(\.job_id))
                 return shown + page.filter { seen.insert($0.job_id).inserted }
