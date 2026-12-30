@@ -77,7 +77,8 @@ export type KeyQuota = Omit<
     | "error"
     | "key_status"
     | "expires_at"
-    | "expires_at_unix"
+    | "expires_at_unix",
+    "key_success_at"
   >,
   "plans" | "subscriptions" | "today" | "total_usage"
 > & {

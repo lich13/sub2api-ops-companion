@@ -1098,6 +1098,11 @@ struct UsageParityTests {
         let unixExpiry = try quota(#"{"state":"ok","stale":false,"expires_at":"2026-12-31T16:00:00Z","expires_at_unix":1900000000,"plans":[],"subscriptions":[]}"#)
         #expect(KeyQuotaView.expiry(unixExpiry) == BeijingTime.format(Date(timeIntervalSince1970: 1_900_000_000)))
 
+        #expect(KeyQuotaView.keyReadTime(try quota(#"{"state":"ok","success_at":1900000000,"stale":false,"plans":[],"subscriptions":[]}"#)) == nil)
+        #expect(KeyQuotaView.keyReadTime(try quota(#"{"state":"ok","success_at":1900000000,"key_success_at":1900000000,"stale":false,"plans":[],"subscriptions":[]}"#)) == nil)
+        #expect(KeyQuotaView.keyReadTime(try quota(#"{"state":"ok","success_at":1900000000,"key_success_at":1899999760,"stale":false,"plans":[],"subscriptions":[]}"#))
+            == BeijingTime.format(Date(timeIntervalSince1970: 1_899_999_760)))
+
         // Quick panel brief: balance, 未知／不可查询／异常, with source and update time on hover.
         let brief = QuickAccountStatusHelper.balanceBrief(UsageSummary(branch: "apikey", key_quota: keyOnly))
         #expect(brief.text == "Key 剩余 12.5 USD" && !brief.isError)

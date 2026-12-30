@@ -161,6 +161,13 @@ export default function KeyQuotaView({
       {quota?.success_at != null && (
         <time className="key-quota-updated">更新 {time(quota.success_at)}</time>
       )}
+      {quota?.success_at != null &&
+        quota.key_success_at != null &&
+        quota.key_success_at < quota.success_at && (
+          <time className="key-quota-updated">
+            Key 配额更新 {time(quota.key_success_at)}
+          </time>
+        )}
       {keyOnly && <span className="usage-unknown">账户余额未开放</span>}
       {quota?.key_status && !!quota.plans.length && (
         <span className="usage-unknown">{quota.key_status}</span>

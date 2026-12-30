@@ -44,6 +44,8 @@ export interface KeyQuotaRecord {
   source?: "sub2api" | "newapi";
   checked_at?: number;
   success_at?: number;
+  /** When the key's own quota was read, if the source reads it separately. */
+  key_success_at?: number;
   retry_at?: number;
   next_refresh_at?: number;
   stale: boolean;

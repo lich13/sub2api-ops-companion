@@ -21,11 +21,24 @@ Sub2Ops 对齐 Sub2API 0.2.11 的账号用量展示。`/snapshot` 保留今日�
 
 ## API Key 余额（0.1.57）
 
-`UsageSummary.key_quota` 为可选余额对象，包含 `state`（idle / ok / error / unsupported）、`source`、`checked_at`、`success_at`、`retry_at`、`next_refresh_at`、`stale`、`error`、`key_status`、`plans`、`subscriptions`、`expires_at`、`expires_at_unix`、`today` 和 `total_usage`。时间戳为 Unix 秒，字符串时间为 ISO 日期。Plan 保留 `name`、`remaining`、`used`、`total`、`unit`、`unlimited` 和 `reset_at`；缺失数字为 null，不转换成零。订阅保留名称、状态、是否生效、到期及各额度窗口。
+`UsageSummary.key_quota` 为可选余额对象，包含 `state`（idle / ok / error / unsupported）、`source`、`checked_at`、`success_at`、`key_success_at`、`retry_at`、`next_refresh_at`、`stale`、`error`、`key_status`、`plans`、`subscriptions`、`expires_at`、`expires_at_unix`、`today` 和 `total_usage`。时间戳为 Unix 秒，字符串时间为 ISO 日期。Plan 保留 `name`、`remaining`、`used`、`total`、`unit`、`unlimited` 和 `reset_at`；缺失数字为 null，不转换成零。订阅保留名称、状态、是否生效、到期及各额度窗口。
+
+`checked_at` 为最近一次检查，沿用旧值时也会前进；`success_at` 只在真正读到数据时前进。`key_success_at` 可选，为 New API Key 配额自己的读取时间，早于 `success_at` 时客户端以弱化文字另行显示；旧客户端忽略此字段。
 
 查询移植 lich13-switch 的 Sub2API / New API 协议解析。部署路径前缀保留，自动识别 `/v1/usage` 与 `/api/usage/token/`；New API 的 `/api/status` 决定单位换算，换算规则不足时显示原始额度单位。钱包、账户余额、Key 配额与本地今日费用分别展示，不合并不同币种。套餐、窗口、到期与错误均直接位于用量列，上游统计可折叠。
 
-服务端读取账号的地址与 Key，沿用父账号凭据继承规则；额外账户访问令牌按当前账号隔离，仅用于 New API `/api/user/self`，不会作为模型 API Key 使用；启用结算中心后，它连同生效地址与 Key 也在进程内供结算中心读取上游扣费记录（见 [settlement/deploy.md](settlement/deploy.md#上游实扣来源)）。余额请求直连、严格校验证书、不跟随重定向；不使用账号代理，不调用模型，不改变调度。自动与手动查询复用同一内存缓存及进行中请求，全局最多并发三个，遵守 `Retry-After`。失败保留上次成功值，地址、凭据及父账号关系改变后旧结果失效。重启后缓存为空。
+服务端读取账号的地址与 Key，沿用父账号凭据继承规则；额外账户访问令牌按当前账号隔离，仅用于 New API `/api/user/self`，不会作为模型 API Key 使用；启用结算中心后，它连同生效地址与 Key 也在进程内供结算中心读取上游扣费记录（见 [settlement/deploy.md](settlement/deploy.md#上游实扣来源)）。余额请求直连、严格校验证书、不跟随重定向；不使用账号代理，不调用模型，不改变调度。自动与手动查询复用同一内存缓存及进行中请求，自动查询最多并发三个，手动最多六个，各接口分别遵守 `Retry-After`。失败保留上次成功值，地址、凭据及父账号关系改变后旧结果失效。重启后缓存为空。
+
+New API 默认限制每个 IP 每 20 分钟只能请求 `/api/usage/token/` 与 `/api/log/token` 合计 20 次。额度查询与[结算中心](settlement/deploy.md#上游实扣来源)在进程内按站点（协议、主机、端口）共用一份计数，发出请求前先取名额：
+
+- 任意 20 分钟内合计最多 18 次，其中自动额度查询最多 6 次；手动查询与结算只受 18 次限制。计数只存内存，重启后重新开始。
+- 每把 Key 的自动查询间隔为 200 秒 × 该站正在使用的 Key 数。地址与 Key 相同的账号（例如父子账号）只算一把并共用结果；账号删除、更换凭据或不再被客户端查询后不再计入。手动查询跳过此间隔。
+- 这两个接口返回 429 时整站暂停：有 `Retry-After` 按其等待，没有则等 5 分钟。`/api/status`、`/api/user/self` 与 `/v1/usage` 的限流不影响 Key 查询。
+- 配置了访问令牌的账号，账户余额照刷新间隔更新，不受以上限制。Key 未轮到、名额不足或暂停期间沿用上次的 Key 配额、到期、状态与订阅，不显示错误，也不返回 `retry_at`；没有访问令牌的账号沿用上次整份结果，从未读到过才返回错误，手动也无法查询时附 `retry_at`。
+- 手动刷新遇到进行中的自动查询会等它结束；若它没有查询 Key 而站点仍有名额，再补查一次，没有名额立即返回。
+- `/api/status` 的换算参数按完整地址保留 6 小时，只保留参数齐全的成功结果。
+
+额度查询的各接口与结算的 `/api/log/token` 遇到 429 时写一行 `upstream rate limited` 日志，只含账号 ID、接口路径与等待秒数。
 
 新增接口前缀均为 `/api/desktop/v1`，使用现有管理员认证：
 

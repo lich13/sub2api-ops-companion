@@ -14,6 +14,7 @@ use crate::{
     embedded::{FailedAttempt, Hooks, UpstreamAccount},
     error::{Error, Result},
     json::{digest, digest_typed},
+    key_requests::{self, KeyRequests},
     keys::Keyring,
     money::{Decimal, from_ratio_ints, valid_decimal_ascii},
     store::{Store, unpack},
@@ -66,6 +67,8 @@ const KEY_MIN_GAP: Duration = Duration::from_secs(60);
 const UNBOUNDED_FROM: i64 = 0;
 /// sub2api daily usage (`/v1/usage`) is fetched at most this often.
 const DAILY_GAP: Duration = Duration::from_secs(600);
+/// The key-mode route; requests to it are counted per site (`key_requests`).
+const KEY_LOG: &str = "/api/log/token";
 /// Fallback and ceiling for a `Retry-After` pause.
 const RETRY_AFTER_DEFAULT: u64 = 60;
 const RETRY_AFTER_MAX: u64 = 1200;
@@ -217,6 +220,10 @@ fn unix(value: &str) -> Result<i64> {
     Ok(time::parse(value)?.unix_timestamp())
 }
 
+fn now_unix() -> u64 {
+    time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64
+}
+
 /// Full-precision instant in microseconds (rate observations keep sub-second time).
 fn micros(value: &str) -> Result<i64> {
     Ok(time::timestamp_micros(time::parse(value)?))
@@ -229,7 +236,7 @@ fn shift(value: &str, seconds: i64) -> Result<String> {
 }
 
 /// Scheme, host and port: a credential is only ever sent to the site it was entered for.
-pub(crate) fn site(base_url: &str) -> Option<String> {
+pub fn site(base_url: &str) -> Option<String> {
     let url = reqwest::Url::parse(base_url).ok()?;
     Some(format!(
         "{}://{}:{}",
@@ -1061,6 +1068,8 @@ pub struct Upstream {
     attempts: Option<Arc<dyn Hooks>>,
     /// Held while the log is read, with requests of the host that are not saved yet.
     reading_attempts: tokio::sync::Mutex<Vec<FailedAttempt>>,
+    /// Shared with the host, which asks the same sites about its keys.
+    pub key_requests: Arc<KeyRequests>,
 }
 
 /// Join new coverage with the stored one when they overlap or touch (whole
@@ -1082,17 +1091,13 @@ fn token_rejected(code: Code) -> bool {
     matches!(code, "token_http_401" | "token_http_403" | "token_denied")
 }
 
-/// Pause requested by a `Retry-After` header (seconds); a bare 429 waits a minute.
-fn retry_after(headers: &reqwest::header::HeaderMap, status: u16) -> Option<Duration> {
-    let seconds = headers
+/// Seconds asked for by a `Retry-After` header; a bare 429 waits for `bare`.
+fn retry_after(headers: &reqwest::header::HeaderMap, status: u16, bare: u64) -> Option<u64> {
+    headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    match (seconds, status) {
-        (Some(s), _) => Some(Duration::from_secs(s.clamp(1, RETRY_AFTER_MAX))),
-        (None, 429) => Some(Duration::from_secs(RETRY_AFTER_DEFAULT)),
-        _ => None,
-    }
+        .and_then(|v| key_requests::retry_after(v, std::time::SystemTime::now()))
+        .or((status == 429).then_some(bare))
 }
 
 impl Upstream {
@@ -1124,6 +1129,7 @@ impl Upstream {
             discovering: tokio::sync::Mutex::new(()),
             attempts: None,
             reading_attempts: Default::default(),
+            key_requests: Default::default(),
         })
     }
     pub fn allow_loopback(&self) -> bool {
@@ -1160,6 +1166,12 @@ impl Upstream {
     fn paused_until(&self, account_id: i64) -> Option<std::time::Instant> {
         self.with_pace(account_id, |p| p.retry_until)
             .filter(|until| *until > std::time::Instant::now())
+    }
+    fn pause(&self, account_id: i64, seconds: u64) {
+        let pause = Duration::from_secs(seconds.clamp(1, RETRY_AFTER_MAX));
+        self.with_pace(account_id, |p| {
+            p.retry_until = Some(std::time::Instant::now() + pause);
+        });
     }
     /// Whether a paced request may go out: the last one is at least `gap` old.
     fn due(
@@ -1409,6 +1421,17 @@ impl Upstream {
         account_id: i64,
         request: reqwest::RequestBuilder,
     ) -> std::result::Result<Value, Code> {
+        self.send_counted(account_id, request, None).await
+    }
+
+    /// Like `send`, for a request to the key-mode route of `key_site`: without room
+    /// there the source pauses as after a 429, and a 429 pauses the whole site.
+    async fn send_counted(
+        &self,
+        account_id: i64,
+        request: reqwest::RequestBuilder,
+        key_site: Option<&str>,
+    ) -> std::result::Result<Value, Code> {
         let failure = |err: reqwest::Error| {
             if err.is_timeout() {
                 "timeout"
@@ -1420,13 +1443,33 @@ impl Upstream {
         if self.paused_until(account_id).is_some() {
             return Err("http_429");
         }
+        if let Some(site) = key_site {
+            let now = now_unix();
+            if let Err(until) = self.key_requests.take(site, false, now) {
+                self.pause(account_id, until.saturating_sub(now));
+                return Err("http_429");
+            }
+        }
         let mut response = request.send().await.map_err(failure)?;
         let status = response.status();
         if !status.is_success() {
-            if let Some(pause) = retry_after(response.headers(), status.as_u16()) {
-                self.with_pace(account_id, |p| {
-                    p.retry_until = Some(std::time::Instant::now() + pause);
-                });
+            let bare = if key_site.is_some() {
+                key_requests::COOLDOWN
+            } else {
+                RETRY_AFTER_DEFAULT
+            };
+            if let Some(wait) = retry_after(response.headers(), status.as_u16(), bare) {
+                self.pause(account_id, wait);
+                if let (Some(site), 429) = (key_site, status.as_u16()) {
+                    tracing::warn!(
+                        account_id,
+                        endpoint = KEY_LOG,
+                        retry_seconds = wait,
+                        "upstream rate limited"
+                    );
+                    let now = now_unix();
+                    self.key_requests.pause(site, now.saturating_add(wait));
+                }
             }
             return Err(match status.as_u16() {
                 401 => "http_401",
@@ -1689,7 +1732,8 @@ impl Upstream {
     /// so coverage has no lower bound; a full listing covers from the second after
     /// its oldest row. Coverage ends five seconds before the request, and joins the
     /// stored coverage when they overlap or touch; otherwise the newer part is kept.
-    /// The rate limit counts from the moment the listing request goes out.
+    /// The rate limit counts from the moment the listing request goes out, together
+    /// with the host's quota queries to the same site.
     async fn refresh_key_mode(
         &self,
         store: &Store,
@@ -1708,9 +1752,10 @@ impl Upstream {
         let started = unix(&time::now())?;
         self.sent(source.account_id, slot);
         let body = match self
-            .send(
+            .send_counted(
                 source.account_id,
-                self.get(source, "/api/log/token", Some(key)),
+                self.get(source, KEY_LOG, Some(key)),
+                site(&source.base_url).as_deref(),
             )
             .await
         {

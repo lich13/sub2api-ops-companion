@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     error::{Error, Result},
     http::{App, Reply},
+    key_requests::KeyRequests,
 };
 use futures_util::{FutureExt, future::BoxFuture};
 use serde_json::Value;
@@ -27,6 +28,9 @@ pub trait Hooks: Send + Sync {
     /// The requests this host itself made to upstream accounts since the last
     /// call. Their deductions are no user's.
     fn own_requests(&self) -> Vec<OwnRequest>;
+    /// The host's count of its requests to the sites' key endpoints; settlement
+    /// adds its own.
+    fn key_requests(&self) -> Arc<KeyRequests>;
     /// Delete a Sub2API account for the App's administrator.
     fn delete_account(&self, account_id: i64) -> BoxFuture<'_, Deletion>;
 }

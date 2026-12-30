@@ -92,11 +92,13 @@ impl App {
         let source = Source::new(&config).await?;
         // A read-only instance asks the host for nothing.
         let host = hooks.clone().filter(|_| !config.read_only);
-        let upstream = Arc::new(
+        let mut upstream =
             crate::upstream::Upstream::new(cipher.clone(), config.test, host.clone())?
-                .with_attempts(host),
-        );
-        let service = Service::new(store, source, upstream).await?;
+                .with_attempts(host);
+        if let Some(hooks) = &hooks {
+            upstream.key_requests = hooks.key_requests();
+        }
+        let service = Service::new(store, source, Arc::new(upstream)).await?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())

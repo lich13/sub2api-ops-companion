@@ -98,6 +98,7 @@ fn account_key_quota_enforces_account_id_and_projects_known_fields() {
             "source": "sub2api",
             "checked_at": 1700000000.0,
             "success_at": 1700000000.0,
+            "key_success_at": 1699999800.0,
             "retry_at": null,
             "next_refresh_at": 1700000300.0,
             "stale": false,
@@ -117,6 +118,13 @@ fn account_key_quota_enforces_account_id_and_projects_known_fields() {
     leaked["access_token"] = json!("secret");
     leaked["key_quota"]["api_key"] = json!("secret-key");
     assert_eq!(client_response("GET", path, leaked), Some(quota.clone()));
+    // Servers before 0.3.2 do not send it.
+    let mut older = quota.clone();
+    older["key_quota"]
+        .as_object_mut()
+        .unwrap()
+        .remove("key_success_at");
+    assert_eq!(client_response("GET", path, older.clone()), Some(older));
     assert!(client_response("GET", "/accounts/8/key-quota", quota).is_none());
 }
 

@@ -375,6 +375,8 @@ pub struct KeyQuotaRecord {
     pub source: Option<KeyQuotaSourceWire>,
     pub checked_at: Option<f64>,
     pub success_at: Option<f64>,
+    /// When the key's own quota was read, if the source reads it separately.
+    pub key_success_at: Option<f64>,
     pub retry_at: Option<f64>,
     pub next_refresh_at: Option<f64>,
     pub stale: bool,

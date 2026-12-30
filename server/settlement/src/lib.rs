@@ -8,6 +8,7 @@ pub mod error;
 pub mod http;
 pub mod inventory;
 pub mod json;
+pub mod key_requests;
 pub mod keys;
 pub mod manual_billing;
 pub mod money;

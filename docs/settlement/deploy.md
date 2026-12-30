@@ -86,7 +86,7 @@
 上游实扣比例的来源从 Sub2Ops 的 API Key 账号自动发现，不在页面配置，也没有需要设置的变量；规则见[结算规则](rules.md#自动发现上游来源)。
 
 - 读取：启动时和之后每 5 分钟（从每轮开始计时）在进程内读取一次凭据列表，失败时 30 秒起逐次延后重试；每轮同时最多探测 4 个账号。列表包含未删除 API Key 账号的生效地址与密钥（子账号沿用父账号），以及客户端保存的“账户访问令牌”；凭据不写日志，也没有对外接口。读取失败时运行状态的 `upstream_companion.last_error_code` 显示 `database`（Sub2Ops 数据库不可用）或 `quota_config`（保存的访问令牌格式损坏）。只读实例与测试环境不运行发现，已有来源停留在上次的状态。
-- 请求：服务需要通过 HTTPS 访问各上游主机（出网 443，含 DNS 解析），只对上游发起 GET 请求。识别时读取 `/api/status` 与 `/v1/sub2api/billing`；new-api 令牌模式读取 `/api/status` 与 `/api/log/self`，密钥模式读取 `/api/status` 与 `/api/log/token`；sub2api 读取 `/v1/sub2api/billing` 与 `/v1/usage`。请求超时 15 秒，不跟随重定向；上游返回 429 或 `Retry-After` 时该账号的所有上游请求（含识别探测）暂停（最长 20 分钟）；访问令牌只发往它首次出现时的站点，Sub2Ops 中地址换站点而令牌未换时改用密钥模式（`token_origin_changed`）；单个响应体超过 16 MiB 时放弃本次抓取（错误码 `too_large`）。
+- 请求：服务需要通过 HTTPS 访问各上游主机（出网 443，含 DNS 解析），只对上游发起 GET 请求。识别时读取 `/api/status` 与 `/v1/sub2api/billing`；new-api 令牌模式读取 `/api/status` 与 `/api/log/self`，密钥模式读取 `/api/status` 与 `/api/log/token`；sub2api 读取 `/v1/sub2api/billing` 与 `/v1/usage`。请求超时 15 秒，不跟随重定向；上游返回 429 或 `Retry-After` 时该账号的所有上游请求（含识别探测）暂停（最长 20 分钟）；`/api/log/token` 的 429 还会暂停整站的 Key 接口请求（没有 `Retry-After` 时 5 分钟）；访问令牌只发往它首次出现时的站点，Sub2Ops 中地址换站点而令牌未换时改用密钥模式（`token_origin_changed`）；单个响应体超过 16 MiB 时放弃本次抓取（错误码 `too_large`）。
 - 后台：每个来源各自调度，令牌模式与 sub2api 每 60 秒补抓，密钥模式每 2 分钟（上游对该接口按 IP 每 20 分钟限 20 次，节流从实际发出 `/api/log/token` 起算），sub2api 的每日汇总每 10 分钟读取一次、与实时倍率分别记录错误（运行状态显示为 `daily:<错误码>`）；失败只延长该来源的间隔，同时最多抓取 4 个来源。`SETTLEMENT_BACKGROUND=false` 时不运行后台发现与补抓，但预览与出单前的即时补抓仍会执行；只读实例不运行后台任务。
 
 凭据以会话密钥加密保存在账本中，只在 Sub2Ops 中的值变化时重新加密。轮换会话密钥后旧密钥仍保留在密钥集中，已保存的凭据继续可用；若归档或丢失对应旧密钥，下一次自动发现会用当前密钥重新加密 Sub2Ops 中的凭据，在此之前运行状态可能显示 `credential_unreadable`。
