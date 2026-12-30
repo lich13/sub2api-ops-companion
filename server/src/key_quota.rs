@@ -5,20 +5,31 @@ use crate::{
     error::{Error, Result},
     store::{valid_object, Store},
 };
-use ::settlement::key_requests::KeyRequests;
+use ::settlement::{
+    key_requests::{self, KeyRequests},
+    upstream::site,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::{watch, Semaphore};
 const LIMIT: usize = 2_000_000;
+/// Limited per site together with `/api/log/token`; see `KeyRequests`.
+const KEY_ENDPOINT: &str = "/api/usage/token/";
+/// A key's automatic interval (seconds) for each key in use at its site.
+const KEY_INTERVAL: u64 = 200;
+/// How long the unit conversion of a site is kept (seconds).
+const UNITS_TTL: u64 = 6 * 3600;
+/// Quota as new-api counts it, before the site's conversion.
+const RAW_UNIT: &str = "额度单位";
 fn unix(clock: &crate::compat::WallClock) -> u64 {
     (clock)().timestamp().max(0) as u64
 }
@@ -54,6 +65,8 @@ pub(crate) struct QuotaView {
     pub source: Option<String>,
     pub checked_at: Option<u64>,
     pub success_at: Option<u64>,
+    /// When the key's own quota was read; it is asked for less often than the rest.
+    pub key_success_at: Option<u64>,
     pub retry_at: Option<u64>,
     pub next_refresh_at: Option<u64>,
     pub stale: bool,
@@ -74,6 +87,7 @@ impl QuotaView {
             source: None,
             checked_at: None,
             success_at: None,
+            key_success_at: None,
             retry_at: None,
             next_refresh_at: None,
             stale: false,
@@ -95,20 +109,77 @@ enum ProtocolKind {
     NewApi,
 }
 
+/// The result of one query.
+#[derive(Clone)]
+struct Outcome {
+    view: QuotaView,
+    /// An automatic query left the key's quota for later.
+    key_skipped: bool,
+}
+
 struct Flight {
     claimed_http: Arc<AtomicBool>,
     has_manual_worker: bool,
     workers: Arc<AtomicUsize>,
-    tx: Arc<watch::Sender<Option<QuotaView>>>,
-    rx: watch::Receiver<Option<QuotaView>>,
+    tx: Arc<watch::Sender<Option<Outcome>>>,
+    rx: watch::Receiver<Option<Outcome>>,
 }
 
 struct Entry {
     view: QuotaView,
     flight: Option<Flight>,
+    key: Option<KeyId>,
+    /// The key counts as in use until then: accounts nobody asks about drop out.
+    active_until: u64,
 }
+impl Entry {
+    fn new(input: &Query) -> Self {
+        Self {
+            view: QuotaView::empty(&input.version),
+            flight: None,
+            key: input.key.clone(),
+            active_until: 0,
+        }
+    }
+}
+
+/// One API key at one address; the accounts that use it share what it reports.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct KeyId {
+    site: String,
+    url: String,
+    token: String,
+}
+#[derive(Default)]
+struct KeyState {
+    sent_at: Option<u64>,
+    answered: Option<Instant>,
+    info: KeyInfo,
+}
+#[derive(Clone, Default)]
+struct KeyInfo {
+    /// The last quota read, in the site's own units, and when.
+    reading: Option<(Data, u64)>,
+    /// Why the last request brought none. A 429 says nothing about the key.
+    failure: Option<KeyFailure>,
+}
+#[derive(Clone)]
+enum KeyFailure {
+    Refused { status: u16, denied: bool },
+    Failed(Failure),
+}
+#[derive(Clone, Default)]
+struct SiteUnits {
+    units: Option<(Units, u64)>,
+    failure: Option<Failure>,
+}
+
 struct Shared {
     entries: Mutex<HashMap<String, Entry>>,
+    /// Each state is locked while its request runs, so accounts never ask twice.
+    keys: Mutex<HashMap<KeyId, Arc<tokio::sync::Mutex<KeyState>>>>,
+    /// By `/api/status` address.
+    units: Mutex<HashMap<String, SiteUnits>>,
     protocols: Mutex<HashMap<(String, bool), ProtocolKind>>,
     auto_permits: Semaphore,
     manual_permits: Semaphore,
@@ -130,6 +201,7 @@ pub struct Query {
     pub base: String,
     pub token: String,
     pub quota_access_token: Option<String>,
+    key: Option<KeyId>,
     client: reqwest::Client,
     shared: Arc<Shared>,
 }
@@ -212,6 +284,8 @@ impl Service {
             clock: Arc::new(chrono::Utc::now),
             shared: Arc::new(Shared {
                 entries: Mutex::new(HashMap::new()),
+                keys: Mutex::new(HashMap::new()),
+                units: Mutex::new(HashMap::new()),
                 protocols: Mutex::new(HashMap::new()),
                 auto_permits: Semaphore::new(3),
                 manual_permits: Semaphore::new(6),
@@ -241,6 +315,16 @@ impl Service {
         self.tasks.close(0).await;
         self.shared
             .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.shared
+            .keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.shared
+            .units
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
@@ -413,6 +497,16 @@ impl Service {
     pub fn input(&self, id: i64, credentials: &Value, owner: &Value) -> Result<Query> {
         let access = token(self.config.read_shared()?.as_ref(), id)?;
         let (base, key) = upstream(credentials);
+        let key_id = urls(&base)
+            .ok()
+            .filter(|_| !key.is_empty())
+            .and_then(|(_, url, _)| {
+                Some(KeyId {
+                    site: site(&url)?,
+                    url,
+                    token: key.clone(),
+                })
+            });
         Ok(Query {
             clock: self.clock.clone(),
             id: id.to_string(),
@@ -420,6 +514,7 @@ impl Service {
             base,
             token: key,
             quota_access_token: access,
+            key: key_id,
             client: self.client.clone(),
             shared: self.shared.clone(),
         })
@@ -445,10 +540,7 @@ impl Service {
             return Ok(None);
         };
         if e.view.version != input.version {
-            *e = Entry {
-                view: QuotaView::empty(&input.version),
-                flight: None,
-            };
+            *e = Entry::new(input);
             return Ok(None);
         }
         Self::schedule(&mut e.view, interval);
@@ -466,8 +558,8 @@ impl Service {
         manual: bool,
         claimed_http: Arc<AtomicBool>,
         workers: Arc<AtomicUsize>,
-        tx: Arc<watch::Sender<Option<QuotaView>>>,
-        flight: watch::Receiver<Option<QuotaView>>,
+        tx: Arc<watch::Sender<Option<Outcome>>>,
+        flight: watch::Receiver<Option<Outcome>>,
     ) -> Result<()> {
         workers.fetch_add(1, Ordering::AcqRel);
         let cleanup_workers = workers.clone();
@@ -510,13 +602,15 @@ impl Service {
             {
                 return;
             }
+            let mut key_skipped = false;
             let result = if input.token.is_empty() {
                 Err(Failure::new("账号 API Key 未配置"))
             } else {
-                fetch(&input).await
+                fetch(&input, manual, &mut key_skipped).await
             };
             let mut view = previous;
-            view.checked_at = Some(unix(&service.clock));
+            let now = unix(&service.clock);
+            view.checked_at = Some(now);
             view.retry_at = None;
             match result {
                 Ok(Some(data)) => {
@@ -530,8 +624,8 @@ impl Service {
                     view.total_usage = data.total_usage;
                     view.state = "ok".into();
                     view.error = data.warning;
-                    view.retry_at = data.retry_at;
-                    view.success_at = view.checked_at;
+                    view.success_at = data.read_at.or(view.checked_at);
+                    view.key_success_at = data.key_read_at;
                 }
                 Ok(None) => {
                     view.state = "unsupported".into();
@@ -540,7 +634,7 @@ impl Service {
                 Err(error) => {
                     view.state = "error".into();
                     view.error = Some(error.message);
-                    view.retry_at = error.retry_at;
+                    view.retry_at = error.retry_at.filter(|at| *at > now);
                 }
             }
             Self::schedule(&mut view, interval);
@@ -560,7 +654,7 @@ impl Service {
                 e.view = view.clone();
                 e.flight = None;
             }
-            tx.send_replace(Some(view));
+            tx.send_replace(Some(Outcome { view, key_skipped }));
         }) {
             workers.fetch_sub(1, Ordering::AcqRel);
             return Err(error);
@@ -568,6 +662,22 @@ impl Service {
         Ok(())
     }
     pub(crate) async fn query(&self, input: Query, force: bool) -> Result<QuotaView> {
+        let outcome = self.run(input.clone(), force).await?;
+        // A manual query that joined an automatic one still wants the key's quota,
+        // unless the site has no room for it.
+        let missed = force
+            && outcome.key_skipped
+            && input.key.as_ref().is_some_and(|key| {
+                let now = unix(&self.clock);
+                let requests = &self.shared.key_requests;
+                requests.blocked_until(&key.site, false, now).is_none()
+            });
+        if missed {
+            return Ok(self.run(input, true).await?.view);
+        }
+        Ok(outcome.view)
+    }
+    async fn run(&self, input: Query, force: bool) -> Result<Outcome> {
         if self.tasks.is_closed() {
             return Err(Error::new(503, "服务正在停止"));
         }
@@ -578,16 +688,14 @@ impl Service {
                 .entries
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let e = entries.entry(input.id.clone()).or_insert_with(|| Entry {
-                view: QuotaView::empty(&input.version),
-                flight: None,
-            });
+            let e = entries
+                .entry(input.id.clone())
+                .or_insert_with(|| Entry::new(&input));
             if e.view.version != input.version {
-                *e = Entry {
-                    view: QuotaView::empty(&input.version),
-                    flight: None,
-                };
+                *e = Entry::new(&input);
             }
+            // Clients ask again every interval, give or take half a minute.
+            e.active_until = unix(&self.clock) + 2 * interval + 60;
             Self::schedule(&mut e.view, interval);
             if let Some(flight) = &mut e.flight {
                 if force
@@ -626,7 +734,10 @@ impl Service {
                             .next_refresh_at
                             .is_some_and(|at| at > unix(&self.clock))))
             {
-                return Ok(e.view.clone());
+                return Ok(Outcome {
+                    view: e.view.clone(),
+                    key_skipped: false,
+                });
             } else {
                 let previous = e.view.clone();
                 let (tx, rx) = watch::channel(None);
@@ -657,8 +768,8 @@ impl Service {
             }
         };
         loop {
-            if let Some(view) = rx.borrow().clone() {
-                return Ok(view);
+            if let Some(outcome) = rx.borrow().clone() {
+                return Ok(outcome);
             }
             rx.changed()
                 .await
@@ -666,15 +777,19 @@ impl Service {
         }
     }
 }
+#[derive(Clone)]
 struct Failure {
     message: String,
     retry_at: Option<u64>,
+    /// The upstream answered 429.
+    limited: bool,
 }
 impl Failure {
     fn new(s: &str) -> Self {
         Self {
             message: s.into(),
             retry_at: None,
+            limited: false,
         }
     }
 }
@@ -683,11 +798,10 @@ struct Reply {
     body: Option<Value>,
 }
 
-async fn get(input: &Query, url: String, auth: bool) -> std::result::Result<Reply, Failure> {
-    get_with_token(input, url, auth.then_some(input.token.as_str())).await
-}
-async fn get_with_token(
+/// `endpoint` names the route for the log, without the site or its prefix.
+async fn get(
     input: &Query,
+    endpoint: &'static str,
     url: String,
     token: Option<&str>,
 ) -> std::result::Result<Reply, Failure> {
@@ -707,39 +821,34 @@ async fn get_with_token(
             .map_err(|_| Failure::new("额度接口连接失败，请检查网络或证书"))?;
         let status = response.status().as_u16();
         if status == 429 || (status >= 400 && response.headers().contains_key("retry-after")) {
-            let retry = response
+            let limited = status == 429;
+            let seconds = response
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| {
-                    let value = v.trim();
-                    let duration = value
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|n| {
-                            n.is_finite()
-                                && *n >= 0.0
-                                && value.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                        })
-                        .map(|n| n.ceil().max(1.0) as u64)
-                        .or_else(|| {
-                            httpdate::parse_http_date(value).ok().map(|at| {
-                                at.duration_since(SystemTime::from((input.clock)()))
-                                    .unwrap_or_default()
-                                    .as_secs()
-                                    .saturating_add(1)
-                            })
-                        });
-                    duration.map(|seconds| unix(&input.clock).saturating_add(seconds))
+                .and_then(|v| key_requests::retry_after(v, SystemTime::from((input.clock)())))
+                .unwrap_or(if limited && endpoint == KEY_ENDPOINT {
+                    key_requests::COOLDOWN
+                } else {
+                    60
                 });
+            if limited {
+                tracing::warn!(
+                    account_id = input.id,
+                    endpoint,
+                    retry_seconds = seconds,
+                    "upstream rate limited"
+                );
+            }
             return Err(Failure {
-                message: if status == 429 {
+                message: if limited {
                     "额度查询被限流"
                 } else {
                     "额度服务暂时不可用"
                 }
                 .into(),
-                retry_at: Some(retry.unwrap_or_else(|| unix(&input.clock) + 60)),
+                retry_at: Some(unix(&input.clock).saturating_add(seconds)),
+                limited,
             });
         }
         if (300..400).contains(&status) {
@@ -807,7 +916,7 @@ fn urls(base: &str) -> std::result::Result<(String, String, String), Failure> {
     u.set_path(&format!("{prefix}/api/status"));
     Ok((a, b, u.to_string()))
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Data {
     source: &'static str,
     plans: Vec<Plan>,
@@ -818,7 +927,9 @@ struct Data {
     today: Option<Usage>,
     total_usage: Option<Usage>,
     warning: Option<String>,
-    retry_at: Option<u64>,
+    /// When this was read, if not just now.
+    read_at: Option<u64>,
+    key_read_at: Option<u64>,
 }
 fn number(v: &Value) -> Option<f64> {
     v.as_f64()
@@ -1122,13 +1233,13 @@ fn newapi_at(v: &Value, now: i64) -> Option<Data> {
     let expires = body["expires_at"].as_i64().filter(|t| *t > 0);
     let mut data = Data {
         source: "newapi",
-        subscriptions: subscriptions(body, "额度单位"),
+        subscriptions: subscriptions(body, RAW_UNIT),
         plans: vec![plan(
             "Key 额度",
             remaining,
             used,
             total,
-            "额度单位",
+            RAW_UNIT,
             unlimited,
         )],
         expires_at_unix: expires,
@@ -1143,57 +1254,178 @@ fn newapi_at(v: &Value, now: i64) -> Option<Data> {
                 Some(remaining),
                 n(&body["user_quota"], "total_used"),
                 None,
-                "额度单位",
+                RAW_UNIT,
                 false,
             ),
         );
     }
     Some(data)
 }
-fn convert(d: &mut Data, status: &Value) {
+/// How a site shows its quota: `per` of its own units are `rate` of these.
+#[derive(Clone)]
+struct Units {
+    name: String,
+    per: f64,
+    rate: f64,
+}
+/// `None` when `/api/status` does not say all that the conversion takes.
+fn units_of(status: &Value) -> Option<Units> {
     let s = &status["data"];
-    let Some(per) = n(s, "quota_per_unit").filter(|n| *n > 0.) else {
-        return;
-    };
+    let per = n(s, "quota_per_unit").filter(|n| *n > 0.)?;
     let kind = s["quota_display_type"]
         .as_str()
-        .or_else(|| (s["display_in_currency"] == true).then_some("USD"));
-    let (unit, rate) = match kind {
-        Some("USD") => ("USD".to_string(), Some(1.)),
-        Some("CNY") => ("CNY".to_string(), n(s, "usd_exchange_rate")),
-        Some("CUSTOM") => (
+        .or_else(|| (s["display_in_currency"] == true).then_some("USD"))?;
+    let (name, rate) = match kind {
+        "USD" => ("USD".to_string(), 1.),
+        "CNY" => ("CNY".to_string(), n(s, "usd_exchange_rate")?),
+        "CUSTOM" => (
             string_field(s, "custom_currency_symbol").unwrap_or_else(|| "自定义单位".into()),
-            n(s, "custom_currency_exchange_rate"),
+            n(s, "custom_currency_exchange_rate")?,
         ),
-        _ => return,
+        _ => return None,
     };
-    let Some(rate) = rate.filter(|r| *r > 0.) else {
-        return;
-    };
-    for p in &mut d.plans {
-        p.unit = unit.clone();
-        p.remaining = p.remaining.map(|n| n / per * rate);
-        p.used = p.used.map(|n| n / per * rate);
-        p.total = p.total.map(|n| n / per * rate);
-    }
-    for subscription in &mut d.subscriptions {
-        for p in subscription
-            .plans
-            .iter_mut()
-            .filter(|p| p.unit == "额度单位")
-        {
-            p.unit = unit.clone();
-            p.remaining = p.remaining.map(|n| n / per * rate);
-            p.used = p.used.map(|n| n / per * rate);
-            p.total = p.total.map(|n| n / per * rate);
+    (rate > 0.).then_some(Units { name, per, rate })
+}
+fn convert(d: &mut Data, units: &Units) {
+    let own = d
+        .subscriptions
+        .iter_mut()
+        .flat_map(|s| s.plans.iter_mut().filter(|p| p.unit == RAW_UNIT));
+    for p in d.plans.iter_mut().chain(own) {
+        p.unit = units.name.clone();
+        for value in [&mut p.remaining, &mut p.used, &mut p.total] {
+            *value = value.map(|n| n / units.per * units.rate);
         }
     }
 }
-async fn fetch(input: &Query) -> std::result::Result<Option<Data>, Failure> {
-    let (sub, new, status) = urls(&input.base)?;
+/// Show `data` in the site's display units. They are kept for six hours; only a
+/// complete answer replaces them, and `/api/status` has a pause of its own.
+async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
+    let sites = || input.shared.units.lock().unwrap_or_else(|e| e.into_inner());
+    let mut site = sites().get(&url).cloned().unwrap_or_default();
+    let now = unix(&input.clock);
+    let fresh = matches!(&site.units, Some((_, at)) if at + UNITS_TTL > now);
+    let paused = matches!(&site.failure, Some(f) if f.retry_at > Some(now));
+    if !fresh && !paused {
+        site.failure = None;
+        match get(input, "/api/status", url.clone(), None).await {
+            Ok(reply) if reply.status == 200 => {
+                site.units = reply.body.as_ref().and_then(units_of).map(|u| (u, now));
+            }
+            Ok(_) => {}
+            Err(failure) => site.failure = Some(failure),
+        }
+        sites().insert(url, site.clone());
+    }
+    match site {
+        SiteUnits {
+            units: Some((units, _)),
+            ..
+        } => convert(data, &units),
+        SiteUnits {
+            failure: Some(failure),
+            ..
+        } if data.warning.is_none() => {
+            data.warning = Some(format!("{what}已更新，单位查询失败：{}", failure.message));
+        }
+        _ => {}
+    }
+}
+/// What is known about the key, asked for now when that is allowed. An automatic
+/// query waits its turn: every key in use at a site is read equally often. A
+/// manual one only needs room at the site. Also tells when the next request may
+/// go out if the site has no room.
+async fn read_key(
+    input: &Query,
+    key: &KeyId,
+    manual: bool,
+    skipped: &mut bool,
+) -> (KeyInfo, Option<u64>) {
+    let asked = Instant::now();
+    let requests = &input.shared.key_requests;
+    let (state, in_use) = {
+        let entries = input
+            .shared
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut keys = input.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
+        // Replaced keys go together with what they reported.
+        keys.retain(|id, _| entries.values().any(|e| e.key.as_ref() == Some(id)));
+        let now = unix(&input.clock);
+        let in_use = entries
+            .values()
+            .filter(|e| e.active_until > now)
+            .filter_map(|e| e.key.as_ref())
+            .filter(|id| id.site == key.site)
+            .collect::<HashSet<_>>()
+            .len()
+            .max(1) as u64;
+        (keys.entry(key.clone()).or_default().clone(), in_use)
+    };
+    let mut state = state.lock().await;
+    let now = unix(&input.clock);
+    let due = if manual {
+        // Another account may have just asked while this one waited.
+        state.answered.is_none_or(|at| at < asked)
+    } else {
+        state
+            .sent_at
+            .is_none_or(|at| at + KEY_INTERVAL * in_use <= now)
+    };
+    let paused =
+        matches!(&state.info.failure, Some(KeyFailure::Failed(f)) if f.retry_at > Some(now));
+    if !due || paused {
+        *skipped = !manual && !paused;
+        return (state.info.clone(), None);
+    }
+    if requests.take(&key.site, !manual, now).is_err() {
+        *skipped = !manual;
+        let until = requests.blocked_until(&key.site, false, now);
+        return (state.info.clone(), until);
+    }
+    let last = state.sent_at.replace(now);
+    let reply = get(input, KEY_ENDPOINT, key.url.clone(), Some(&key.token)).await;
+    state.answered = Some(Instant::now());
+    let mut retry_at = None;
+    match reply {
+        Ok(Reply { status, body }) => {
+            let at = (input.clock)().timestamp();
+            let data = body
+                .as_ref()
+                .filter(|_| (200..300).contains(&status))
+                .and_then(|value| newapi_at(value, at));
+            if let Some(data) = data {
+                state.info.reading = Some((data, at.max(0) as u64));
+                state.info.failure = None;
+            } else {
+                let denied = body.is_some_and(|v| v["success"] == false || v["code"] == false);
+                state.info.failure = Some(KeyFailure::Refused { status, denied });
+            }
+        }
+        Err(failure) if failure.limited => {
+            // The key keeps its turn for when the pause is over.
+            state.sent_at = last;
+            retry_at = failure.retry_at;
+            requests.pause(&key.site, failure.retry_at.unwrap_or(now));
+        }
+        Err(failure) => state.info.failure = Some(KeyFailure::Failed(failure)),
+    }
+    (state.info.clone(), retry_at)
+}
+async fn fetch(
+    input: &Query,
+    manual: bool,
+    key_skipped: &mut bool,
+) -> std::result::Result<Option<Data>, Failure> {
+    let (sub, _, status) = urls(&input.base)?;
+    let key = input
+        .key
+        .as_ref()
+        .ok_or_else(|| Failure::new("供应商地址无效"))?;
     if let Some(token) = input.quota_access_token.as_deref() {
         let account = format!("{}/user/self", status.trim_end_matches("/status"));
-        let response = get_with_token(input, account, Some(token)).await?;
+        let response = get(input, "/api/user/self", account, Some(token)).await?;
         let body = response.body.as_ref();
         let message = match response.status {
             401 => "账户余额认证失败，请更新账号访问令牌",
@@ -1213,153 +1445,101 @@ async fn fetch(input: &Query) -> std::result::Result<Option<Data>, Failure> {
                 Some(remaining),
                 used,
                 None,
-                "额度单位",
+                RAW_UNIT,
                 false,
             )],
             total_usage: Some(Usage {
                 requests: n(&value["data"], "request_count"),
                 ..Default::default()
             }),
+            read_at: Some(unix(&input.clock)),
             ..Default::default()
         };
-        // Resolve units before the optional Key query so its failure cannot
-        // change a successfully read account balance into raw quota units.
-        let units = match get(input, status, false).await {
-            Ok(reply) if reply.status == 200 => reply.body,
-            Err(failure) if failure.retry_at.is_some() => {
-                data.warning = Some("账户余额已更新，单位与 Key 配额查询被限流".into());
-                data.retry_at = failure.retry_at;
-                return Ok(Some(data));
-            }
-            _ => None,
-        };
-        match get(input, new, true).await {
-            Ok(reply) => {
-                if let Some(key) = reply
-                    .body
-                    .as_ref()
-                    .filter(|_| (200..300).contains(&reply.status))
-                    .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
-                {
-                    data.plans
-                        .extend(key.plans.into_iter().filter(|p| p.name == "Key 额度"));
-                    data.expires_at_unix = key.expires_at_unix;
-                    data.key_status = key.key_status;
-                    data.subscriptions = key.subscriptions;
-                } else {
-                    data.warning = Some("账户余额已更新，Key 配额查询失败".into());
-                }
-            }
-            Err(failure) => {
-                data.warning = Some(format!(
-                    "账户余额已更新，Key 配额查询失败：{}",
-                    failure.message
-                ));
-                data.retry_at = failure.retry_at;
-            }
+        // The balance never depends on the key's turn or on the site's limit.
+        let (info, _) = read_key(input, key, manual, key_skipped).await;
+        if let Some((key, at)) = info.reading {
+            data.plans
+                .extend(key.plans.into_iter().filter(|p| p.name == "Key 额度"));
+            data.expires_at_unix = key.expires_at_unix;
+            data.key_status = key.key_status;
+            data.subscriptions = key.subscriptions;
+            data.key_read_at = Some(at);
         }
-        if let Some(value) = units {
-            convert(&mut data, &value);
-        }
+        data.warning = info.failure.map(|failure| match failure {
+            KeyFailure::Refused { .. } => "账户余额已更新，Key 配额查询失败".into(),
+            KeyFailure::Failed(f) => format!("账户余额已更新，Key 配额查询失败：{}", f.message),
+        });
+        apply_units(input, status, &mut data, "账户余额").await;
         return Ok(Some(data));
     }
     let cache_key = (input.base.clone(), false);
-    let remember = |kind: ProtocolKind| {
-        let mut protocols = input
-            .shared
-            .protocols
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if protocols.len() >= 1024 && !protocols.contains_key(&cache_key) {
-            protocols.clear();
-        }
-        protocols.insert(cache_key.clone(), kind);
-    };
-    let resolve_newapi = |mut data: Data, status_url: String| async move {
-        match get(input, status_url, false).await {
-            Ok(response) if response.status == 200 => {
-                if let Some(body) = response.body {
-                    convert(&mut data, &body);
-                }
-            }
-            Err(failure) => {
-                data.warning = Some(format!("额度已更新，单位查询失败：{}", failure.message));
-                data.retry_at = failure.retry_at;
-            }
-            _ => {}
-        }
-        data
-    };
-    let cached_kind = input
-        .shared
-        .protocols
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&cache_key)
-        .copied();
-    let (first, second) = if cached_kind == Some(ProtocolKind::NewApi) {
-        let second = get(input, new, true).await?;
-        if (200..300).contains(&second.status) {
-            if let Some(data) = second
-                .body
-                .as_ref()
-                .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
-            {
-                return Ok(Some(resolve_newapi(data, status).await));
-            }
-        }
+    let protocols = || {
         input
             .shared
             .protocols
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&cache_key);
-        let first = get(input, sub, true).await?;
-        if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
-            if let Some(data) = first.body.as_ref().and_then(sub2) {
-                remember(ProtocolKind::Sub2Api);
-                return Ok(Some(data));
-            }
-        }
-        (first, second)
-    } else {
-        let first = get(input, sub, true).await?;
-        if (200..300).contains(&first.status) || [401, 403].contains(&first.status) {
-            if let Some(data) = first.body.as_ref().and_then(sub2) {
-                remember(ProtocolKind::Sub2Api);
-                return Ok(Some(data));
-            }
-        }
-        let second = get(input, new, true).await?;
-        if (200..300).contains(&second.status) {
-            if let Some(data) = second
-                .body
-                .as_ref()
-                .and_then(|value| newapi_at(value, (input.clock)().timestamp()))
-            {
-                remember(ProtocolKind::NewApi);
-                return Ok(Some(resolve_newapi(data, status).await));
-            }
-        }
-        (first, second)
     };
-    if [first.status, second.status]
-        .iter()
-        .any(|s| [401, 403].contains(s))
-    {
+    let remember = |kind: ProtocolKind| {
+        let mut protocols = protocols();
+        if protocols.len() >= 1024 && !protocols.contains_key(&cache_key) {
+            protocols.clear();
+        }
+        protocols.insert(cache_key.clone(), kind);
+    };
+    let probe = || async {
+        let reply = get(input, "/v1/usage", sub.clone(), Some(&input.token)).await?;
+        let answered = (200..300).contains(&reply.status) || [401, 403].contains(&reply.status);
+        let data = reply.body.as_ref().filter(|_| answered).and_then(sub2);
+        if data.is_some() {
+            remember(ProtocolKind::Sub2Api);
+        }
+        Ok::<_, Failure>((reply.status, data))
+    };
+    let known_newapi = protocols().get(&cache_key) == Some(&ProtocolKind::NewApi);
+    let mut first = 0;
+    if !known_newapi {
+        let (status, data) = probe().await?;
+        if data.is_some() {
+            return Ok(data);
+        }
+        first = status;
+    }
+    let (info, retry_at) = read_key(input, key, manual, key_skipped).await;
+    let (second, denied) = match (info.failure, info.reading) {
+        (None, Some((mut data, at))) => {
+            remember(ProtocolKind::NewApi);
+            data.read_at = Some(at);
+            data.key_read_at = Some(at);
+            apply_units(input, status, &mut data, "额度").await;
+            return Ok(Some(data));
+        }
+        // Nothing was ever read from this key, and it cannot be asked now.
+        (None, None) => {
+            return Err(Failure {
+                message: "额度查询被限流".into(),
+                retry_at,
+                limited: true,
+            })
+        }
+        (Some(KeyFailure::Failed(failure)), _) => return Err(failure),
+        (Some(KeyFailure::Refused { status, denied }), _) => (status, denied),
+    };
+    if known_newapi {
+        protocols().remove(&cache_key);
+        let (status, data) = probe().await?;
+        if data.is_some() {
+            return Ok(data);
+        }
+        first = status;
+    }
+    if [first, second].iter().any(|s| [401, 403].contains(s)) {
         return Err(Failure::new("额度接口认证失败，请检查 Key 或访问权限"));
     }
-    if [first.status, second.status]
-        .iter()
-        .any(|s| *s >= 500 && *s != 501)
-    {
+    if [first, second].iter().any(|s| *s >= 500 && *s != 501) {
         return Err(Failure::new("额度服务暂时不可用"));
     }
-    if second
-        .body
-        .as_ref()
-        .is_some_and(|v| v["success"] == false || v["code"] == false)
-    {
+    if denied {
         return Err(Failure::new("额度接口拒绝查询，请检查 Key 状态"));
     }
     Ok(None)
@@ -1373,6 +1553,11 @@ mod quota_subscription_v021_tests;
 mod tests {
     use super::*;
     use serde_json::json;
+    fn show(data: &mut Data, status: &Value) {
+        if let Some(units) = units_of(status) {
+            convert(data, &units);
+        }
+    }
     #[test]
     fn protocol_urls_preserve_deployment_prefix() {
         for base in [
@@ -1439,7 +1624,7 @@ mod tests {
             ("TOKENS", "额度单位", 1000.),
         ] {
             let mut d = newapi(&body).unwrap();
-            convert(
+            show(
                 &mut d,
                 &json!({"data":{"quota_per_unit":100,"quota_display_type":kind,"usd_exchange_rate":7,"custom_currency_symbol":"点","custom_currency_exchange_rate":2}}),
             );
@@ -1447,7 +1632,7 @@ mod tests {
             assert_eq!(d.plans[0].remaining, Some(remaining));
         }
         let mut d = newapi(&body).unwrap();
-        convert(
+        show(
             &mut d,
             &json!({"data":{"quota_per_unit":0,"quota_display_type":"USD"}}),
         );
@@ -1469,7 +1654,7 @@ mod tests {
         for kind in ["USD", "CNY", "CUSTOM", "TOKENS"] {
             let mut value = json!({"code":true,"data":{"object":"token_usage","unlimited_quota":true,"total_available":100000000,"user_quota":{"total_available":1000,"total_used":500}}});
             let mut data = newapi(&value).unwrap();
-            convert(
+            show(
                 &mut data,
                 &json!({"data":{"quota_per_unit":100,"quota_display_type":kind,"usd_exchange_rate":7,"custom_currency_symbol":"点","custom_currency_exchange_rate":2}}),
             );

@@ -8,7 +8,7 @@ use axum::{
 };
 use std::{
     future::Future,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::{
     net::TcpListener,
@@ -258,25 +258,368 @@ async fn duplicate_queries_share_a_flight_and_separate_auto_and_manual_slots() {
     }
 }
 
+type Answers = Arc<Mutex<HashMap<&'static str, (u16, Option<&'static str>, Value)>>>;
+
+/// A new-api site on a clock that only the test moves. It answers more than 20 key
+/// requests in 20 minutes with a bare 429, like the real ones.
+struct NewApi {
+    site: Site,
+    now: Arc<AtomicU64>,
+    /// Path, bearer token and time of each request.
+    seen: Arc<Mutex<Vec<(String, String, u64)>>>,
+    /// Answers to give instead of the usual ones, by path.
+    instead: Answers,
+    /// Requests to `/api/user/self` wait here when set.
+    gate: Arc<Mutex<Option<Arc<Barrier>>>>,
+}
+const START: u64 = 1_900_000_000;
+const KEY: &str = "/api/usage/token/";
+const BALANCE: &str = "/api/user/self";
+const STATUS: &str = "/api/status";
+
+impl NewApi {
+    async fn start() -> (tempfile::TempDir, Service, Self) {
+        let now = Arc::new(AtomicU64::new(START));
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, u64)>::new()));
+        let instead = Answers::default();
+        let gate: Arc<Mutex<Option<Arc<Barrier>>>> = Arc::default();
+        let (dir, mut service) = fixture();
+        let clock = now.clone();
+        service.clock = Arc::new(move || {
+            chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst) as i64, 0).unwrap()
+        });
+        let shared = (now.clone(), seen.clone(), instead.clone(), gate.clone());
+        let site = site(move |req| {
+            let (now, seen, instead, gate) = shared.clone();
+            async move {
+                let path = req.uri().path().trim_start_matches("/site").to_owned();
+                let token = req
+                    .headers()
+                    .get("authorization")
+                    .map_or("", |v| v.to_str().unwrap())
+                    .trim_start_matches("Bearer ")
+                    .to_owned();
+                let at = now.load(Ordering::SeqCst);
+                let recent = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push((path.clone(), token, at));
+                    let recent = seen.iter().filter(|(p, _, t)| *p == path && t + 1200 > at);
+                    recent.count()
+                };
+                let wait = gate.lock().unwrap().clone().filter(|_| path == BALANCE);
+                if let Some(gate) = wait {
+                    gate.wait().await;
+                    gate.wait().await;
+                }
+                let other = instead.lock().unwrap().get(path.as_str()).cloned();
+                if let Some((status, retry, body)) = other {
+                    let response = Response::builder().status(status);
+                    let response = match retry {
+                        Some(retry) => response.header("retry-after", retry),
+                        None => response,
+                    };
+                    return response.body(Body::from(body.to_string())).unwrap();
+                }
+                match path.as_str() {
+                    KEY if recent > 20 => reply(429, json!({})),
+                    KEY => reply(200, json!({"success":true,"data":{"object":"token_usage","total_available":500000 + recent,"expires_at":2_000_000_000}})),
+                    BALANCE => reply(200, json!({"success":true,"data":{"quota":750000,"used_quota":250000,"request_count":12}})),
+                    STATUS => reply(200, json!({"data":{"quota_per_unit":500000,"quota_display_type":"USD"}})),
+                    "/v1/usage" => reply(404, json!({})),
+                    _ => panic!("unexpected route"),
+                }
+            }
+        })
+        .await;
+        let upstream = Self {
+            site,
+            now,
+            seen,
+            instead,
+            gate,
+        };
+        (dir, service, upstream)
+    }
+    fn advance(&self, seconds: u64) {
+        self.now.fetch_add(seconds, Ordering::SeqCst);
+    }
+    fn answer(&self, path: &'static str, status: u16, retry: Option<&'static str>, body: Value) {
+        self.instead
+            .lock()
+            .unwrap()
+            .insert(path, (status, retry, body));
+    }
+    fn usual(&self, path: &'static str) {
+        self.instead.lock().unwrap().remove(path);
+    }
+    fn times(&self, path: &str, token: Option<&str>) -> Vec<u64> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter(|(p, t, _)| p == path && token.is_none_or(|token| t == token))
+            .map(|(_, _, at)| *at)
+            .collect()
+    }
+    fn count(&self, path: &str) -> usize {
+        self.times(path, None).len()
+    }
+    fn input(&self, service: &Service, id: i64, key: &str) -> Query {
+        service
+            .input(
+                id,
+                &json!({"base_url":self.site.base,"api_key":key}),
+                &json!({"account":id}),
+            )
+            .unwrap()
+    }
+    fn site(&self) -> String {
+        site_of(&self.site.base)
+    }
+}
+fn site_of(base: &str) -> String {
+    ::settlement::upstream::site(base).unwrap()
+}
+/// The most of `times` within any 20 minutes.
+fn busiest(times: &[u64]) -> usize {
+    let within = |end: u64| {
+        let times = times.iter();
+        times.filter(|t| **t <= end && **t + 1200 > end).count()
+    };
+    times.iter().map(|end| within(*end)).max().unwrap()
+}
+
 #[tokio::test]
-async fn account_token_and_key_stay_separate_and_partial_success_retains_currency() {
-    let site=site(|req| async move {
-        match req.uri().path() {
-            "/site/api/user/self" => { assert_eq!(req.headers()["authorization"],"Bearer fixture-account"); reply(200,json!({"success":true,"data":{"quota":750000,"used_quota":250000,"request_count":12}})) }
-            "/site/api/status" => { assert!(!req.headers().contains_key("authorization")); reply(200,json!({"data":{"quota_per_unit":500000,"quota_display_type":"USD"}})) }
-            "/site/api/usage/token/" => { assert_eq!(req.headers()["authorization"],"Bearer fixture-key"); Response::builder().status(429).header("retry-after","60").body(Body::empty()).unwrap() }
-            _ => panic!("unexpected protocol"),
+async fn polling_a_site_leaves_room_for_settlement_and_manual_queries() {
+    // Tokens per account, whether settlement also reads the site, whether somebody
+    // keeps pressing refresh; then the most key requests in any 20 minutes:
+    // automatic, settlement, all.
+    for (tokens, settlement, pressing, expected) in [
+        (&[true, true][..], false, false, (6, 0, 6)),
+        (&[true][..], false, false, (5, 0, 5)),
+        (&[false][..], true, false, (5, 10, 15)),
+        (&[true, false][..], true, true, (3, 5, 18)),
+    ] {
+        let (_dir, s, upstream) = NewApi::start().await;
+        let keys = ["fixture-key-a", "fixture-key-b"];
+        for (id, token) in (1..).zip(tokens) {
+            if *token {
+                set_token(&s, id, "fixture-account");
+            }
         }
-    }).await;
-    let (_dir, s) = fixture();
+        let (mut automatic, mut settled, mut manual) = (vec![], vec![], vec![]);
+        // An hour of polling every account every minute in the same order.
+        for minute in 0..60 {
+            for (id, key) in (1..).zip(keys).take(tokens.len()) {
+                let before = upstream.count(KEY);
+                let input = upstream.input(&s, id, key);
+                let view = s.query(input, false).await.unwrap();
+                assert_eq!((view.state.as_str(), &view.error), ("ok", &None));
+                automatic.extend(upstream.times(KEY, None).drain(before..));
+            }
+            let now = unix(&s.clock);
+            if settlement && minute % 2 == 0 {
+                let site = upstream.site();
+                if s.key_requests().take(&site, false, now).is_ok() {
+                    settled.push(now);
+                }
+            }
+            if pressing {
+                let before = upstream.count(KEY);
+                s.query(upstream.input(&s, 1, keys[0]), true).await.unwrap();
+                manual.extend(upstream.times(KEY, None).drain(before..));
+            }
+            upstream.advance(60);
+        }
+        let all = [&automatic[..], &settled, &manual].concat();
+        let most = |times: &[u64]| if times.is_empty() { 0 } else { busiest(times) };
+        assert_eq!((most(&automatic), most(&settled), most(&all)), expected);
+        assert!(busiest(&all) <= 18 && busiest(&automatic) <= 6);
+        // Every key had its turns, and balances never waited for them.
+        let turns: Vec<usize> = keys[..tokens.len()]
+            .iter()
+            .map(|key| upstream.times(KEY, Some(key)).len())
+            .collect();
+        assert!(turns.iter().all(|n| *n >= 6), "{turns:?}");
+        let balances = tokens.iter().filter(|token| **token).count() * 60;
+        assert!(upstream.count(BALANCE) >= balances);
+        assert_eq!(upstream.count(STATUS), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_limited_key_keeps_its_quota_while_the_balance_goes_on() {
+    let (_dir, s, upstream) = NewApi::start().await;
     set_token(&s, 1, "fixture-account");
-    let v = s.query(input(&s, &site, 1), true).await.unwrap();
-    assert_eq!(v.state, "ok");
-    assert_eq!(v.plans[0].name, "账户余额");
-    assert_eq!(v.plans[0].unit, "USD");
-    assert_eq!(v.plans[0].remaining, Some(1.5));
-    assert!(v.error.is_some() && v.retry_at.is_some());
-    assert!(!serde_json::to_string(&v).unwrap().contains("fixture-"));
+    let query = |force| s.query(upstream.input(&s, 1, "fixture-key"), force);
+    // Limited before anything was read: just the balance, without an error.
+    upstream.answer(KEY, 429, None, json!({}));
+    let first = query(false).await.unwrap();
+    assert_eq!(first.state, "ok");
+    assert_eq!(first.plans.len(), 1);
+    assert_eq!(first.plans[0].name, "账户余额");
+    assert_eq!(first.plans[0].unit, "USD");
+    assert_eq!(first.plans[0].remaining, Some(1.5));
+    assert_eq!((&first.error, first.retry_at), (&None, None));
+    assert_eq!(first.key_success_at, None);
+    assert!(!serde_json::to_string(&first).unwrap().contains("fixture-"));
+    // Nobody at the site asks for five minutes, not even by hand.
+    upstream.usual(KEY);
+    upstream.advance(299);
+    query(true).await.unwrap();
+    assert_eq!(upstream.count(KEY), 1);
+    upstream.advance(1);
+    let read = query(true).await.unwrap();
+    assert_eq!(upstream.count(KEY), 2);
+    assert_eq!(read.plans[1].name, "Key 额度");
+    assert_eq!(read.key_success_at, Some(START + 300));
+
+    // A minute after the next 429 the balance is read again; the quota stays.
+    upstream.advance(240);
+    upstream.answer(KEY, 429, Some("90.5"), json!({}));
+    query(false).await.unwrap();
+    assert_eq!(upstream.count(KEY), 3);
+    upstream.advance(60);
+    let balances = upstream.count(BALANCE);
+    let later = query(false).await.unwrap();
+    assert_eq!(upstream.count(BALANCE), balances + 1);
+    assert_eq!(upstream.count(KEY), 3);
+    assert_eq!(later.plans, read.plans);
+    assert_eq!(later.expires_at_unix, Some(2_000_000_000));
+    assert_eq!((later.state.as_str(), &later.error), ("ok", &None));
+    assert_eq!(later.retry_at, None);
+    assert_eq!(later.success_at, Some(START + 600));
+    assert_eq!(later.key_success_at, read.key_success_at);
+    // The key is next as soon as the pause is over.
+    upstream.usual(KEY);
+    upstream.advance(60);
+    query(false).await.unwrap();
+    assert_eq!(upstream.count(KEY), 4);
+}
+
+#[tokio::test]
+async fn accounts_share_one_key_and_keep_the_last_result_between_its_turns() {
+    let (_dir, s, upstream) = NewApi::start().await;
+    let query = |id, key, force| s.query(upstream.input(&s, id, key), force);
+    let (a, b) = tokio::join!(query(1, "shared", false), query(2, "shared", false));
+    let first = a.unwrap();
+    assert_eq!(first.plans, b.unwrap().plans);
+    assert_eq!(upstream.count(KEY), 1);
+    // Not this key's turn: the reading keeps its time, the check does not.
+    upstream.advance(60);
+    let kept = query(1, "shared", false).await.unwrap();
+    assert_eq!(upstream.count(KEY), 1);
+    assert_eq!((kept.state.as_str(), &kept.plans), ("ok", &first.plans));
+    assert_eq!(kept.checked_at, Some(START + 60));
+    assert_eq!(kept.success_at, Some(START));
+    assert_eq!(kept.next_refresh_at, Some(START + 120));
+    // A second key at the site doubles the interval while it is in use.
+    upstream.advance(140);
+    query(3, "other", false).await.unwrap();
+    query(2, "shared", false).await.unwrap();
+    assert_eq!(upstream.times(KEY, Some("shared")), [START]);
+    upstream.advance(180);
+    query(1, "shared", false).await.unwrap();
+    query(2, "shared", false).await.unwrap();
+    assert_eq!(upstream.times(KEY, Some("shared")), [START, START + 380]);
+    // A deleted account does not count any more.
+    query(3, "other", true).await.unwrap();
+    s.forget(3);
+    upstream.advance(200);
+    query(1, "shared", false).await.unwrap();
+    assert_eq!(upstream.times(KEY, Some("shared")).len(), 3);
+
+    // With new credentials nothing old is left, even when the site has no room.
+    s.key_requests().pause(&upstream.site(), START + 1000);
+    let replaced = query(1, "replaced", false).await.unwrap();
+    assert_eq!(replaced.state, "error");
+    assert!(replaced.plans.is_empty() && replaced.success_at.is_none());
+    assert_eq!(replaced.error.as_deref(), Some("额度查询被限流"));
+    assert_eq!(replaced.retry_at, Some(START + 1000));
+    // An account that was read before shows no error.
+    upstream.advance(60);
+    let kept = query(2, "shared", true).await.unwrap();
+    assert_eq!((kept.state.as_str(), kept.retry_at), ("ok", None));
+    assert_eq!(kept.success_at, Some(START + 580));
+}
+
+#[tokio::test]
+async fn a_manual_query_catches_up_on_the_key_an_automatic_one_skipped() {
+    let (_dir, s, upstream) = NewApi::start().await;
+    set_token(&s, 1, "fixture-account");
+    let query = |force| {
+        let (s, input) = (s.clone(), upstream.input(&s, 1, "fixture-key"));
+        async move { s.query(input, force).await.unwrap() }
+    };
+    query(false).await;
+    for room in [true, false] {
+        upstream.advance(60);
+        let asked = upstream.count(KEY);
+        if !room {
+            let now = unix(&s.clock);
+            while s.key_requests().take(&upstream.site(), false, now).is_ok() {}
+        }
+        let gate = Arc::new(Barrier::new(2));
+        *upstream.gate.lock().unwrap() = Some(gate.clone());
+        let automatic = tokio::spawn(query(false));
+        gate.wait().await;
+        *upstream.gate.lock().unwrap() = None;
+        let manual = tokio::spawn(query(true));
+        tokio::task::yield_now().await;
+        gate.wait().await;
+        let read = automatic.await.unwrap().key_success_at.unwrap();
+        let manual = tokio::time::timeout(Duration::from_secs(5), manual)
+            .await
+            .expect("a manual query does not wait for room")
+            .unwrap();
+        assert_eq!(upstream.count(KEY), asked + usize::from(room));
+        let now = unix(&s.clock);
+        assert_eq!(manual.key_success_at, Some(if room { now } else { read }));
+        assert_eq!((manual.state.as_str(), manual.retry_at), ("ok", None));
+    }
+}
+
+#[tokio::test]
+async fn only_complete_units_are_kept_and_a_limited_status_does_not_stop_the_key() {
+    let (_dir, s, upstream) = NewApi::start().await;
+    let query = || s.query(upstream.input(&s, 1, "fixture-key"), true);
+    for (body, asked) in [
+        (json!({"data":{"quota_per_unit":500000}}), 1),
+        (json!({}), 2),
+    ] {
+        upstream.answer(STATUS, 200, None, body);
+        let raw = query().await.unwrap();
+        assert_eq!(raw.plans[0].unit, "额度单位");
+        assert_eq!(upstream.count(STATUS), asked);
+    }
+    for (retry, wait) in [(Some("1.5"), 2), (None, 60)] {
+        upstream.answer(STATUS, 429, retry, json!({}));
+        let limited = query().await.unwrap();
+        assert_eq!((limited.state.as_str(), limited.retry_at), ("ok", None));
+        assert_eq!(limited.plans[0].unit, "额度单位");
+        assert_eq!(
+            limited.error.as_deref(),
+            Some("额度已更新，单位查询失败：额度查询被限流")
+        );
+        let asked = (upstream.count(STATUS), upstream.count(KEY));
+        upstream.advance(wait - 1);
+        query().await.unwrap();
+        assert_eq!(
+            (upstream.count(STATUS), upstream.count(KEY)),
+            (asked.0, asked.1 + 1)
+        );
+        upstream.advance(1);
+    }
+    upstream.usual(STATUS);
+    let asked = upstream.count(STATUS) + 1;
+    for (wait, expected) in [(0, asked), (6 * 3600 - 1, asked), (1, asked + 1)] {
+        upstream.advance(wait);
+        let shown = query().await.unwrap();
+        assert_eq!((shown.plans[0].unit.as_str(), &shown.error), ("USD", &None));
+        assert_eq!(upstream.count(STATUS), expected);
+    }
+    // A failed refresh after that keeps the units that were known.
+    upstream.answer(STATUS, 500, None, json!({}));
+    upstream.advance(6 * 3600);
+    assert_eq!(query().await.unwrap().plans[0].unit, "USD");
 }
 
 #[tokio::test]
@@ -413,11 +756,12 @@ fn settings_are_private_persistent_conflict_checked_and_allow_explicit_clear() {
 
 #[tokio::test]
 async fn unit_query_backoff_keeps_raw_values_and_respects_http_date_and_fractional_delay() {
+    let at = chrono::Utc::now();
     for (code, retry) in [
         (429, "1.5".to_string()),
         (
             503,
-            httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(180)),
+            httpdate::fmt_http_date(SystemTime::from(at) + Duration::from_secs(180)),
         ),
     ] {
         let requests = Arc::new(AtomicUsize::new(0));
@@ -434,15 +778,27 @@ async fn unit_query_backoff_keeps_raw_values_and_respects_http_date_and_fraction
                 }
             }
         }).await;
-        let (_dir, s) = fixture();
+        let (_dir, mut s) = fixture();
+        s.clock = Arc::new(move || at);
         let value = s.query(input(&s, &site, 1), true).await.unwrap();
         assert_eq!(value.state, "ok");
         assert_eq!(value.plans[0].unit, "额度单位");
         assert_eq!(value.plans[0].remaining, Some(1000.));
         assert!(value.error.is_some());
-        assert!(value.retry_at.unwrap() >= unix(&s.clock) + if code == 429 { 1 } else { 177 });
+        // Only the units wait; the account and its key can be asked again.
+        assert_eq!(value.retry_at, None);
+        let wait = {
+            let units = s.shared.units.lock().unwrap();
+            let failure = units.values().next().unwrap().failure.clone();
+            failure.unwrap().retry_at.unwrap() - unix(&s.clock)
+        };
+        assert!(if code == 429 {
+            wait == 2
+        } else {
+            (180..=181).contains(&wait)
+        });
         s.query(input(&s, &site, 1), true).await.unwrap();
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(requests.load(Ordering::SeqCst), 4);
     }
 }
 
