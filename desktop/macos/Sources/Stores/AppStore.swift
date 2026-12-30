@@ -167,8 +167,14 @@ public final class AppStore {
     public var switchingUrl: String?
     public var connectionModal: ConnectionModalTarget?
     public var switcherAnchor: SwitcherAnchor?
-    public var busyScheduleAccountIds: Set<Int> = []
     public var busyRecoverAccountIds: Set<Int> = []
+    /// Whether a 立即刷新 is still waiting for its snapshot; both buttons show it.
+    public private(set) var refreshingNow: Bool = false
+    @ObservationIgnored private var refreshNowGeneration: UInt64 = 0
+    private var scheduleChanges: [Int: ScheduleChange] = [:]
+    @ObservationIgnored private var scheduleToken: UInt64 = 0
+    /// How long a finished schedule write waits for the snapshot to catch up.
+    @ObservationIgnored var scheduleSettleLimit: Duration = .seconds(10)
 
     public var groupChangesCount: Int = 0
     public var groupSavingBusy: Bool = false
@@ -333,6 +339,7 @@ public final class AppStore {
             case .observedAt(let stamp):
                 if self.observedClock.raw != stamp {
                     self.observedClock.raw = stamp
+                    self.settleScheduleChanges()
                 }
             }
         }
@@ -450,6 +457,7 @@ public final class AppStore {
         if oldKey != newKey {
             resetConnectionScopedState()
         }
+        settleScheduleChanges()
         operations.startPollingIfNeeded(online: state.online, active: state.foreground != false)
     }
 
@@ -465,8 +473,10 @@ public final class AppStore {
         accountModal = nil
         connectionModal = nil
         switcherAnchor = nil
-        busyScheduleAccountIds.removeAll()
+        scheduleChanges.removeAll()
         busyRecoverAccountIds.removeAll()
+        refreshNowGeneration &+= 1
+        refreshingNow = false
         config = nil
         configError = ""
         configGeneration &+= 1
@@ -608,6 +618,26 @@ public final class AppStore {
         }
     }
 
+    /// 立即刷新 in the main window and the quick panel: one shared read, busy until the host has its
+    /// result. Refreshes after a write keep using `refresh()`, which waits for nothing.
+    public func refreshNow() async {
+        guard !refreshingNow else { return }
+        refreshNowGeneration &+= 1
+        let generation = refreshNowGeneration
+        refreshingNow = true
+        var failure: Error?
+        do {
+            try await RustBridge.shared.commandVoid("refresh", args: .object(["wait": .bool(true)]))
+        } catch {
+            failure = error
+        }
+        guard refreshNowGeneration == generation else { return }
+        refreshingNow = false
+        if let failure {
+            report(failure)
+        }
+    }
+
     /// Reads `/config` for the current connection. The Features and Settings pages call this when
     /// they appear, when the connection changes and when it comes back online; nothing retries it.
     public func reloadConfig(force: Bool = false) async {
@@ -728,32 +758,102 @@ public final class AppStore {
         }
     }
 
-    public func toggleSchedulable(_ account: Account) async {
-        guard state.online, !busyScheduleAccountIds.contains(account.id) else { return }
-        let capturedEpoch = operations.epoch
-        busyScheduleAccountIds.insert(account.id)
-        defer {
-            if operations.epoch == capturedEpoch {
-                busyScheduleAccountIds.remove(account.id)
+    // MARK: Schedule switches
+
+    /// A switch whose outcome the snapshot does not show yet.
+    private struct ScheduleChange {
+        let token: UInt64
+        /// Shown in place of the snapshot value; nil once the write failed.
+        var target: Bool?
+        /// Server time of the finished write: a snapshot from then on has the last word, even when
+        /// someone else has switched the account back.
+        var writtenAt: Date?
+        /// The reading shown when the write failed: only a later one carries what a retry needs.
+        var failedReading: String?
+        /// The version the server refused; a reading that still has it is no use to a retry either.
+        var refusedVersion: String?
+    }
+
+    public var busyScheduleAccountIds: Set<Int> {
+        Set(scheduleChanges.keys)
+    }
+
+    public func isScheduleBusy(_ accountId: Int) -> Bool {
+        scheduleChanges[accountId] != nil
+    }
+
+    /// What a schedule switch shows: the value being written, otherwise the one in the snapshot.
+    public func shownSchedulable(_ account: Account) -> Bool {
+        scheduleChanges[account.id]?.target ?? account.schedulable
+    }
+
+    /// Releases the switches the current snapshot answers.
+    private func settleScheduleChanges() {
+        guard !scheduleChanges.isEmpty else { return }
+        let observedAt = BeijingTime.parseISO(observedClock.raw)
+        for (id, change) in scheduleChanges {
+            let settled: Bool
+            if let target = change.target {
+                let newer = observedAt.flatMap { at in change.writtenAt.map { at >= $0 } } ?? false
+                settled = newer || accountById[id]?.schedulable == target
+            } else {
+                settled = observedClock.raw != change.failedReading
+                    && (change.refusedVersion == nil
+                        || accountById[id]?.operation_versions["schedulable"] != change.refusedVersion)
+            }
+            if settled {
+                scheduleChanges[id] = nil
             }
         }
+    }
+
+    /// Records how a write ended and keeps its switch busy until a snapshot settles it or the limit passes.
+    private func endScheduleWrite(_ id: Int, token: UInt64, _ update: (inout ScheduleChange) -> Void) {
+        guard var change = scheduleChanges[id], change.token == token else { return }
+        update(&change)
+        scheduleChanges[id] = change
+        settleScheduleChanges()
+        guard scheduleChanges[id]?.token == token else { return }
+        let limit = scheduleSettleLimit
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: limit)
+            guard let self, self.scheduleChanges[id]?.token == token else { return }
+            self.scheduleChanges[id] = nil
+        }
+    }
+
+    public func toggleSchedulable(_ account: Account) async {
+        guard state.online, scheduleChanges[account.id] == nil else { return }
+        let capturedEpoch = operations.epoch
+        let target = !account.schedulable
+        scheduleToken &+= 1
+        let token = scheduleToken
+        scheduleChanges[account.id] = ScheduleChange(token: token, target: target)
+        var writtenAt: String?
         do {
             let result = try await operations.accountOperation(
                 account: account,
                 action: "schedulable",
-                payload: ["schedulable": .bool(!account.schedulable)]
+                payload: ["schedulable": .bool(target)],
+                onUpdate: { writtenAt = $0.completed_at ?? $0.updated_at }
             )
             if result?.verified != true {
                 throw RustBridgeError("调度写入未确认，请刷新查看实际状态")
             }
-            if operations.epoch == capturedEpoch {
-                showToast("\(account.name)：\(account.schedulable ? "已关闭" : "已打开")调度")
-            }
+            guard operations.epoch == capturedEpoch else { return }
+            endScheduleWrite(account.id, token: token) { $0.writtenAt = BeijingTime.parseISO(writtenAt) }
+            showToast("\(account.name)：\(target ? "已打开" : "已关闭")调度")
         } catch {
-            if operations.epoch == capturedEpoch {
-                report(error)
-                refresh()
+            guard operations.epoch == capturedEpoch else { return }
+            endScheduleWrite(account.id, token: token) {
+                $0.target = nil
+                $0.failedReading = observedClock.raw
+                if (error as? RustBridgeError)?.failure.status == 409 {
+                    $0.refusedVersion = account.operation_versions["schedulable"]
+                }
             }
+            report(error)
+            refresh()
         }
     }
 

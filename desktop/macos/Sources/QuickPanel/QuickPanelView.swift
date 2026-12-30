@@ -116,8 +116,8 @@ public struct QuickPanelRootView: View {
             }
 
             HStack(spacing: 2) {
-                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 26) {
-                    store.refresh()
+                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 26, busy: store.refreshingNow) {
+                    Task { await store.refreshNow() }
                 }
                 LinearIconButton(
                     systemName: store.state.preferences.pinned ? "pin.fill" : "pin",
@@ -180,7 +180,8 @@ public struct QuickPanelRootView: View {
                                     displayName: cname.isEmpty ? (acc?.name ?? "账号 #\(aid)") : cname,
                                     calledAt: call.called_at,
                                     online: store.state.online,
-                                    scheduleBusy: store.busyScheduleAccountIds.contains(aid),
+                                    scheduleOn: acc.map(store.shownSchedulable) ?? false,
+                                    scheduleBusy: store.isScheduleBusy(aid),
                                     recoverBusy: store.busyRecoverAccountIds.contains(aid),
                                     onToggleSchedulable: {
                                         if let acc {

@@ -645,17 +645,25 @@ public final class AccountsPageSession {
         return "已恢复 \(restored) 个 · 无需恢复 \(unchanged) 个 · 失败 \(failed) 个 · 待核对 \(uncertain) 个"
     }
 
-    /// Submits only recoverable accounts; the rest of the selection counts as 无需恢复.
+    /// Submits only recoverable accounts; the rest of the selection counts as 无需恢复. Accounts a single
+    /// 恢复状态 is already working on are left to it, and it finds the ones submitted here taken.
     public func runBatchRecover(_ selected: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
-        let eligible = selected.filter { $0.recoverable == true }
+        let recoverable = selected.filter { $0.recoverable == true }
+        let eligible = recoverable.filter { !store.busyRecoverAccountIds.contains($0.id) }
         guard store.state.online, !eligible.isEmpty, !recoverBusy else { return }
         let capturedKey = store.connectionKey
-        let skipped = selected.count - eligible.count
+        let capturedEpoch = store.operations.epoch
+        let skipped = selected.count - recoverable.count
+        let taken = Set(eligible.map(\.id))
         recoverBusy = true
+        store.busyRecoverAccountIds.formUnion(taken)
         defer {
             if connectionKey == capturedKey {
                 recoverBusy = false
+            }
+            if store.operations.epoch == capturedEpoch {
+                store.busyRecoverAccountIds.subtract(taken)
             }
         }
         let items: [[String: JSONValue]] = eligible.sorted { $0.id < $1.id }.map { acc in
@@ -1041,7 +1049,7 @@ public struct AccountsPageView: View {
         let metrics = TableColumnMetrics(containerWidth: max(320, viewportWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > viewportWidth + 0.5
         let online = store.state.online
-        let busyScheduleIds = store.busyScheduleAccountIds
+        let busyRecoverIds = store.busyRecoverAccountIds
         let lastRowId = rows.last?.id
 
         let tableContent = VStack(spacing: 0) {
@@ -1152,7 +1160,9 @@ public struct AccountsPageView: View {
                                 checked: isBound && session.selectedIds.contains(account.id),
                                 pendingCount: pendingCountByAccount[account.id] ?? 0,
                                 online: online,
-                                scheduleBusy: busyScheduleIds.contains(account.id),
+                                scheduleOn: store.shownSchedulable(account),
+                                scheduleBusy: store.isScheduleBusy(account.id),
+                                recoverBusy: busyRecoverIds.contains(account.id),
                                 nameExpanded: nameExpanded,
                                 metrics: metrics,
                                 store: store,
@@ -1265,7 +1275,9 @@ private struct AccountTableRowView: View {
     let checked: Bool
     let pendingCount: Int
     let online: Bool
+    let scheduleOn: Bool
     let scheduleBusy: Bool
+    let recoverBusy: Bool
     let nameExpanded: Bool
     let metrics: AccountsPageView.TableColumnMetrics
     let store: AppStore
@@ -1337,8 +1349,9 @@ private struct AccountTableRowView: View {
                 .frame(width: metrics.errorW, alignment: .leading)
 
             LinearSwitch(
-                isOn: account.schedulable,
-                disabled: !online || scheduleBusy,
+                isOn: scheduleOn,
+                disabled: !online,
+                busy: scheduleBusy,
                 label: "\(account.name) 允许调度"
             ) {
                 Task { await store.toggleSchedulable(account) }
@@ -1348,7 +1361,8 @@ private struct AccountTableRowView: View {
             AccountActionsView(
                 account: account,
                 totalWidth: metrics.actionsW,
-                disabled: !online
+                disabled: !online,
+                recoverBusy: recoverBusy
             ) { action in
                 store.triggerAccountAction(action)
             }

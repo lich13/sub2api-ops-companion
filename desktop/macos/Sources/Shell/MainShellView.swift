@@ -241,8 +241,8 @@ public struct MainShellView: View {
                 LinearIconButton(systemName: "rectangle.grid.2x2", label: "打开快捷面板", size: 12, boxSize: 28) {
                     store.onShowQuickPanel?()
                 }
-                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 28) {
-                    store.refresh()
+                LinearIconButton(systemName: "arrow.clockwise", label: "立即刷新", size: 12, boxSize: 28, busy: store.refreshingNow) {
+                    Task { await store.refreshNow() }
                 }
             }
         }

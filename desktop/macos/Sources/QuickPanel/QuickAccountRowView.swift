@@ -63,6 +63,7 @@ public struct QuickAccountRowView: View {
     public let displayName: String
     public let calledAt: String?
     public let online: Bool
+    public let scheduleOn: Bool
     public let scheduleBusy: Bool
     public let recoverBusy: Bool
     public let onToggleSchedulable: () -> Void
@@ -77,6 +78,7 @@ public struct QuickAccountRowView: View {
         displayName: String? = nil,
         calledAt: String?,
         online: Bool,
+        scheduleOn: Bool,
         scheduleBusy: Bool,
         recoverBusy: Bool = false,
         onToggleSchedulable: @escaping () -> Void,
@@ -88,6 +90,7 @@ public struct QuickAccountRowView: View {
         self.displayName = displayName ?? account?.name ?? ""
         self.calledAt = calledAt
         self.online = online
+        self.scheduleOn = scheduleOn
         self.scheduleBusy = scheduleBusy
         self.recoverBusy = recoverBusy
         self.onToggleSchedulable = onToggleSchedulable
@@ -212,8 +215,9 @@ public struct QuickAccountRowView: View {
                         )
                     }
                     LinearSwitch(
-                        isOn: account.schedulable,
-                        disabled: !online || scheduleBusy,
+                        isOn: scheduleOn,
+                        disabled: !online,
+                        busy: scheduleBusy,
                         compact: false,
                         label: "\(account.name) 调度开关",
                         onToggle: onToggleSchedulable

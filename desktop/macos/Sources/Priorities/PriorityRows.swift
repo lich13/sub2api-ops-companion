@@ -140,7 +140,7 @@ private struct PrioritySingleRowView: View, Equatable {
             && a.totalSlots == b.totalSlots && a.acc == b.acc && a.live == b.live && a.editing == b.editing
     }
 
-    private var isSchedulable: Bool { live?.schedulable ?? acc.schedulable }
+    private var isSchedulable: Bool { live.map(store.shownSchedulable) ?? acc.schedulable }
     private var changed: Bool { acc.priority != slot.priority }
     private var warningText: String? { PriorityDraftLogic.accountHint(acc, live: live) }
 
@@ -227,7 +227,8 @@ private struct PrioritySingleRowView: View, Equatable {
 
             LinearSwitch(
                 isOn: isSchedulable,
-                disabled: !store.state.online || live == nil || store.busyScheduleAccountIds.contains(acc.id),
+                disabled: !store.state.online || live == nil,
+                busy: store.isScheduleBusy(acc.id),
                 label: "\(acc.name) 调度"
             ) {
                 if let live {
@@ -332,8 +333,9 @@ private struct PriorityParallelCardView: View, Equatable {
             HStack(spacing: 8) {
                 if let live {
                     LinearSwitch(
-                        isOn: live.schedulable,
-                        disabled: !store.state.online || store.busyScheduleAccountIds.contains(live.id),
+                        isOn: store.shownSchedulable(live),
+                        disabled: !store.state.online,
+                        busy: store.isScheduleBusy(live.id),
                         compact: true,
                         label: "\(acc.name) 调度"
                     ) {
