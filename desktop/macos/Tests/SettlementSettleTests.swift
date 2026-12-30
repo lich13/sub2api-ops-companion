@@ -358,13 +358,14 @@ struct SettlementSettleTests {
             if call.path == "/settlement/settlements" { return #"{"id":501,"deletions":[]}"# }
             return call.method == "GET" ? try await gate.reply() : nil
         }
-        #expect(await model.confirmSettlement() == "已保存")
-        #expect(!model.busy && !model.isRetrying && settlement.openRereads == 1)
+        let settled = Task { await model.confirmSettlement() }
+        #expect(await Kit.eventually { settlement.openRereads == 1 && !model.busy && !model.isRetrying })
         // The sheet closes on that message, and with it the preview it would start again.
         model.close()
         let count = settlement.ledgerResources.count
         #expect(await Kit.eventually { await gate.waiting == count })
         for index in 0..<count { await gate.fail(index, Kit.failure(status: 503, "暂不可用")) }
+        #expect(await settled.value == "已保存")
         #expect(await Kit.eventually { settlement.openRereads == 0 })
         #expect(settlement.error([.overview]) == "暂不可用" && settlement.overview != nil)
     }
