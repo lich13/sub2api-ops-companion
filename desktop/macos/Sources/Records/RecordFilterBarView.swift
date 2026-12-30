@@ -19,6 +19,8 @@ public struct RecordOptionPickerView: View {
     public let active: Bool
     public let selected: RecordOption?
     public var userId: Int? = nil
+    /// Names the instance the options are read from.
+    public var connectionKey: String = ""
     /// Read while the list is open only, so the button does not follow the accounts.
     public var localOptions: () -> [RecordOption] = { [] }
     public var onOpenChange: (Bool) -> Void
@@ -35,6 +37,7 @@ public struct RecordOptionPickerView: View {
         active: Bool,
         selected: RecordOption?,
         userId: Int? = nil,
+        connectionKey: String = "",
         localOptions: @escaping () -> [RecordOption] = { [] },
         onOpenChange: @escaping (Bool) -> Void = { _ in },
         onSelect: @escaping (RecordOption?) -> Void
@@ -43,6 +46,7 @@ public struct RecordOptionPickerView: View {
         self.active = active
         self.selected = selected
         self.userId = userId
+        self.connectionKey = connectionKey
         self.localOptions = localOptions
         self.onOpenChange = onOpenChange
         self.onSelect = onSelect
@@ -78,9 +82,12 @@ public struct RecordOptionPickerView: View {
         return directory.items
     }
 
+    /// The options of an earlier search stay to look at while the current one is on its way.
+    private var selectableItems: [RecordOption] { directory.outdated ? [] : displayedItems }
+
     private var directIdOption: RecordOption? {
         guard let id = parsedPositiveId else { return nil }
-        guard !displayedItems.contains(where: { $0.id == id }) else { return nil }
+        guard !selectableItems.contains(where: { $0.id == id }) else { return nil }
         return RecordOption(id: id, name: nil, status: nil, platform: nil, deleted: false)
     }
 
@@ -121,14 +128,14 @@ public struct RecordOptionPickerView: View {
                     compactFont: true,
                     onSubmit: {
                         if let id = parsedPositiveId {
-                            if let match = displayedItems.first(where: { $0.id == id }) {
+                            if let match = selectableItems.first(where: { $0.id == id }) {
                                 onSelect(match)
                             } else {
                                 onSelect(RecordOption(id: id, name: nil, status: nil, platform: nil, deleted: false))
                             }
                             isOpen = false
-                        } else if displayedItems.count == 1 {
-                            onSelect(displayedItems[0])
+                        } else if selectableItems.count == 1 {
+                            onSelect(selectableItems[0])
                             isOpen = false
                         }
                     }
@@ -160,6 +167,8 @@ public struct RecordOptionPickerView: View {
                         ForEach(displayedItems) { opt in
                             optionButton(opt)
                         }
+                        .disabled(directory.outdated)
+                        .opacity(directory.outdated ? 0.45 : 1)
                         if directory.loading {
                             Text("正在读取…")
                                 .font(DS.fontCompact)
@@ -206,8 +215,9 @@ public struct RecordOptionPickerView: View {
             }
             .onChange(of: query) { search() }
             .onChange(of: userId) { search() }
+            .onChange(of: connectionKey) { search() }
             .onChange(of: active) {
-                if directory.items.isEmpty { search() }
+                if directory.items.isEmpty || directory.outdated { search() }
             }
             .onDisappear {
                 directory.stop()
@@ -280,7 +290,7 @@ public struct RecordOptionPickerView: View {
 
     private func search() {
         if active, kind != .accounts {
-            directory.search(kind: kind, query: query, userId: userId)
+            directory.search(kind: kind, query: query, userId: userId, connectionKey: connectionKey)
         }
     }
 }
@@ -312,7 +322,11 @@ final class RecordOptionDirectory {
     private(set) var cursor: String?
     private(set) var loading = false
     private(set) var error = ""
+    /// `items` were found by an earlier search; the first page of the current one replaces them.
+    private(set) var outdated = false
     private var filters: [URLQueryItem] = []
+    private var userId: Int?
+    private var connectionKey = ""
     @ObservationIgnored nonisolated(unsafe) private var request: Task<Void, Never>?
 
     deinit {
@@ -325,14 +339,19 @@ final class RecordOptionDirectory {
         loading = false
     }
 
-    func search(kind: RecordOptionPickerView.Kind, query: String, userId: Int?) {
+    func search(kind: RecordOptionPickerView.Kind, query: String, userId: Int?, connectionKey: String = "") {
         stop()
-        items = []
+        // Nothing found for another user or on another instance can be picked here.
+        if self.userId != userId || self.connectionKey != connectionKey { items = [] }
+        self.userId = userId
+        self.connectionKey = connectionKey
         cursor = nil
-        filters = [.init(name: "kind", value: kind.rawValue), .init(name: "limit", value: "50")]
+        var next: [URLQueryItem] = [.init(name: "kind", value: kind.rawValue), .init(name: "limit", value: "50")]
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty { filters.append(.init(name: "q", value: q)) }
-        if kind == .api_keys, let userId { filters.append(.init(name: "user_id", value: String(userId))) }
+        if !q.isEmpty { next.append(.init(name: "q", value: q)) }
+        if kind == .api_keys, let userId { next.append(.init(name: "user_id", value: String(userId))) }
+        outdated = !items.isEmpty && (outdated || next != filters)
+        filters = next
         load(debounce: !q.isEmpty)
     }
 
@@ -353,9 +372,11 @@ final class RecordOptionDirectory {
                 if debounce { try await Task.sleep(for: .milliseconds(250)) }
                 let page: RecordOptionPage = try await RustBridge.shared.api("GET", path)
                 try Task.checkCancellation()
-                var seen = Set(self.items.map(\.id))
-                self.items.append(contentsOf: page.items.filter { !$0.deleted && seen.insert($0.id).inserted })
+                let shown = next == nil ? [] : self.items
+                var seen = Set(shown.map(\.id))
+                self.items = shown + page.items.filter { !$0.deleted && seen.insert($0.id).inserted }
                 self.cursor = page.next_cursor
+                self.outdated = false
             } catch {
                 guard !Task.isCancelled else { return }
                 if (error as? RustBridgeError)?.ignored != true {

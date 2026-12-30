@@ -53,16 +53,17 @@ struct RecordsAndEventsTests {
         #expect(RecordColumnSpec.userColumnWidth + 1 + RecordColumnSpec.dataWidth(columns: defaultCols) <= 1124)
     }
 
-    @Test("Records pagination loads the next page 200pt before the footer scrolls into view")
+    @Test("Records pagination loads the next page one viewport before the footer, once the list is scrolled")
     func recordsPaginationLookahead() {
-        #expect(RecordPagination.footerNear(footerMinY: 800, viewportHeight: 600))
-        #expect(!RecordPagination.footerNear(footerMinY: 800.5, viewportHeight: 600))
+        #expect(RecordPagination.footerNear(footerMinY: 1200, viewportHeight: 600))
+        #expect(!RecordPagination.footerNear(footerMinY: 1200.5, viewportHeight: 600))
         #expect(RecordPagination.footerNear(footerMinY: 120, viewportHeight: 600))
 
-        #expect(RecordPagination.autoLoads(footerNear: true, active: true, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: false, active: true, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: true, active: false, detailOpen: false))
-        #expect(!RecordPagination.autoLoads(footerNear: true, active: true, detailOpen: true))
+        #expect(RecordPagination.autoLoads(footerNear: true, scrolled: true, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: false, scrolled: true, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: false, active: true, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: true, active: false, detailOpen: false))
+        #expect(!RecordPagination.autoLoads(footerNear: true, scrolled: true, active: true, detailOpen: true))
     }
 
     @MainActor
@@ -100,6 +101,129 @@ struct RecordsAndEventsTests {
             try await Task.sleep(for: .milliseconds(30))
             #expect(directory.items.map(\.id) == [7] && directory.cursor == nil && !directory.loading)
         }
+    }
+
+    @Test("A new search keeps the last options out of reach until it answers; another user or instance drops them")
+    @MainActor
+    func searchKeepsOutdatedOptions() async {
+        let held = OSAllocatedUnfairLock<CheckedContinuation<String, any Error>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("q=held") {
+                return try await withCheckedThrowingContinuation { reply in held.withLock { $0 = reply } }
+            }
+            if payload.contains("cursor=more") { return #"{"items":[{"id":2,"deleted":false}],"next_cursor":null}"# }
+            return #"{"items":[{"id":1,"deleted":false}],"next_cursor":"more"}"#
+        }
+        let directory = RecordOptionDirectory()
+        defer { directory.stop(); RustBridge.shared.setMockHandler(nil) }
+        func search(_ query: String, user: Int? = 4, instance: String = "a") {
+            directory.search(kind: .api_keys, query: query, userId: user, connectionKey: instance)
+        }
+        func reply(_ result: Result<String, any Error>) async {
+            #expect(await waitFor { held.withLock { $0 != nil } })
+            held.withLock { let reply = $0; $0 = nil; return reply }?.resume(with: result)
+            #expect(await waitFor { !directory.loading })
+        }
+        search("")
+        #expect(await waitFor { directory.cursor == "more" })
+        directory.loadMoreOrRetry()
+        #expect(await waitFor { directory.items.map(\.id) == [1, 2] && !directory.outdated })
+
+        // Opened again: the same search, so what it found is still good.
+        search("")
+        #expect(directory.items.map(\.id) == [1, 2] && !directory.outdated)
+        #expect(await waitFor { directory.items.map(\.id) == [1] })
+
+        search("held")
+        #expect(directory.items.map(\.id) == [1] && directory.outdated && directory.cursor == nil)
+        await reply(.failure(RustBridgeError("网络中断")))
+        #expect(directory.items.map(\.id) == [1] && directory.outdated && !directory.error.isEmpty)
+        directory.loadMoreOrRetry()
+        await reply(.success(#"{"items":[{"id":9,"deleted":false}],"next_cursor":null}"#))
+        #expect(directory.items.map(\.id) == [9] && !directory.outdated && directory.error.isEmpty)
+
+        search("held", user: 5)
+        #expect(directory.items.isEmpty && !directory.outdated)
+        await reply(.success(#"{"items":[{"id":9,"deleted":false}],"next_cursor":null}"#))
+        search("held", user: 5, instance: "b")
+        #expect(directory.items.isEmpty && !directory.outdated)
+        await reply(.success(#"{"items":[],"next_cursor":null}"#))
+    }
+
+    @Test("The line above the records says when they are not the ones asked for")
+    func recordNotices() {
+        #expect(RecordNotice.current(online: true, error: "", previousRows: true) == nil)
+        #expect(RecordNotice.current(online: true, error: "超时", previousRows: false) == RecordNotice(text: "超时", failed: true))
+        #expect(RecordNotice.current(online: true, error: "超时", previousRows: true) == RecordNotice(text: "读取失败，仍显示上次筛选的记录：超时", failed: true))
+        #expect(RecordNotice.current(online: false, error: "超时", previousRows: false) == RecordNotice(text: "连接已断开，显示已读取记录", failed: false))
+        #expect(RecordNotice.current(online: false, error: "", previousRows: true) == RecordNotice(text: "连接已断开，仍显示上次筛选的记录", failed: false))
+    }
+
+    @Test("Replies older than the records shown change nothing, and only a read somebody waits for shows as loading")
+    @MainActor
+    func lateRecordRepliesAreDropped() async {
+        // Heads, deltas and pages wait here, by the order they were asked for.
+        let held = OSAllocatedUnfairLock(initialState: [(path: String, reply: CheckedContinuation<String, Never>)]())
+        let holding = OSAllocatedUnfairLock(initialState: false)
+        func head(_ id: Int, cursor: String = "null") -> String {
+            #"{"items":[{"id":\#(id)}],"next_cursor":\#(cursor),"latest_id":\#(id),"observed_at":"2026-11-20T00:01:00Z"}"#
+        }
+        let first = head(10, cursor: #""more""#)
+        RustBridge.shared.setMockHandler { _, payload in
+            guard holding.withLock({ $0 }) else { return first }
+            return await withCheckedContinuation { reply in held.withLock { $0.append((payload, reply)) } }
+        }
+        let feed = RecordFeedStore()
+        defer { feed.stop(); RustBridge.shared.setMockHandler(nil) }
+        func waiting(_ count: Int) async { #expect(await waitFor { held.withLock { $0.count == count } }) }
+        func answer(_ index: Int, _ body: String) { held.withLock { $0.remove(at: index).reply }.resume(returning: body) }
+        feed.bind(query: "limit=50", active: true)
+        #expect(await waitFor { feed.items.map(\.id) == [10] && !feed.loading })
+        holding.withLock { $0 = true }
+
+        // An automatic head shows nowhere; the refresh pressed meanwhile overtakes it.
+        feed.bind(query: "limit=50", active: true)
+        await waiting(1)
+        answer(0, #"{"new_count":1,"latest_id":11}"#)
+        await waiting(1)
+        #expect(!feed.loading && !feed.loadingMore)
+        var refresh = Task { await feed.refresh() }
+        await waiting(2)
+        #expect(feed.loading)
+        answer(1, head(12, cursor: #""more""#))
+        #expect(await refresh.value)
+        #expect(feed.items.map(\.id) == [12] && !feed.loading)
+        answer(0, head(11))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(feed.items.map(\.id) == [12] && feed.latestId == 12 && feed.cursor == "more")
+
+        // A count of what is newer than a head no longer shown.
+        feed.bind(query: "limit=50", active: true)
+        await waiting(1)
+        refresh = Task { await feed.refresh() }
+        await waiting(2)
+        answer(1, head(13, cursor: #""more""#))
+        #expect(await refresh.value)
+        answer(0, #"{"new_count":5,"latest_id":17}"#)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(feed.newCount == 0 && feed.items.map(\.id) == [13] && held.withLock { $0.isEmpty })
+
+        // A refresh works while a page is read, and the page is dropped.
+        let page = Task { await feed.loadMore() }
+        await waiting(1)
+        #expect(feed.loadingMore && !feed.loading)
+        refresh = Task { await feed.refresh() }
+        await waiting(2)
+        #expect(!feed.loadingMore && feed.loading)
+        answer(1, head(14, cursor: #""more""#))
+        #expect(await refresh.value)
+        answer(0, head(9))
+        await page.value
+        #expect(feed.items.map(\.id) == [14] && feed.cursor == "more" && !feed.loadingMore)
+
+        // Another instance leaves nothing to look at.
+        feed.bind(connectionKey: "b", query: "limit=50", active: false)
+        #expect(feed.items.isEmpty && feed.previousItems.isEmpty && !feed.loading)
     }
 
     @Test("New records wait during reading and refresh the head on return to the top")
@@ -210,26 +334,14 @@ struct RecordsAndEventsTests {
         session.account = RecordOption(id: 7, name: "Main")
         session.user = RecordOption(id: 23, name: nil)
         session.apiKey = RecordOption(id: 31, name: nil)
-        session.listOffset = 400
+        session.feed.topRow = 400
         #expect(session.queryString.contains("account_id=7") && session.queryString.contains("user_id=23") && session.queryString.contains("api_key_id=31"))
         let range = session.range
 
         store.applyViewState(state(2, "b"))
-        #expect(session.account == nil && session.user == nil && session.apiKey == nil && session.listOffset == 0)
+        #expect(session.account == nil && session.user == nil && session.apiKey == nil && session.feed.topRow == nil)
         #expect(session.platform == "openai" && session.appliedModel == "gpt" && session.range == range)
         #expect(!session.queryString.contains("_id="))
-    }
-
-    @Test("A record list returns to the row it was left at")
-    func recordListOffsets() throws {
-        let rows = try JSONDecoder().decode([UsageRecord].self, from: Data(#"[{"id":3},{"id":2},{"id":1}]"#.utf8)).map(RecordTableRow.init)
-        func row(_ offset: CGFloat, latency: Bool = false) -> Int? {
-            RecordTableRow.id(at: offset, in: rows, model: false, latency: latency)
-        }
-        #expect(row(0) == nil)
-        #expect(row(38) == 3 && row(38.5) == 2 && row(77) == 1)
-        #expect(row(42, latency: true) == 3 && row(42.5, latency: true) == 2)
-        #expect(row(500) == nil)
     }
 
     @Test("Event feeds page by cursor, merge by their own rule, and empty on a connection switch")
@@ -269,6 +381,50 @@ struct RecordsAndEventsTests {
 
         recoveries.bind(connectionKey: "b")
         #expect(recoveries.items.isEmpty && recoveries.cursor == nil)
+    }
+
+    @Test("A reloaded first page replaces the rows it covers, and older ones stay only when it adjoins them")
+    @MainActor
+    func cursorFeedReloadsItsHead() async {
+        let head = OSAllocatedUnfairLock(initialState: ([Int](), Int?.none))
+        RustBridge.shared.setMockHandler { _, payload in
+            let (ids, next) = payload.contains("before") ? ([2, 1], nil) : head.withLock { $0 }
+            func cursor(_ text: (Int) -> String) -> String { next.map(text) ?? "null" }
+            if payload.contains("/recoveries") {
+                return #"{"items":[\#(ids.map { #"{"id":\#($0)}"# }.joined(separator: ","))],"next_cursor":\#(cursor { "\($0)" })}"#
+            }
+            let logs = ids.map { id in
+                #"{"job_id":"\#(id)","account_id":1,"account_name":"","model_id":"","created_at":"","status":"completed","triggers":[],"error":"","details_available":true,"summary":{"outcome":"normal","prediction":"","first_prediction":"","analysis_available":true}}"#
+            }
+            return #"{"items":[\#(logs.joined(separator: ","))],"next_cursor":\#(cursor { "\"\($0)\"" })}"#
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        /// The list after its first page, optionally the next one, and the first page read again.
+        func reloaded(_ first: [Int], next: Int?, paged: Bool, _ again: [Int], _ nextAgain: Int?) async -> ([Int], Int?) {
+            let recoveries = RecoveryFeedStore()
+            let logs = DetectionLogStore()
+            head.withLock { $0 = (first, next) }
+            await recoveries.load(online: true)
+            await logs.load(online: true)
+            if paged {
+                await recoveries.load(replace: false, online: true)
+                await logs.load(replace: false, online: true)
+            }
+            head.withLock { $0 = (again, nextAgain) }
+            await recoveries.load(online: true)
+            await logs.load(online: true)
+            #expect(logs.items.compactMap { Int($0.job_id) } == recoveries.items.map(\.recordId))
+            #expect(logs.cursor.flatMap(Int.init) == recoveries.cursor)
+            return (recoveries.items.map(\.recordId), recoveries.cursor)
+        }
+        // 4 was deleted; what the new page adjoins stays, with the cursor of the older rows.
+        #expect(await reloaded([5, 4, 3], next: 3, paged: false, [6, 5, 3], 3) == ([6, 5, 3], 3))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [6, 5, 3], 3) == ([6, 5, 3, 2, 1], nil))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [7, 6, 5], 5) == ([7, 6, 5, 4, 3, 2, 1], nil))
+        // Rows may be missing between the two, or the page is all there is.
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [9, 8, 7], 7) == ([9, 8, 7], 7))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [6, 5, 3], nil) == ([6, 5, 3], nil))
+        #expect(await reloaded([5, 4, 3], next: 3, paged: true, [], nil) == ([], nil))
     }
 
     @Test("The lists of the events page outlive the page, but not the instance they were read from")

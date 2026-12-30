@@ -72,7 +72,7 @@ public struct EventsPageView: View {
                 }
                 if visitedTabs.contains(.recoveries) {
                     LinearRetainedTabSlot(isActive: selectedTab == .recoveries) {
-                        scrollablePanel {
+                        tablePanel {
                             RecoveryHistoryView(
                                 feed: store.eventFeeds.recoveries,
                                 online: store.state.online,
@@ -86,7 +86,7 @@ public struct EventsPageView: View {
                 }
                 if visitedTabs.contains(.logs) {
                     LinearRetainedTabSlot(isActive: selectedTab == .logs) {
-                        scrollablePanel {
+                        tablePanel {
                             DetectionLogsTableView(
                                 feed: store.eventFeeds.logs,
                                 online: store.state.online,
@@ -122,6 +122,14 @@ public struct EventsPageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// For the tabs whose table scrolls on its own: a scroll view around it would have it build every row.
+    private func tablePanel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, horizontalPadding)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

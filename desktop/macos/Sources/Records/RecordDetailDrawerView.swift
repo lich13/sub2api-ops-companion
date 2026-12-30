@@ -28,10 +28,15 @@ public struct RecordDetailDrawerView: View {
                 }
             }
         } content: {
-            if !error.isEmpty {
-                LinearEmptyState(icon: "exclamationmark.triangle", message: error, tone: DS.bad)
-            } else if let row {
+            if let row {
                 VStack(alignment: .leading, spacing: 14) {
+                    if !error.isEmpty {
+                        Label("详情读取失败，以下为列表中的数据：\(error)", systemImage: "exclamationmark.triangle")
+                            .font(DS.fontCompact)
+                            .foregroundStyle(DS.bad)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                     section("模型路由") {
                         pair("请求", row.requested_model ?? row.model ?? "—", copyable: true)
                         if let chain = row.model_mapping_chain, !chain.isEmpty {
@@ -94,6 +99,8 @@ public struct RecordDetailDrawerView: View {
                         }
                     }
                 }
+            } else if !error.isEmpty {
+                LinearEmptyState(icon: "exclamationmark.triangle", message: error, tone: DS.bad)
             } else if loading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
