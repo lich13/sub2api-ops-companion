@@ -302,5 +302,22 @@ struct RecordsTableWindowTests {
         #expect(await waitFor { feed.items.count == 100 })
         #expect(pages.withLock { $0 } == 1)
     }
+
+    @Test("A record whose details cannot be read keeps showing what the list knew")
+    @MainActor
+    func failedDetailKeepsTheRow() throws {
+        let row = try JSONDecoder().decode(UsageRecord.self, from: Data(#"{"id":7,"requested_model":"gpt-5"}"#.utf8))
+        func contentHeight(_ row: UsageRecord?, error: String) throws -> CGFloat {
+            let window = SyntheticClick.host(
+                RecordDetailDrawerView(row: row, loading: false, error: error, onClose: {}),
+                size: CGSize(width: 700, height: 400)
+            )
+            defer { SyntheticClick.teardown(window) }
+            return try #require(scrollViews(in: window).first?.documentView).frame.height
+        }
+        let details = try contentHeight(row, error: "")
+        #expect(try contentHeight(nil, error: "网络中断") < details / 2)
+        #expect(try contentHeight(row, error: "网络中断") > details)
+    }
 }
 }
