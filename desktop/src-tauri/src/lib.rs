@@ -747,13 +747,16 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             (snapshot.await, None)
         }
     };
-    // Someone who asks for a refresh does not have to sit out a read that is
-    // stuck. One that others wait for already is new enough to be shared.
+    // Someone who asks for a refresh does not have to sit out a read that is stuck
+    // or for a connection that has ended. One that others wait for already is new
+    // enough to be shared.
     let overtaken = async {
         let started = std::time::Instant::now();
         loop {
             state.asked.notified().await;
-            if !awaited && started.elapsed() >= state.read_limits.stale {
+            if generation != state.generation.load(Ordering::SeqCst)
+                || !awaited && started.elapsed() >= state.read_limits.stale
+            {
                 break;
             }
         }
@@ -762,7 +765,9 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
         biased;
         read = read => read,
         () = overtaken => {
-            state.renew_client(used);
+            if generation == state.generation.load(Ordering::SeqCst) {
+                state.renew_client(used);
+            }
             return;
         }
     };
@@ -1203,14 +1208,14 @@ async fn send_request(
         let Err(error) = &result else {
             return result;
         };
+        // The next connection does not lose its client over a request of this one.
+        if generation != state.generation.load(Ordering::SeqCst) {
+            return result;
+        }
         if error.interrupted() {
             state.renew_client(used);
         }
-        if !repeatable
-            || !error.unanswered()
-            || generation != state.generation.load(Ordering::SeqCst)
-            || !state.foreground.load(Ordering::SeqCst)
-        {
+        if !repeatable || !error.unanswered() || !state.foreground.load(Ordering::SeqCst) {
             return result;
         }
         repeatable = false;
@@ -2677,6 +2682,8 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, "connection_changed");
         assert_eq!(requests.lock().unwrap().len(), 1);
+        // The next connection keeps the client it may have connected with already.
+        assert_eq!(state.client().0, 1);
 
         // Android cancels every read, macOS those of the records.
         let dir = tempfile::tempdir().unwrap();
@@ -2820,6 +2827,28 @@ mod tests {
             assert_eq!(state.client().0, 2);
             assert_eq!(logged_failures(&state), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_does_not_wait_for_a_read_of_the_connection_before() {
+        use fixture::Reply::{Dead, Full};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, requests) = scripted_runtime(&dir, &[&[Dead]], patient_client).await;
+        state.snapshot_limits.headers = Duration::from_secs(60);
+        let (next, _) = fixture::http2(&[&[Full, Full]]).await;
+        while_polling(&state, async {
+            let (before, ()) = tokio::join!(refresh_and_wait(&state), async {
+                sent(&requests, 1).await;
+                connect_to(&state, &next, Some(stored())).await.unwrap();
+            });
+            assert_eq!(before.unwrap_err().code, "connection_changed");
+            tokio::time::timeout(Duration::from_secs(1), refresh_and_wait(&state))
+                .await
+                .expect("the read of the connection before is still in the way")
+                .unwrap();
+        })
+        .await;
+        assert_eq!(state.client().0, 1);
     }
 
     #[tokio::test]

@@ -542,6 +542,59 @@ async fn accounts_share_one_key_and_keep_the_last_result_between_its_turns() {
 }
 
 #[tokio::test]
+async fn a_failed_key_request_is_shown_once_and_the_reading_stays() {
+    let (_dir, s, upstream) = NewApi::start().await;
+    let query = || s.query(upstream.input(&s, 1, "fixture-key"), false);
+    let read = query().await.unwrap();
+    upstream.answer(KEY, 302, None, json!({}));
+    upstream.advance(200);
+    let failed = query().await.unwrap();
+    assert_eq!(
+        (failed.state.as_str(), &failed.plans),
+        ("error", &read.plans)
+    );
+    // Neither between its turns nor while the site pauses is there anything new to report.
+    upstream.advance(60);
+    let between = query().await.unwrap();
+    s.key_requests().pause(&upstream.site(), START + 900);
+    upstream.advance(200);
+    for kept in [between, query().await.unwrap()] {
+        assert_eq!((kept.state.as_str(), &kept.error), ("ok", &None));
+        assert_eq!((kept.success_at, &kept.plans), (Some(START), &read.plans));
+    }
+    assert_eq!(upstream.count(KEY), 2);
+}
+
+#[tokio::test]
+async fn a_manual_query_does_not_bring_replaced_credentials_back() {
+    let (_dir, s, upstream) = NewApi::start().await;
+    set_token(&s, 1, "fixture-account");
+    let query = |key, force| {
+        let (s, input) = (s.clone(), upstream.input(&s, 1, key));
+        async move { s.query(input, force).await.unwrap() }
+    };
+    query("old", false).await;
+    upstream.advance(60);
+    // Only a manual query still has room.
+    let now = unix(&s.clock);
+    while s.key_requests().take(&upstream.site(), true, now).is_ok() {}
+    let gate = Arc::new(Barrier::new(2));
+    *upstream.gate.lock().unwrap() = Some(gate.clone());
+    let automatic = tokio::spawn(query("old", false));
+    gate.wait().await;
+    *upstream.gate.lock().unwrap() = None;
+    let manual = tokio::spawn(query("old", true));
+    tokio::task::yield_now().await;
+    let replaced = query("new", false).await;
+    gate.wait().await;
+    automatic.await.unwrap();
+    manual.await.unwrap();
+    assert_eq!(upstream.times(KEY, Some("old")), [START]);
+    let shown = s.cached(&upstream.input(&s, 1, "new"));
+    assert_eq!(shown.unwrap().unwrap().version, replaced.version);
+}
+
+#[tokio::test]
 async fn a_manual_query_catches_up_on_the_key_an_automatic_one_skipped() {
     let (_dir, s, upstream) = NewApi::start().await;
     set_token(&s, 1, "fixture-account");

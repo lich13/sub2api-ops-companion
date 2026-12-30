@@ -163,6 +163,17 @@ struct KeyInfo {
     /// Why the last request brought none. A 429 says nothing about the key.
     failure: Option<KeyFailure>,
 }
+impl KeyInfo {
+    /// What a query shows that did not get to ask: a connection that failed earlier
+    /// has been reported, and says nothing against the last reading.
+    fn without_request(&self) -> Self {
+        let mut info = self.clone();
+        if info.reading.is_some() && matches!(info.failure, Some(KeyFailure::Failed(_))) {
+            info.failure = None;
+        }
+        info
+    }
+}
 #[derive(Clone)]
 enum KeyFailure {
     Refused { status: u16, denied: bool },
@@ -664,9 +675,19 @@ impl Service {
     pub(crate) async fn query(&self, input: Query, force: bool) -> Result<QuotaView> {
         let outcome = self.run(input.clone(), force).await?;
         // A manual query that joined an automatic one still wants the key's quota,
-        // unless the site has no room for it.
+        // unless the site has no room for it or the credentials were replaced meanwhile.
+        let current = || {
+            let entries = self
+                .shared
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = entries.get(&input.id);
+            entry.is_some_and(|e| e.view.version == input.version)
+        };
         let missed = force
             && outcome.key_skipped
+            && current()
             && input.key.as_ref().is_some_and(|key| {
                 let now = unix(&self.clock);
                 let requests = &self.shared.key_requests;
@@ -1303,13 +1324,19 @@ fn convert(d: &mut Data, units: &Units) {
 /// the raw unit is shown. A 429 there pauses only that route.
 async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
     let sites = || input.shared.units.lock().unwrap_or_else(|e| e.into_inner());
-    let mut site = sites().get(&url).cloned().unwrap_or_default();
+    let known = sites().get(&url).cloned().unwrap_or_default();
     let now = unix(&input.clock);
-    let fresh = matches!(&site.units, Some((_, at)) if at + UNITS_TTL > now);
-    let paused = matches!(&site.failure, Some(f) if f.retry_at > Some(now));
-    if !fresh && !paused {
+    let fresh = matches!(&known.units, Some((_, at)) if at + UNITS_TTL > now);
+    let paused = matches!(&known.failure, Some(f) if f.retry_at > Some(now));
+    let site = if fresh || paused {
+        known
+    } else {
+        let reply = get(input, "/api/status", url.clone(), None).await;
+        // Another account may have asked too; a failure leaves the units it got.
+        let mut sites = sites();
+        let site = sites.entry(url).or_default();
         site.failure = None;
-        match get(input, "/api/status", url.clone(), None).await {
+        match reply {
             Ok(Reply {
                 status: 200,
                 body: Some(body),
@@ -1319,8 +1346,8 @@ async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
             Ok(_) => {}
             Err(failure) => site.failure = Some(failure),
         }
-        sites().insert(url, site.clone());
-    }
+        site.clone()
+    };
     match site {
         SiteUnits {
             units: Some((units, _)),
@@ -1379,19 +1406,27 @@ async fn read_key(
     };
     let paused =
         matches!(&state.info.failure, Some(KeyFailure::Failed(f)) if f.retry_at > Some(now));
-    if !due || paused {
-        *skipped = !manual && !paused;
+    if paused {
         return (state.info.clone(), None);
+    }
+    if !due {
+        *skipped = !manual;
+        // For an account that waited, what just came back is its own answer.
+        let info = if manual {
+            state.info.clone()
+        } else {
+            state.info.without_request()
+        };
+        return (info, None);
     }
     if requests.take(&key.site, !manual, now).is_err() {
         *skipped = !manual;
         let until = requests.blocked_until(&key.site, false, now);
-        return (state.info.clone(), until);
+        return (state.info.without_request(), until);
     }
     let last = state.sent_at.replace(now);
     let reply = get(input, KEY_ENDPOINT, key.url.clone(), Some(&key.token)).await;
     state.answered = Some(Instant::now());
-    let mut retry_at = None;
     match reply {
         Ok(Reply { status, body }) => {
             let at = (input.clock)().timestamp();
@@ -1410,12 +1445,12 @@ async fn read_key(
         Err(failure) if failure.limited => {
             // The key keeps its turn for when the pause is over.
             state.sent_at = last;
-            retry_at = failure.retry_at;
             requests.pause(&key.site, failure.retry_at.unwrap_or(now));
+            return (state.info.without_request(), failure.retry_at);
         }
         Err(failure) => state.info.failure = Some(KeyFailure::Failed(failure)),
     }
-    (state.info.clone(), retry_at)
+    (state.info.clone(), None)
 }
 async fn fetch(
     input: &Query,
