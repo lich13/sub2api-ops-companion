@@ -38,7 +38,7 @@ New API 默认限制每个 IP 每 20 分钟只能请求 `/api/usage/token/` 与 
 - 手动刷新遇到进行中的自动查询会等它结束；若它没有查询 Key 而站点仍有名额，再补查一次，没有名额立即返回。
 - `/api/status` 的换算参数按完整地址保留 6 小时，只保留参数齐全的成功结果。
 
-每次遇到 429 会写一行 `upstream rate limited` 日志，只含账号 ID、接口路径与等待秒数。
+额度查询的各接口与结算的 `/api/log/token` 遇到 429 时写一行 `upstream rate limited` 日志，只含账号 ID、接口路径与等待秒数。
 
 新增接口前缀均为 `/api/desktop/v1`，使用现有管理员认证：
 

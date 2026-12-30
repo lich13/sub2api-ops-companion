@@ -1298,8 +1298,9 @@ fn convert(d: &mut Data, units: &Units) {
         }
     }
 }
-/// Show `data` in the site's display units. They are kept for six hours; only a
-/// complete answer replaces them, and `/api/status` has a pause of its own.
+/// Show `data` in the site's display units. They are kept for six hours, and longer
+/// while `/api/status` fails; an answer without them means the raw unit is shown.
+/// A 429 there pauses only that route.
 async fn apply_units(input: &Query, url: String, data: &mut Data, what: &str) {
     let sites = || input.shared.units.lock().unwrap_or_else(|e| e.into_inner());
     let mut site = sites().get(&url).cloned().unwrap_or_default();
