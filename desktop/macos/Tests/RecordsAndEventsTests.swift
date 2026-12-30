@@ -103,6 +103,53 @@ struct RecordsAndEventsTests {
         }
     }
 
+    @Test("A new search keeps the last options out of reach until it answers; another user or instance drops them")
+    @MainActor
+    func searchKeepsOutdatedOptions() async {
+        let held = OSAllocatedUnfairLock<CheckedContinuation<String, any Error>?>(initialState: nil)
+        RustBridge.shared.setMockHandler { _, payload in
+            if payload.contains("q=held") {
+                return try await withCheckedThrowingContinuation { reply in held.withLock { $0 = reply } }
+            }
+            if payload.contains("cursor=more") { return #"{"items":[{"id":2,"deleted":false}],"next_cursor":null}"# }
+            return #"{"items":[{"id":1,"deleted":false}],"next_cursor":"more"}"#
+        }
+        let directory = RecordOptionDirectory()
+        defer { directory.stop(); RustBridge.shared.setMockHandler(nil) }
+        func search(_ query: String, user: Int? = 4, instance: String = "a") {
+            directory.search(kind: .api_keys, query: query, userId: user, connectionKey: instance)
+        }
+        func reply(_ result: Result<String, any Error>) async {
+            #expect(await waitFor { held.withLock { $0 != nil } })
+            held.withLock { let reply = $0; $0 = nil; return reply }?.resume(with: result)
+            #expect(await waitFor { !directory.loading })
+        }
+        search("")
+        #expect(await waitFor { directory.cursor == "more" })
+        directory.loadMoreOrRetry()
+        #expect(await waitFor { directory.items.map(\.id) == [1, 2] && !directory.outdated })
+
+        // Opened again: the same search, so what it found is still good.
+        search("")
+        #expect(directory.items.map(\.id) == [1, 2] && !directory.outdated)
+        #expect(await waitFor { directory.items.map(\.id) == [1] })
+
+        search("held")
+        #expect(directory.items.map(\.id) == [1] && directory.outdated && directory.cursor == nil)
+        await reply(.failure(RustBridgeError("网络中断")))
+        #expect(directory.items.map(\.id) == [1] && directory.outdated && !directory.error.isEmpty)
+        directory.loadMoreOrRetry()
+        await reply(.success(#"{"items":[{"id":9,"deleted":false}],"next_cursor":null}"#))
+        #expect(directory.items.map(\.id) == [9] && !directory.outdated && directory.error.isEmpty)
+
+        search("held", user: 5)
+        #expect(directory.items.isEmpty && !directory.outdated)
+        await reply(.success(#"{"items":[{"id":9,"deleted":false}],"next_cursor":null}"#))
+        search("held", user: 5, instance: "b")
+        #expect(directory.items.isEmpty && !directory.outdated)
+        await reply(.success(#"{"items":[],"next_cursor":null}"#))
+    }
+
     @Test("The line above the records says when they are not the ones asked for")
     func recordNotices() {
         #expect(RecordNotice.current(online: true, error: "", previousRows: true) == nil)

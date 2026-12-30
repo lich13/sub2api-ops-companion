@@ -141,7 +141,7 @@ public struct RecordsPageView: View {
             )
             .fixedSize(horizontal: true, vertical: false)
 
-            RecordOptionPickerView(kind: .users, active: active, selected: session.user, onOpenChange: { filterOpened("users", $0) }) { next in
+            RecordOptionPickerView(kind: .users, active: active, selected: session.user, connectionKey: store.connectionKey, onOpenChange: { filterOpened("users", $0) }) { next in
                 session.user = next
                 session.apiKey = nil
             }
@@ -150,7 +150,7 @@ public struct RecordsPageView: View {
                 session.account = next
             }
 
-            RecordOptionPickerView(kind: .api_keys, active: active, selected: session.apiKey, userId: session.user?.id, onOpenChange: { filterOpened("keys", $0) }) { next in
+            RecordOptionPickerView(kind: .api_keys, active: active, selected: session.apiKey, userId: session.user?.id, connectionKey: store.connectionKey, onOpenChange: { filterOpened("keys", $0) }) { next in
                 session.apiKey = next
             }
 
