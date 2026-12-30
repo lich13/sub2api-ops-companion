@@ -27,6 +27,7 @@ rand = "0.10"
 subtle = "2"
 uuid = { version = "1", features = ["v4"] }
 csv = "1"
+httpdate = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
