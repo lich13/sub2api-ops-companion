@@ -325,6 +325,67 @@ struct SettlementCycleTests {
 
     // MARK: - Start confirmation
 
+    @Test("The form closes once saved, and opened again it waits for the version that save made")
+    func formReopenedDuringReread() async throws {
+        let gate = SettlementReplyGate()
+        let versions = OSAllocatedUnfairLock<[JSONValue?]>(initialState: [])
+        let conflict = OSAllocatedUnfairLock(initialState: false)
+        Kit.install { call in
+            if call.path == "/settlement/cycles/2001", call.method == "PATCH" {
+                versions.withLock { $0.append(call.body["version"]) }
+                if conflict.withLock({ $0 }) { throw Kit.failure(status: 409, "周期已变化") }
+            }
+            return call.path == "/settlement/overview" ? try await gate.reply() : nil
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let settlement = await Kit.loadedStore()
+        let store = DialogParityTests.onlineStore(account: Account(id: 101, name: "示例账号 A"))
+        defer { store.stop() }
+        let stage = DialogStage(WindowModalLayer(store: store), width: 500)
+        defer { stage.close() }
+        let row = try #require(settlement.currentCycle(2001))
+        func open() async {
+            SettlementCycleDialogs.presentCycleForm(accountId: 101, cycle: row, store: store, settlement: settlement)
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        func waiting(_ count: Int) async -> Bool { await Kit.eventually { await gate.waiting == count } }
+        func overview(version: Int) -> String {
+            SettlementFixtures.overview.replacingOccurrences(of: #""version":3"#, with: #""version":\#(version)"#)
+        }
+
+        await open()
+        await stage.pressLastButton()
+        #expect(await Kit.eventually { store.windowModalView == nil }, "it does not stay open for the re-read")
+        #expect(await waiting(1))
+        #expect(settlement.openRereads == 1)
+
+        // The row still carries the old version. The form is not there to be saved with it.
+        await open()
+        await stage.pressLastButton()
+        #expect(versions.withLock { $0 } == [.int(3)])
+        if store.windowModalView == nil { await open() }
+        await gate.release(0, overview(version: 4))
+        #expect(await Kit.eventually { settlement.openRereads == 0 })
+        try await Task.sleep(for: .milliseconds(80))
+        conflict.withLock { $0 = true }
+        await stage.pressLastButton()
+        #expect(await waiting(2))
+        #expect(versions.withLock { $0 } == [.int(3), .int(4)])
+
+        // A conflict still keeps the form open and busy until the new version has been read.
+        await stage.pressLastButton()
+        #expect(versions.withLock { $0.count } == 2 && store.windowModalView != nil && settlement.openRereads == 0)
+        conflict.withLock { $0 = false }
+        await gate.release(1, overview(version: 5))
+        #expect(await Kit.eventually { !settlement.isLoading([.overview]) })
+        try await Task.sleep(for: .milliseconds(80))
+        await stage.pressLastButton()
+        #expect(await Kit.eventually { store.windowModalView == nil })
+        #expect(versions.withLock { $0 } == [.int(3), .int(4), .int(5)])
+        #expect(await waiting(3))
+        await gate.release(2, overview(version: 6))
+    }
+
     @Test("The start is confirmed as typed or exactly as looked up")
     func startConfirmBodies() throws {
         let candidate: SettlementStartCandidate = try Kit.decode(SettlementFixtures.startCandidate)

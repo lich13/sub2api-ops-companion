@@ -1,6 +1,29 @@
 import OSLog
 import SwiftUI
 
+/// The switch as set in the dialog, on top of the setting it was read with.
+struct KeepaliveDraft: Equatable {
+    var enabled = false
+    private var saved = false
+    /// Sent with a save, so a setting changed elsewhere in the meantime is reported as a conflict.
+    private(set) var version: String?
+
+    init() {}
+
+    init(_ reply: AccountKeepalive) {
+        enabled = reply.enabled
+        saved = reply.enabled
+        version = reply.version
+    }
+
+    var isDirty: Bool { enabled != saved }
+
+    /// Follows the server unless the switch holds a change it does not have yet.
+    mutating func follow(_ reply: AccountKeepalive) {
+        if !isDirty || reply.enabled == enabled { self = Self(reply) }
+    }
+}
+
 /// Matches `desktop/src/KeepaliveDialog.tsx` (`status` labels, `restore_count/5`, 2s live polling, `重新读取`).
 public struct KeepaliveSheet: View {
     private static let logger = Logger(subsystem: DS.logSubsystem, category: "keepalive")
@@ -17,10 +40,10 @@ public struct KeepaliveSheet: View {
     ]
 
     @State private var state: AccountKeepalive?
-    @State private var enabled: Bool = false
-    /// Version of the reply the draft was read from; polling never replaces it.
-    @State private var draftVersion: String? = nil
+    @State private var draft = KeepaliveDraft()
     @State private var loading: Bool = false
+    /// Counts the reads that show as loading; a reply from before the last one is dropped.
+    @State private var loadSeq: UInt64 = 0
     @State private var saving: Bool = false
     @State private var error: String = ""
     @State private var confirmDiscard: Bool = false
@@ -31,16 +54,11 @@ public struct KeepaliveSheet: View {
         self.onClose = onClose
     }
 
-    private var isDirty: Bool {
-        guard let state else { return false }
-        return state.enabled != enabled
-    }
-
     private func requestDismiss() {
         switch LinearModalDismissPolicy.resolve(
             busy: saving,
             confirmDiscard: confirmDiscard,
-            isDirty: isDirty
+            isDirty: draft.isDirty
         ) {
         case .ignore:
             return
@@ -74,11 +92,11 @@ public struct KeepaliveSheet: View {
                     .foregroundStyle(DS.ink)
                 Spacer()
                 LinearSwitch(
-                    isOn: enabled,
+                    isOn: draft.enabled,
                     disabled: !store.state.online || loading || saving || state == nil,
                     label: "启用账号保活"
                 ) {
-                    enabled.toggle()
+                    draft.enabled.toggle()
                 }
             }
             .padding(12)
@@ -142,21 +160,24 @@ public struct KeepaliveSheet: View {
             }
         }
         .sub2opsDialogFocus(
-            canBackdropDismiss: !saving && !isDirty && !confirmDiscard,
+            canBackdropDismiss: !saving && !draft.isDirty && !confirmDiscard,
             onBackdrop: requestDismiss,
             onEscape: requestDismiss
         )
         .task(id: "\(store.connectionKey):\(account.id):\(store.state.online)") {
             guard store.state.online else { return }
-            await load(replaceDraft: true)
+            await load()
             var hadPollError = false
             while !Task.isCancelled && store.state.online {
                 let isActive = state?.status == "running"
                 try? await Task.sleep(for: .seconds(isActive ? 2 : 10))
-                guard !Task.isCancelled, store.state.online, !saving else { continue }
+                guard !Task.isCancelled, store.state.online, !saving, !loading else { continue }
+                let seq = loadSeq
                 do {
                     let polled: AccountKeepalive = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/keepalive")
+                    guard !Task.isCancelled, loadSeq == seq, !saving else { continue }
                     state = polled
+                    draft.follow(polled)
                     if hadPollError {
                         hadPollError = false
                         error = ""
@@ -186,27 +207,27 @@ public struct KeepaliveSheet: View {
         }
     }
 
-    private func load(replaceDraft: Bool) async {
+    /// Reads the setting. `replaceDraft` also gives up an unsaved change; a failed read changes nothing.
+    private func load(replaceDraft: Bool = false) async {
         guard store.state.online, !saving else { return }
+        loadSeq &+= 1
+        let seq = loadSeq
         loading = true
-        defer { loading = false }
+        defer { if loadSeq == seq { loading = false } }
         do {
             let loaded: AccountKeepalive = try await RustBridge.shared.api("GET", "/accounts/\(account.id)/keepalive")
+            guard !Task.isCancelled, loadSeq == seq else { return }
             state = loaded
-            if replaceDraft || draftVersion == nil {
-                enabled = loaded.enabled
-                draftVersion = loaded.version
-            }
+            if replaceDraft { draft = KeepaliveDraft(loaded) } else { draft.follow(loaded) }
             error = ""
         } catch {
+            guard !Task.isCancelled, loadSeq == seq else { return }
             self.error = error.localizedDescription
-            state = nil
-            draftVersion = nil
         }
     }
 
     private func save() async {
-        guard state != nil, let draftVersion, store.state.online, !saving else { return }
+        guard state != nil, let version = draft.version, store.state.online, !saving else { return }
         saving = true
         error = ""
         defer { saving = false }
@@ -215,12 +236,12 @@ public struct KeepaliveSheet: View {
                 "PUT",
                 "/accounts/\(account.id)/keepalive",
                 body: .object([
-                    "enabled": .bool(enabled),
-                    "expected_version": .string(draftVersion),
+                    "enabled": .bool(draft.enabled),
+                    "expected_version": .string(version),
                 ])
             )
             state = updated
-            enabled = updated.enabled
+            draft = KeepaliveDraft(updated)
             store.refresh()
             store.showToast("\(account.name)：已\(updated.enabled ? "开启" : "关闭")账号保活")
             onClose()

@@ -274,7 +274,8 @@ struct SettlementCycleFormSheet: View {
                 request.method,
                 request.path,
                 body: request.body,
-                refreshing: settlement.ledgerResources
+                refreshing: settlement.ledgerResources,
+                waitForRefresh: false
             )
             store.showToast("已保存")
             dismiss()

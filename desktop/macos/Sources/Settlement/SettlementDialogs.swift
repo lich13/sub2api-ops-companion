@@ -20,7 +20,8 @@ enum SettlementModal {
         }
     }
 
-    /// Like `present`, but shows the content only once the shared data it reads has arrived.
+    /// Like `present`, but shows the content only once the shared data it reads has arrived and no
+    /// earlier write is still being re-read. `content` runs then, so it should look its record up again.
     static func present<Content: View>(
         _ title: String,
         needs resources: Set<SettlementStore.Resource>,
@@ -36,22 +37,24 @@ enum SettlementModal {
     }
 }
 
-/// Stand-in of a dialog whose shared data is not read yet.
+/// Stand-in of a dialog whose shared data is not read yet, or older than the last write.
 private struct SettlementModalGate<Content: View>: View {
     var title: String
     var resources: Set<SettlementStore.Resource>
     var settlement: SettlementStore
     var dismiss: () -> Void
     @ViewBuilder var content: () -> Content
+    /// Once shown, the content stays: its own write starts the next re-read just before it closes.
+    @State private var shown = false
 
     var body: some View {
-        if settlement.hasLoaded(resources) {
-            content()
+        if shown || (settlement.hasLoaded(resources) && settlement.openRereads == 0) {
+            content().onAppear { shown = true }
         } else {
             SettlementSheet(title: title, width: 440, closeLabel: "关闭", onClose: dismiss) {
                 SettlementReadState(
                     error: settlement.error(resources),
-                    loading: settlement.isLoading(resources),
+                    loading: settlement.isLoading(resources) || settlement.openRereads > 0,
                     retry: { Task { await settlement.loadIfNeeded(resources) } }
                 )
             }

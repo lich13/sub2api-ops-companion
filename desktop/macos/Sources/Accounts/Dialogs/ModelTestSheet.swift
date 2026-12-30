@@ -31,6 +31,8 @@ public struct ModelTestSheet: View {
 
     @State private var job: ModelTestJob? = nil
     @State private var submitting: Bool = false
+    /// The job a stop was requested for, until the server has answered.
+    @State private var cancellingId: String? = nil
     @State private var error: String = ""
 
     nonisolated public static func canStartTest(
@@ -396,11 +398,11 @@ public struct ModelTestSheet: View {
                 .disabled(submitting || policySaving || !store.state.online)
             }
             if let currentJob = job, currentJob.status == "needs_confirmation" {
-                Button("取消任务") {
+                Button(cancellingId == currentJob.id ? "取消中…" : "取消任务") {
                     Task { await cancelJob(currentJob.id) }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary))
-                .disabled(submitting || !store.state.online)
+                .disabled(submitting || cancellingId == currentJob.id || !store.state.online)
             }
             if let currentJob = job, !currentJob.isTerminal {
                 Button {
@@ -409,11 +411,11 @@ public struct ModelTestSheet: View {
                     HStack(spacing: 5) {
                         Image(systemName: "stop")
                             .font(DS.iconFont(11, weight: .semibold))
-                        Text("停止")
+                        Text(cancellingId == currentJob.id ? "停止中…" : "停止")
                     }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .danger))
-                .disabled(submitting || !store.state.online)
+                .disabled(submitting || cancellingId == currentJob.id || !store.state.online)
             } else {
                 Button {
                     Task { await startTest() }
@@ -769,6 +771,9 @@ public struct ModelTestSheet: View {
     }
 
     private func cancelJob(_ id: String) async {
+        guard cancellingId != id else { return }
+        cancellingId = id
+        defer { if cancellingId == id { cancellingId = nil } }
         let capturedKey = store.connectionKey
         do {
             let updated: ModelTestJob = try await RustBridge.shared.api("POST", "/model-tests/\(id)/cancel", body: .object([:]))

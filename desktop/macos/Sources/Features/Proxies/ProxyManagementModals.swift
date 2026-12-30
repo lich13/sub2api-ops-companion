@@ -3,19 +3,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ProxyManagementTabView {
-    @discardableResult
-    func presentModal(_ kind: ModalKind) -> UInt64 {
+    func presentModal(_ kind: ModalKind) {
         let backdropGuard = ModalBackdropGuard()
-        return store.presentWindowModal(onBackdrop: {
+        store.presentWindowModal(onBackdrop: {
             backdropGuard.attemptDismiss(defaultClose: { store.dismissWindowModal() })
         }) {
-            modalView(kind, dismiss: { store.dismissWindowModal() })
+            // A dialog that finishes late closes only itself, and one opened next starts with state of its own.
+            let token = store.windowModalToken
+            modalView(kind, dismiss: { store.dismissWindowModal(matching: token) })
                 .environment(\.modalBackdropGuard, backdropGuard)
+                .id(token)
         }
     }
 
-    func dismissCurrentModal() {
-        store.dismissWindowModal()
+    /// Shows what a finished request found. A dialog opened meanwhile stays; the result follows when it closes.
+    func presentResult(_ kind: ModalKind) {
+        if store.windowModalView == nil { presentModal(kind) } else { waitingResults.append(kind) }
     }
 
     @ViewBuilder
@@ -43,35 +46,7 @@ extension ProxyManagementTabView {
                 onClose: dismiss
             )
         case .confirmDelete(let rows):
-            let deleting = !busyLabel.isEmpty
-            LinearModalCard(title: "删除 \(rows.count) 个 IP", width: 440, closeDisabled: deleting, onClose: dismiss) {
-                Text("确认删除以下 IP？有关联账号或被用作备用代理的项目将由上游拒绝删除。")
-                    .font(DS.fontBody)
-                    .foregroundStyle(DS.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                LinearBoundedScrollView(maxHeight: 200) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(rows) { r in
-                            HStack(spacing: 6) {
-                                Text(r.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
-                                Text("#\(r.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } footer: {
-                Spacer()
-                Button("取消", action: dismiss)
-                    .buttonStyle(LinearButtonStyle(variant: .secondary))
-                    .disabled(deleting)
-                Button("删除") {
-                    Task { await deleteRows(rows) }
-                }
-                .buttonStyle(LinearButtonStyle(variant: .solidDanger))
-                .disabled(deleting || !online)
-            }
-            .sub2opsDialogFocus(canBackdropDismiss: !deleting, onEscape: { if !deleting { dismiss() } })
+            ProxyDeleteSheet(rows: rows, store: store, onDelete: { await deleteRows(rows, close: dismiss) }, onClose: dismiss)
 
         case .confirmExport(let scope):
             LinearModalCard(title: "导出 IP", width: 440, onClose: dismiss) {
@@ -219,52 +194,11 @@ extension ProxyManagementTabView {
             }
             .sub2opsDialogFocus(onEscape: dismiss)
 
-        case .credentials(let row, let cred):
-            LinearModalCard(title: "认证凭据", subtitle: row.name, width: 480, onClose: dismiss) {
-                Text(verbatim: row.fullURL(credentials: cred))
-                    .font(DS.fontMono12)
-                    .foregroundStyle(DS.ink)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DS.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
-            } footer: {
-                Button("复制完整地址") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(row.fullURL(credentials: cred), forType: .string)
-                    messageText = "已复制认证地址"
-                    dismiss()
-                }
-                .buttonStyle(LinearButtonStyle(variant: .secondary))
-                Spacer()
-                Button("关闭", action: dismiss).buttonStyle(LinearButtonStyle(variant: .primary))
-            }
-            .sub2opsDialogFocus(onEscape: dismiss)
+        case .credentials(let row):
+            ProxyCredentialsSheet(row: row, store: store, onCopied: { messageText = "已复制认证地址" }, onClose: dismiss)
 
-        case .accounts(let row, let list):
-            LinearModalCard(title: "关联账号", subtitle: "\(row.name) · \(list.count) 个账号", width: 460, onClose: dismiss) {
-                if list.isEmpty {
-                    Text("当前无关联账号").font(DS.fontCompact).foregroundStyle(DS.muted)
-                } else {
-                    LinearBoundedScrollView(maxHeight: 220) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(list) { acc in
-                                HStack {
-                                    Text(acc.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
-                                    Text("#\(acc.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
-                                    Spacer()
-                                    Text("\(PlatformMeta.priorityName(acc.platform)) · \(PlatformMeta.typeLabel(acc.type))").font(DS.fontResetTime).foregroundStyle(DS.muted)
-                                }
-                            }
-                        }
-                    }
-                }
-            } footer: {
-                Spacer()
-                Button("关闭", action: dismiss).buttonStyle(LinearButtonStyle(variant: .secondary))
-            }
-            .sub2opsDialogFocus(onEscape: dismiss)
+        case .accounts(let row):
+            ProxyAccountsSheet(row: row, store: store, onClose: dismiss)
 
         case .results(let title, let rows):
             LinearModalCard(title: title, width: 500, onClose: dismiss) {
@@ -291,5 +225,187 @@ extension ProxyManagementTabView {
             }
             .sub2opsDialogFocus(onEscape: dismiss)
         }
+    }
+}
+
+// MARK: - Dialogs with requests of their own
+
+struct ProxyDeleteSheet: View {
+    let rows: [ProxyManagedRow]
+    let store: AppStore
+    /// Closes the dialog once the IPs are deleted, or returns why they were not.
+    let onDelete: @MainActor () async -> String?
+    let onClose: () -> Void
+    @State private var deleting = false
+    @State private var errorText = ""
+
+    var body: some View {
+        LinearModalCard(title: "删除 \(rows.count) 个 IP", width: 440, closeDisabled: deleting, onClose: onClose) {
+            Text("确认删除以下 IP？有关联账号或被用作备用代理的项目将由上游拒绝删除。")
+                .font(DS.fontBody)
+                .foregroundStyle(DS.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            LinearBoundedScrollView(maxHeight: 200) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(rows) { r in
+                        HStack(spacing: 6) {
+                            Text(r.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
+                            Text("#\(r.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !errorText.isEmpty {
+                Text(errorText).font(DS.fontCompact).foregroundStyle(DS.bad)
+            }
+        } footer: {
+            Spacer()
+            Button("取消", action: onClose)
+                .buttonStyle(LinearButtonStyle(variant: .secondary))
+                .disabled(deleting)
+            Button(deleting ? "删除中…" : "删除") {
+                Task { await confirm() }
+            }
+            .buttonStyle(LinearButtonStyle(variant: .solidDanger))
+            .disabled(deleting || !store.state.online)
+        }
+        .sub2opsDialogFocus(canBackdropDismiss: !deleting, onEscape: { if !deleting { onClose() } })
+    }
+
+    private func confirm() async {
+        guard !deleting else { return }
+        deleting = true
+        errorText = ""
+        errorText = await onDelete() ?? ""
+        deleting = false
+    }
+}
+
+/// What a dialog that is already open reads. The reply lives and goes with that dialog, so it
+/// cannot land in one opened later, and one for a connection that is gone is dropped.
+@MainActor
+@Observable
+final class ProxyDialogReader<Value: Decodable & Sendable> {
+    private(set) var value: Value?
+    private(set) var errorText = ""
+
+    func read(_ path: String, store: AppStore) async {
+        let capturedKey = store.connectionKey
+        errorText = ""
+        do {
+            let reply: Value = try await RustBridge.shared.api("GET", path)
+            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+            value = reply
+        } catch {
+            guard !Task.isCancelled, store.connectionKey == capturedKey else { return }
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+/// Stands in for the content of a dialog until it has been read.
+private struct ProxyDialogReadState: View {
+    let errorText: String
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if errorText.isEmpty {
+                ProgressView().controlSize(.small)
+                Text("正在读取…").font(DS.fontCompact).foregroundStyle(DS.muted)
+            } else {
+                Text(errorText).font(DS.fontCompact).foregroundStyle(DS.bad)
+                Button("重试", action: retry)
+                    .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+            }
+        }
+    }
+}
+
+/// The login of an IP. It is held by this dialog alone and goes with it, also when the connection drops.
+struct ProxyCredentialsSheet: View {
+    let row: ProxyManagedRow
+    let store: AppStore
+    let onCopied: () -> Void
+    let onClose: () -> Void
+    @State private var reader = ProxyDialogReader<ProxyCredentialsDTO>()
+    @State private var attempt = 0
+
+    var body: some View {
+        LinearModalCard(title: "认证凭据", subtitle: row.name, width: 480, onClose: onClose) {
+            if let login = reader.value {
+                Text(verbatim: row.fullURL(credentials: login))
+                    .font(DS.fontMono12)
+                    .foregroundStyle(DS.ink)
+                    .textSelection(.enabled)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+            } else {
+                ProxyDialogReadState(errorText: reader.errorText, retry: { attempt += 1 })
+            }
+        } footer: {
+            Button("复制完整地址") {
+                guard let login = reader.value else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(row.fullURL(credentials: login), forType: .string)
+                onCopied()
+                onClose()
+            }
+            .buttonStyle(LinearButtonStyle(variant: .secondary))
+            .disabled(reader.value == nil)
+            Spacer()
+            Button("关闭", action: onClose).buttonStyle(LinearButtonStyle(variant: .primary))
+        }
+        .sub2opsDialogFocus(onEscape: onClose)
+        .task(id: attempt) { await reader.read("/proxy-management/\(row.id)/credentials", store: store) }
+        .onChange(of: store.state.online, initial: true) { _, online in
+            if !online { onClose() }
+        }
+    }
+}
+
+struct ProxyAccountsSheet: View {
+    let row: ProxyManagedRow
+    let store: AppStore
+    let onClose: () -> Void
+    @State private var reader = ProxyDialogReader<[AccountIdentity]>()
+    @State private var attempt = 0
+
+    var body: some View {
+        LinearModalCard(
+            title: "关联账号",
+            subtitle: reader.value.map { "\(row.name) · \($0.count) 个账号" } ?? row.name,
+            width: 460,
+            onClose: onClose
+        ) {
+            if let accounts = reader.value {
+                if accounts.isEmpty {
+                    Text("当前无关联账号").font(DS.fontCompact).foregroundStyle(DS.muted)
+                } else {
+                    LinearBoundedScrollView(maxHeight: 220) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(accounts) { acc in
+                                HStack {
+                                    Text(acc.name).font(DS.fontCompactSemibold).foregroundStyle(DS.ink)
+                                    Text("#\(acc.id)").font(DS.fontPriorityMeta).monospacedDigit().foregroundStyle(DS.muted)
+                                    Spacer()
+                                    Text("\(PlatformMeta.priorityName(acc.platform)) · \(PlatformMeta.typeLabel(acc.type))").font(DS.fontResetTime).foregroundStyle(DS.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ProxyDialogReadState(errorText: reader.errorText, retry: { attempt += 1 })
+            }
+        } footer: {
+            Spacer()
+            Button("关闭", action: onClose).buttonStyle(LinearButtonStyle(variant: .secondary))
+        }
+        .sub2opsDialogFocus(onEscape: onClose)
+        .task(id: attempt) { await reader.read("/proxy-management/\(row.id)/accounts", store: store) }
     }
 }

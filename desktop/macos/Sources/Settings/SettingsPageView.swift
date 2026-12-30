@@ -10,6 +10,9 @@ public struct SettingsPageView: View {
     @State private var barkDeviceKey: String
     @State private var barkChanges: [String: JSONValue] = [:]
     @State private var barkBusy: Bool = false
+    @State private var barkTesting: Bool = false
+    @State private var checkingUpdates: Bool = false
+    @State private var disconnecting: Bool = false
     @State private var barkConflict: Bool = false
     @State private var seededBarkRev: String
 
@@ -194,16 +197,21 @@ public struct SettingsPageView: View {
 
                 LinearSettingRow("当前版本", showDivider: false) {
                     Button {
-                        Task { await store.checkUpdatesAndNotify() }
+                        Task { await checkUpdates() }
                     } label: {
                         HStack(spacing: 5) {
-                            Text("\(clientVersionString) · 检查更新")
+                            Text("\(clientVersionString) · \(checkingUpdates ? "检查中…" : "检查更新")")
                                 .monospacedDigit()
-                            Image(systemName: "arrow.up.right.square")
-                                .font(DS.iconFont(11))
+                            if checkingUpdates {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(DS.iconFont(11))
+                            }
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                    .disabled(checkingUpdates)
                 }
             }
         }
@@ -289,11 +297,11 @@ public struct SettingsPageView: View {
             }
 
             HStack {
-                Button("发送测试消息") {
+                Button(barkTesting ? "发送中…" : "发送测试消息") {
                     Task { await sendBarkTest() }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                .disabled(!store.state.online || barkBusy)
+                .disabled(!store.state.online || barkBusy || barkTesting)
                 Spacer()
             }
             .padding(.top, 12)
@@ -310,23 +318,16 @@ public struct SettingsPageView: View {
 
                 HStack {
                     Button {
-                        Task {
-                            guard await store.beforeConnectionChange() else { return }
-                            do {
-                                try await RustBridge.shared.commandVoid("disconnect")
-                                store.showToast("已断开当前连接并删除本机 Key")
-                            } catch {
-                                store.report(error)
-                            }
-                        }
+                        Task { await disconnect() }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "bolt.slash")
                                 .font(DS.iconFont(12))
-                            Text("断开连接并删除本机 Key")
+                            Text(disconnecting ? "断开中…" : "断开连接并删除本机 Key")
                         }
                     }
                     .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
+                    .disabled(disconnecting)
                     Spacer()
                 }
             }
@@ -379,7 +380,29 @@ public struct SettingsPageView: View {
         }
     }
 
+    private func checkUpdates() async {
+        guard !checkingUpdates else { return }
+        checkingUpdates = true
+        defer { checkingUpdates = false }
+        await store.checkUpdatesAndNotify()
+    }
+
+    private func disconnect() async {
+        guard !disconnecting, await store.beforeConnectionChange(), !disconnecting else { return }
+        disconnecting = true
+        defer { disconnecting = false }
+        do {
+            try await RustBridge.shared.commandVoid("disconnect")
+            store.showToast("已断开当前连接并删除本机 Key")
+        } catch {
+            store.report(error)
+        }
+    }
+
     private func sendBarkTest() async {
+        guard !barkTesting else { return }
+        barkTesting = true
+        defer { barkTesting = false }
         do {
             let res: MessageReply = try await RustBridge.shared.api("POST", "/actions/bark-test")
             store.showToast(res.message.isEmpty ? "操作完成" : res.message)

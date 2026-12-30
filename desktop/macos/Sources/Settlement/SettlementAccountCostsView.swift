@@ -468,9 +468,12 @@ public enum SettlementCycleDialogs {
             store: store,
             settlement: settlement
         ) { dismiss in
+            // The row may be older than the last write, which can have opened the cycle it lacks.
+            let account = settlement.overview?.accounts.first { $0.id == accountId }
+            let opened = account.flatMap { SettlementAccountCosts.isOpen($0) ? $0.cycle : nil }
             SettlementCycleFormSheet(
                 accountId: accountId,
-                cycle: cycle,
+                cycle: cycle.map { settlement.currentCycle($0.id) ?? $0 } ?? opened,
                 store: store,
                 settlement: settlement,
                 dismiss: dismiss
@@ -506,9 +509,9 @@ public enum SettlementCycleDialogs {
         store: AppStore,
         settlement: SettlementStore
     ) {
-        SettlementModal.present(store: store) { dismiss in
+        SettlementModal.present("确认起点", needs: [.overview], store: store, settlement: settlement) { dismiss in
             SettlementStartSheet(
-                cycle: cycle,
+                cycle: settlement.currentCycle(cycle.id) ?? cycle,
                 startLower: startLower,
                 store: store,
                 settlement: settlement,

@@ -46,6 +46,9 @@ public final class SettlementStore {
     public private(set) var loaded: Set<Resource> = []
     public private(set) var loading: Set<Resource> = []
     public private(set) var errors: [Resource: String] = [:]
+    /// Re-reads of finished writes that nobody waits for. Meanwhile the data on screen is older than
+    /// the write, so a dialog that keeps the version it opens with has to wait for them.
+    public private(set) var openRereads = 0
 
     /// Numbers every read in the order they start.
     @ObservationIgnored private var sequence: UInt64 = 0
@@ -84,15 +87,27 @@ public final class SettlementStore {
 
     /// Sends a write, then re-reads what it changes. A conflict (HTTP 409) means the local copy
     /// was stale, so the same resources are re-read before the error is rethrown.
+    ///
+    /// `waitForRefresh: false` returns as soon as the write is done and leaves the re-read running.
+    /// It is only for a caller that closes then and reads nothing back; a conflict is waited for either way.
     public func mutate<T: Decodable & Sendable>(
         _ method: SettlementAPI.Method,
         _ path: String,
         body: JSONValue = .null,
-        refreshing resources: Set<Resource>
+        refreshing resources: Set<Resource>,
+        waitForRefresh: Bool = true
     ) async throws -> T {
         do {
             let reply: T = try await api.send(method, path, body: body)
-            await refresh(resources)
+            if waitForRefresh {
+                await refresh(resources)
+            } else {
+                openRereads += 1
+                Task {
+                    await refresh(resources)
+                    openRereads -= 1
+                }
+            }
             return reply
         } catch {
             if Self.isConflict(error) {
@@ -107,9 +122,12 @@ public final class SettlementStore {
         _ method: SettlementAPI.Method,
         _ path: String,
         body: JSONValue = .null,
-        refreshing resources: Set<Resource>
+        refreshing resources: Set<Resource>,
+        waitForRefresh: Bool = true
     ) async throws {
-        let _: JSONValue = try await mutate(method, path, body: body, refreshing: resources)
+        let _: JSONValue = try await mutate(
+            method, path, body: body, refreshing: resources, waitForRefresh: waitForRefresh
+        )
     }
 
     public nonisolated static func isConflict(_ error: Error) -> Bool {

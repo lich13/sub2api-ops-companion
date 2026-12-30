@@ -386,6 +386,36 @@ struct FeaturesParityTests {
         #expect(store.toast == "实例删除失败")
     }
 
+    @Test("Disconnecting is sent once however often its button is pressed")
+    @MainActor
+    func disconnectRunsOnce() async throws {
+        let gate = SettlementReplyGate()
+        let sent = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, _ in
+            guard cmd == "disconnect" else { return "null" }
+            sent.withLock { $0 += 1 }
+            return try await gate.reply()
+        }
+        let store = AppStore()
+        Self.applyState(store)
+        let stage = DialogStage(SettingsPageView(store: store), width: 900, height: 1400)
+        defer {
+            stage.close()
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        // The button ends the last card of the page.
+        for _ in 0..<2 { await stage.press(fromLeft: 60, fromBottom: 35) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        #expect(sent.withLock { $0 } == 1)
+        await gate.fail(0, RustBridgeError("断开失败"))
+        #expect(await DialogParityTests.waitUntil { store.toast == "断开失败" })
+        await stage.press(fromLeft: 60, fromBottom: 35)
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(1, "null")
+        #expect(await DialogParityTests.waitUntil { store.toast == "已断开当前连接并删除本机 Key" })
+    }
+
     @Test("Recovery form drops edits that return to the saved value and flags numbers below their minimum")
     func recoveryFormTracksRealChangesOnly() {
         var changes: [String: JSONValue] = [:]
@@ -493,6 +523,368 @@ struct FeaturesParityTests {
         try await Task.sleep(for: .milliseconds(300))
         // A rebuilt settings page would read the connection status again on appear.
         #expect(statusReads.withLock { $0 } == 1)
+    }
+
+    // MARK: - IP rows in progress
+
+    /// Lists `P1`…`P3` and holds every write and row read until the test answers it.
+    private final class ProxyServer: Sendable {
+        private struct State {
+            var requests: [String] = []
+            var open: [String: [CheckedContinuation<String, Error>]] = [:]
+            var statuses = [1: "active", 2: "active", 3: "active"]
+            var listFails = false
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        func install() {
+            RustBridge.shared.setMockHandler { [self] cmd, payload in
+                guard cmd == "api_request" else { return "null" }
+                let (method, path) = DialogParityTests.request(payload)
+                if path.hasPrefix("/proxy-management?") {
+                    let (statuses, fails) = state.withLock { ($0.statuses, $0.listFails) }
+                    if fails { throw RustBridgeError("列表读取失败") }
+                    let rows = statuses.sorted { $0.key < $1.key }.map { proxyRowJSON(id: $0.key, status: $0.value) }
+                    return #"{"items":[\#(rows.joined(separator: ","))],"page":1,"page_size":20,"total":\#(rows.count),"pages":1}"#
+                }
+                guard path.hasPrefix("/prox") else { return "null" }
+                let request = "\(method) \(path)"
+                return try await withCheckedThrowingContinuation { continuation in
+                    state.withLock {
+                        $0.requests.append(request)
+                        $0.open[request, default: []].append(continuation)
+                    }
+                }
+            }
+        }
+
+        var requests: [String] { state.withLock { $0.requests } }
+
+        func set(status: String?, of id: Int) { state.withLock { $0.statuses[id] = status } }
+        func set(listFails: Bool) { state.withLock { $0.listFails = listFails } }
+
+        /// Answers the oldest open request of that name.
+        func answer(_ request: String, _ reply: Result<String, Error>) {
+            state.withLock { $0.open[request]?.isEmpty == false ? $0.open[request]?.removeFirst() : nil }?.resume(with: reply)
+        }
+
+        func stop() {
+            RustBridge.shared.setMockHandler(nil)
+            state.withLock { s in
+                defer { s.open = [:] }
+                return s.open.values.flatMap { $0 }
+            }.forEach { $0.resume(throwing: RustBridgeError("测试结束")) }
+        }
+    }
+
+    @MainActor
+    private static func applyState(_ store: AppStore, revision: UInt64 = 1, online: Bool = true) {
+        store.applyViewState(ViewState(
+            connection_revision: revision, connected: true, online: online,
+            preferences: Preferences(base_url: "https://\(revision).example.invalid")
+        ))
+    }
+
+    private static func proxyRow(_ id: Int, status: String = "active") throws -> ProxyManagedRow {
+        try JSONDecoder().decode(ProxyManagedRow.self, from: Data(proxyRowJSON(id: id, status: status).utf8))
+    }
+
+    /// Where the spinners of a window are, from the top left.
+    @MainActor
+    private static func spinners(_ window: NSWindow) -> [CGPoint] {
+        guard let root = window.contentView else { return [] }
+        root.layoutSubtreeIfNeeded()
+        func find(_ view: NSView) -> [NSView] { (view is NSProgressIndicator ? [view] : []) + view.subviews.flatMap(find) }
+        return find(root).map { view in
+            let frame = view.convert(view.bounds, to: nil)
+            return CGPoint(x: frame.midX, y: root.bounds.height - frame.midY)
+        }
+    }
+
+    /// 测试, 质量, 编辑 and 删除 of a row while the tab shows no message. The toolbar above the table
+    /// is 110pt high, a row 54.5pt, and the actions are 35pt apart.
+    @MainActor
+    private static func actionPoint(row: Int, action: Int, width: CGFloat) -> CGPoint {
+        let firstRow: CGFloat = 110 + 1 + DS.tableHeaderHeight + 1 + 27
+        let firstAction: CGFloat = width - 156 + 8 + 16.5
+        return CGPoint(x: firstAction + CGFloat(action) * 35, y: firstRow + CGFloat(row - 1) * 54.5)
+    }
+
+    private static let testPassed = Result<String, Error>.success(#"{"success":true,"message":"","latency_ms":40}"#)
+
+    @Test("An IP taken by an action spins and locks its own row only, and rows run side by side")
+    @MainActor
+    func proxyRowsRunSideBySide() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        Self.applyState(store)
+        let list = ProxyListModel()
+        let size = CGSize(width: 1200, height: 420)
+        let window = SyntheticClick.host(ProxyManagementTabView(store: store, active: true, online: true, list: list), size: size)
+        defer {
+            SyntheticClick.teardown(window)
+            store.stop()
+            server.stop()
+        }
+        #expect(await DialogParityTests.waitUntil { list.pageData.items.count == 3 && !list.loading })
+        func point(_ row: Int, _ action: Int) -> CGPoint { Self.actionPoint(row: row, action: action, width: size.width) }
+
+        SyntheticClick.click(window, at: point(1, 0))
+        #expect(await DialogParityTests.waitUntil { server.requests == ["POST /proxies/1/test"] && Self.spinners(window).count == 1 })
+        let spinner = try #require(Self.spinners(window).first)
+        #expect(abs(spinner.x - point(1, 0).x) < 4 && abs(spinner.y - point(1, 0).y) < 18)
+        // The row takes nothing else meanwhile, the next row does.
+        for action in 0..<4 { SyntheticClick.click(window, at: point(1, action)) }
+        #expect(server.requests.count == 1 && store.windowModalView == nil)
+        SyntheticClick.click(window, at: point(2, 0))
+        #expect(await DialogParityTests.waitUntil { server.requests == ["POST /proxies/1/test", "POST /proxies/2/test"] })
+        #expect(list.busy == [1: .test, 2: .test] && Self.spinners(window).count == 2)
+
+        // The one that ends first frees only its own row.
+        server.answer("POST /proxies/2/test", Self.testPassed)
+        #expect(await DialogParityTests.waitUntil { list.busy == [1: .test] })
+        server.answer("POST /proxies/1/test", Self.testPassed)
+        #expect(await DialogParityTests.waitUntil { list.busy.isEmpty && Self.spinners(window).isEmpty })
+    }
+
+    @Test("A batch and a single action never run on the same IP")
+    @MainActor
+    func proxyBatchExcludesBusyRows() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        defer {
+            store.stop()
+            server.stop()
+        }
+        Self.applyState(store)
+        let list = ProxyListModel()
+        let tab = ProxyManagementTabView(store: store, active: true, online: true, list: list)
+        let rows = try (1...3).map { try Self.proxyRow($0) }
+
+        let single = Task { await tab.runDiagnose(rows: [rows[0]], quality: false) }
+        #expect(await DialogParityTests.waitUntil { server.requests.count == 1 })
+        #expect(list.isBusy([rows[0], rows[1]]) && !list.isBusy([rows[1], rows[2]]))
+        await tab.runDiagnose(rows: [rows[0], rows[1]], quality: false)
+        #expect(await tab.deleteRows([rows[0], rows[1]], close: {}) == "所选 IP 正在处理，请稍后重试")
+        #expect(server.requests == ["POST /proxies/1/test"] && list.busy == [1: .test], "a refused batch takes none of its rows")
+        server.answer("POST /proxies/1/test", Self.testPassed)
+        await single.value
+
+        let batch = Task { await tab.runDiagnose(rows: [rows[0], rows[1]], quality: false) }
+        #expect(await DialogParityTests.waitUntil { server.requests.count == 3 })
+        await tab.toggleRowStatus(rows[1])
+        await tab.runDiagnose(rows: [rows[0]], quality: true)
+        #expect(server.requests.count == 3)
+        let other = Task { await tab.runDiagnose(rows: [rows[2]], quality: true) }
+        #expect(await DialogParityTests.waitUntil { server.requests.last == "POST /proxies/3/quality-check" })
+        #expect(list.busy == [1: .test, 2: .test, 3: .quality])
+
+        for id in [1, 2] { server.answer("POST /proxies/\(id)/test", Self.testPassed) }
+        await batch.value
+        #expect(list.busy == [3: .quality] && store.windowModalView != nil)
+        server.answer("POST /proxies/3/quality-check", .failure(RustBridgeError("检测失败")))
+        await other.value
+        #expect(list.busy.isEmpty)
+    }
+
+    @Test("Switching an IP shows the target at once and goes back when that fails, whatever the list says meanwhile")
+    @MainActor
+    func proxyStatusSwitch() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        defer {
+            store.stop()
+            server.stop()
+        }
+        Self.applyState(store)
+        let list = ProxyListModel()
+        let tab = ProxyManagementTabView(store: store, active: true, online: true, list: list)
+        let row = try Self.proxyRow(1)
+        let put = "PUT /proxy-management/1"
+
+        let failing = Task { await tab.toggleRowStatus(row) }
+        #expect(await DialogParityTests.waitUntil { server.requests == [put] })
+        #expect(list.status(of: row) == "inactive" && list.busy == [1: .status])
+        // Another row that ends now reads the list, which still has the old status.
+        await tab.loadPage()
+        #expect(list.pageData.items.first?.status == "active" && list.status(of: row) == "inactive")
+        server.answer(put, .failure(RustBridgeError("连接中断")))
+        await failing.value
+        #expect(list.status(of: row) == "active" && list.busy.isEmpty)
+        await tab.loadPage()
+        #expect(list.failures == [1: "P1：连接中断"], "a reload for another row keeps the failure on screen")
+
+        // Confirmed, but the list cannot be read again: the status is not taken back.
+        server.set(listFails: true)
+        let done = Task { await tab.toggleRowStatus(row) }
+        #expect(await DialogParityTests.waitUntil { server.requests.count == 2 })
+        #expect(list.failures.isEmpty)
+        server.answer(put, .success("null"))
+        await done.value
+        #expect(list.status(of: row) == "inactive" && list.busy.isEmpty)
+        // From the next list on, the server's word counts again.
+        server.set(listFails: false)
+        await tab.loadPage()
+        #expect(list.status(of: row) == "active")
+    }
+
+    @Test("Deleting an IP runs once per press, keeps the confirmation when it fails and closes it before the list is read")
+    @MainActor
+    func proxyDeleteInProgress() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        defer {
+            store.stop()
+            server.stop()
+        }
+        Self.applyState(store)
+        let tab = ProxyManagementTabView(store: store, active: true, online: true)
+        let row = try Self.proxyRow(1)
+        var closed = 0
+        let stage = DialogStage(
+            ProxyDeleteSheet(rows: [row], store: store, onDelete: { await tab.deleteRows([row], close: { closed += 1 }) }, onClose: {}),
+            width: 440
+        )
+        defer { stage.close() }
+        let request = "DELETE /proxy-management/1"
+        await stage.pressLastButton()
+        await stage.pressLastButton()
+        #expect(await DialogParityTests.waitUntil { server.requests == [request] })
+        server.answer(request, .failure(RustBridgeError("仍有关联账号")))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(closed == 0)
+        await stage.pressLastButton()
+        #expect(await DialogParityTests.waitUntil { server.requests == [request, request] })
+        server.set(listFails: true)
+        server.answer(request, .success("null"))
+        #expect(await DialogParityTests.waitUntil { closed == 1 })
+    }
+
+    @Test("A finished check waits for the dialog opened meanwhile instead of replacing it")
+    @MainActor
+    func proxyResultWaitsForOpenDialog() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        Self.applyState(store)
+        let list = ProxyListModel()
+        let size = CGSize(width: 1200, height: 420)
+        let window = SyntheticClick.host(ProxyManagementTabView(store: store, active: true, online: true, list: list), size: size)
+        defer {
+            SyntheticClick.teardown(window)
+            store.stop()
+            server.stop()
+        }
+        #expect(await DialogParityTests.waitUntil { list.pageData.items.count == 3 && !list.loading })
+        SyntheticClick.click(window, at: Self.actionPoint(row: 1, action: 1, width: size.width))
+        #expect(await DialogParityTests.waitUntil { server.requests == ["POST /proxies/1/quality-check"] })
+
+        let token = store.presentWindowModal { Text("编辑中") }
+        server.answer("POST /proxies/1/quality-check", .failure(RustBridgeError("检测失败")))
+        #expect(await DialogParityTests.waitUntil { list.busy.isEmpty })
+        #expect(store.windowModalToken == token)
+        store.dismissWindowModal(matching: token)
+        #expect(await DialogParityTests.waitUntil { store.windowModalView != nil })
+        store.dismissWindowModal()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(store.windowModalView == nil, "a result is shown once")
+    }
+
+    @Test("The login of an IP opens its dialog first, and an answer fills only the dialog that asked")
+    @MainActor
+    func proxyReadDialogs() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        Self.applyState(store)
+        let window = SyntheticClick.host(WindowModalLayer(store: store), size: CGSize(width: 640, height: 400))
+        defer {
+            SyntheticClick.teardown(window)
+            store.stop()
+            server.stop()
+        }
+        let tab = ProxyManagementTabView(store: store, active: true, online: true)
+        func path(_ id: Int) -> String { "GET /proxy-management/\(id)/credentials" }
+        let login = Result<String, Error>.success(#"{"username":"u","password":"p"}"#)
+        func waiting() -> Bool { store.windowModalView != nil && Self.spinners(window).count == 1 }
+
+        // A repeated press opens one dialog and sends one request.
+        tab.showCredentials(try Self.proxyRow(1))
+        tab.showCredentials(try Self.proxyRow(1))
+        #expect(store.windowModalView != nil && server.requests.isEmpty, "the dialog does not wait for the answer")
+        #expect(await DialogParityTests.waitUntil { waiting() && server.requests == [path(1)] })
+
+        // Closed and another row opened: the late answer of the first one leaves the second waiting.
+        store.dismissWindowModal()
+        tab.showCredentials(try Self.proxyRow(2))
+        #expect(await DialogParityTests.waitUntil { server.requests == [path(1), path(2)] })
+        server.answer(path(1), login)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(waiting())
+        server.answer(path(2), login)
+        #expect(await DialogParityTests.waitUntil { store.windowModalView != nil && Self.spinners(window).isEmpty })
+
+        // Losing the connection takes the login off the screen, also while it is still being read.
+        Self.applyState(store, online: false)
+        #expect(await DialogParityTests.waitUntil { store.windowModalView == nil })
+        Self.applyState(store)
+        tab.showCredentials(try Self.proxyRow(3))
+        #expect(await DialogParityTests.waitUntil { server.requests.last == path(3) })
+        Self.applyState(store, online: false)
+        #expect(await DialogParityTests.waitUntil { store.windowModalView == nil })
+        Self.applyState(store)
+
+        tab.showAccounts(try Self.proxyRow(3))
+        let accounts = "GET /proxy-management/3/accounts"
+        #expect(await DialogParityTests.waitUntil { waiting() && server.requests.last == accounts })
+        server.answer(path(3), login)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(waiting())
+        server.answer(accounts, .success(#"[{"id":7,"name":"Codex-Prod-01","platform":"openai","type":"oauth"}]"#))
+        #expect(await DialogParityTests.waitUntil { store.windowModalView != nil && Self.spinners(window).isEmpty })
+    }
+
+    @Test("A dialog keeps no answer of a connection that is gone, and can ask again after a failure")
+    @MainActor
+    func proxyDialogReaderAnswers() async throws {
+        let server = ProxyServer()
+        server.install()
+        let store = AppStore()
+        defer {
+            store.stop()
+            server.stop()
+        }
+        Self.applyState(store)
+        let path = "/proxy-management/1/credentials"
+        let reader = ProxyDialogReader<ProxyCredentialsDTO>()
+        func read(_ count: Int) async -> Task<Void, Never> {
+            let task = Task { await reader.read(path, store: store) }
+            #expect(await DialogParityTests.waitUntil { server.requests.count == count })
+            return task
+        }
+        let failed = await read(1)
+        server.answer("GET \(path)", .failure(RustBridgeError("读取失败")))
+        await failed.value
+        #expect(reader.errorText == "读取失败")
+        let cancelled = await read(2)
+        cancelled.cancel()
+        server.answer("GET \(path)", .success(#"{"username":"closed","password":"p"}"#))
+        await cancelled.value
+        #expect(reader.value == nil && reader.errorText.isEmpty)
+        let late = await read(3)
+        Self.applyState(store, revision: 2)
+        server.answer("GET \(path)", .success(#"{"username":"old","password":"p"}"#))
+        await late.value
+        #expect(reader.value == nil)
+        let current = await read(4)
+        server.answer("GET \(path)", .success(#"{"username":"new","password":"p"}"#))
+        await current.value
+        #expect(reader.value?.username == "new")
     }
 }
 }
