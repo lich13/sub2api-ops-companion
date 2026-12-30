@@ -11,6 +11,8 @@ use tokio::{
 #[derive(Clone, Copy)]
 pub(crate) enum Reply {
     Full,
+    NotModified,
+    Unavailable,
     /// Half a body, while PING keeps being answered.
     Stall,
     /// Nothing any more, PING included.
@@ -66,9 +68,19 @@ pub(crate) async fn http2(script: &'static [&'static [Reply]]) -> (String, Reque
                         std::future::pending::<()>().await;
                     }
                     let head = tauri::http::Response::builder()
+                        .status(match reply {
+                            Reply::NotModified => 304,
+                            Reply::Unavailable => 503,
+                            _ => 200,
+                        })
                         .header("content-type", "application/json")
+                        .header("etag", "W/\"fixture\"")
                         .body(())
                         .unwrap();
+                    if matches!(reply, Reply::NotModified) {
+                        respond.send_response(head, true).unwrap();
+                        continue;
+                    }
                     let body = body(&route);
                     let mut stream = respond.send_response(head, false).unwrap();
                     if matches!(reply, Reply::Stall) {

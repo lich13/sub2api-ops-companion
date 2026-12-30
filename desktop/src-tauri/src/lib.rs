@@ -15,7 +15,7 @@ use tauri::{Manager, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::{watch, Mutex, MutexGuard, Notify};
+use tokio::sync::{oneshot, watch, Mutex, MutexGuard, Notify};
 
 mod api_http;
 mod credentials;
@@ -187,6 +187,11 @@ struct Runtime {
     saving: Mutex<()>,
     generation: AtomicU64,
     wake: Notify,
+    /// Everyone who waits for the result of a refresh. The polling answers them,
+    /// or whoever ends the connection.
+    waiting: std::sync::Mutex<Vec<oneshot::Sender<Result<(), HttpFailure>>>>,
+    /// Somebody joined `waiting`.
+    asked: Notify,
     path: PathBuf,
     foreground: AtomicBool,
     read_epoch: watch::Sender<u64>,
@@ -211,6 +216,32 @@ impl Runtime {
                 *client = (used + 1, next);
             }
         }
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<oneshot::Sender<Result<(), HttpFailure>>>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn awaited(&self) -> bool {
+        self.waiting().iter().any(|waiting| !waiting.is_closed())
+    }
+
+    fn answer(&self, result: &Result<(), HttpFailure>) {
+        for waiting in std::mem::take(&mut *self.waiting()) {
+            let _ = waiting.send(result.clone());
+        }
+    }
+
+    /// Needs `network`.
+    fn next_connection(&self, view: &mut ViewState, connected: bool) {
+        view.switch(
+            self.generation.fetch_add(1, Ordering::SeqCst) + 1,
+            connected,
+        );
+        self.answer(&Err(HttpFailure::new(
+            "connection_changed",
+            "连接已切换，旧操作结果已忽略",
+        )));
     }
 
     fn attempt(&self) -> std::sync::MutexGuard<'_, Attempt> {
@@ -632,24 +663,35 @@ fn apply_capabilities(view: &mut ViewState, data: &Value) {
     view.capabilities_loaded = true;
 }
 
-async fn refresh_inner(app: &tauri::AppHandle, state: &Runtime) {
-    refresh_with(state, |view, observed_at| {
-        #[cfg(target_os = "macos")]
-        macos_bridge::publish_tooltip(view);
-        match observed_at {
-            Some(stamp) => publish_observed(app, stamp),
-            None => publish(app, view),
+/// The only reader of snapshots once connected. In the background it rests.
+async fn poll_with(
+    state: &Runtime,
+    visible: impl Fn() -> bool,
+    publish: impl Fn(&mut ViewState, Option<&str>),
+) {
+    loop {
+        let foreground = state.foreground.load(Ordering::SeqCst);
+        refresh_with(state, &publish).await;
+        if state.awaited() {
+            continue;
         }
-    })
-    .await;
+        let interval = poll_interval(visible(), state.view.lock().await.failures);
+        tokio::select! {
+            _ = tokio::time::sleep(interval), if foreground => {}
+            _ = state.wake.notified() => {}
+            _ = state.asked.notified() => {}
+        }
+    }
 }
 
-/// `publish` also gets the new time when nothing else has changed.
+/// `publish` also gets the new time when nothing else has changed. Leaves those
+/// waiting to the next read if this one says nothing about their connection.
 async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Option<&str>)) {
     if !state.foreground.load(Ordering::SeqCst) {
+        state.answer(&Err(HttpFailure::background()));
         return;
     }
-    let (base, key, generation, etag, need_capabilities) = {
+    let (base, key, generation, etag, need_capabilities, awaited) = {
         let _connection = state.network.lock().await;
         let view = state.view.lock().await;
         let cached_etag = if view.snapshot.is_some() {
@@ -663,9 +705,11 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             state.generation.load(Ordering::SeqCst),
             cached_etag,
             !view.capabilities_loaded && view.failures == 0,
+            state.awaited(),
         )
     };
     let Some(key) = key.filter(|_| !base.is_empty()) else {
+        state.answer(&Err(HttpFailure::new("missing_credentials", "尚未连接")));
         return;
     };
     let (used, client) = state.client();
@@ -681,31 +725,55 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             &log_path,
         ),
     );
-    let (result, capabilities) = if need_capabilities {
-        let (result, capabilities) = tokio::join!(
-            snapshot,
-            active_read(
-                state,
-                http_detailed(
-                    &client,
-                    &base,
-                    &key,
-                    "GET",
-                    "/capabilities",
-                    None,
-                    &log_path
+    let read = async {
+        if need_capabilities {
+            let (result, capabilities) = tokio::join!(
+                snapshot,
+                active_read(
+                    state,
+                    http_detailed(
+                        &client,
+                        &base,
+                        &key,
+                        "GET",
+                        "/capabilities",
+                        None,
+                        &log_path
+                    ),
                 ),
-            ),
-        );
-        (result, capabilities.ok())
-    } else {
-        (snapshot.await, None)
+            );
+            (result, capabilities.ok())
+        } else {
+            (snapshot.await, None)
+        }
+    };
+    // Someone who asks for a refresh does not have to sit out a read that is
+    // stuck. One that others wait for already is new enough to be shared.
+    let overtaken = async {
+        let started = std::time::Instant::now();
+        loop {
+            state.asked.notified().await;
+            if !awaited && started.elapsed() >= state.read_limits.stale {
+                break;
+            }
+        }
+    };
+    let (result, capabilities) = tokio::select! {
+        biased;
+        read = read => read,
+        () = overtaken => {
+            state.renew_client(used);
+            return;
+        }
     };
     let _connection = state.network.lock().await;
-    if generation != state.generation.load(Ordering::SeqCst)
-        || !state.foreground.load(Ordering::SeqCst)
+    if generation != state.generation.load(Ordering::SeqCst) {
+        return;
+    }
+    if !state.foreground.load(Ordering::SeqCst)
         || matches!(&result, Err(error) if error.code == "background")
     {
+        state.answer(&Err(HttpFailure::background()));
         return;
     }
     let mut view = state.view.lock().await;
@@ -721,7 +789,7 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
         apply_capabilities(&mut view, &data);
     }
     let capabilities_changed = previous_flags != flags(&view);
-    match result {
+    let outcome = match result {
         Ok(SnapshotFetch::NotModified {
             etag: next_etag,
             observed_at,
@@ -741,6 +809,7 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             } else if observed_at.is_some() {
                 publish(&mut view, observed_at.as_deref());
             }
+            Ok(())
         }
         Ok(SnapshotFetch::Full {
             data,
@@ -749,6 +818,7 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
             apply_snapshot(&mut view, data, next_etag.as_deref());
             *state.snapshot_etag.lock().await = next_etag;
             publish(&mut view, None);
+            Ok(())
         }
         Err(error) => {
             if error.interrupted() {
@@ -756,11 +826,16 @@ async fn refresh_with(state: &Runtime, publish: impl FnOnce(&mut ViewState, Opti
                 // next read is away, and that read must not end up on it again.
                 state.renew_client(used);
             }
-            apply_failure(&mut view, error);
+            apply_failure(&mut view, error.clone());
             if !view.online || capabilities_changed {
                 publish(&mut view, None);
             }
+            Err(error)
         }
+    };
+    // Those who came while a read was breaking off get one on a new connection.
+    if awaited || !matches!(&outcome, Err(error) if error.interrupted()) {
+        state.answer(&outcome);
     }
 }
 
@@ -897,7 +972,7 @@ async fn connect_with(
         Ok(())
     })
     .await?;
-    view.switch(state.generation.fetch_add(1, Ordering::SeqCst) + 1, true);
+    state.next_connection(&mut view, true);
     apply_capabilities(&mut view, &capabilities);
     let mut etag = None;
     match snapshot {
@@ -1041,7 +1116,7 @@ where
     };
     *state.key.lock().await = None;
     *state.snapshot_etag.lock().await = None;
-    view.switch(state.generation.fetch_add(1, Ordering::SeqCst) + 1, false);
+    state.next_connection(&mut view, false);
     publish(&mut view);
     result
 }
@@ -1050,6 +1125,30 @@ where
 async fn refresh(state: State<'_, Arc<Runtime>>) -> Result<(), HttpFailure> {
     state.wake.notify_one();
     Ok(())
+}
+
+/// Returns once a read that ended after this call has been shown, with its
+/// failure if it had one.
+#[cfg(any(target_os = "macos", test))]
+async fn refresh_and_wait(state: &Runtime) -> Result<(), HttpFailure> {
+    let refreshed = async {
+        let (answer, answered) = oneshot::channel();
+        {
+            let _connection = state.network.lock().await;
+            // The polling may still be busy with the connection that was ended.
+            if state.key.lock().await.is_none() {
+                return Err(HttpFailure::new("missing_credentials", "尚未连接"));
+            }
+            state.waiting().push(answer);
+        }
+        state.asked.notify_one();
+        answered
+            .await
+            .unwrap_or_else(|_| Err(HttpFailure::background()))
+    };
+    tokio::time::timeout(state.read_limits.total, refreshed)
+        .await
+        .unwrap_or_else(|_| Err(HttpFailure::new("network_timeout", "连接超时，未重放操作")))
 }
 
 #[cfg(mobile)]
@@ -1546,6 +1645,8 @@ pub fn run() {
             saving: Mutex::new(()),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
+            waiting: Default::default(),
+            asked: Notify::new(),
             path,
         });
         app.manage(state.clone());
@@ -1572,22 +1673,19 @@ pub fn run() {
                 macos_bridge::publish_tooltip(&view);
                 publish(&handle, &mut view);
             }
-            loop {
-                if !state.foreground.load(Ordering::SeqCst) {
-                    state.wake.notified().await;
-                    continue;
+            #[cfg(desktop)]
+            let visible = || active_polling_visible(&state);
+            #[cfg(mobile)]
+            let visible = || true;
+            poll_with(&state, visible, |view, observed_at| {
+                #[cfg(target_os = "macos")]
+                macos_bridge::publish_tooltip(view);
+                match observed_at {
+                    Some(stamp) => publish_observed(&handle, stamp),
+                    None => publish(&handle, view),
                 }
-                refresh_inner(&handle, &state).await;
-                #[cfg(desktop)]
-                let active_visible = active_polling_visible(&state);
-                #[cfg(mobile)]
-                let active_visible = true;
-                let interval = poll_interval(active_visible, state.view.lock().await.failures);
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {}
-                    _ = state.wake.notified() => {}
-                }
-            }
+            })
+            .await;
         });
         Ok(())
     });
@@ -1675,6 +1773,8 @@ mod tests {
             saving: Mutex::new(()),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
+            waiting: Default::default(),
+            asked: Notify::new(),
             path: PathBuf::new(),
             foreground: AtomicBool::new(true),
             read_epoch: watch::channel(0).0,
@@ -2620,6 +2720,120 @@ mod tests {
         assert_eq!(state.view.lock().await.failures, 1);
         assert_eq!(state.client().0, 2);
         assert_eq!(requests.lock().unwrap()[1..], ["1 /settlement/overview"; 3]);
+    }
+
+    async fn while_polling<T>(state: &Runtime, test: impl std::future::Future<Output = T>) -> T {
+        tokio::select! {
+            biased;
+            result = test => result,
+            () = poll_with(state, || true, |_, _| {}) => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_is_waited_for_returns_what_the_next_read_brought() {
+        use fixture::Reply::{Dead, Full, NotModified, Unavailable};
+        let dir = tempfile::tempdir().unwrap();
+        let script: &[&[_]] = &[&[Full, NotModified, Unavailable, Dead], &[Full]];
+        let (state, requests) = scripted_runtime(&dir, script, patient_client).await;
+        while_polling(&state, async {
+            // Two at once share a read.
+            let (a, b) = tokio::join!(refresh_and_wait(&state), refresh_and_wait(&state));
+            a.and(b).unwrap();
+            assert!(state.view.lock().await.snapshot.is_some());
+            refresh_and_wait(&state).await.unwrap();
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            let refused = refresh_and_wait(&state).await.unwrap_err();
+            assert_eq!(refused.message, "网关暂不可用 [503]");
+            assert!(!state.view.lock().await.online);
+            let broken = refresh_and_wait(&state).await.unwrap_err();
+            assert_eq!(broken.code, "network_timeout");
+            refresh_and_wait(&state).await.unwrap();
+        })
+        .await;
+        assert!(state.view.lock().await.online);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_does_not_end_with_a_read_that_was_breaking_off_before() {
+        use fixture::Reply::{Dead, Full};
+        let dir = tempfile::tempdir().unwrap();
+        let (state, requests) = scripted_runtime(&dir, &[&[Dead], &[Full]], patient_client).await;
+        while_polling(&state, async {
+            sent(&requests, 1).await;
+            refresh_and_wait(&state).await.unwrap();
+        })
+        .await;
+        assert_eq!(*requests.lock().unwrap(), ["0 /snapshot", "1 /snapshot"]);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_replaces_a_stuck_read_that_then_leaves_no_trace() {
+        use fixture::Reply::{Dead, Full, Stall};
+        const DEAD: &[&[fixture::Reply]] = &[&[Dead], &[Full]];
+        const STALL: &[&[fixture::Reply]] = &[&[Stall], &[Full]];
+        for script in [DEAD, STALL] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut state, requests) = scripted_runtime(&dir, script, patient_client).await;
+            state.snapshot_limits.stall = Duration::from_millis(500);
+            state.read_limits.stale = Duration::from_millis(50);
+            while_polling(&state, async {
+                sent(&requests, 1).await;
+                tokio::time::sleep(state.read_limits.stale).await;
+                refresh_and_wait(&state).await.unwrap();
+                // By now the first read would have failed.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            })
+            .await;
+            assert_eq!(*requests.lock().unwrap(), ["0 /snapshot", "1 /snapshot"]);
+            let view = state.view.lock().await;
+            assert!(view.online && view.snapshot.is_some() && view.capabilities_loaded);
+            assert_eq!(view.failures, 0);
+            assert_eq!(state.client().0, 2);
+            assert_eq!(logged_failures(&state), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_answered_when_nothing_can_be_read() {
+        use fixture::Reply::Dead;
+        let refresh =
+            async |state: &Runtime| refresh_and_wait(state).await.unwrap_err().code.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, requests) = scripted_runtime(&dir, &[&[Dead]], patient_client).await;
+        // Nothing but what ends the wait below may end it.
+        state.snapshot_limits.headers = Duration::from_secs(60);
+        while_polling(&state, async {
+            let (code, ()) = tokio::join!(refresh(&state), async {
+                sent(&requests, 1).await;
+                disconnect_with(&state, |_| stored(), |_| {}).await.unwrap();
+            });
+            assert_eq!(code, "connection_changed");
+            // The polling is still busy with the previous connection.
+            assert_eq!(refresh(&state).await, "missing_credentials");
+        })
+        .await;
+
+        let (mut state, requests) = scripted_runtime(&dir, &[&[Dead]], patient_client).await;
+        state.snapshot_limits.headers = Duration::from_secs(60);
+        while_polling(&state, async {
+            let (code, ()) = tokio::join!(refresh(&state), async {
+                sent(&requests, 1).await;
+                state.foreground.store(false, Ordering::SeqCst);
+                state.read_epoch.send_modify(|epoch| *epoch += 1);
+            });
+            assert_eq!(code, "background");
+            assert_eq!(refresh(&state).await, "background");
+        })
+        .await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let (mut state, _) = scripted_runtime(&dir, &[&[Dead]], patient_client).await;
+        state.snapshot_limits.headers = Duration::from_secs(60);
+        state.read_limits.total = Duration::from_millis(100);
+        let code = while_polling(&state, refresh(&state)).await;
+        assert_eq!(code, "network_timeout");
     }
 
     #[tokio::test]

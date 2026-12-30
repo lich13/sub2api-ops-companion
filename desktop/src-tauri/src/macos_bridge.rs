@@ -320,6 +320,12 @@ struct RemoveConnectionArgs {
 }
 
 #[derive(Deserialize)]
+struct RefreshArgs {
+    #[serde(default)]
+    wait: bool,
+}
+
+#[derive(Deserialize)]
 struct ApiRequestArgs {
     method: String,
     path: String,
@@ -403,7 +409,13 @@ async fn dispatch_command(
             Ok("null".into())
         }
         "refresh" => {
-            crate::refresh(app.state::<Arc<Runtime>>()).await?;
+            let args: RefreshArgs = parse_args(&payload)?;
+            let state = app.state::<Arc<Runtime>>();
+            if args.wait {
+                crate::refresh_and_wait(&state).await?;
+            } else {
+                crate::refresh(state).await?;
+            }
             Ok("null".into())
         }
         "api_request" => {
@@ -604,6 +616,13 @@ mod tests {
             let args: ApiRequestArgs = parse_args(payload).unwrap();
             assert_eq!(args.idempotency_key.as_deref(), key, "{payload}");
             assert_eq!(args.connection_revision, revision, "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_refresh_is_waited_for_only_on_request() {
+        for (payload, wait) in [("", false), ("{}", false), (r#"{"wait":true}"#, true)] {
+            assert_eq!(parse_args::<RefreshArgs>(payload).unwrap().wait, wait);
         }
     }
 

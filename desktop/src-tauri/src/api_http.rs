@@ -181,11 +181,14 @@ pub(crate) struct ReadLimits {
     pub first: Duration,
     /// In all, the second try included.
     pub total: Duration,
+    /// A snapshot read that is older gives way to a refresh asked for meanwhile.
+    pub stale: Duration,
 }
 
 pub(crate) const READ_LIMITS: ReadLimits = ReadLimits {
     first: Duration::from_secs(10),
     total: Duration::from_secs(20),
+    stale: Duration::from_secs(3),
 };
 
 /// A write is never sent again, so it is given longer than one try of a read.
