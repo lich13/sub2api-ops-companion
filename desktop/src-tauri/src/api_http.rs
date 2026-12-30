@@ -334,6 +334,8 @@ fn request_timeout(method: &str, path: &str) -> Option<Duration> {
             Some(Duration::from_secs(105))
         }
         r if r.starts_with("/sub2api-config") => Some(Duration::from_secs(65)),
+        // The server gives Sub2API 30 s to ask for its releases.
+        "/sub2api-system/check-updates" => Some(Duration::from_secs(35)),
         _ if model_directory_request(method, path) || method == "DELETE" => {
             Some(Duration::from_secs(20))
         }
@@ -405,6 +407,10 @@ async fn http_detailed_inner(
         req = req.json(body);
     }
     let headers = snapshot.map(|limits| limits.headers).or(headers);
+    let timed_out_message = |what: &str| match method {
+        "GET" => format!("{what}超时"),
+        _ => format!("{what}超时，未重放操作"),
+    };
     let mut response = within(headers, req.send()).await.map_err(|timed_out| {
         diagnostic(
             log,
@@ -420,7 +426,7 @@ async fn http_detailed_inner(
             "-",
         );
         if timed_out {
-            HttpFailure::new("network_timeout", "连接超时，未重放操作")
+            HttpFailure::new("network_timeout", timed_out_message("连接"))
         } else {
             HttpFailure::new("network_unavailable", "连接暂时中断")
         }
@@ -478,7 +484,7 @@ async fn http_detailed_inner(
             Ok(None) => break,
             // The status already says that the key was refused.
             Err(_) if snapshot.is_some() && matches!(status, 401 | 403) => break,
-            Err(true) => return Err(fail("body_timeout", "响应读取超时，未重放操作")),
+            Err(true) => return Err(fail("body_timeout", &timed_out_message("响应读取"))),
             Err(false) => return Err(fail("body_interrupted", "响应读取中断")),
         }
     }
@@ -1285,6 +1291,7 @@ mod tests {
             "/proxies/7/test",
             "/proxy-management",
             "/account-creation/options",
+            "/sub2api-system/check-updates?force=true",
             "/settlement/audit-export",
             "/sub2api-config",
         ] {

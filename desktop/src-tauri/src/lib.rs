@@ -946,17 +946,24 @@ async fn connect_with(
 ) -> Result<(), HttpFailure> {
     let (_, client) = state.client();
     let log_path = state.path.with_file_name("network-diagnostics.log");
+    let spec = RequestSpec {
+        method: "GET",
+        path: "/capabilities",
+        ..Default::default()
+    };
+    let generation = state.generation.load(Ordering::SeqCst);
     let (capabilities, snapshot) = tokio::join!(
         active_read(
             state,
-            http_detailed(&client, base, &key, "GET", "/capabilities", None, &log_path),
+            send_request(state, generation, base, &key, spec, &log_path),
         ),
         active_read(
             state,
             http_snapshot(&client, base, &key, None, state.snapshot_limits, &log_path),
         ),
     );
-    let capabilities = capabilities?;
+    let capabilities: Value = serde_json::from_str(&capabilities?)
+        .map_err(|_| HttpFailure::new("json", "响应 JSON 无效"))?;
     // Whatever ends an attempt needs this lock too: a ticket that is current here
     // stays so until the new instance is in place.
     let _connection = state.network.lock().await;
@@ -1148,7 +1155,7 @@ async fn refresh_and_wait(state: &Runtime) -> Result<(), HttpFailure> {
     };
     tokio::time::timeout(state.read_limits.total, refreshed)
         .await
-        .unwrap_or_else(|_| Err(HttpFailure::new("network_timeout", "连接超时，未重放操作")))
+        .unwrap_or_else(|_| Err(HttpFailure::new("network_timeout", "连接超时")))
 }
 
 #[cfg(mobile)]
@@ -1919,7 +1926,7 @@ mod tests {
     }
 
     fn interruption() -> HttpFailure {
-        HttpFailure::new("body_timeout", "响应读取超时，未重放操作")
+        HttpFailure::new("body_timeout", "响应读取超时")
     }
 
     #[test]
@@ -1943,7 +1950,7 @@ mod tests {
         apply_failure(&mut view, interruption());
         apply_failure(&mut view, interruption());
         assert!(!view.online);
-        assert_eq!(view.error, "响应读取超时，未重放操作");
+        assert_eq!(view.error, "响应读取超时");
         assert_eq!(
             serde_json::from_str::<Value>(view.snapshot.as_ref().unwrap().get()).unwrap(),
             first
@@ -2707,6 +2714,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_attempt_to_connect_survives_one_request_without_an_answer() {
+        let instance = fixture::Instance::new(false).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = saved_runtime(&dir, Preferences::default()).await;
+        state.read_limits.first = Duration::from_millis(100);
+        let (connected, ()) =
+            tokio::join!(connect_to(&state, &instance.base, Some(stored())), async {
+                // The capabilities twice, the snapshot once.
+                instance.reached(3).await;
+                instance.open.send(true).unwrap();
+            });
+        connected.unwrap();
+        let mut requests = instance.requests();
+        requests.sort();
+        assert_eq!(requests, ["/capabilities", "/capabilities", "/snapshot"]);
+        assert!(state.view.lock().await.capabilities_loaded);
+        assert_eq!(state.key.lock().await.as_deref(), Some("fixture-new-key"));
+    }
+
+    #[tokio::test]
     async fn requests_that_fail_together_replace_the_client_once() {
         use fixture::Reply::{Dead, Full};
         let dir = tempfile::tempdir().unwrap();
@@ -2895,7 +2922,7 @@ mod tests {
         for (online, published) in [(true, 0), (false, 1), (false, 1)] {
             let count = AtomicU64::new(0);
             refresh_with(&state, |view, _| {
-                assert_eq!(view.error, "连接超时，未重放操作");
+                assert_eq!(view.error, "连接超时");
                 count.fetch_add(1, Ordering::SeqCst);
             })
             .await;
