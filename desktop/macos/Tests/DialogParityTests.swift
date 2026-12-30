@@ -5,6 +5,17 @@ import SwiftUI
 import Testing
 @testable import Sub2OpsMacOS
 
+/// Shows the window dialog of the store, as the shell does.
+struct WindowModalLayer: View {
+    let store: AppStore
+
+    var body: some View {
+        ZStack {
+            if let modal = store.windowModalView { modal }
+        }
+    }
+}
+
 /// Hosts one dialog at the top of a window and presses its controls where they are.
 @MainActor
 final class DialogStage {
@@ -14,7 +25,7 @@ final class DialogStage {
     private let width: CGFloat
     private let measure = Measure()
 
-    init<Dialog: View>(_ dialog: Dialog, width: CGFloat) {
+    init<Dialog: View>(_ dialog: Dialog, width: CGFloat, height: CGFloat = 900) {
         self.width = width
         let measure = measure
         window = SyntheticClick.host(
@@ -22,7 +33,7 @@ final class DialogStage {
                 dialog.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure.height = $0 }
                 Spacer(minLength: 0)
             },
-            size: CGSize(width: width, height: 900)
+            size: CGSize(width: width, height: height)
         )
     }
 
@@ -30,7 +41,12 @@ final class DialogStage {
 
     /// The last button of the footer, which confirms or saves.
     func pressLastButton() async {
-        await press(CGPoint(x: width - 20 - 24, y: measure.height - 14 - DS.controlHeight / 2))
+        await press(fromLeft: width - 20 - 24, fromBottom: 14 + DS.controlHeight / 2)
+    }
+
+    func press(fromLeft x: CGFloat, fromBottom y: CGFloat) async {
+        window.contentView?.layoutSubtreeIfNeeded()
+        await press(CGPoint(x: x, y: measure.height - y))
     }
 
     /// `point` counts from the top left of the dialog.
@@ -723,6 +739,43 @@ struct DialogParityTests {
         try? await Task.sleep(for: .milliseconds(900))
         #expect(polls.withLock { $0 } == before + 1)
         #expect(policyReads.withLock { $0 } == 2 && refreshes.withLock { $0 } == 1)
+    }
+
+    @Test("Stopping a model test is sent once, and can be sent again after it failed")
+    @MainActor
+    func modelTestStopRunsOnce() async {
+        let gate = SettlementReplyGate()
+        let stops = OSAllocatedUnfairLock(initialState: 0)
+        let id = "0123456789abcdef0123456789abcdef"
+        let running = #"{"id":"\#(id)","account_id":7,"status":"running","requested_model":"gpt-a","planned_groups":1,"completed_groups":0,"concurrency":1,"groups":[]}"#
+        RustBridge.shared.setMockHandler { _, payload in
+            let (_, path) = Self.request(payload)
+            if path.hasSuffix("/cancel") {
+                stops.withLock { $0 += 1 }
+                return try await gate.reply()
+            }
+            if path.contains("/accounts/7/models") { return #"[{"id":"gpt-a","display_name":"A"}]"# }
+            if path == "/accounts/7/model-detection" {
+                return #"{"account_id":7,"version":"v1","enabled":false,"schedule_mode":"smart","interval_minutes":60,"min_interval_minutes":5,"global_model_id":"gpt-a","model_id":"gpt-a","model_source":"global","status":"disabled"}"#
+            }
+            return path.contains("/model-tests/") ? running : "{}"
+        }
+        defer { RustBridge.shared.setMockHandler(nil) }
+        let account = Account(id: 7, name: "A")
+        let store = Self.onlineStore(account: account)
+        defer { store.stop() }
+        let stage = DialogStage(ModelTestSheet(account: account, store: store, onClose: {}), width: 640)
+        defer { stage.close() }
+        try? await Task.sleep(for: .milliseconds(100))
+
+        for _ in 0..<3 { await stage.pressLastButton() }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        #expect(stops.withLock { $0 } == 1)
+        await gate.fail(0, RustBridgeError("连接中断"))
+        try? await Task.sleep(for: .milliseconds(60))
+        await stage.pressLastButton()
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(1, running.replacingOccurrences(of: "running", with: "cancelled"))
     }
 
     @Test("No more groups are sampled at once than there are")

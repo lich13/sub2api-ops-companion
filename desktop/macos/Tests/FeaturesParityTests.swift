@@ -386,6 +386,36 @@ struct FeaturesParityTests {
         #expect(store.toast == "实例删除失败")
     }
 
+    @Test("Disconnecting is sent once however often its button is pressed")
+    @MainActor
+    func disconnectRunsOnce() async throws {
+        let gate = SettlementReplyGate()
+        let sent = OSAllocatedUnfairLock(initialState: 0)
+        RustBridge.shared.setMockHandler { cmd, _ in
+            guard cmd == "disconnect" else { return "null" }
+            sent.withLock { $0 += 1 }
+            return try await gate.reply()
+        }
+        let store = AppStore()
+        Self.applyState(store)
+        let stage = DialogStage(SettingsPageView(store: store), width: 900, height: 1400)
+        defer {
+            stage.close()
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        // The button ends the last card of the page.
+        for _ in 0..<2 { await stage.press(fromLeft: 60, fromBottom: 35) }
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 1 })
+        #expect(sent.withLock { $0 } == 1)
+        await gate.fail(0, RustBridgeError("断开失败"))
+        #expect(await DialogParityTests.waitUntil { store.toast == "断开失败" })
+        await stage.press(fromLeft: 60, fromBottom: 35)
+        #expect(await SettlementCycleTestKit.eventually { await gate.waiting == 2 })
+        await gate.release(1, "null")
+        #expect(await DialogParityTests.waitUntil { store.toast == "已断开当前连接并删除本机 Key" })
+    }
+
     @Test("Recovery form drops edits that return to the saved value and flags numbers below their minimum")
     func recoveryFormTracksRealChangesOnly() {
         var changes: [String: JSONValue] = [:]
@@ -545,19 +575,6 @@ struct FeaturesParityTests {
                 defer { s.open = [:] }
                 return s.open.values.flatMap { $0 }
             }.forEach { $0.resume(throwing: RustBridgeError("测试结束")) }
-        }
-    }
-
-    /// Shows the window dialog of the store over a page, as the shell does.
-    private struct ModalLayer<Page: View>: View {
-        let store: AppStore
-        let page: Page
-
-        var body: some View {
-            ZStack {
-                page
-                if let modal = store.windowModalView { modal }
-            }
         }
     }
 
@@ -785,7 +802,7 @@ struct FeaturesParityTests {
         server.install()
         let store = AppStore()
         Self.applyState(store)
-        let window = SyntheticClick.host(ModalLayer(store: store, page: Color.clear), size: CGSize(width: 640, height: 400))
+        let window = SyntheticClick.host(WindowModalLayer(store: store), size: CGSize(width: 640, height: 400))
         defer {
             SyntheticClick.teardown(window)
             store.stop()
