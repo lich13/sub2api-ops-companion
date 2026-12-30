@@ -130,6 +130,7 @@ public final class AccountsPageSession {
         nativeUsage: NativeUsageReader?
     ) {
         guard job.status != "idle", job.status != "running", job.status != "queued" else { return }
+        nativeUsage?.startedQuotaBatch = nil
         nativeUsage?.applyQuotaBatch(job, accounts: store.accounts, accountById: store.accountById)
     }
 
@@ -183,6 +184,8 @@ public final class AccountsPageSession {
             syncedQuotaOnlineKey = capturedKey
             quotaQueryError = ""
             quotaJob = initial
+            // Started here and finished while no page was following it.
+            let finishedAway = nativeUsage?.startedQuotaBatch.map { $0 == initial.id } ?? false
             if initial.status == "running" || initial.status == "queued" {
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
@@ -195,7 +198,7 @@ public final class AccountsPageSession {
                     retryDelayMs: retryDelayMs,
                     autoDismissDelayMs: autoDismissDelayMs
                 )
-            } else if wasActive {
+            } else if wasActive || finishedAway {
                 Self.applyFinishedBatch(initial, store: store, nativeUsage: nativeUsage)
                 scheduleQuotaAutoDismissIfFinished(
                     initial,
@@ -205,6 +208,7 @@ public final class AccountsPageSession {
                 store.refresh()
             } else {
                 // A batch finished before this page saw it is history: neither applied nor shown unless it left failures.
+                nativeUsage?.startedQuotaBatch = nil
                 quotaDismissTask?.cancel()
                 quotaDismissTask = nil
                 dismissedQuotaJobKey = QuotaRefreshBarView.failures(in: initial).isEmpty
@@ -219,7 +223,6 @@ public final class AccountsPageSession {
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
             else { return }
-            syncedQuotaOnlineKey = capturedKey
             quotaQueryError = error.localizedDescription
         }
     }
@@ -249,6 +252,9 @@ public final class AccountsPageSession {
         }
         do {
             let started: QuotaRefreshHeader = try await RustBridge.shared.api("POST", "/quota-refresh", body: .object([:]))
+            if store.connectionKey == capturedKey {
+                nativeUsage?.startedQuotaBatch = started.id
+            }
             guard quotaSeq == capturedQuotaSeq,
                   connectionKey == capturedKey,
                   store.connectionKey == capturedKey
@@ -639,17 +645,25 @@ public final class AccountsPageSession {
         return "已恢复 \(restored) 个 · 无需恢复 \(unchanged) 个 · 失败 \(failed) 个 · 待核对 \(uncertain) 个"
     }
 
-    /// Submits only recoverable accounts; the rest of the selection counts as 无需恢复.
+    /// Submits only recoverable accounts; the rest of the selection counts as 无需恢复. Accounts a single
+    /// 恢复状态 is already working on are left to it, and it finds the ones submitted here taken.
     public func runBatchRecover(_ selected: [Account], store: AppStore) async {
         bindConnection(store.connectionKey, liveAccountIds: Set(store.accounts.map(\.id)))
-        let eligible = selected.filter { $0.recoverable == true }
+        let recoverable = selected.filter { $0.recoverable == true }
+        let eligible = recoverable.filter { !store.busyRecoverAccountIds.contains($0.id) }
         guard store.state.online, !eligible.isEmpty, !recoverBusy else { return }
         let capturedKey = store.connectionKey
-        let skipped = selected.count - eligible.count
+        let capturedEpoch = store.operations.epoch
+        let skipped = selected.count - recoverable.count
+        let taken = Set(eligible.map(\.id))
         recoverBusy = true
+        store.busyRecoverAccountIds.formUnion(taken)
         defer {
             if connectionKey == capturedKey {
                 recoverBusy = false
+            }
+            if store.operations.epoch == capturedEpoch {
+                store.busyRecoverAccountIds.subtract(taken)
             }
         }
         let items: [[String: JSONValue]] = eligible.sorted { $0.id < $1.id }.map { acc in
@@ -808,6 +822,9 @@ public struct AccountsPageView: View {
                 online: store.state.online && isForeground,
                 keyQuotaActive: isForeground
             )
+        }
+        // Not tied to the snapshot, whose next revision would cancel a slow first read.
+        .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
             await session.syncQuotaRefresh(
                 online: store.state.online,
                 connectionKey: store.connectionKey,
@@ -816,7 +833,7 @@ public struct AccountsPageView: View {
             )
         }
         .task(id: "\(store.connectionKey):\(store.state.online):\(isForeground)") {
-            await nativeUsage.driveWhileVisible(store: store, resetThrottle: true) { store.accounts }
+            await nativeUsage.driveWhileVisible(store: store) { store.accounts }
         }
         .onChange(of: nativeUsage.keyQuotaSettings.scheduleKey) { _, _ in
             nativeUsage.enqueueIfNeeded(
@@ -995,7 +1012,7 @@ public struct AccountsPageView: View {
         }
     }
 
-    public struct TableColumnMetrics {
+    public struct TableColumnMetrics: Equatable, Sendable {
         public let selectW: CGFloat = 16
         public let nameW: CGFloat
         public let paramsW: CGFloat = 106
@@ -1028,11 +1045,12 @@ public struct AccountsPageView: View {
     private func accountsTable(rows: [Account]) -> some View {
         let isBound = session.connectionKey == store.connectionKey
         let allSelected = isBound && !rows.isEmpty && rows.allSatisfy { session.selectedIds.contains($0.id) }
-        let pendingCountByAccount = store.operations.pendingCountByAccount
+        let pendingLabelByAccount = store.operations.pendingLabelByAccount
+        let accountById = store.accountById
+        let busyRecoverIds = store.busyRecoverAccountIds
         let metrics = TableColumnMetrics(containerWidth: max(320, viewportWidth), nameExpanded: nameExpanded)
         let needsHorizontalScroll = metrics.totalWidth > viewportWidth + 0.5
         let online = store.state.online
-        let busyScheduleIds = store.busyScheduleAccountIds
         let lastRowId = rows.last?.id
 
         let tableContent = VStack(spacing: 0) {
@@ -1140,10 +1158,13 @@ public struct AccountsPageView: View {
                         ForEach(rows) { account in
                             AccountTableRowView(
                                 account: account,
+                                parentUsageVersion: NativeUsageReader.parentUsageVersion(of: account, in: accountById),
                                 checked: isBound && session.selectedIds.contains(account.id),
-                                pendingCount: pendingCountByAccount[account.id] ?? 0,
+                                pendingLabel: pendingLabelByAccount[account.id],
                                 online: online,
-                                scheduleBusy: busyScheduleIds.contains(account.id),
+                                scheduleOn: store.shownSchedulable(account),
+                                scheduleBusy: store.isScheduleBusy(account.id),
+                                recoverBusy: busyRecoverIds.contains(account.id),
                                 nameExpanded: nameExpanded,
                                 metrics: metrics,
                                 store: store,
@@ -1155,6 +1176,7 @@ public struct AccountsPageView: View {
                                     session.selectedIds.insert(account.id)
                                 }
                             }
+                            .equatable()
                             if account.id != lastRowId {
                                 Rectangle().fill(DS.hairline).frame(height: 1)
                             }
@@ -1251,12 +1273,17 @@ private final class AccountFilterCache {
     }
 }
 
-private struct AccountTableRowView: View {
+/// Everything the row draws comes in as a value and is compared, so a snapshot recomputes only the rows it
+/// changed. Readings of the account's own usage reach `UsageCellView` through its slot instead.
+struct AccountTableRowView: View, Equatable {
     let account: Account
+    let parentUsageVersion: String
     let checked: Bool
-    let pendingCount: Int
+    let pendingLabel: String?
     let online: Bool
+    let scheduleOn: Bool
     let scheduleBusy: Bool
+    let recoverBusy: Bool
     let nameExpanded: Bool
     let metrics: AccountsPageView.TableColumnMetrics
     let store: AppStore
@@ -1264,6 +1291,13 @@ private struct AccountTableRowView: View {
     let onToggleSelected: () -> Void
 
     @State private var isHovered: Bool = false
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.account == b.account && a.parentUsageVersion == b.parentUsageVersion && a.checked == b.checked
+            && a.pendingLabel == b.pendingLabel && a.online == b.online && a.scheduleOn == b.scheduleOn
+            && a.scheduleBusy == b.scheduleBusy && a.recoverBusy == b.recoverBusy
+            && a.nameExpanded == b.nameExpanded && a.metrics == b.metrics
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: metrics.gap) {
@@ -1290,9 +1324,7 @@ private struct AccountTableRowView: View {
                     .foregroundStyle(DS.muted)
                     .lineLimit(1)
                 DegradationBadgeView(account: account)
-                if pendingCount > 0,
-                   let pendingLabel = AccountsPageView.pendingBadgeLabel(store.operations.pendingByAccount[account.id] ?? [])
-                {
+                if let pendingLabel {
                     Button {
                         store.operations.isOpen = true
                     } label: {
@@ -1316,6 +1348,7 @@ private struct AccountTableRowView: View {
 
             UsageCellView(
                 account: account,
+                parentUsageVersion: parentUsageVersion,
                 store: store,
                 nativeUsage: nativeUsage,
                 onOpenKeyQuotaSettings: { target in
@@ -1328,8 +1361,9 @@ private struct AccountTableRowView: View {
                 .frame(width: metrics.errorW, alignment: .leading)
 
             LinearSwitch(
-                isOn: account.schedulable,
-                disabled: !online || scheduleBusy,
+                isOn: scheduleOn,
+                disabled: !online,
+                busy: scheduleBusy,
                 label: "\(account.name) 允许调度"
             ) {
                 Task { await store.toggleSchedulable(account) }
@@ -1339,7 +1373,8 @@ private struct AccountTableRowView: View {
             AccountActionsView(
                 account: account,
                 totalWidth: metrics.actionsW,
-                disabled: !online
+                disabled: !online,
+                recoverBusy: recoverBusy
             ) { action in
                 store.triggerAccountAction(action)
             }
@@ -1450,14 +1485,5 @@ extension AccountsPageView {
         if let code = account.last_error_code, !code.isEmpty { return code }
         if let status = account.last_error_status { return "HTTP \(status)" }
         return "上游错误"
-    }
-
-    /// Mirrors `AccountOperationStatus` in `OperationPanel.tsx`.
-    public nonisolated static func pendingBadgeLabel(_ pending: [Operation]) -> String? {
-        guard !pending.isEmpty else { return nil }
-        let needsConfirmation = pending.contains {
-            $0.status == "needs_confirmation" || $0.repeat_state == "needs_confirmation"
-        }
-        return needsConfirmation ? "操作需确认" : "\(pending.count) 项待办"
     }
 }

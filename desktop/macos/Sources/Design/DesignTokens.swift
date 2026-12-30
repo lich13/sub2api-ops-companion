@@ -399,6 +399,8 @@ public struct LinearIconButton: View {
     public var destructive: Bool
     public var selected: Bool
     public var disabled: Bool
+    /// Shows a spinner in place of the icon and takes no clicks.
+    public var busy: Bool
     public let action: () -> Void
 
     @State private var hovered: Bool = false
@@ -412,6 +414,7 @@ public struct LinearIconButton: View {
         destructive: Bool = false,
         selected: Bool = false,
         disabled: Bool = false,
+        busy: Bool = false,
         action: @escaping () -> Void
     ) {
         self.systemName = systemName
@@ -422,6 +425,7 @@ public struct LinearIconButton: View {
         self.destructive = destructive
         self.selected = selected
         self.disabled = disabled
+        self.busy = busy
         self.action = action
     }
 
@@ -430,6 +434,12 @@ public struct LinearIconButton: View {
             Image(systemName: systemName)
                 .font(DS.iconFont(size, weight: .medium))
                 .foregroundStyle(destructive ? DS.bad : (selected ? DS.accent : (hovered && !disabled ? DS.ink : DS.muted)))
+                .opacity(busy ? 0 : 1)
+                .overlay {
+                    if busy {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
                 .frame(width: boxSize, height: boxSize)
                 .background(backgroundFill)
                 .overlay(
@@ -439,7 +449,7 @@ public struct LinearIconButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: bordered ? DS.cornerRadius : DS.insetRadius))
         }
         .buttonStyle(.linearPlain)
-        .disabled(disabled)
+        .disabled(disabled || busy)
         .linearDisabledOpacity(disabled ? 0.45 : 1.0)
         .onHover { hovered = $0 }
         .help(label)
@@ -456,15 +466,18 @@ public struct LinearIconButton: View {
 public struct LinearSwitch: View {
     public let isOn: Bool
     public var disabled: Bool
+    /// The shown value is still being written: a spinner on the thumb, no clicks, no dimming.
+    public var busy: Bool
     public var compact: Bool
     public let label: String
     public let onToggle: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(isOn: Bool, disabled: Bool = false, compact: Bool = false, label: String, onToggle: @escaping () -> Void) {
+    public init(isOn: Bool, disabled: Bool = false, busy: Bool = false, compact: Bool = false, label: String, onToggle: @escaping () -> Void) {
         self.isOn = isOn
         self.disabled = disabled
+        self.busy = busy
         self.compact = compact
         self.label = label
         self.onToggle = onToggle
@@ -484,16 +497,25 @@ public struct LinearSwitch: View {
                     .fill(disabled ? DS.onFillDisabled : DS.switchThumb)
                     .overlay(Circle().strokeBorder(Color.black.opacity(disabled ? 0.04 : 0.08), lineWidth: 0.5))
                     .shadow(color: Color.black.opacity(disabled ? 0.08 : 0.18), radius: 1.5, x: 0, y: 0.5)
+                    .overlay {
+                        if busy {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(compact ? 0.65 : 0.75)
+                                // The thumb is white in both appearances.
+                                .environment(\.colorScheme, .light)
+                        }
+                    }
                     .frame(width: thumbD, height: thumbD)
                     .padding(.horizontal, 2)
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isOn)
         }
         .buttonStyle(.linearPlain)
-        .disabled(disabled)
+        .disabled(disabled || busy)
         .help(label)
         .accessibilityLabel(label)
-        .accessibilityValue(isOn ? "开启" : "关闭")
+        .accessibilityValue((isOn ? "开启" : "关闭") + (busy ? "，处理中" : ""))
     }
 }
 

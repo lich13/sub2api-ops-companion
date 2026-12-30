@@ -3,6 +3,8 @@ import SwiftUI
 /// Matches `UsageCell.tsx` & `.usage-cell` in `style.css` (`32px` badge, `32×6px` track, `32px` right-aligned percent, `9px` stat chips).
 public struct UsageCellView: View {
     public let account: Account
+    /// The only thing the cell needs of a parent account; see `NativeUsageReader.parentUsageVersion`.
+    public let parentUsageVersion: String
     @Bindable public var store: AppStore
     public var nativeUsage: NativeUsageReader
     public let onOpenKeyQuotaSettings: (Account) -> Void
@@ -14,18 +16,20 @@ public struct UsageCellView: View {
 
     public init(
         account: Account,
+        parentUsageVersion: String,
         store: AppStore,
         nativeUsage: NativeUsageReader,
         onOpenKeyQuotaSettings: @escaping (Account) -> Void
     ) {
         self.account = account
+        self.parentUsageVersion = parentUsageVersion
         self.store = store
         self.nativeUsage = nativeUsage
         self.onOpenKeyQuotaSettings = onOpenKeyQuotaSettings
     }
 
     private var summary: UsageSummary? {
-        nativeUsage.resolvedUsage(for: account, accountById: store.accountById)
+        nativeUsage.resolvedUsage(for: account, parentUsageVersion: parentUsageVersion)
     }
 
     private var windows: [UsageWindow] {

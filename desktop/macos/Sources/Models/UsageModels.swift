@@ -16,11 +16,14 @@ public final class AccountUsageSlot {
     @ObservationIgnored fileprivate var lastIdentity: String = ""
     @ObservationIgnored fileprivate var requestSeq: UInt64 = 0
     @ObservationIgnored fileprivate var account: Account?
-    // `lastRead` in `UsageCell.tsx`: snapshot-driven re-reads of non-API-Key accounts.
-    @ObservationIgnored fileprivate var seenIdentity: String?
-    @ObservationIgnored fileprivate var seenUsage: UsageSummary?
-    @ObservationIgnored fileprivate var throttleIdentity: String = ""
-    @ObservationIgnored fileprivate var throttleAt: Date = .distantPast
+    // The last read of a non-API-Key account and the snapshot usage it was for. A snapshot that shows
+    // anything else is still to be read, and stays so until the throttle allows it.
+    @ObservationIgnored fileprivate var readIdentity: String = ""
+    @ObservationIgnored fileprivate var readUsage: UsageSummary?
+    @ObservationIgnored fileprivate var readAt: Double = 0
+    // When to ask again after the network broke off a read; holds for any account type.
+    @ObservationIgnored fileprivate var retryIdentity: String = ""
+    @ObservationIgnored fileprivate var retryAt: Double = 0
     // Last automatic Key quota read, used when the quota carries no `checked_at`.
     @ObservationIgnored fileprivate var keyQuotaReadIdentity: String = ""
     @ObservationIgnored fileprivate var keyQuotaReadAt: Double = 0
@@ -38,10 +41,11 @@ public final class AccountUsageSlot {
         errorMessage = nil
         lastIdentity = ""
         requestSeq &+= 1
-        seenIdentity = nil
-        seenUsage = nil
-        throttleIdentity = ""
-        throttleAt = .distantPast
+        readIdentity = ""
+        readUsage = nil
+        readAt = 0
+        retryIdentity = ""
+        retryAt = 0
         keyQuotaReadIdentity = ""
         keyQuotaReadAt = 0
     }
@@ -54,12 +58,12 @@ public final class KeyQuotaRefreshState {
     public fileprivate(set) var seconds: Int = 60
     public fileprivate(set) var revision: String = ""
     public fileprivate(set) var loaded: Bool = false
+    /// Why nothing could be loaded yet; a loaded value outlives later failures.
     public fileprivate(set) var error: String = ""
 
     public init() {}
 
-    public var ready: Bool { loaded && error.isEmpty }
-    public var scheduleKey: String { "\(ready):\(seconds):\(revision)" }
+    public var scheduleKey: String { "\(loaded):\(seconds):\(revision)" }
 }
 
 /// 4-slot concurrent native usage reader matching `desktop/src/nativeUsage.ts` & `UsageCell.tsx`.
@@ -83,9 +87,17 @@ public final class NativeUsageReader {
     // Driver loops of visible pages and the accounts each one reads (`current` in `nativeUsage.ts`).
     private var visibleConsumers: [Int: Set<Int>] = [:]
     private var nextConsumerId: Int = 0
+    // Reads and saves of the refresh settings in the order they started, and the latest one in effect.
     private var settingsSeq: UInt64 = 0
+    private var settingsAppliedSeq: UInt64 = 0
+    private var settingsLoad: (seq: UInt64, task: Task<Void, Never>)?
+    private var settingsFailures: Int = 0
+    private var settingsRetryAt: Double = 0
+    /// The 刷新全部用量 batch started here whose result no page has applied yet.
+    var startedQuotaBatch: String?
     private let maxConcurrency = 4
     static let snapshotReadThrottle: TimeInterval = 60
+    static let interruptedReadRetry: TimeInterval = 30
     static let readFailureMessage = "用量读取失败，请重新查询"
     static let keyQuotaFailureMessage = "余额读取失败，请重新查询"
 
@@ -168,14 +180,18 @@ public final class NativeUsageReader {
         return created
     }
 
+    /// The usage version of the account an API Key borrows its credentials from; empty without one.
+    public nonisolated static func parentUsageVersion(of account: Account, in accountById: [Int: Account]) -> String {
+        guard account.type == "apikey", let pid = account.parent_account_id else { return "" }
+        return accountById[pid]?.operation_versions["usage"] ?? ""
+    }
+
     public func usageIdentity(for account: Account, accountById: [Int: Account]) -> String {
-        let parentVer: String
-        if account.type == "apikey", let pid = account.parent_account_id, let parent = accountById[pid] {
-            parentVer = parent.operation_versions["usage"] ?? ""
-        } else {
-            parentVer = ""
-        }
-        return "\(connectionKey):\(account.id):\(account.operation_versions["usage"] ?? ""):\(parentVer)"
+        usageIdentity(for: account, parentUsageVersion: Self.parentUsageVersion(of: account, in: accountById))
+    }
+
+    private func usageIdentity(for account: Account, parentUsageVersion: String) -> String {
+        "\(connectionKey):\(account.id):\(account.operation_versions["usage"] ?? ""):\(parentUsageVersion)"
     }
 
     public func bindConnection(_ key: String) {
@@ -187,7 +203,12 @@ public final class NativeUsageReader {
         }
         resetQueue()
         activeSlots = 0
+        startedQuotaBatch = nil
         settingsSeq &+= 1
+        settingsAppliedSeq = settingsSeq
+        settingsLoad = nil
+        settingsFailures = 0
+        settingsRetryAt = 0
         keyQuotaSettings.seconds = 60
         keyQuotaSettings.revision = ""
         keyQuotaSettings.loaded = false
@@ -195,7 +216,11 @@ public final class NativeUsageReader {
     }
 
     public func resolvedUsage(for account: Account, accountById: [Int: Account] = [:]) -> UsageSummary? {
-        let identity = usageIdentity(for: account, accountById: accountById)
+        resolvedUsage(for: account, parentUsageVersion: Self.parentUsageVersion(of: account, in: accountById))
+    }
+
+    public func resolvedUsage(for account: Account, parentUsageVersion: String) -> UsageSummary? {
+        let identity = usageIdentity(for: account, parentUsageVersion: parentUsageVersion)
         let s = slot(for: account.id)
         s.lastIdentity = identity
         guard s.cachedIdentity == identity, let cached = s.overrideSummary else {
@@ -244,49 +269,62 @@ public final class NativeUsageReader {
     /// Saved settings win over any `/config/key-quota` read still in flight.
     public func applyKeyQuotaSettings(_ reply: KeyQuotaGlobalConfig) {
         settingsSeq &+= 1
-        storeKeyQuotaSettings(reply)
+        storeKeyQuotaSettings(reply, seq: settingsSeq)
     }
 
-    private func storeKeyQuotaSettings(_ reply: KeyQuotaGlobalConfig) {
+    private func storeKeyQuotaSettings(_ reply: KeyQuotaGlobalConfig, seq: UInt64) {
+        settingsAppliedSeq = seq
+        settingsFailures = 0
         keyQuotaSettings.seconds = reply.seconds
         keyQuotaSettings.revision = reply.revision
         keyQuotaSettings.loaded = true
         keyQuotaSettings.error = ""
     }
 
+    /// Loads the settings for whoever needs them; callers that ask while a read is out share it.
     public func loadKeyQuotaSettings() async {
+        if let settingsLoad, settingsLoad.seq > settingsAppliedSeq {
+            return await settingsLoad.task.value
+        }
         settingsSeq &+= 1
         let seq = settingsSeq
+        let task = Task { _ = try? await self.fetchKeyQuotaSettings(seq: seq) }
+        settingsLoad = (seq, task)
+        await task.value
+        if settingsLoad?.seq == seq {
+            settingsLoad = nil
+        }
+    }
+
+    /// The explicit read of the settings dialog, which needs the reply itself; the shared value follows it.
+    public func readKeyQuotaSettings() async throws -> KeyQuotaGlobalConfig {
+        settingsSeq &+= 1
+        return try await fetchKeyQuotaSettings(seq: settingsSeq)
+    }
+
+    private func fetchKeyQuotaSettings(seq: UInt64) async throws -> KeyQuotaGlobalConfig {
         do {
             let reply: KeyQuotaGlobalConfig = try await RustBridge.shared.api("GET", "/config/key-quota")
-            guard settingsSeq == seq else { return }
-            storeKeyQuotaSettings(reply)
-        } catch is CancellationError {
-            return
+            if seq > settingsAppliedSeq {
+                storeKeyQuotaSettings(reply, seq: seq)
+            }
+            return reply
         } catch {
-            guard settingsSeq == seq else { return }
-            keyQuotaSettings.error = error.localizedDescription
+            if seq > settingsAppliedSeq, !keyQuotaSettings.loaded, !(error is CancellationError) {
+                settingsFailures += 1
+                settingsRetryAt = Date().timeIntervalSince1970 + min(30, pow(2, Double(settingsFailures)))
+                keyQuotaSettings.error = error.localizedDescription
+            }
+            throw error
         }
     }
 
     // MARK: Automatic reads
 
-    /// Re-entering a page, returning to the foreground or reconnecting allows an immediate re-read,
-    /// as `UsageCell.tsx` clears `lastRead` whenever `[identity, online, active]` change.
-    public func resetReadThrottle() {
-        for s in slots.values {
-            s.seenIdentity = nil
-            s.seenUsage = nil
-            if !s.isLoading {
-                s.throttleIdentity = ""
-            }
-            s.keyQuotaReadIdentity = ""
-        }
-    }
-
-    /// Queues the reads `UsageCell.tsx` would start now. Non-API-Key accounts read when their identity
-    /// is new or their snapshot usage changed at least 60 seconds after the last read; API Key accounts
-    /// read when their Key quota is due and `keyQuotaActive` says the caller is a visible foreground page.
+    /// Queues every read that is due. Non-API-Key accounts are due when their identity is new, or once
+    /// the snapshot usage differs from what was last read, a minute after that read; leaving the page or
+    /// the app changes nothing about it. API Key accounts are due by their Key quota, and only when
+    /// `keyQuotaActive` says the caller is a visible foreground page.
     public func enqueueIfNeeded(
         accounts: [Account],
         accountById: [Int: Account] = [:],
@@ -301,31 +339,52 @@ public final class NativeUsageReader {
         slots = slots.filter { lookup[$0.key] != nil }
         queuedIdentities = queuedIdentities.filter { lookup[$0.key] != nil }
         automaticQueued = automaticQueued.filter { lookup[$0] != nil }
-        let quotaInterval = keyQuotaActive && keyQuotaSettings.ready ? keyQuotaSettings.seconds : 0
+        let quotaInterval = keyQuotaActive ? automaticQuotaInterval : 0
+        let at = now.timeIntervalSince1970
         for account in accounts where account.usage?.native_read == true {
             let identity = usageIdentity(for: account, accountById: lookup)
             let s = slot(for: account.id)
             s.lastIdentity = identity
             s.account = account
-            guard !s.isLoading, !s.manualBusy else { continue }
-            if account.type == "apikey" {
-                guard quotaInterval > 0 else { continue }
-                let due = keyQuotaDue(account: account, slot: s, identity: identity, accountById: lookup, seconds: quotaInterval)
-                guard due <= now.timeIntervalSince1970 else { continue }
-                enqueueAutomatic(accountId: account.id, identity: identity)
-            } else {
-                guard s.seenIdentity != identity || s.seenUsage != account.usage else { continue }
-                s.seenIdentity = identity
-                s.seenUsage = account.usage
-                if s.throttleIdentity == identity && now.timeIntervalSince(s.throttleAt) < Self.snapshotReadThrottle {
-                    continue
-                }
-                s.throttleIdentity = identity
-                s.throttleAt = now
-                enqueueAutomatic(accountId: account.id, identity: identity)
+            guard !s.isLoading, !s.manualBusy,
+                  let due = automaticReadDue(account: account, slot: s, identity: identity, accountById: lookup, quotaInterval: quotaInterval),
+                  due <= at
+            else { continue }
+            if account.type != "apikey" {
+                s.readIdentity = identity
+                s.readUsage = account.usage
+                s.readAt = at
             }
+            enqueueAutomatic(accountId: account.id, identity: identity)
         }
         pumpQueue()
+    }
+
+    /// Seconds between automatic API Key reads; 0 while switched off or not loaded.
+    private var automaticQuotaInterval: Int {
+        keyQuotaSettings.loaded ? keyQuotaSettings.seconds : 0
+    }
+
+    /// When the account is next read automatically; nil while there is nothing to read.
+    private func automaticReadDue(
+        account: Account,
+        slot s: AccountUsageSlot,
+        identity: String,
+        accountById: [Int: Account],
+        quotaInterval: Int
+    ) -> Double? {
+        let due: Double
+        if account.type == "apikey" {
+            guard quotaInterval > 0 else { return nil }
+            due = keyQuotaDue(account: account, slot: s, identity: identity, accountById: accountById, seconds: quotaInterval)
+        } else if s.readIdentity != identity {
+            due = 0
+        } else if s.readUsage != account.usage {
+            due = s.readAt + Self.snapshotReadThrottle
+        } else {
+            return nil
+        }
+        return s.retryIdentity == identity ? max(due, s.retryAt) : due
     }
 
     /// `max(checked_at + seconds, retry_at)` from the `tick` loop in `UsageCell.tsx`. A failed read stores
@@ -348,23 +407,21 @@ public final class NativeUsageReader {
         return max(next, quota?.retry_at ?? 0)
     }
 
-    /// Seconds until the earliest Key quota is due, clamped to 1–30 seconds.
+    /// Seconds until the earliest automatic read is due, clamped to 1–30 seconds.
     public func nextWakeDelay(accounts: [Account], accountById: [Int: Account] = [:], now: Date = Date()) -> TimeInterval {
-        guard keyQuotaSettings.ready, keyQuotaSettings.seconds > 0 else { return 30 }
         let lookup = accountById.isEmpty
             ? Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             : accountById
         var soonest = Double.infinity
-        for account in accounts where account.type == "apikey" && account.usage?.native_read == true {
-            let identity = usageIdentity(for: account, accountById: lookup)
-            let due = keyQuotaDue(
+        for account in accounts where account.usage?.native_read == true {
+            let due = automaticReadDue(
                 account: account,
                 slot: slot(for: account.id),
-                identity: identity,
+                identity: usageIdentity(for: account, accountById: lookup),
                 accountById: lookup,
-                seconds: keyQuotaSettings.seconds
+                quotaInterval: automaticQuotaInterval
             )
-            soonest = min(soonest, due)
+            soonest = min(soonest, due ?? .infinity)
         }
         return min(30, max(1, soonest - now.timeIntervalSince1970))
     }
@@ -374,27 +431,25 @@ public final class NativeUsageReader {
     /// in the foreground; the quick panel only runs while it is shown.
     public func driveWhileVisible(
         store: AppStore,
-        resetThrottle: Bool,
         requiresForeground: Bool = true,
         accounts: @MainActor () -> [Account]
     ) async {
         guard store.state.online, !requiresForeground || store.state.foreground != false else { return }
         bindConnection(store.connectionKey)
-        if resetThrottle {
-            resetReadThrottle()
+        // Coming back asks once more for what the server could not answer, no sooner than the throttle allows.
+        for s in slots.values where !s.errorIdentity.isEmpty {
+            s.readUsage = nil
         }
         let consumer = nextConsumerId
         nextConsumerId += 1
         visibleConsumers[consumer] = Set(accounts().map(\.id))
         defer { endConsumer(consumer) }
-        var first = true
         while !Task.isCancelled {
-            let hasApiKey = store.accounts.contains { $0.type == "apikey" }
-            if hasApiKey && (first || (!keyQuotaSettings.loaded && keyQuotaSettings.error.isEmpty)) {
+            let needsSettings = !keyQuotaSettings.loaded && store.accounts.contains { $0.type == "apikey" }
+            if needsSettings && settingsRetryAt <= Date().timeIntervalSince1970 {
                 await loadKeyQuotaSettings()
                 guard !Task.isCancelled else { return }
             }
-            first = false
             let list = accounts()
             visibleConsumers[consumer] = Set(list.map(\.id))
             enqueueIfNeeded(
@@ -403,7 +458,10 @@ public final class NativeUsageReader {
                 online: store.state.online,
                 keyQuotaActive: true
             )
-            let delay = nextWakeDelay(accounts: list, accountById: store.accountById)
+            var delay = nextWakeDelay(accounts: list, accountById: store.accountById)
+            if needsSettings && !keyQuotaSettings.loaded {
+                delay = min(delay, max(1, settingsRetryAt - Date().timeIntervalSince1970))
+            }
             try? await Task.sleep(for: .seconds(delay))
         }
     }
@@ -420,16 +478,13 @@ public final class NativeUsageReader {
     /// An automatic read is still wanted when it dequeues: API Key reads need automatic refresh switched on.
     private func wantsAutomaticRead(accountId: Int) -> Bool {
         guard slots[accountId]?.account?.type == "apikey" else { return true }
-        return keyQuotaSettings.ready && keyQuotaSettings.seconds > 0
+        return automaticQuotaInterval > 0
     }
 
     private func dropAutomatic(accountId: Int) {
         dequeue(accountId: accountId)
-        guard let s = slots[accountId] else { return }
-        // The snapshot is read again once a page wants it.
-        s.seenIdentity = nil
-        s.seenUsage = nil
-        s.throttleIdentity = ""
+        // Never read after all: due again once a page wants it.
+        slots[accountId]?.readIdentity = ""
     }
 
     // MARK: Accepting readings
@@ -491,6 +546,15 @@ public final class NativeUsageReader {
         )
     }
 
+    /// The link broke off, which says nothing about the account: its last reading stands.
+    nonisolated static func isInterrupted(_ error: Error) -> Bool {
+        guard let code = (error as? RustBridgeError)?.failure.code else { return false }
+        return [
+            "network_timeout", "network_unavailable", "body_timeout", "body_interrupted",
+            "background", "offline", "connection_changed",
+        ].contains(code)
+    }
+
     private func store(_ summary: UsageSummary, identity: String, in s: AccountUsageSlot) {
         let previous = s.cachedIdentity == identity ? s.overrideSummary : nil
         s.cachedIdentity = identity
@@ -535,8 +599,10 @@ public final class NativeUsageReader {
         store(summary, identity: identity, in: s)
         s.errorIdentity = ""
         s.errorMessage = nil
-        s.throttleIdentity = identity
-        s.throttleAt = Date()
+        s.retryIdentity = ""
+        s.readIdentity = identity
+        s.readUsage = (fallbackAccount ?? account).usage
+        s.readAt = Date().timeIntervalSince1970
     }
 
     public func applyKeyQuota(
@@ -599,6 +665,7 @@ public final class NativeUsageReader {
         s.overrideSummary = nil
         s.errorIdentity = ""
         s.errorMessage = nil
+        s.retryIdentity = ""
         s.keyQuotaReadIdentity = ""
     }
 
@@ -688,6 +755,12 @@ public final class NativeUsageReader {
                     self.store(summary, identity: identity, in: target)
                     target.errorIdentity = ""
                     target.errorMessage = nil
+                    target.retryIdentity = ""
+                case .failure(let error) where Self.isInterrupted(error):
+                    target.readIdentity = ""
+                    target.retryIdentity = identity
+                    target.retryAt = Date().timeIntervalSince1970 + Self.interruptedReadRetry
+                    return
                 case .failure(let error):
                     target.errorIdentity = identity
                     target.errorMessage = error.localizedDescription

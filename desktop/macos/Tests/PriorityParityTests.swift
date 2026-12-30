@@ -115,9 +115,14 @@ struct PriorityParityTests {
             store.stop()
             RustBridge.shared.setMockHandler(nil)
         }
-        store.applyViewState(ViewState(connected: true, online: true))
         let first = Account(id: 1, name: "A", operation_versions: ["schedulable": "v1"])
         let second = Account(id: 2, name: "B", operation_versions: ["schedulable": "v1"])
+        func online(revision: UInt64, accounts: [Account]) -> ViewState {
+            var next = state(revision: revision, accounts: accounts)
+            next.online = true
+            return next
+        }
+        store.applyViewState(online(revision: 1, accounts: [first, second]))
 
         let a = Task { await store.toggleSchedulable(first) }
         let b = Task { await store.toggleSchedulable(second) }
@@ -128,6 +133,13 @@ struct PriorityParityTests {
         await b.value
 
         #expect(posts.withLock { $0.sorted() } == [1, 2])
+        // Each is released by the snapshot that has its own new value.
+        #expect(store.busyScheduleAccountIds == [1, 2])
+        let firstOff = Account(id: 1, name: "A", schedulable: false, operation_versions: ["schedulable": "v2"])
+        let secondOff = Account(id: 2, name: "B", schedulable: false, operation_versions: ["schedulable": "v2"])
+        store.applyViewState(online(revision: 2, accounts: [firstOff, second]))
+        #expect(store.busyScheduleAccountIds == [2])
+        store.applyViewState(online(revision: 3, accounts: [firstOff, secondOff]))
         #expect(store.busyScheduleAccountIds.isEmpty)
     }
 

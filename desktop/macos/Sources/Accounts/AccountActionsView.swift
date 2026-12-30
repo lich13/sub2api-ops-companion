@@ -149,17 +149,20 @@ public struct AccountActionsView: View {
     public let account: Account
     public var totalWidth: CGFloat
     public let disabled: Bool
+    public let recoverBusy: Bool
     public let onTrigger: (AccountDialogAction) -> Void
 
     public init(
         account: Account,
         totalWidth: CGFloat = 212,
         disabled: Bool = false,
+        recoverBusy: Bool = false,
         onTrigger: @escaping (AccountDialogAction) -> Void
     ) {
         self.account = account
         self.totalWidth = totalWidth
         self.disabled = disabled
+        self.recoverBusy = recoverBusy
         self.onTrigger = onTrigger
     }
 
@@ -182,6 +185,7 @@ public struct AccountActionsView: View {
                                 item: items[itemIdx],
                                 width: buttonWidth,
                                 disabled: disabled || items[itemIdx].itemDisabled,
+                                busy: recoverBusy && items[itemIdx].id == "recover",
                                 onTrigger: onTrigger
                             )
                         } else {
@@ -198,6 +202,7 @@ public struct AccountActionsView: View {
         let item: AccountActionEntry
         let width: CGFloat
         let disabled: Bool
+        let busy: Bool
         let onTrigger: (AccountDialogAction) -> Void
         @State private var hovered: Bool = false
 
@@ -210,8 +215,14 @@ public struct AccountActionsView: View {
                     Image(systemName: item.icon)
                         .font(DS.iconFont(10, weight: .medium))
                         .foregroundStyle(item.destructive ? DS.bad : (isHover ? DS.ink : DS.muted))
+                        .opacity(busy ? 0 : 1)
+                        .overlay {
+                            if busy {
+                                ProgressView().controlSize(.mini)
+                            }
+                        }
                         .frame(width: 12, alignment: .center)
-                    Text(item.label)
+                    Text(busy ? "恢复中…" : item.label)
                         .font(DS.fontPriorityMeta)
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -228,7 +239,7 @@ public struct AccountActionsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.linearPlain)
-            .disabled(disabled)
+            .disabled(disabled || busy)
             .linearDisabledOpacity(disabled ? 0.45 : 1.0)
             .onHover { hovered = $0 }
         }

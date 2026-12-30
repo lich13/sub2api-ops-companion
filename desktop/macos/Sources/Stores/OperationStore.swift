@@ -26,7 +26,8 @@ public struct IdempotentRequest: Sendable, Equatable {
 public final class OperationStore {
     public private(set) var rows: [Operation] = []
     public private(set) var pendingByAccount: [Int: [Operation]] = [:]
-    public private(set) var pendingCountByAccount: [Int: Int] = [:]
+    /// What the accounts table shows for `pendingByAccount`; unlike it, this stays put while an operation only progresses.
+    public private(set) var pendingLabelByAccount: [Int: String] = [:]
     public private(set) var epoch: UInt64 = 0
     public private(set) var connectionKey: String = ""
     public var operationLongPoll: Bool = false
@@ -118,6 +119,15 @@ public final class OperationStore {
         !isTerminal(job.status) || job.status == "needs_confirmation" || isRepeating(job)
     }
 
+    /// Mirrors `AccountOperationStatus` in `OperationPanel.tsx`.
+    nonisolated public static func pendingLabel(_ pending: [Operation]) -> String? {
+        guard !pending.isEmpty else { return nil }
+        let needsConfirmation = pending.contains {
+            $0.status == "needs_confirmation" || $0.repeat_state == "needs_confirmation"
+        }
+        return needsConfirmation ? "操作需确认" : "\(pending.count) 项待办"
+    }
+
     public var pendingOperations: [Operation] {
         rows.filter(Self.isPending)
     }
@@ -198,7 +208,7 @@ public final class OperationStore {
         pollSeq &+= 1
         rows = []
         pendingByAccount = [:]
-        pendingCountByAccount = [:]
+        pendingLabelByAccount = [:]
         operationLongPoll = false
         isOpen = false
         error = ""
@@ -215,16 +225,15 @@ public final class OperationStore {
         guard rows != next else { return }
         rows = next
         var indexed: [Int: [Operation]] = [:]
-        var counts: [Int: Int] = [:]
         for op in next where Self.isPending(op) {
             indexed[op.account_id, default: []].append(op)
-            counts[op.account_id, default: 0] += 1
         }
         if pendingByAccount != indexed {
             pendingByAccount = indexed
         }
-        if pendingCountByAccount != counts {
-            pendingCountByAccount = counts
+        let labels = indexed.compactMapValues(Self.pendingLabel)
+        if pendingLabelByAccount != labels {
+            pendingLabelByAccount = labels
         }
     }
 
