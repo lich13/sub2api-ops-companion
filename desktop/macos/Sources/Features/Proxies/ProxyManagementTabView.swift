@@ -13,8 +13,8 @@ public struct ProxyManagementTabView: View {
         case batchAdd
         case confirmDelete([ProxyManagedRow])
         case quality(ProxyManagedRow, ProxyQualityResult)
-        case credentials(ProxyManagedRow, ProxyCredentialsDTO)
-        case accounts(ProxyManagedRow, [AccountIdentity])
+        case credentials(ProxyManagedRow)
+        case accounts(ProxyManagedRow)
         case results(String, [(name: String, ok: Bool, message: String)])
         case confirmExport(ExportScope)
         case confirmImport(JSONValue)
@@ -25,8 +25,8 @@ public struct ProxyManagementTabView: View {
             case .batchAdd: return "batchAdd"
             case .confirmDelete(let rows): return "del-\(rows.map(\.id).description)"
             case .quality(let r, _): return "qual-\(r.id)"
-            case .credentials(let r, _): return "cred-\(r.id)"
-            case .accounts(let r, _): return "acc-\(r.id)"
+            case .credentials(let r): return "cred-\(r.id)"
+            case .accounts(let r): return "acc-\(r.id)"
             case .results(let t, _): return "res-\(t)"
             case .confirmExport(let scope): return "export-\(scope.request)"
             case .confirmImport: return "import"
@@ -53,7 +53,7 @@ public struct ProxyManagementTabView: View {
         return filtered ? "没有符合条件的 IP" : "暂无 IP"
     }
 
-    @State var list = ProxyListModel()
+    @State var list: ProxyListModel
     @State var search: String = ""
     @State var appliedSearch: String = ""
     @State var protocolFilter: String = ""
@@ -63,11 +63,13 @@ public struct ProxyManagementTabView: View {
     @State var page: Int = 1
     @State var pageSize: Int = 20
     @State var selectedIds: Set<Int> = []
-    @State var busyLabel: String = ""
+    /// Label of the import or export that is running.
+    @State var transfer: String = ""
     @State var errorText: String = ""
     @State var messageText: String = ""
     @State var qualityById: [Int: ProxyQualityResult] = [:]
-    @State var credentialsModalToken: UInt64?
+    /// Results of finished requests that wait for the dialog on screen to close.
+    @State var waitingResults: [ModalKind] = []
     @State private var viewportWidth: CGFloat = 1100
     @State private var hoverCoordinator = RowHoverCoordinator()
 
@@ -82,9 +84,14 @@ public struct ProxyManagementTabView: View {
     ]
 
     public init(store: AppStore, active: Bool, online: Bool) {
+        self.init(store: store, active: active, online: online, list: ProxyListModel())
+    }
+
+    init(store: AppStore, active: Bool, online: Bool, list: ProxyListModel) {
         self.store = store
         self.active = active
         self.online = online
+        self._list = State(initialValue: list)
     }
 
     private var pageData: ProxyManagedPage { list.pageData }
@@ -103,17 +110,18 @@ public struct ProxyManagementTabView: View {
             toolbarView
                 .padding(16)
 
-            if !messageText.isEmpty || !errorText.isEmpty || !online {
+            let problems = list.failures.sorted { $0.key < $1.key }.map(\.value) + (errorText.isEmpty ? [] : [errorText])
+            if !messageText.isEmpty || !problems.isEmpty || !online {
                 VStack(alignment: .leading, spacing: 4) {
                     if !messageText.isEmpty {
                         Text(messageText).font(DS.fontCompactMedium).foregroundStyle(DS.good)
                     }
-                    if !errorText.isEmpty {
+                    if !problems.isEmpty {
                         HStack(spacing: 8) {
-                            Text(errorText).font(DS.fontCompact).foregroundStyle(DS.bad)
-                            Button("刷新核对") { Task { await loadPage() } }
+                            Text(problems.joined(separator: "\n")).font(DS.fontCompact).foregroundStyle(DS.bad)
+                            Button("刷新核对") { Task { await reloadList() } }
                                 .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
-                                .disabled(!online || loading || !busyLabel.isEmpty)
+                                .disabled(!online || loading)
                         }
                     } else if !online {
                         Text("连接已断开").font(DS.fontCompact).foregroundStyle(DS.muted)
@@ -135,10 +143,9 @@ public struct ProxyManagementTabView: View {
                 .padding(.vertical, 12)
         }
         .linearSurface(.flat, radius: DS.modalRadius, background: DS.surface)
-        .onChange(of: online) { _, isOnline in
-            guard !isOnline, let token = credentialsModalToken else { return }
-            credentialsModalToken = nil
-            store.dismissWindowModal(matching: token)
+        .onChange(of: store.windowModalView == nil) { _, closed in
+            guard closed, !waitingResults.isEmpty else { return }
+            presentModal(waitingResults.removeFirst())
         }
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,7 +157,7 @@ public struct ProxyManagementTabView: View {
         }
         .task(id: "\(active):\(online):\(page):\(pageSize):\(appliedSearch):\(protocolFilter):\(statusFilter):\(sortBy):\(sortOrder)") {
             guard active, online else { return }
-            await loadPage()
+            await reloadList()
         }
     }
 
@@ -207,7 +214,6 @@ public struct ProxyManagementTabView: View {
                     height: DS.controlHeightCompact,
                     minWidth: 112,
                     compactFont: true,
-                    disabled: !busyLabel.isEmpty,
                     entries: Self.sortChoices.map { opt in
                         LinearMenuEntry(id: opt.value, title: opt.label, checked: sortValue == opt.value) {
                             let parts = opt.value.split(separator: ":").map(String.init)
@@ -229,6 +235,7 @@ public struct ProxyManagementTabView: View {
 
             HStack(spacing: 8) {
                 if !selectedRows.isEmpty {
+                    let blocked = !online || list.isBusy(selectedRows)
                     HStack(spacing: 8) {
                         Text("已选择 \(selectedRows.count) 项")
                             .font(DS.fontCompactSemibold)
@@ -236,10 +243,13 @@ public struct ProxyManagementTabView: View {
                             .foregroundStyle(DS.ink)
                         Button("批量测试") { Task { await runDiagnose(rows: selectedRows, quality: false) } }
                             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                            .disabled(blocked)
                         Button("批量质量检测") { Task { await runDiagnose(rows: selectedRows, quality: true) } }
                             .buttonStyle(LinearButtonStyle(variant: .secondary, compact: true))
+                            .disabled(blocked)
                         Button("批量删除") { presentModal(.confirmDelete(selectedRows)) }
                             .buttonStyle(LinearButtonStyle(variant: .danger, compact: true))
+                            .disabled(blocked)
                         Button("取消选择") { selectedIds.removeAll() }
                             .buttonStyle(LinearButtonStyle(variant: .ghost, compact: true))
                     }
@@ -253,18 +263,18 @@ public struct ProxyManagementTabView: View {
                     size: 13,
                     boxSize: DS.controlHeightCompact,
                     bordered: true,
-                    disabled: !online || loading || !busyLabel.isEmpty
+                    disabled: !online || loading
                 ) {
-                    Task { await loadPage() }
+                    Task { await reloadList() }
                 }
 
                 LinearMenuIconTrigger(
                     systemName: "ellipsis",
                     label: "更多代理操作",
-                    titleText: "更多",
+                    titleText: transfer.isEmpty ? "更多" : transfer,
                     boxSize: DS.controlHeightCompact,
                     bordered: true,
-                    disabled: !online || !busyLabel.isEmpty,
+                    disabled: !online || !transfer.isEmpty,
                     entries: [
                         LinearMenuEntry(id: "batch", title: "批量添加") { presentModal(.batchAdd) },
                         LinearMenuEntry(id: "import", title: "导入 JSON") { Task { await importJSON() } },
@@ -284,7 +294,7 @@ public struct ProxyManagementTabView: View {
                     }
                 }
                 .buttonStyle(LinearButtonStyle(variant: .primary, compact: true))
-                .disabled(!online || !busyLabel.isEmpty)
+                .disabled(!online)
             }
         }
     }
@@ -445,7 +455,6 @@ public struct ProxyManagementTabView: View {
             .frame(width: width, alignment: .leading)
         }
         .buttonStyle(.linearPlain)
-        .disabled(!busyLabel.isEmpty)
     }
 
     private func leftPinnedCell(_ row: ProxyManagedRow) -> some View {
@@ -471,6 +480,9 @@ public struct ProxyManagementTabView: View {
 
     private func middleRowCells(_ row: ProxyManagedRow) -> some View {
         let isSelected = selectedIds.contains(row.id)
+        let locked = !online || list.busy[row.id] != nil
+        let status = list.status(of: row)
+        let switching = list.busy[row.id] == .status
         let hasAuth = row.username_set == true || row.password_set == true
         let locParts = [row.country, row.region, row.city].compactMap { $0 }.filter { !$0.isEmpty }
         var seenLoc = Set<String>()
@@ -501,14 +513,14 @@ public struct ProxyManagementTabView: View {
                         label: "复制 \(row.name) 地址",
                         onCopied: { messageText = "已复制 \(row.name) 地址" }
                     )
-                    .disabled(!online || !busyLabel.isEmpty)
+                    .disabled(locked)
                 }
                 .frame(width: 146 + round(extraWidth * 0.28), alignment: .leading)
 
                 SwiftUI.Group {
                     if hasAuth {
                         Button {
-                            Task { await showCredentials(row) }
+                            showCredentials(row)
                         } label: {
                             HStack(spacing: 4) {
                                 Text("••••••")
@@ -525,7 +537,7 @@ public struct ProxyManagementTabView: View {
                             .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                         }
                         .buttonStyle(.linearPlain)
-                        .disabled(!online || !busyLabel.isEmpty)
+                        .disabled(locked)
                         .help("查看 \(row.name) 认证")
                         .accessibilityLabel("查看 \(row.name) 认证")
                     } else {
@@ -544,7 +556,7 @@ public struct ProxyManagementTabView: View {
                     .frame(width: 108 + round(extraWidth * 0.32), alignment: .leading)
 
                 Button {
-                    Task { await showAccounts(row) }
+                    showAccounts(row)
                 } label: {
                     Text("\(row.account_count ?? 0) 个账号")
                         .font(DS.fontResetTimeSemibold)
@@ -556,7 +568,7 @@ public struct ProxyManagementTabView: View {
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.linearPlain)
-                .disabled(!online || !busyLabel.isEmpty)
+                .disabled(locked)
                 .frame(width: 74, alignment: .leading)
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -622,17 +634,20 @@ public struct ProxyManagementTabView: View {
                 Button {
                     Task { await toggleRowStatus(row) }
                 } label: {
-                    Text(Self.statusLabels[row.status] ?? row.status)
-                        .font(DS.fontResetTimeSemibold)
-                        .foregroundStyle(row.status == "active" ? DS.good : DS.muted)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(row.status == "active" ? DS.goodBg : DS.hover)
-                        .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
+                    HStack(spacing: 3) {
+                        if switching { ProgressView().controlSize(.mini) }
+                        Text(Self.statusLabels[status] ?? status)
+                    }
+                    .font(DS.fontResetTimeSemibold)
+                    .foregroundStyle(status == "active" ? DS.good : DS.muted)
+                    .padding(.horizontal, switching ? 4 : 7)
+                    .padding(.vertical, 3)
+                    .background(status == "active" ? DS.goodBg : DS.hover)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.insetRadius))
                 }
                 .buttonStyle(.linearPlain)
-                .disabled(!online || !busyLabel.isEmpty)
-                .accessibilityLabel("\(row.status == "active" ? "停用" : "启用") \(row.name)")
+                .disabled(locked)
+                .accessibilityLabel("\(status == "active" ? "停用" : "启用") \(row.name)")
                 .frame(width: 52, alignment: .leading)
 
                 Spacer(minLength: 0)
@@ -644,18 +659,20 @@ public struct ProxyManagementTabView: View {
 
     private func rightPinnedCell(_ row: ProxyManagedRow) -> some View {
         let isSelected = selectedIds.contains(row.id)
+        let action = list.busy[row.id]
+        let locked = !online || action != nil
         return ProxyRowHoverSurface(rowId: row.id, isSelected: isSelected, coordinator: hoverCoordinator) {
             HStack(spacing: 2) {
-                ProxyActionCellButton(icon: "checkmark", label: "测试", destructive: false, disabled: !online || !busyLabel.isEmpty) {
+                ProxyActionCellButton(icon: "checkmark", label: "测试", busy: action == .test, disabled: locked) {
                     Task { await runDiagnose(rows: [row], quality: false) }
                 }
-                ProxyActionCellButton(icon: "checkmark.shield", label: "质量", destructive: false, disabled: !online || !busyLabel.isEmpty) {
+                ProxyActionCellButton(icon: "checkmark.shield", label: "质量", busy: action == .quality, disabled: locked) {
                     Task { await runDiagnose(rows: [row], quality: true) }
                 }
-                ProxyActionCellButton(icon: "pencil", label: "编辑", destructive: false, disabled: !online || !busyLabel.isEmpty) {
+                ProxyActionCellButton(icon: "pencil", label: "编辑", disabled: locked) {
                     presentModal(.edit(row))
                 }
-                ProxyActionCellButton(icon: "trash", label: "删除", destructive: true, disabled: !online || !busyLabel.isEmpty) {
+                ProxyActionCellButton(icon: "trash", label: "删除", destructive: true, busy: action == .delete, disabled: locked) {
                     presentModal(.confirmDelete([row]))
                 }
             }
@@ -728,7 +745,8 @@ private struct ProxyRowHoverSurface<Content: View>: View {
 private struct ProxyActionCellButton: View {
     let icon: String
     let label: String
-    let destructive: Bool
+    var destructive = false
+    var busy = false
     let disabled: Bool
     let action: () -> Void
     @State private var hovered: Bool = false
@@ -736,8 +754,12 @@ private struct ProxyActionCellButton: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(DS.iconFont(12, weight: .medium))
+                if busy {
+                    ProgressView().controlSize(.mini).frame(height: 14)
+                } else {
+                    Image(systemName: icon)
+                        .font(DS.iconFont(12, weight: .medium))
+                }
                 Text(label)
                     .font(DS.fontResetTime)
             }
@@ -749,6 +771,7 @@ private struct ProxyActionCellButton: View {
         }
         .buttonStyle(.linearPlain)
         .disabled(disabled)
+        .linearDisabledOpacity(disabled && !busy ? 0.45 : 1.0)
         .onHover { hovered = $0 }
         .help(label)
     }

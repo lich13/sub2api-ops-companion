@@ -5,6 +5,44 @@ import SwiftUI
 import Testing
 @testable import Sub2OpsMacOS
 
+/// Hosts one dialog at the top of a window and presses its controls where they are.
+@MainActor
+final class DialogStage {
+    private final class Measure { var height: CGFloat = 0 }
+
+    let window: NSWindow
+    private let width: CGFloat
+    private let measure = Measure()
+
+    init<Dialog: View>(_ dialog: Dialog, width: CGFloat) {
+        self.width = width
+        let measure = measure
+        window = SyntheticClick.host(
+            VStack(spacing: 0) {
+                dialog.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure.height = $0 }
+                Spacer(minLength: 0)
+            },
+            size: CGSize(width: width, height: 900)
+        )
+    }
+
+    func close() { SyntheticClick.teardown(window) }
+
+    /// The last button of the footer, which confirms or saves.
+    func pressLastButton() async {
+        await press(CGPoint(x: width - 20 - 24, y: measure.height - 14 - DS.controlHeight / 2))
+    }
+
+    /// `point` counts from the top left of the dialog.
+    func press(_ point: CGPoint) async {
+        window.contentView?.layoutSubtreeIfNeeded()
+        SyntheticClick.click(window, at: point)
+        // The task the button started runs once this one lets go of the main actor.
+        try? await Task.sleep(for: .milliseconds(20))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+}
+
 extension Sub2OpsMacOSTestRoot {
 @Suite("Dialog parity", .serialized)
 struct DialogParityTests {
