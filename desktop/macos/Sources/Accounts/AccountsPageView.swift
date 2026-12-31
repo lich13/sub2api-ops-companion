@@ -806,6 +806,7 @@ public struct AccountsPageView: View {
             )
 
             accountsTable(rows: visibleAccounts)
+                .minuteClock()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

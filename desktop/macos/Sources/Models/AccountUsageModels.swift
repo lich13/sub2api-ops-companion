@@ -46,6 +46,11 @@ extension UsageWindowRecord {
 }
 
 extension UsageWindowRecord {
+    /// Past its reset time, so what was read before says nothing about the period now running.
+    func hasReset(now: Date) -> Bool {
+        BeijingTime.parseISO(reset_at).map { $0 <= now } ?? false
+    }
+
     func withStatus(_ status: String) -> UsageWindowRecord {
         UsageWindowRecord(
             window_minutes: window_minutes,

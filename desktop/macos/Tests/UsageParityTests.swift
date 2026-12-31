@@ -594,6 +594,73 @@ struct UsageParityTests {
         #expect(!reader.isManualBusy(accountId: 901))
     }
 
+    @Test("An OpenAI or Grok receipt shows at once and gives way only to a snapshot with readings as recent")
+    @MainActor
+    func receiptStandsInForTheSnapshot() async throws {
+        func account(_ id: Int, _ percent: Double, at observed: String, version: String = "u1") -> Account {
+            Account(
+                id: id, name: "Codex", platform: "openai", type: "oauth", operation_versions: ["usage": version],
+                usage: UsageSummary(
+                    branch: "openai_oauth",
+                    windows: [UsageWindow(key: "codex_5h", label: "5h", used_percent: percent, reset_at: nil, observed_at: observed, source: "passive")],
+                    actions: ["query_usage"]
+                )
+            )
+        }
+        let found = String(decoding: try JSONEncoder().encode(account(911, 70, at: "2026-12-01T08:00:00Z")), as: UTF8.self)
+        let paths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        RustBridge.shared.setMockHandler { cmd, payload in
+            if cmd == "refresh" { return "null" }
+            let request = Self.route(payload)
+            paths.withLock { $0.append(request.path) }
+            return #"{"id":"op-911","account_id":911,"account_name":"Codex","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok","account":\#(found)}}"#
+        }
+        let store = AppStore()
+        defer {
+            store.stop()
+            RustBridge.shared.setMockHandler(nil)
+        }
+        let old = account(911, 20, at: "2026-12-01T05:00:00Z")
+        store.applyViewState(Self.onlineState([old], fastRead: false, host: "receipt"))
+        let reader = NativeUsageReader()
+        reader.bindConnection(store.connectionKey)
+        func shown(_ account: Account) -> Double? { reader.resolvedUsage(for: account)?.windows.first?.used_percent }
+
+        // The probe of a Grok account goes the same way as the query.
+        for payload in [UsageCellView.usagePayload("query_usage"), UsageCellView.usagePayload("probe_quota", confirmed: true)] {
+            reader.invalidate(accountId: 911)
+            #expect(shown(old) == 20)
+            try await UsageCellView.runManualQueryUsage(account: old, payload: payload, store: store, nativeUsage: reader)
+            #expect(shown(old) == 70)
+        }
+        #expect(!paths.withLock { $0 }.contains { Self.usageAccountId($0) != nil })
+
+        #expect(shown(account(911, 30, at: "2026-12-01T07:59:59Z")) == 70)
+        #expect(shown(account(911, 71, at: "2026-12-01T08:00:00Z")) == 71)
+        #expect(shown(account(911, 5, at: "2026-12-01T09:00:00Z")) == 5)
+
+        // Other credentials, a deleted account and another connection each forget the receipt.
+        #expect(shown(account(911, 20, at: "2026-12-01T05:00:00Z", version: "u2")) == 20)
+        #expect(shown(old) == 70)
+        reader.enqueueIfNeeded(accounts: [account(912, 1, at: "2026-12-01T05:00:00Z")], online: true)
+        #expect(shown(old) == 20)
+        try await UsageCellView.runManualQueryUsage(account: old, store: store, nativeUsage: reader)
+        #expect(shown(old) == 70)
+        reader.bindConnection("https://elsewhere.example.invalid:true:2")
+        #expect(shown(old) == 20)
+
+        // A reset-credit query leaves the windows alone; the count it found is what is newer.
+        func credits(_ available: Int, at observed: String) -> UsageSummary {
+            UsageSummary(
+                branch: "openai_oauth", windows: old.usage?.windows ?? [],
+                reset_credits: ResetCreditsInfoRecord(available: available, expires_at: [], observed_at: observed)
+            )
+        }
+        #expect(!NativeUsageReader.snapshotCaughtUp(credits(1, at: "2026-12-01T06:00:00Z"), with: credits(2, at: "2026-12-01T08:00:00Z")))
+        #expect(NativeUsageReader.snapshotCaughtUp(credits(2, at: "2026-12-01T08:00:00Z"), with: credits(2, at: "2026-12-01T08:00:00Z")))
+        #expect(!NativeUsageReader.snapshotCaughtUp(nil, with: credits(2, at: "2026-12-01T08:00:00Z")))
+    }
+
     // MARK: Refresh batches
 
     private static func batchJSON(id: String, status: String, percent: Int, failedItem: Bool = false) -> String {
@@ -1123,23 +1190,25 @@ struct UsageParityTests {
     @Test("UsageCellView prepaid, monthly, balance, window and auto reset-credit lines follow UsageCell.tsx")
     @MainActor
     func usageCellLines() throws {
+        let now = try #require(BeijingTime.parseISO("2026-12-01T12:00:00Z"))
         #expect(UsageCellView.prepaidLabel(UsageSummary(branch: "native", prepaid_balance: 0)) == nil)
         #expect(UsageCellView.prepaidLabel(UsageSummary(branch: "native", prepaid_balance: 5)) == "预付 $5.00")
         #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 0, monthly_used: 3)) == nil)
         #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 100)) == "已用 未知 / $100.00")
         #expect(UsageCellView.monthlyLabel(UsageSummary(branch: "native", monthly_limit: 100, monthly_used: 12.5)) == "已用 $12.50 / $100.00")
 
-        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "CNY", balance: 12, observed_at: nil, status: "known")) == "余额 CNY 12.00")
-        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "", balance: 1.5, observed_at: nil, status: "stale")) == "余额 币种未提供 1.50 · 历史")
-        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "error")) == "余额 USD 2.00 · 异常")
-        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "unknown")) == "余额 USD 2.00 · 采集时间未知")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "CNY", balance: 12, observed_at: nil, status: "known"), now: now) == "余额 CNY 12.00")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "", balance: 1.5, observed_at: nil, status: "stale"), now: now) == "余额 币种未提供 1.50 · 历史")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "CNY", balance: 1.5, observed_at: "2026-12-01T09:00:00Z", status: "stale"), now: now) == "余额 CNY 1.50 · 3 小时前")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "error"), now: now) == "余额 USD 2.00 · 异常")
+        #expect(UsageCellView.balanceLabel(UsageBalanceRecord(currency: "USD", balance: 2, observed_at: nil, status: "unknown"), now: now) == "余额 USD 2.00 · 采集时间未知")
 
         let grok = UsageWindow(key: "grok_24h", label: "24h", used_percent: 10, reset_at: nil, observed_at: nil, status: "stale", estimated: true, limit: 2_000_000)
         #expect(UsageCellView.windowBadgeText(grok) == "24h（估算）")
-        #expect(UsageCellView.windowStatusLabel(grok.status) == "历史")
-        #expect(UsageCellView.windowTooltip(grok) == "历史 · 采集 暂无记录 · 24h Token 上限 2M")
-        let known = UsageWindow(key: "5h", label: "5h", used_percent: 10, reset_at: "2026-12-01T00:00:00Z", observed_at: "2026-12-01T00:00:00Z")
-        #expect(UsageCellView.windowTooltip(known) == "采集 \(BeijingTime.fullTime("2026-12-01T00:00:00Z")) · 重置 \(BeijingTime.fullTime("2026-12-01T00:00:00Z"))")
+        #expect(UsageCellView.windowStatusLabel(grok, now: now) == "历史")
+        #expect(UsageCellView.windowTooltip(grok, now: now) == "历史 · 采集 暂无记录 · 24h Token 上限 2M")
+        let known = UsageWindow(key: "5h", label: "5h", used_percent: 10, reset_at: "2026-12-01T13:00:00Z", observed_at: "2026-12-01T11:30:00Z")
+        #expect(UsageCellView.windowTooltip(known, now: now) == "采集 12-01 19:30:00 · 重置 12-01 21:00:00")
 
         func credit(stage: String, outcome: String? = nil, error: String = "") -> AutoResetCreditStateRecord {
             AutoResetCreditStateRecord(
@@ -1186,6 +1255,43 @@ struct UsageParityTests {
         #expect(UsageCellView.showsRecoveryMonitor(afterOutcome))
         let recovered = RecoveryMonitorStateRecord(status: "recovered", label: "已恢复", reason: "", next_at: nil, attempt_count: nil, next_retry_at: nil)
         #expect(!UsageCellView.showsRecoveryMonitor(Account(id: 1, name: "A", recovery_monitor: recovered)))
+    }
+
+    @Test("A window past its reset time drops its percentage, and a stale reading says how old it is")
+    @MainActor
+    func windowTimes() async throws {
+        let now = try #require(BeijingTime.parseISO("2026-12-01T12:00:00Z"))
+        func window(_ percent: Double? = 99, reset: String?, observed: String? = "2026-12-01T09:00:00Z", status: String = "stale") -> UsageWindow {
+            UsageWindow(key: "codex_5h", label: "5h", used_percent: percent, reset_at: reset, observed_at: observed, status: status)
+        }
+        #expect(window(reset: "2026-12-01T12:00:00Z").hasReset(now: now))
+        #expect(!window(reset: "2026-12-01T12:00:01Z").hasReset(now: now))
+        #expect(!window(reset: nil).hasReset(now: now))
+
+        // The tooltip keeps when it was read and what it said.
+        let over = window(reset: "2026-12-01T11:00:00Z")
+        #expect(UsageCellView.windowStatusLabel(over, now: now) == "")
+        #expect(UsageCellView.windowTooltip(over, now: now) == "已重置 · 采集 12-01 17:00:00 · 原用量 99% · 重置 12-01 19:00:00")
+        #expect(MiniUsageView.label(over, now: now) == "已重置")
+        #expect(MiniUsageView.label(window(reset: "2026-12-01T11:00:00Z", status: "known"), now: now) == "已重置")
+        let failed = window(reset: "2026-12-01T11:00:00Z", status: "error")
+        #expect(UsageCellView.windowStatusLabel(failed, now: now) == "异常")
+        #expect(MiniUsageView.label(failed, now: now) == "已重置!")
+
+        let stale = window(42, reset: "2026-12-01T13:00:00Z")
+        #expect(UsageCellView.windowStatusLabel(stale, now: now) == "3 小时前")
+        #expect(UsageCellView.windowTooltip(stale, now: now) == "3 小时前 · 采集 12-01 17:00:00 · 重置 12-01 21:00:00")
+        #expect(MiniUsageView.label(stale, now: now) == "42%*")
+        #expect(MiniUsageView.label(window(nil, reset: nil, status: "unknown"), now: now) == "未知")
+
+        let ages: [(String?, String)] = [
+            (nil, "历史"), ("2026-12-01T12:00:30Z", "1 分钟前"), ("2026-12-01T11:00:01Z", "59 分钟前"),
+            ("2026-12-01T11:00:00Z", "1 小时前"), ("2026-11-30T12:00:01Z", "23 小时前"), ("2026-11-30T12:00:00Z", "1 天前"),
+            ("2026-11-28T00:00:00Z", "3 天前"),
+        ]
+        for (observed, label) in ages {
+            #expect(UsageFormatting.readingAge(observed, now: now) == label)
+        }
     }
 }
 }

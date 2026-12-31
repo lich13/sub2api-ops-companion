@@ -1,40 +1,63 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api, command } from "./bridge";
-import { fullTime, type Account, type QuotaBatch } from "./types";
-import { expireUsageReads, usageColor, usageRefreshEvent } from "./UsageCell";
+import type { Account, QuotaBatch } from "./types";
+import {
+  expireUsageReads,
+  hasReset,
+  latestUsageOf,
+  usageColor,
+  usageRefreshEvent,
+  windowTitle,
+} from "./UsageCell";
+import { useEveryMinute } from "./useDocumentVisible";
 
-export function MiniUsage({ account }: { account: Account }) {
+export function MiniUsage({
+  account,
+  connectionKey,
+}: {
+  account: Account;
+  connectionKey: string;
+}) {
+  useEveryMinute();
   if (account.type !== "oauth") return null;
-  const windows = (account.usage?.windows ?? []).filter((w) =>
-    ["5h", "7d", "30d", "24h"].includes(w.label),
+  const now = Date.now();
+  const windows = (latestUsageOf(account, connectionKey)?.windows ?? []).filter(
+    (w) => ["5h", "7d", "30d", "24h"].includes(w.label),
   );
   if (!windows.length) return null;
   return (
     <div className="mini-usage" aria-label={`${account.name}用量`}>
-      {windows.map((w) => (
-        <span
-          key={w.key}
-          title={`采集 ${fullTime(w.observed_at)} · 重置 ${fullTime(w.reset_at)}${w.status === "stale" ? " · 历史快照" : w.status === "error" ? " · 查询异常" : ""}`}
-        >
-          <b>{w.label}</b>
-          <i
-            className={`mini-track ${w.used_percent == null ? "" : usageColor(w.used_percent)}`}
-          >
-            {w.used_percent != null && (
-              <i
-                style={{
-                  width: `${Math.max(0, Math.min(100, w.used_percent))}%`,
-                }}
-              />
-            )}
-          </i>
-          <em>
-            {w.used_percent == null ? "未知" : `${Math.round(w.used_percent)}%`}
-            {w.status === "stale" ? "*" : w.status === "error" ? "!" : ""}
-          </em>
-        </span>
-      ))}
+      {windows.map((w) => {
+        const reset = hasReset(w, now);
+        const percent = reset ? null : w.used_percent;
+        return (
+          <span key={w.key} title={windowTitle(w, now)}>
+            <b>{w.label}</b>
+            <i
+              className={`mini-track ${percent == null ? "" : usageColor(percent)}`}
+            >
+              {percent != null && (
+                <i
+                  style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
+                />
+              )}
+            </i>
+            <em>
+              {reset
+                ? "已重置"
+                : percent == null
+                  ? "未知"
+                  : `${Math.round(percent)}%`}
+              {w.status === "error"
+                ? "!"
+                : w.status === "stale" && !reset
+                  ? "*"
+                  : ""}
+            </em>
+          </span>
+        );
+      })}
     </div>
   );
 }

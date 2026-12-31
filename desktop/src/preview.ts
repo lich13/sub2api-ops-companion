@@ -11,7 +11,9 @@ import {
 } from "./types";
 import { version as appVersion } from "../package.json";
 const now = new Date().toISOString(),
-  before = new Date(Date.now() - 7 * 60e3).toISOString();
+  before = new Date(Date.now() - 7 * 60e3).toISOString(),
+  hoursOn = (hours: number) =>
+    new Date(Date.now() + hours * 3600e3).toISOString();
 const accounts: Account[] = [
   {
     id: 101,
@@ -113,7 +115,7 @@ const usageWindows = new Map<number, UsageWindow[]>([
         key: "5h",
         label: "5h",
         used_percent: 38,
-        reset_at: "2026-09-25T05:00:00+08:00",
+        reset_at: hoursOn(3),
         observed_at: now,
         status: "known",
         source: "passive",
@@ -122,7 +124,7 @@ const usageWindows = new Map<number, UsageWindow[]>([
         key: "7d",
         label: "7d",
         used_percent: 81,
-        reset_at: "2026-09-28T05:00:00+08:00",
+        reset_at: hoursOn(80),
         observed_at: now,
         status: "known",
         source: "passive",
@@ -153,7 +155,7 @@ const usageWindows = new Map<number, UsageWindow[]>([
         used: 180,
         limit: 1000,
         remaining: 820,
-        reset_at: "2026-09-28T05:00:00+08:00",
+        reset_at: hoursOn(80),
         observed_at: now,
         status: "known",
         source: "upstream_headers",
@@ -165,8 +167,8 @@ const usageWindows = new Map<number, UsageWindow[]>([
         used: 450000,
         limit: 1000000,
         remaining: 550000,
-        reset_at: "2026-10-01T00:00:00+08:00",
-        observed_at: before,
+        reset_at: hoursOn(150),
+        observed_at: hoursOn(-3),
         status: "stale",
         source: "upstream_headers",
       },

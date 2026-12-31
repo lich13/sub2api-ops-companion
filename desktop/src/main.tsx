@@ -75,6 +75,7 @@ import { KeyQuotaProvider, KeyQuotaRefreshSettings } from "./KeyQuotaSettings";
 import { useErrorFeed, type ErrorCategory } from "./useErrorFeed";
 import { useConfig } from "./useConfig";
 import { MiniUsage, QuotaRefresh } from "./AccountControls";
+import { pruneUsageReads } from "./UsageCell";
 import { useConnectionBatch, ConnectionBatchResults } from "./ConnectionBatch";
 import {
   RecoverSelectedButton,
@@ -748,6 +749,9 @@ function Workspace({
     [accounts],
   );
   useEffect(() => {
+    if (snap) pruneUsageReads(connectionKey, accountById);
+  }, [snap, connectionKey, accountById]);
+  useEffect(() => {
     if (optimisticScheduleRef.current.size === 0) return;
     let changed = false;
     const nextMap = new Map(optimisticScheduleRef.current);
@@ -1069,7 +1073,7 @@ function Workspace({
                     {call.account_name}
                     {a && <DegradationBadge account={a} compact />}
                   </strong>
-                  {a && <MiniUsage account={a} />}
+                  {a && <MiniUsage account={a} connectionKey={connectionKey} />}
                 </div>
                 <div className="compact-times">
                   <div>

@@ -223,7 +223,9 @@ public final class NativeUsageReader {
         let identity = usageIdentity(for: account, parentUsageVersion: parentUsageVersion)
         let s = slot(for: account.id)
         s.lastIdentity = identity
-        guard s.cachedIdentity == identity, let cached = s.overrideSummary else {
+        guard s.cachedIdentity == identity, let cached = s.overrideSummary,
+              cached.native_read == true || !Self.snapshotCaughtUp(account.usage, with: cached)
+        else {
             return account.usage
         }
         let mergedToday: UsageStats? = account.usage?.stats_status == "error"
@@ -248,6 +250,16 @@ public final class NativeUsageReader {
             monthly_limit: cached.monthly_limit,
             monthly_used: cached.monthly_used
         )
+    }
+
+    /// What a query of an OpenAI or Grok account found is in every later snapshot too, so its receipt only stands
+    /// in until a snapshot has readings as recent. The server stamps both; native readings are not compared.
+    nonisolated static func snapshotCaughtUp(_ snapshot: UsageSummary?, with receipt: UsageSummary) -> Bool {
+        func newest(_ usage: UsageSummary?) -> Date {
+            let times = (usage?.windows.map(\.observed_at) ?? []) + [usage?.reset_credits?.observed_at]
+            return times.compactMap(BeijingTime.parseISO).max() ?? .distantPast
+        }
+        return newest(snapshot) >= newest(receipt)
     }
 
     public func isLoading(accountId: Int) -> Bool {
@@ -606,35 +618,28 @@ public final class NativeUsageReader {
         s.readAt = Date().timeIntervalSince1970
     }
 
+    /// Puts a Key quota on top of the usage its query came back with, or else on what is shown now.
     public func applyKeyQuota(
         account: Account,
         fallbackAccount: Account? = nil,
         accountById: [Int: Account] = [:],
+        receiptUsage: UsageSummary? = nil,
         keyQuota: KeyQuota?
     ) {
-        let base = resolvedUsage(for: fallbackAccount ?? account, accountById: accountById)
-            ?? account.usage
-        let merged = UsageSummary(
-            stats_status: base?.stats_status,
-            key_quota: keyQuota,
-            branch: base?.branch ?? "apikey",
-            native_read: base?.native_read ?? true,
-            status: base?.status,
-            message: base?.message,
-            balances: base?.balances,
-            windows: base?.windows ?? [],
-            today: base?.today,
-            actions: base?.actions ?? ["query_usage"],
-            reset_credits: base?.reset_credits,
-            prepaid_balance: base?.prepaid_balance,
-            monthly_limit: base?.monthly_limit,
-            monthly_used: base?.monthly_used
-        )
+        let base = receiptUsage
+            ?? resolvedUsage(for: fallbackAccount ?? account, accountById: accountById)
+            ?? UsageSummary(branch: "apikey", actions: ["query_usage"], native_read: true)
         acceptSummary(
             account: account,
             fallbackAccount: fallbackAccount,
             accountById: accountById,
-            summary: merged
+            summary: base.with(
+                status: base.status,
+                message: base.message,
+                balances: base.balances,
+                windows: base.windows,
+                keyQuota: keyQuota
+            )
         )
     }
 
@@ -800,6 +805,15 @@ public enum UsageFormatting {
         }
         let tenthsB = max(10, (clamped / 100_000_000.0).rounded())
         return String(format: "%.1fB", tenthsB / 10.0)
+    }
+
+    /// Shown instead of 历史 for a reading the server calls stale.
+    public static func readingAge(_ observedAt: String?, now: Date) -> String {
+        guard let observed = BeijingTime.parseISO(observedAt) else { return "历史" }
+        let minutes = max(1, Int(now.timeIntervalSince(observed) / 60))
+        if minutes < 60 { return "\(minutes) 分钟前" }
+        if minutes < 1440 { return "\(minutes / 60) 小时前" }
+        return "\(minutes / 1440) 天前"
     }
 
     public static func money(_ amount: Double) -> String {

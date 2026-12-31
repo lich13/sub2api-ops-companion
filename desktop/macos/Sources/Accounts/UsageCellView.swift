@@ -9,6 +9,7 @@ public struct UsageCellView: View {
     public var nativeUsage: NativeUsageReader
     public let onOpenKeyQuotaSettings: (Account) -> Void
 
+    @Environment(\.currentMinute) private var currentMinute
     @State private var confirmReset: Bool = false
     @State private var confirmProbe: Bool = false
     @State private var actionBusy: String = ""
@@ -43,6 +44,7 @@ public struct UsageCellView: View {
 
     public var body: some View {
         let summary = self.summary
+        let now = currentMinute ?? Date()
         VStack(alignment: .leading, spacing: 4) {
             if account.type == "apikey" {
                 KeyQuotaView(
@@ -70,7 +72,7 @@ public struct UsageCellView: View {
             }
 
             ForEach(windows, id: \.key) { w in
-                windowBlock(w)
+                windowBlock(w, now: now)
             }
 
             if let prepaid = Self.prepaidLabel(summary) {
@@ -83,7 +85,7 @@ public struct UsageCellView: View {
             if let balances = summary?.balances, !balances.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(balances.enumerated()), id: \.offset) { _, balance in
-                        moneyChip(Self.balanceLabel(balance))
+                        moneyChip(Self.balanceLabel(balance, now: now))
                             .help("采集 \(BeijingTime.fullTime(balance.observed_at))")
                     }
                 }
@@ -146,17 +148,22 @@ public struct UsageCellView: View {
 
     // MARK: Labels (UsageCell.tsx)
 
-    static func windowStatusLabel(_ status: String) -> String {
-        switch status {
+    nonisolated static func windowStatusLabel(_ w: UsageWindow, now: Date) -> String {
+        if w.status == "error" { return "异常" }
+        if w.hasReset(now: now) { return "" }
+        switch w.status {
         case "unknown": return "未知"
-        case "stale": return "历史"
-        case "error": return "异常"
+        case "stale": return UsageFormatting.readingAge(w.observed_at, now: now)
         default: return ""
         }
     }
 
+    nonisolated static func percentLabel(_ percent: Double) -> String {
+        percent > 999 ? ">999%" : "\(Int(percent.rounded()))%"
+    }
+
     /// `compactNumber` in `UsageCell.tsx`.
-    static func compactNumber(_ value: Double) -> String {
+    nonisolated static func compactNumber(_ value: Double) -> String {
         func scaled(_ v: Double, _ suffix: String) -> String {
             var text = String(format: "%.1f", v)
             if text.hasSuffix(".0") { text.removeLast(2) }
@@ -168,12 +175,17 @@ public struct UsageCellView: View {
         return value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
     }
 
-    static func windowTooltip(_ w: UsageWindow) -> String {
-        var parts = [
-            windowStatusLabel(w.status),
-            "采集 \(BeijingTime.fullTime(w.observed_at))",
-            w.reset_at?.isEmpty == false ? "重置 \(BeijingTime.fullTime(w.reset_at))" : "",
-        ]
+    nonisolated static func windowTooltip(_ w: UsageWindow, now: Date) -> String {
+        let reset = w.hasReset(now: now)
+        var parts: [String] = reset ? ["已重置"] : []
+        parts.append(windowStatusLabel(w, now: now))
+        parts.append("采集 \(BeijingTime.fullTime(w.observed_at))")
+        if reset, let percent = w.used_percent {
+            parts.append("原用量 \(percentLabel(percent))")
+        }
+        if w.reset_at?.isEmpty == false {
+            parts.append("重置 \(BeijingTime.fullTime(w.reset_at))")
+        }
         if w.key == "grok_24h", let limit = w.limit, limit != 0 {
             parts.append("24h Token 上限 \(compactNumber(limit))")
         }
@@ -195,11 +207,11 @@ public struct UsageCellView: View {
         return "已用 \(used) / \(UsageFormatting.money(limit))"
     }
 
-    static func balanceLabel(_ balance: UsageBalanceRecord) -> String {
+    nonisolated static func balanceLabel(_ balance: UsageBalanceRecord, now: Date) -> String {
         let currency = balance.currency.isEmpty ? "币种未提供" : balance.currency
         var text = "余额 \(currency) \(String(format: "%.2f", balance.balance))"
         let suffix: String? = switch balance.status ?? "" {
-        case "stale": "历史"
+        case "stale": UsageFormatting.readingAge(balance.observed_at, now: now)
         case "error": "异常"
         case "unknown": "采集时间未知"
         default: nil
@@ -282,9 +294,11 @@ public struct UsageCellView: View {
 
     // MARK: Pieces
 
-    private func windowBlock(_ w: UsageWindow) -> some View {
+    private func windowBlock(_ w: UsageWindow, now: Date) -> some View {
         let isDimmed = w.status == "stale" || w.status == "error"
-        let status = Self.windowStatusLabel(w.status)
+        let reset = w.hasReset(now: now)
+        let percent = reset ? nil : w.used_percent
+        let status = Self.windowStatusLabel(w, now: now)
         return VStack(alignment: .leading, spacing: 2) {
             if let st = w.stats, st.requests > 0 || st.tokens > 0 {
                 statsChipLine(st, estimated: w.estimated_total_cost)
@@ -305,7 +319,7 @@ public struct UsageCellView: View {
                     Capsule()
                         .fill(DS.usageTrackBg)
                         .frame(width: 32, height: 6)
-                    if let pct = w.used_percent {
+                    if let pct = percent {
                         let clamped = max(0, min(100, pct))
                         let fillW: CGFloat = clamped > 0 ? max(3, 32 * CGFloat(clamped / 100.0)) : 0
                         Capsule()
@@ -315,16 +329,17 @@ public struct UsageCellView: View {
                 }
                 .opacity(isDimmed ? 0.45 : 1.0)
 
-                if let pct = w.used_percent {
-                    Text(pct > 999 ? ">999%" : "\(Int(pct.rounded()))%")
+                if let pct = percent {
+                    Text(Self.percentLabel(pct))
                         .font(DS.fontResetTimeMedium)
                         .monospacedDigit()
                         .foregroundStyle(pct >= 90 ? DS.usageFillRed : (pct >= 75 ? DS.warn : DS.usagePercentInk))
                         .frame(width: 32, alignment: .trailing)
                 } else {
-                    Text("—")
+                    Text(reset ? "已重置" : "—")
                         .font(DS.fontResetTime)
                         .foregroundStyle(DS.muted)
+                        .fixedSize()
                         .frame(width: 32, alignment: .trailing)
                 }
 
@@ -342,7 +357,7 @@ public struct UsageCellView: View {
                         .foregroundStyle(DS.warn)
                 }
             }
-            .help(Self.windowTooltip(w))
+            .help(Self.windowTooltip(w, now: now))
         }
     }
 
@@ -546,9 +561,12 @@ public struct UsageCellView: View {
         ["action": .string(action), "confirmed": .bool(confirmed)]
     }
 
+    /// Runs a usage action, by default the query, and shows the usage in its receipt without waiting for a snapshot.
     @MainActor
-    public static func runManualQueryUsage(
+    static func runManualQueryUsage(
         account: Account,
+        action: String = "usage",
+        payload: [String: JSONValue] = usagePayload("query_usage"),
         store: AppStore,
         nativeUsage: NativeUsageReader
     ) async throws {
@@ -563,8 +581,8 @@ public struct UsageCellView: View {
         do {
             receipt = try await store.operations.accountOperation(
                 account: account,
-                action: "usage",
-                payload: usagePayload("query_usage")
+                action: action,
+                payload: payload
             )
         } catch {
             // The server updates the Key quota before a native balance failure; show it without replaying the action.
@@ -591,6 +609,7 @@ public struct UsageCellView: View {
                         account: effectiveAccount,
                         fallbackAccount: account,
                         accountById: store.accountById,
+                        receiptUsage: receipt?.account?.usage,
                         keyQuota: reply.key_quota
                     )
                     return
@@ -606,7 +625,7 @@ public struct UsageCellView: View {
                 accountById: store.accountById,
                 summary: summary
             )
-        } else if let returnedUsage = receipt?.account?.usage, returnedUsage.native_read == true {
+        } else if let returnedUsage = receipt?.account?.usage {
             nativeUsage.acceptSummary(
                 account: effectiveAccount,
                 fallbackAccount: account,
@@ -621,22 +640,21 @@ public struct UsageCellView: View {
     }
 
     private func queryUsage() async {
-        guard store.state.online, actionBusy.isEmpty else { return }
-        actionBusy = "usage"
-        defer { actionBusy = "" }
-        do {
-            try await Self.runManualQueryUsage(account: account, store: store, nativeUsage: nativeUsage)
-        } catch {
-            store.report(error)
-        }
+        await runUsageOperation(action: "usage", payload: Self.usagePayload("query_usage"))
     }
 
-    private func runUsageOperation(action: String, busyKey: String? = nil, payload: [String: JSONValue] = [:]) async {
+    private func runUsageOperation(action: String, busyKey: String? = nil, payload: [String: JSONValue]) async {
         guard store.state.online, actionBusy.isEmpty else { return }
         actionBusy = busyKey ?? action
         defer { actionBusy = "" }
         do {
-            _ = try await store.operations.accountOperation(account: account, action: action, payload: payload)
+            try await Self.runManualQueryUsage(
+                account: account,
+                action: action,
+                payload: payload,
+                store: store,
+                nativeUsage: nativeUsage
+            )
         } catch {
             store.report(error)
         }

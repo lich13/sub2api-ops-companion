@@ -22,7 +22,7 @@ public enum QuickAccountStatusHelper {
 
     /// Brief API Key balance under the account name: balance, 未知／不可查询 or 异常, with source and update time on hover.
     @MainActor
-    public static func balanceBrief(_ usage: UsageSummary?) -> BalanceBrief {
+    public static func balanceBrief(_ usage: UsageSummary?, now: Date = Date()) -> BalanceBrief {
         let quota = usage?.key_quota
         var help: [String] = []
         if let source = KeyQuotaView.sourceLabel(quota?.source) {
@@ -43,7 +43,7 @@ public enum QuickAccountStatusHelper {
             let headline = KeyQuotaView.headline(quota, busy: false)
             text = failed ? "\(headline) · 异常" : headline
         } else if let balance = usage?.balances?.first {
-            text = UsageCellView.balanceLabel(balance)
+            text = UsageCellView.balanceLabel(balance, now: now)
         } else if quota?.state == "unsupported" {
             text = "不可查询"
         } else if failed {
@@ -71,6 +71,7 @@ public struct QuickAccountRowView: View {
     public let onOpenError: (Int) -> Void
     public let usage: UsageSummary?
 
+    @Environment(\.currentMinute) private var currentMinute
     @State private var errorHovered: Bool = false
 
     public init(
@@ -136,7 +137,7 @@ public struct QuickAccountRowView: View {
                                 .lineLimit(1)
                         }
                     } else if account.type == "apikey" {
-                        let brief = QuickAccountStatusHelper.balanceBrief(usage)
+                        let brief = QuickAccountStatusHelper.balanceBrief(usage, now: currentMinute ?? Date())
                         Text(brief.text)
                             .font(DS.fontResetTime)
                             .monospacedDigit()

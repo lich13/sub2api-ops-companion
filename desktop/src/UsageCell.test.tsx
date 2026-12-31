@@ -1,9 +1,15 @@
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 vi.mock("./bridge", () => ({ api: vi.fn() }));
 import { api } from "./bridge";
 import { renderToStaticMarkup } from "react-dom/server";
-import UsageCell, { usageColor } from "./UsageCell";
-import type { Account, UsageSummary } from "./types";
+import UsageCell, {
+  hasReset,
+  readingAge,
+  snapshotCaughtUp,
+  usageColor,
+  windowTitle,
+} from "./UsageCell";
+import type { Account, UsageSummary, UsageWindow } from "./types";
 
 const makeAccount = (overrides: Partial<Account> = {}): Account => ({
   id: 1,
@@ -28,7 +34,11 @@ const makeAccount = (overrides: Partial<Account> = {}): Account => ({
   ...overrides,
 });
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers({ now: new Date("2026-09-24T05:00:00Z") });
+});
+afterEach(() => vi.useRealTimers());
 describe("Sub2API usage cell", () => {
   it("uses 75 and 90 percent boundaries", () => {
     expect([74.9, 75, 89.9, 90, 100].map(usageColor)).toEqual([
@@ -87,12 +97,86 @@ describe("Sub2API usage cell", () => {
       "77.58",
       "09-26 00:05:02",
       "10-23 02:52:00",
-      "历史",
+      "99%",
+      "5 小时前",
       "次数",
     ])
       expect(html).toContain(text);
     for (const text of ["2026-", "点数", "可邀请", "邀请用户", "探测"])
       expect(html).not.toContain(text);
+  });
+  it("drops the percentage of a window past its reset time and says how old a stale reading is", () => {
+    const now = Date.now();
+    const w = (overrides: Partial<UsageWindow> = {}): UsageWindow => ({
+      key: "codex_5h",
+      label: "5h",
+      used_percent: 99,
+      reset_at: "2026-09-24T04:00:00Z",
+      observed_at: "2026-09-24T02:00:00Z",
+      status: "stale",
+      source: "passive",
+      ...overrides,
+    });
+    expect(hasReset(w({ reset_at: "2026-09-24T05:00:00Z" }), now)).toBe(true);
+    expect(hasReset(w({ reset_at: "2026-09-24T05:00:01Z" }), now)).toBe(false);
+    expect(hasReset(w({ reset_at: null }), now)).toBe(false);
+    expect(windowTitle(w(), now)).toBe(
+      "已重置 · 采集 09-24 10:00:00 · 原用量 99% · 重置 09-24 12:00:00",
+    );
+    expect(windowTitle(w({ reset_at: null }), now)).toBe(
+      "3 小时前 · 采集 09-24 10:00:00",
+    );
+    const cell = (window: UsageWindow) =>
+      renderToStaticMarkup(
+        <UsageCell
+          account={makeAccount({
+            usage: {
+              branch: "openai_oauth",
+              today: null,
+              actions: [],
+              reset_credits: null,
+              windows: [window],
+            },
+          })}
+          online
+          refresh={async () => {}}
+          report={() => {}}
+        />,
+      );
+    const over = cell(w());
+    expect(over).toContain('<span class="usage-percent ">已重置</span>');
+    expect(over).not.toContain("usage-state");
+    expect(over).not.toContain("aria-valuenow");
+    expect(over).not.toContain("<i");
+    expect(cell(w({ status: "error" }))).toContain(
+      '<span class="usage-state">异常</span>',
+    );
+  });
+  it.each([
+    [null, "历史"],
+    ["2026-09-24T05:00:30Z", "1 分钟前"],
+    ["2026-09-24T04:00:01Z", "59 分钟前"],
+    ["2026-09-24T04:00:00Z", "1 小时前"],
+    ["2026-09-23T05:00:01Z", "23 小时前"],
+    ["2026-09-23T05:00:00Z", "1 天前"],
+    ["2026-09-20T17:00:00Z", "3 天前"],
+  ])("gives the age of a reading from %s as %s", (at, label) => {
+    expect(readingAge(at, Date.now())).toBe(label);
+  });
+  it("compares the reset-credit count of a receipt as well as its windows", () => {
+    const credits = (observed_at: string): UsageSummary => ({
+      branch: "openai_oauth",
+      windows: [],
+      today: null,
+      actions: [],
+      reset_credits: { available: 1, expires_at: [], observed_at },
+    });
+    const receipt = credits("2026-09-24T04:00:00Z");
+    expect(snapshotCaughtUp(undefined, receipt)).toBe(false);
+    expect(snapshotCaughtUp(credits("2026-09-24T03:00:00Z"), receipt)).toBe(
+      false,
+    );
+    expect(snapshotCaughtUp(receipt, receipt)).toBe(true);
   });
   it("does not invent a percentage or OAuth actions for a Key without quota", () => {
     const account = makeAccount({
