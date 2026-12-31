@@ -39,6 +39,11 @@ pub(crate) type UsageFlight = (
 fn uncertain(message: &str, code: &str) -> Error {
     Error::new(502, json!({"message":message,"code":code}))
 }
+/// Reading quota changes nothing, so a failure only needs its reason.
+fn query_failed(result: &Value) -> Error {
+    let code = string(&result["error_code"]);
+    uncertain(crate::quota::query_error(code), code)
+}
 
 impl Runtime {
     async fn manual_account_write(&self, id: i64, recover: bool, key: &str) -> String {
@@ -368,7 +373,7 @@ impl Runtime {
             };
             let (current, usage) = self.account_usage_from_row(row, key, true, true).await?;
             if matches!(string(&usage["status"]), "error" | "authorization_required") {
-                return Err(Error::new(502, "上游用量读取未成功，请检查授权后重试"));
+                return Err(Error::new(502, usage["message"].clone()));
             }
             return Ok(UsageResult::new(current, "用量查询完成", Some(usage)));
         }
@@ -376,10 +381,7 @@ impl Runtime {
             if let Some(at) = requested {
                 if let Some(result) = self.monitor.queries.join_existing(id, at).await {
                     if result["success"] != true {
-                        return Err(uncertain(
-                            "额度查询失败，未重复请求",
-                            string(&result["error_code"]),
-                        ));
+                        return Err(query_failed(&result));
                     }
                     self.invalidate_snapshot();
                     let current = self.actions.account(id, None).await?;
@@ -458,6 +460,9 @@ impl Runtime {
         };
         self.invalidate();
         let result = result?;
+        if result["success"] != true && action == "query_usage" {
+            return Err(query_failed(&result));
+        }
         if result["success"] != true {
             return Err(uncertain(
                 "操作未确认，未自动重放；请先查询确认实际结果",

@@ -488,8 +488,7 @@ impl Runtime {
                 }
             };
             let meta = &state["scheduler"][id.to_string()];
-            let result =
-                queries::latest_completed_result(&state["oauth_results"][id.to_string()], meta);
+            let result = queries::displayed_result(&state["oauth_results"][id.to_string()], meta);
             let mut account = queries::account_dto_with_versions(row, now, Some(versions));
             account["usage"] = usage::project(row, now, &result);
             account["auto_reset_credit"] = crate::credit::rules::project(

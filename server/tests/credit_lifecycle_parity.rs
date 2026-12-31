@@ -364,8 +364,8 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         state.state_snapshot(),
     );
 
-    if method == Method::GET && path.ends_with("/usage") {
-        let Some(id) = path_id(&path, "/api/v1/admin/accounts/", "/usage") else {
+    if method == Method::GET && path.ends_with("/quota") {
+        let Some(id) = test_harness::quota_path_id(&path) else {
             return json_response(404, json!({"code": 1}));
         };
         let usage_scenario = state.usages.lock().unwrap().get(&id).cloned();
@@ -417,12 +417,22 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
             }
             state.maybe_fail_account_read(&path).await;
             state.maybe_trip_state_lock(&method, &path);
-            return json_response(scenario.status, scenario.body);
+            let mut body = scenario.body;
+            if ["five_hour", "seven_day"]
+                .iter()
+                .any(|key| body["data"][*key].is_object())
+            {
+                body["data"] = test_harness::openai_quota(&body["data"]);
+            }
+            return json_response(scenario.status, body);
         }
         let at = state.now();
         state.maybe_fail_account_read(&path).await;
         state.maybe_trip_state_lock(&method, &path);
-        return json_response(200, json!({"code": 0, "data": usage_data(at, 20.0)}));
+        return json_response(
+            200,
+            json!({"code": 0, "data": test_harness::openai_quota(&usage_data(at, 20.0))}),
+        );
     }
 
     if method == Method::POST && path.ends_with("/schedulable") {
@@ -1394,7 +1404,7 @@ async fn fixed_five_minute_admission_boundary_uses_current_time() {
         admitted["consume_deadline_at"],
         datetime(trigger + Duration::seconds(300))
     );
-    assert_eq!(harness.mock.count(Method::GET, &format!("/{id}/usage")), 1);
+    assert_eq!(harness.mock.count(Method::GET, &format!("/{id}/quota")), 1);
     assert_eq!(
         harness
             .mock
@@ -1675,7 +1685,7 @@ async fn current_cards_authorize_a_new_episode_without_a_matching_old_observatio
         run_automatic(&h, &reload_account(&h, id).await, now).await;
         assert_eq!(h.mock.count(Method::POST, "/reset-quota"), 1);
         assert_eq!(h.mock.count(Method::POST, "/test"), 1);
-        assert_eq!(h.mock.count(Method::GET, "/usage"), 1);
+        assert_eq!(h.mock.count(Method::GET, "/quota"), 1);
     }
 }
 
@@ -1701,7 +1711,7 @@ async fn card_observed_at_the_weekly_window_start_can_be_consumed_without_refres
     harness.mock.set_sse(id, successful_sse());
     run_automatic(&harness, &row, now).await;
     assert_eq!(harness.controller.state(id).unwrap()["stage"], "recovered");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 1);
 }
@@ -2309,7 +2319,7 @@ async fn zero_expired_or_unconfirmed_cards_remain_silent_across_rounds() {
                 json!(exhausted_attempts)
             );
         }
-        assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+        assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
         assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
         assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
         assert_eq!(harness.mock.count(Method::POST, "/schedulable"), 0);
@@ -2458,7 +2468,7 @@ async fn unissued_episode_requires_manual_reopen_recovery_and_newer_depletion_af
     assert_eq!(next["stage"], "waiting");
     assert_eq!(next["policy_version"], 1);
     assert!(next["attempt_at"].is_null());
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/schedulable"), 0);
@@ -2651,7 +2661,7 @@ async fn automatic_pause_is_read_back_owned_before_receipt_and_recovery_is_once_
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/recover-state"), 1);
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
     assert_eq!(reload_account(&harness, id).await["schedulable"], true);
 
     let calls = harness.mock.calls.lock().unwrap().clone();
@@ -4405,7 +4415,7 @@ async fn bark_delivery_has_an_atomic_reservation_five_attempt_limit_and_no_busin
     harness.controller.deliver_results(&bark).await.unwrap();
     assert_eq!(harness.mock.count(Method::POST, "/push"), 6);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
 
     let disabled_id = integer(&harness.seed_account(true, false).await["id"]).unwrap();
@@ -4433,7 +4443,7 @@ async fn bark_delivery_has_an_atomic_reservation_five_attempt_limit_and_no_busin
     assert!(suppressed["next_at"].is_null());
     assert_eq!(harness.mock.count(Method::POST, "/push"), 6);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
 }
 
@@ -4653,7 +4663,7 @@ async fn coordinator_quota_results_do_not_persist_unused_card_observations() {
         harness
             .mock
             .set_usage_credential_change(id, change_credentials);
-        let before = harness.mock.count(Method::GET, "/usage");
+        let before = harness.mock.count(Method::GET, "/quota");
         let result = harness
             .controller
             .queries
@@ -4670,7 +4680,7 @@ async fn coordinator_quota_results_do_not_persist_unused_card_observations() {
             )
             .await;
         assert_eq!(result["success"], true, "{name}: {result}");
-        assert_eq!(harness.mock.count(Method::GET, "/usage"), before + 1);
+        assert_eq!(harness.mock.count(Method::GET, "/quota"), before + 1);
         let state = harness.controller.store.shared_snapshot().unwrap();
         let observation = &state["scheduler"][id.to_string()]["reset_credit_observation"];
         assert!(observation.is_null(), "{name}");
@@ -4705,7 +4715,7 @@ async fn coordinator_quota_results_do_not_persist_unused_card_observations() {
         usage_response(now, 100.0, 100.0, Some(card), now, true),
     );
     harness.mock.set_usage_writeback(id, false);
-    harness.mock.trip_lock_after(Method::GET, "/usage");
+    harness.mock.trip_lock_after(Method::GET, "/quota");
     let failed = harness
         .controller
         .queries
@@ -4782,7 +4792,7 @@ async fn usage_refresh_http_429_is_status_only_and_cannot_create_an_observation(
         .await;
     assert_eq!(result["success"], false);
     assert_eq!(result["error_code"], "http_429");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert_eq!(
         harness.mock.count(Method::POST, "/reset-quota"),
         before_reset
@@ -4871,7 +4881,8 @@ async fn usage_auth_failure_is_scoped_to_credentials_and_never_schedules_card_re
         id,
         401,
         json!({
-            "code":"fixture-auth-secret",
+            "code":401,
+            "reason":"fixture-auth-secret",
             "message":"fixture-access-token",
             "card_id":"fixture-card-id"
         }),
@@ -4892,7 +4903,7 @@ async fn usage_auth_failure_is_scoped_to_credentials_and_never_schedules_card_re
         )
         .await;
     assert_eq!(result["error_code"], "http_401");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     let state = harness.controller.store.shared_snapshot().unwrap();
     let query = &state["scheduler"][id.to_string()]["quota_query"];
     assert_eq!(
@@ -4907,7 +4918,7 @@ async fn usage_auth_failure_is_scoped_to_credentials_and_never_schedules_card_re
 
     harness.set_config(recovery_config(id, "connection"));
     run_automatic(&harness, &row, now + Duration::seconds(30)).await;
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/schedulable"), 0);
@@ -4920,7 +4931,7 @@ async fn usage_auth_failure_is_scoped_to_credentials_and_never_schedules_card_re
         .unwrap();
     let changed = reload_account(&harness, id).await;
     run_automatic(&harness, &changed, now + Duration::seconds(60)).await;
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/schedulable"), 0);
@@ -4988,7 +4999,7 @@ async fn confirmed_card_use_tests_immediately_despite_cache_warning_and_stops_on
             expected_reset
         );
         assert_eq!(harness.mock.count(Method::POST, "/test"), expected_test);
-        assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+        assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
         if malformed_quota {
             assert_eq!(task["stage"], "finished", "{name}");
             assert_eq!(task["result_reason"], "incomplete_quota", "{name}");
@@ -5004,7 +5015,7 @@ async fn confirmed_card_use_tests_immediately_despite_cache_warning_and_stops_on
             expected_reset
         );
         assert_eq!(harness.mock.count(Method::POST, "/test"), expected_test);
-        assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+        assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
         harness.set_now(now);
     }
 }
@@ -5044,7 +5055,7 @@ async fn explicit_loopback_card_observation_authorizes_one_real_reset_and_immedi
         snapshot_row["extra"]["codex_reset_credit_snapshot"]["available_count"],
         2
     );
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
 
     let live = reload_account(&harness, id).await;
     harness.set_config(recovery_config(id, "connection"));
@@ -5069,7 +5080,7 @@ async fn explicit_loopback_card_observation_authorizes_one_real_reset_and_immedi
         .unwrap()
         .len();
     assert_eq!(automatic_attempts, 1);
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 1);
     assert_eq!(harness.mock.count(Method::POST, "/test"), 1);
 }
@@ -5154,12 +5165,12 @@ async fn waiting_episode_rechecks_current_cards_without_requiring_old_observatio
                 "{change}"
             );
             assert_eq!(harness.mock.count(Method::POST, "/test"), 1, "{change}");
-            assert_eq!(harness.mock.count(Method::GET, "/usage"), 0, "{change}");
+            assert_eq!(harness.mock.count(Method::GET, "/quota"), 0, "{change}");
             continue;
         }
         assert_ne!(terminal["stage"], "recovered", "{change}");
         assert_ne!(terminal["consumed"], true, "{change}");
-        assert_eq!(harness.mock.count(Method::GET, "/usage"), 0, "{change}");
+        assert_eq!(harness.mock.count(Method::GET, "/quota"), 0, "{change}");
         assert_eq!(
             harness.mock.count(Method::POST, "/reset-quota"),
             0,
@@ -5189,14 +5200,14 @@ async fn automatic_usage_cooldown_and_six_per_day_budget_survive_restart() {
         .query(id, ADMIN_KEY, query(now))
         .await;
     assert_eq!(first["success"], true);
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     let cooldown = harness
         .controller
         .queries
         .query(id, ADMIN_KEY, query(now + Duration::seconds(3_599)))
         .await;
     assert_eq!(cooldown["error_code"], "query_cooldown");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     for hour in 1..6 {
         let at = now + Duration::hours(hour);
         harness.set_now(at);
@@ -5207,7 +5218,7 @@ async fn automatic_usage_cooldown_and_six_per_day_budget_survive_restart() {
             .await;
         assert_eq!(result["success"], true, "hour {hour}: {result}");
     }
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 6);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 6);
     let saved = harness.controller.store.shared_snapshot().unwrap();
     assert_eq!(
         saved["scheduler"][id.to_string()]["quota_query"]["automatic_attempts"]
@@ -5236,7 +5247,7 @@ async fn automatic_usage_cooldown_and_six_per_day_budget_survive_restart() {
     harness.set_now(expires);
     let allowed = restarted.queries.query(id, ADMIN_KEY, query(expires)).await;
     assert_eq!(allowed["success"], true, "{allowed}");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 7);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 7);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
 }
 
@@ -5479,7 +5490,7 @@ async fn unchanged_cards_remain_usable_after_token_refresh_new_limit_and_reset_r
         assert_eq!(task["consumed"], true);
         run_automatic(&h, &reload_account(&h, id).await, now).await;
         assert_eq!(h.mock.count(Method::POST, "/reset-quota"), 1);
-        assert_eq!(h.mock.count(Method::GET, "/usage"), 0);
+        assert_eq!(h.mock.count(Method::GET, "/quota"), 0);
         assert_eq!(h.mock.count(Method::POST, "/test"), 1);
     }
 }

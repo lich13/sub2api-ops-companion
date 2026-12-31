@@ -1320,7 +1320,7 @@ async fn oauth_failures_persist_one_three_six_twelve_hour_backoff_and_skip_dispa
     }
     assert_eq!(mock.call_count(), 5);
     assert!(mock.calls.lock().unwrap().iter().all(|(method, path)| {
-        method == "GET" && path.contains("/api/v1/admin/accounts/940041/usage")
+        method == "GET" && path == "/api/v1/admin/openai/accounts/940041/quota"
     }));
     coordinator.drain(1).await;
     database.close().await;

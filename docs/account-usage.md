@@ -1,12 +1,12 @@
 # 账号用量
 
-Sub2Ops 对齐 Sub2API 0.2.11 的账号用量展示。`/snapshot` 保留今日统计、配置额度及被动快照；`GET /api/desktop/v1/accounts/{id}/usage` 仅返回统一的 `UsageSummary`，不转发完整账号或凭据。账号页前台刷新时读取原生数据并复用上游缓存，查询按钮和“刷新全部用量”可主动刷新。
+Sub2Ops 对齐 Sub2API 0.2.11 起的账号用量展示。`/snapshot` 保留今日统计、配置额度及被动快照；`GET /api/desktop/v1/accounts/{id}/usage` 仅返回统一的 `UsageSummary`，不转发完整账号或凭据。账号页前台刷新时读取原生数据并复用上游缓存，查询按钮和“刷新全部用量”可主动刷新。
 
 | 类别 | 来源 |
 |---|---|
 | 普通 Key、upstream、Bedrock | 今日请求、含缓存 Token、A/U 费用及配置的日、周、总额度 |
 | Anthropic OAuth / Setup Token | 被动 5h、7d、Fable 快照；OAuth 主动查询同时读取原生返回的 Sonnet 窗口 |
-| OpenAI / Grok | 原有订阅额度、账单及统计窗口；Key 使用今日统计和配置额度 |
+| OpenAI / Grok | 原有订阅额度、账单及统计窗口；OpenAI OAuth 主动查询使用只读额度接口（见 [OAuth 监控机制](oauth-monitoring.md)）；Key 使用今日统计和配置额度 |
 | Gemini | 原生返回的共享、Pro、Flash 日与分钟配额，标明估算 |
 | Antigravity | 原生模型配额、重置时间及 AI Credits |
 | Kimi / Zhipu / MiniMax | coding 模式的 5h、周、月套餐窗口 |
@@ -15,7 +15,11 @@ Sub2Ops 对齐 Sub2API 0.2.11 的账号用量展示。`/snapshot` 保留今日�
 
 今日统计按原站 UTC+8 日界计算，Token 包括输入、输出及缓存；A 为 `coalesce(account_stats_cost,total_cost) × account_rate_multiplier`，U 为 `actual_cost`。统计仍属于实际调用账号，原生用量请求保留账号 ID，由原站解析父子账号关系。API Key 余额额外使用下述直连查询。
 
-窗口记录来源、采集时间、重置时间及状态。失败时保留已有数据并标异常；无数据、采集时间缺失、过期和授权失效分别展示，不生成虚假的零用量。余额也保留采集时间和状态。原生接口未提供窗口时，有今日统计的账号仍正常显示统计。
+窗口记录来源、采集时间、重置时间及状态。失败时保留上次成功的数据并标异常；无数据、采集时间缺失、过期和授权失效分别展示，不生成虚假的零用量。余额也保留采集时间和状态。原生接口未提供窗口时，有今日统计的账号仍正常显示统计。
+
+“刷新全部用量”包含 OpenAI、Grok、Anthropic、Gemini、Antigravity 的 OAuth 账号，以及全部 API Key 与 Setup Token 账号。每项结果为 `success`、`partial`（部分窗口失败，或沿用上次的数字）、`failed` 或 `unsupported`（没有可识别的额度接口），附 `error` 与该账号的 `usage`；API Key 按下述站点次数限制查询，名额不足时沿用上次结果。
+
+客户端收到查询回执后立即显示其中的用量，快照追上后再改用快照。重置时间已过而没有新数据的窗口显示“已重置”与空进度条，悬停可看原用量；旧数据显示“N 分钟前／小时前／天前”。
 
 用量记录费用浮层完全使用该条记录字段，无额外接口请求。Token 单价按对应费用除以 Token 数计算，图片 Token 与文本 Token 分开，图片及按次计费使用记录计费模式。费用保留 8 位，每百万 Token 单价保留 4 位；缺失值显示破折号，零 Token 不计算单价。
 

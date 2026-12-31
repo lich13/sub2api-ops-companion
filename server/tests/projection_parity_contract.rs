@@ -208,6 +208,12 @@ async fn projection_http_mock(
         data["points"] = 99.into();
         data["referral"] = "private-invite".into();
         (200, json!({"code":0,"data":data}))
+    } else if test_harness::quota_path_id(&path).is_some() {
+        let mut data = test_harness::openai_quota(&projection_quota_data());
+        data["credentials"] = json!({"api_key":"secret-marker"});
+        data["points"] = 99.into();
+        data["referral"] = "private-invite".into();
+        (200, json!({"code":0,"data":data}))
     } else if path.ends_with("/quota") && path.contains("/grok/accounts/") {
         (
             200,
@@ -1479,7 +1485,7 @@ async fn desktop_usage_actions_match_paths_methods_privacy_and_reset_warning() {
         vec![
             (
                 "GET".to_owned(),
-                format!("/api/v1/admin/accounts/{OPENAI_ID}/usage?source=active&force=true"),
+                format!("/api/v1/admin/openai/accounts/{OPENAI_ID}/quota"),
                 "fixture-capture-key".to_owned()
             ),
             (
@@ -1580,8 +1586,7 @@ async fn desktop_usage_queries_coalesce_and_monitor_lease_is_per_account() {
         false,
     )
     .await;
-    let usage_path = format!("/api/v1/admin/accounts/{OPENAI_ID}/usage");
-    let usage_path_and_query = format!("{usage_path}?source=active&force=true");
+    let usage_path = format!("/api/v1/admin/openai/accounts/{OPENAI_ID}/quota");
     *fixture
         .http
         .block_path
@@ -1611,14 +1616,14 @@ async fn desktop_usage_queries_coalesce_and_monitor_lease_is_per_account() {
             .await
     });
     tokio::time::sleep(StdDuration::from_millis(100)).await;
-    assert_eq!(calls_or_now(&fixture.http, &usage_path_and_query), 1);
+    assert_eq!(calls_or_now(&fixture.http, &usage_path), 1);
     fixture.http.release.add_permits(1);
     let first = first.await.expect("join the owner query").unwrap();
     let second = second.await.expect("join the coalesced query").unwrap();
     assert_eq!(first, second);
     assert!(first["account"]["credentials"].is_null());
     assert!(!first.to_string().contains("fixture-openai-access-token"));
-    assert_eq!(calls_or_now(&fixture.http, &usage_path_and_query), 1);
+    assert_eq!(calls_or_now(&fixture.http, &usage_path), 1);
 
     let row = fixture
         .runtime
@@ -2426,8 +2431,19 @@ async fn native_account_usage_http_contract_is_private_isolated_and_keeps_child_
         .any(|v| v["account_id"] == 969_802 && v["status"] == "partial"));
     assert_eq!(batch["total"], items.len());
     assert_eq!(batch["completed"], items.len());
-    for excluded in [969_801, 969_803, 969_804, 969_805, 969_806, 969_807] {
-        assert!(items.iter().all(|v| v["account_id"] != excluded));
+    assert!(items.iter().all(|v| v["account_id"] != 969_803));
+    // Keys and setup tokens are part of the batch and tell what became of them.
+    for (id, status) in [
+        (969_801, "failed"),
+        (969_804, "partial"),
+        (969_805, "partial"),
+        (969_806, "partial"),
+        (969_807, "success"),
+    ] {
+        let item = items.iter().find(|v| v["account_id"] == id).unwrap();
+        assert_eq!(item["status"], status, "{item}");
+        assert!(item["usage"]["windows"].is_array());
+        assert_eq!(item["error"].is_string(), status != "success", "{item}");
     }
     task.abort();
     fixture.close().await;

@@ -153,23 +153,7 @@ pub fn quota_result(
         data
     };
     let windows = &payload["rate_limit"];
-    let mut normal = json!({});
-    for value in [&windows["primary_window"], &windows["secondary_window"]] {
-        if !value.is_object() {
-            continue;
-        }
-        let duration = &value["limit_window_seconds"];
-        let key = if quota::number(duration) == Some(18000.0) {
-            Some("five_hour")
-        } else if duration.is_number() && duration.as_f64().is_some_and(|v| v > 18000.0) {
-            Some("seven_day")
-        } else {
-            None
-        };
-        if let Some(key) = key {
-            normal[key] = json!({"utilization":value["used_percent"],"resets_at":value["reset_at"],"remaining_seconds":value["reset_after_seconds"],"window_minutes":duration.as_f64().unwrap_or(0.0)/60.0});
-        }
-    }
+    let mut normal = quota::usage_from_rate_limit(windows);
     if !truthy(windows) {
         for key in ["five_hour", "seven_day"] {
             if payload[key].is_object() {

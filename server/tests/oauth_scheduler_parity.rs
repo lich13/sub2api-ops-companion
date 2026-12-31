@@ -1,8 +1,8 @@
 #[path = "common/harness.rs"]
 mod test_harness;
 use test_harness::{
-    account_path_id as account_id, json_status as json_response, method_name, runtime_settings,
-    spawn_loopback, write_loopback_config, Gate,
+    account_path_id as account_id, json_status as json_response, method_name, openai_quota,
+    quota_path_id, runtime_settings, spawn_loopback, write_loopback_config, Gate,
 };
 
 use axum::{
@@ -146,6 +146,8 @@ struct MockUpstream {
     usage_data: Arc<StdMutex<Option<Value>>>,
     usage_raw: Arc<StdMutex<Option<Vec<u8>>>>,
     usage_gate: Arc<StdMutex<Option<Gate>>>,
+    usage_error: Arc<StdMutex<Value>>,
+    usage_writeback: Arc<StdMutex<bool>>,
     test_sse: Arc<StdMutex<String>>,
     test_gate: Arc<StdMutex<Option<Gate>>>,
     mark_unschedulable_on_test: Arc<StdMutex<Option<i64>>>,
@@ -171,6 +173,10 @@ impl MockUpstream {
             usage_data: Arc::new(StdMutex::new(None)),
             usage_raw: Arc::new(StdMutex::new(None)),
             usage_gate: Arc::new(StdMutex::new(None)),
+            usage_error: Arc::new(StdMutex::new(
+                json!({"code":1,"message":"fixture usage failure"}),
+            )),
+            usage_writeback: Arc::new(StdMutex::new(false)),
             test_sse: Arc::new(StdMutex::new(
                 "data: {\"type\":\"test_start\",\"model\":\"gpt-5.6-luna\"}\n\ndata: {\"type\":\"test_complete\",\"success\":true}\n\n".into(),
             )),
@@ -276,6 +282,32 @@ fn default_usage(at: DateTime<Utc>) -> Value {
     })
 }
 
+/// Real traffic saves a snapshot on the account a moment after a query began,
+/// so the passive copy is newer than the result it came with.
+async fn write_back_snapshot(state: &MockUpstream, id: i64, data: &Value) {
+    if !*state.usage_writeback.lock().unwrap() {
+        return;
+    }
+    let at = {
+        let mut clock = state.clock.lock().unwrap();
+        *clock += Duration::seconds(1);
+        *clock
+    };
+    let mut extra = json!({"codex_usage_updated_at":datetime(at)});
+    for (source, key) in [("five_hour", "codex_5h"), ("seven_day", "codex_7d")] {
+        extra[format!("{key}_used_percent")] = data[source]["utilization"].clone();
+        extra[format!("{key}_reset_at")] = data[source]["resets_at"].clone();
+        extra[format!("{key}_window_minutes")] = data[source]["window_minutes"].clone();
+    }
+    sqlx::query("UPDATE accounts SET extra=extra||$1,updated_at=$2 WHERE id=$3")
+        .bind(SqlJson(extra))
+        .bind(at)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .expect("save the snapshot only on the synthetic account");
+}
+
 async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let method = parts.method;
@@ -302,7 +334,7 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         body: payload.clone(),
     });
 
-    if method == Method::GET && path.ends_with("/usage") {
+    if method == Method::GET && path.ends_with("/quota") {
         let readonly_directory = { state.readonly_after_usage.lock().unwrap().take() };
         if let Some(directory) = readonly_directory {
             #[cfg(unix)]
@@ -321,17 +353,20 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
             gate.entered.notify_one();
             gate.release.notified().await;
         }
-        if let Some((status, data)) = account_id(&path, "/usage")
+        if let Some((status, data)) = quota_path_id(&path)
             .and_then(|id| state.usage_by_account.lock().unwrap().get(&id).cloned())
         {
+            if let Some(id) = quota_path_id(&path).filter(|_| status == 200) {
+                write_back_snapshot(&state, id, &data).await;
+            }
             return json_response(
                 status,
-                json!({"code":if status==200 {0} else {1},"data":data}),
+                json!({"code":if status==200 {0} else {1},"data":openai_quota(&data)}),
             );
         }
         let status = *state.usage_status.lock().unwrap();
         if status != 200 {
-            return json_response(status, json!({"code":1,"message":"fixture usage failure"}));
+            return json_response(status, state.usage_error.lock().unwrap().clone());
         }
         if let Some(body) = state.usage_raw.lock().unwrap().clone() {
             return Response::builder()
@@ -340,6 +375,20 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
                 .body(Body::from(body))
                 .expect("fixture raw usage response");
         }
+        let data = state
+            .usage_data
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| default_usage(*state.clock.lock().unwrap()));
+        if let Some(id) = quota_path_id(&path) {
+            write_back_snapshot(&state, id, &data).await;
+        }
+        return json_response(200, json!({"code":0,"data":openai_quota(&data)}));
+    }
+
+    // Spark shadow accounts keep the endpoint that reports their own windows.
+    if method == Method::GET && account_id(&path, "/usage").is_some() {
         let data = state
             .usage_data
             .lock()
@@ -881,7 +930,7 @@ async fn active_usage_endpoint_budget_cooldown_manual_priority_and_free_plan_mat
     assert_eq!(call.method, "GET");
     assert_eq!(
         call.path,
-        format!("/api/v1/admin/accounts/{id}/usage?source=active&force=true")
+        format!("/api/v1/admin/openai/accounts/{id}/quota")
     );
     assert_eq!(call.api_key.as_deref(), Some(ADMIN_KEY));
     assert!(call.authorization.is_none());
@@ -898,7 +947,7 @@ async fn active_usage_endpoint_budget_cooldown_manual_priority_and_free_plan_mat
         )
         .await;
     assert_eq!(blocked["error_code"], "query_cooldown");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
 
     harness.set_now(start + Duration::minutes(10));
     let manual = harness
@@ -982,7 +1031,7 @@ async fn active_usage_endpoint_budget_cooldown_manual_priority_and_free_plan_mat
             .len(),
         1
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 4);
+    assert_eq!(harness.mock.count("GET", "/quota"), 4);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -1020,7 +1069,7 @@ async fn rolling_automatic_budget_and_backoff_survive_state_reopen() {
         blocked["next_query_at"],
         datetime(start + Duration::hours(24))
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 6);
+    assert_eq!(harness.mock.count("GET", "/quota"), 6);
     let automatic_attempts = harness.runtime.monitor.shared_state().unwrap()["scheduler"]
         [id.to_string()]["quota_query"]["automatic_attempts"]
         .clone();
@@ -1044,7 +1093,7 @@ async fn rolling_automatic_budget_and_backoff_survive_state_reopen() {
             .await["error_code"],
         "query_budget"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 7);
+    assert_eq!(harness.mock.count("GET", "/quota"), 7);
     harness.set_now(start + Duration::hours(24));
     assert_eq!(
         reopened
@@ -1056,7 +1105,7 @@ async fn rolling_automatic_budget_and_backoff_survive_state_reopen() {
             .await["success"],
         true
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 8);
+    assert_eq!(harness.mock.count("GET", "/quota"), 8);
     assert_eq!(
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][id.to_string()]["quota_query"]
             ["automatic_attempts"],
@@ -1115,7 +1164,7 @@ async fn rolling_automatic_budget_and_backoff_survive_state_reopen() {
             failure_coordinator = harness.after_restart_coordinator();
         }
     }
-    assert_eq!(harness.mock.count("GET", "/usage"), 13);
+    assert_eq!(harness.mock.count("GET", "/quota"), 13);
     harness.close().await;
 }
 
@@ -1179,7 +1228,7 @@ async fn future_full_quota_keeps_existing_backoff_until_an_available_response() 
         .await;
     assert_eq!(blocked["error_code"], "query_backoff");
     assert_eq!(blocked["next_query_at"], datetime(retry_at));
-    assert_eq!(harness.mock.count("GET", "/usage"), 4);
+    assert_eq!(harness.mock.count("GET", "/quota"), 4);
 
     harness.set_now(retry_at);
     harness.mock.set_usage(200, None);
@@ -1198,7 +1247,7 @@ async fn future_full_quota_keeps_existing_backoff_until_an_available_response() 
         ["quota_query"];
     assert_eq!(cleared["failure_count"], 0);
     assert_eq!(cleared["retry_at"], "");
-    assert_eq!(harness.mock.count("GET", "/usage"), 5);
+    assert_eq!(harness.mock.count("GET", "/quota"), 5);
     harness.close().await;
 }
 
@@ -1252,7 +1301,7 @@ async fn depleted_windows_wait_for_latest_exact_reset_and_missing_data_keeps_goo
         )
         .await;
     assert_eq!(available["success"], true);
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
 
     let previous = cached_result(
         &row,
@@ -1282,7 +1331,7 @@ async fn depleted_windows_wait_for_latest_exact_reset_and_missing_data_keeps_goo
         state["scheduler"][id.to_string()]["quota_query"]["failure_count"],
         1
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     harness.close().await;
 }
 
@@ -1313,7 +1362,7 @@ async fn auth_pause_rotates_with_credentials_and_corrupt_state_fails_closed() {
             )
             .await;
         assert_eq!(paused["error_code"], "auth_paused");
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         sqlx::query("UPDATE accounts SET credentials=$1 WHERE id=$2")
             .bind(SqlJson(json!({"plan_type":"plus","access_token":"fixture-auth-token-v2","refresh_token":"fixture-refresh-token"})))
             .bind(id)
@@ -1335,7 +1384,7 @@ async fn auth_pause_rotates_with_credentials_and_corrupt_state_fails_closed() {
                 .get("auth_fingerprint")
                 .is_none()
         );
-        assert_eq!(harness.mock.count("GET", "/usage"), 2);
+        assert_eq!(harness.mock.count("GET", "/quota"), 2);
         harness.close().await;
     }
 
@@ -1401,7 +1450,7 @@ async fn auth_pause_rotates_with_credentials_and_corrupt_state_fails_closed() {
             .await["success"],
         true
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
     harness.close().await;
 
     let harness = Harness::new().await;
@@ -1427,7 +1476,7 @@ async fn auth_pause_rotates_with_credentials_and_corrupt_state_fails_closed() {
             assert!(blocked["skipped"].as_bool().unwrap_or(false));
         }
     }
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     fs::remove_file(&state_path).unwrap();
     for source in [Source::Automatic, Source::Manual] {
         let blocked = harness
@@ -1438,7 +1487,7 @@ async fn auth_pause_rotates_with_credentials_and_corrupt_state_fails_closed() {
             .await;
         assert_eq!(blocked["error_code"], "query_state_unavailable");
     }
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     harness.close().await;
 }
 
@@ -1476,7 +1525,7 @@ async fn invalid_usage_json_consumes_automatic_budget_without_replay() {
         )
         .await;
     assert_eq!(second["error_code"], "query_cooldown");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     harness.close().await;
 }
 
@@ -1503,7 +1552,7 @@ async fn reservation_write_failure_prevents_automatic_and_manual_http() {
         assert_eq!(result["skipped"], true);
     }
     fs::set_permissions(parent, fs::Permissions::from_mode(before)).unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert!(harness.runtime.monitor.shared_state().is_ok());
     harness.close().await;
 }
@@ -1558,7 +1607,7 @@ async fn reservation_precedes_http_and_failed_result_write_keeps_the_reservation
         reserved["scheduler"][id.to_string()]["quota_query"]["last_source"],
         "automatic"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
 
     let root = harness._temp.path().to_path_buf();
     *harness.mock.readonly_after_usage.lock().unwrap() = Some(root.clone());
@@ -1579,7 +1628,7 @@ async fn reservation_precedes_http_and_failed_result_write_keeps_the_reservation
     fs::set_permissions(&root, permissions).unwrap();
     assert_eq!(write_failed["error_code"], "query_state_unavailable");
     assert_eq!(write_failed["skipped"], false);
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     let reopened = harness.after_restart_coordinator();
     let blocked = reopened
         .query(
@@ -1589,7 +1638,7 @@ async fn reservation_precedes_http_and_failed_result_write_keeps_the_reservation
         )
         .await;
     assert_eq!(blocked["error_code"], "query_cooldown");
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     harness.close().await;
 }
 
@@ -1649,7 +1698,7 @@ async fn concurrent_automatic_and_manual_coordinator_queries_coalesce_once() {
     }
     barrier.wait().await;
     tokio::time::sleep(StdDuration::from_millis(25)).await;
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     *harness.mock.usage_gate.lock().unwrap() = None;
     gate.release.notify_one();
 
@@ -1664,7 +1713,7 @@ async fn concurrent_automatic_and_manual_coordinator_queries_coalesce_once() {
         .filter(|result| result["coalesced"] == true)
         .count();
     assert_eq!(coalesced_count, 7);
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][id.to_string()]["quota_query"]
             ["automatic_attempts"],
@@ -1727,7 +1776,7 @@ async fn deleted_account_cache_cleanup_preserves_inflight_queries_and_live_resul
     let joined = follower.await.unwrap();
     assert_eq!(joined["success"], true);
     assert_eq!(joined["coalesced"], true);
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     let persisted = harness.runtime.monitor.shared_state().unwrap()["oauth_results"].clone();
     assert!(persisted[id.to_string()].is_object());
     // A late completion may refill the cache; the next full inventory removes it.
@@ -1809,7 +1858,7 @@ async fn single_and_batch_runtime_queries_coalesce_and_keep_request_locks() {
     assert_eq!(single_result["account"]["id"], id);
     assert_eq!(batch_result["total"], 1);
     assert_eq!(batch_result["items"][0]["status"], "success");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     let state = harness.runtime.monitor.shared_state().unwrap();
     let quota_query = &state["scheduler"][id.to_string()]["quota_query"];
     assert!(
@@ -1825,7 +1874,7 @@ async fn single_and_batch_runtime_queries_coalesce_and_keep_request_locks() {
         .usage_action(id, &payload, ADMIN_KEY, Some(Instant::now()))
         .await
         .unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     harness
         .runtime
         .0
@@ -1836,7 +1885,7 @@ async fn single_and_batch_runtime_queries_coalesce_and_keep_request_locks() {
         .unwrap();
     let completed = wait_for_quota_batch_completion(&harness).await;
     assert_eq!(completed["total"], 1);
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
 
     // The UI waiter can be cancelled while the Runtime-owned request keeps its
     // account lease until the already-dispatched loopback request returns.
@@ -1876,7 +1925,7 @@ async fn single_and_batch_runtime_queries_coalesce_and_keep_request_locks() {
     })
     .await
     .expect("owner must release the account lock after its dispatched request ends");
-    assert_eq!(harness.mock.count("GET", "/usage"), 4);
+    assert_eq!(harness.mock.count("GET", "/quota"), 4);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -1907,7 +1956,7 @@ async fn runtime_shutdown_waits_for_batch_request_before_releasing_account_lock(
         }
         Err(error) => error.status.as_u16() == 409,
     };
-    let dispatched_before_release = harness.mock.count("GET", "/usage");
+    let dispatched_before_release = harness.mock.count("GET", "/quota");
 
     *harness.mock.usage_gate.lock().unwrap() = None;
     gate.release.notify_one();
@@ -1922,7 +1971,7 @@ async fn runtime_shutdown_waits_for_batch_request_before_releasing_account_lock(
         Err(_) => false,
     };
     let progress = harness.runtime.quota_progress();
-    let request_count_after_shutdown = harness.mock.count("GET", "/usage");
+    let request_count_after_shutdown = harness.mock.count("GET", "/quota");
     let unexpected = harness.mock.unexpected();
 
     harness.cleanup_after_runtime_close().await;
@@ -1985,7 +2034,7 @@ async fn runtime_batch_joins_manual_single_query_that_started_first() {
         .await
         .unwrap();
     assert_eq!(batch["total"], 1);
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     *harness.mock.usage_gate.lock().unwrap() = None;
     gate.release.notify_one();
 
@@ -1993,7 +2042,7 @@ async fn runtime_batch_joins_manual_single_query_that_started_first() {
     let completed = wait_for_quota_batch_completion(&harness).await;
     assert_eq!(completed["completed"], 1);
     assert_eq!(completed["items"][0]["status"], "success");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     let state = harness.runtime.monitor.shared_state().unwrap();
     let quota_query = &state["scheduler"][id.to_string()]["quota_query"];
     assert!(
@@ -2116,7 +2165,7 @@ async fn monitor_and_direct_query_share_one_inflight_usage_request() {
             );
             expected_usage_calls = 1;
         }
-        assert_eq!(harness.mock.count("GET", "/usage"), expected_usage_calls);
+        assert_eq!(harness.mock.count("GET", "/quota"), expected_usage_calls);
         assert_eq!(
             harness.mock.count("POST", "/test"),
             0,
@@ -2144,11 +2193,11 @@ async fn concurrent_quota_refresh_callers_share_one_runtime_batch() {
     let second = runtime.start_quota_refresh(ADMIN_KEY).await.unwrap();
     assert_eq!(first["id"], second["id"]);
     assert_eq!(second["status"], "running");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     gate.release.notify_one();
     let report = wait_for_quota_batch_completion(&harness).await;
     assert_eq!(report["items"][0]["status"], "success");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     let state = harness.runtime.monitor.shared_state().unwrap();
     assert!(has_no_automatic_attempts(
         &state["scheduler"][id.to_string()]["quota_query"]
@@ -2193,7 +2242,7 @@ async fn quota_refresh_ignores_probe_batch_cap_and_queries_all_accounts() {
         .unwrap()
         .iter()
         .all(|item| item["status"] == "success"));
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     let state = harness.runtime.monitor.shared_state().unwrap();
@@ -2224,7 +2273,7 @@ async fn monitor_recovers_fresh_available_quota_once_at_0459_beijing() {
     harness.runtime.monitor.startup().await.unwrap();
     harness.runtime.monitor.tick().await.unwrap();
     wait_recovery_status(&harness, id, "recovered").await;
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(
@@ -2244,7 +2293,7 @@ async fn monitor_recovers_fresh_available_quota_once_at_0459_beijing() {
 
     harness.set_now(due + Duration::seconds(1));
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(
@@ -2294,7 +2343,7 @@ async fn runtime_batch_waits_for_busy_account_without_spending_budget() {
         )
     });
     assert_eq!(progress["items"][0]["status"], "queued");
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     let state = harness.runtime.monitor.shared_state().unwrap();
     let quota_query = &state["scheduler"][id.to_string()]["quota_query"];
     assert!(
@@ -2307,7 +2356,7 @@ async fn runtime_batch_waits_for_busy_account_without_spending_budget() {
     assert_eq!(completed["total"], 1);
     assert_eq!(completed["completed"], 1);
     assert_eq!(completed["items"][0]["status"], "success");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -2366,7 +2415,7 @@ async fn linked_credentials_share_locks_and_runtime_batch_ignores_probe_cap() {
             "linked batch did not reach a queued/pending state behind the shared credential lock: {}",
             json!({
                 "progress":progress,
-                "usage_get":harness.mock.count("GET", "/usage"),
+                "usage_get":harness.mock.count("GET", "/quota"),
                 "parent_attempts":state["scheduler"][parent_id.to_string()]["quota_query"]["automatic_attempts"],
                 "child_attempts":state["scheduler"][child_id.to_string()]["quota_query"]["automatic_attempts"]
             })
@@ -2379,7 +2428,7 @@ async fn linked_credentials_share_locks_and_runtime_batch_ignores_probe_cap() {
         .unwrap()
         .iter()
         .any(|item| item["status"] == "queued"));
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     let state = harness.runtime.monitor.shared_state().unwrap();
     for id in [parent_id, child_id] {
         let quota_query = &state["scheduler"][id.to_string()]["quota_query"];
@@ -2398,7 +2447,13 @@ async fn linked_credentials_share_locks_and_runtime_batch_ignores_probe_cap() {
         .unwrap()
         .iter()
         .all(|item| item["status"] == "success"));
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
+    assert_eq!(
+        harness
+            .mock
+            .count("GET", &format!("/accounts/{child_id}/usage")),
+        1
+    );
 
     let third = harness
         .seed_account("plus", "fixture-third-credential", json!({}))
@@ -2415,7 +2470,13 @@ async fn linked_credentials_share_locks_and_runtime_batch_ignores_probe_cap() {
     assert_eq!(all["total"], 3);
     let all = wait_for_quota_batch_completion(&harness).await;
     assert_eq!(all["completed"], 3);
-    assert_eq!(harness.mock.count("GET", "/usage"), 5);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
+    assert_eq!(
+        harness
+            .mock
+            .count("GET", &format!("/accounts/{child_id}/usage")),
+        2
+    );
     assert_eq!(
         harness
             .mock
@@ -2469,7 +2530,7 @@ async fn manual_runtime_batch_refreshes_cooldown_without_automatic_budget() {
     let query = &after_batch["scheduler"][id.to_string()]["quota_query"];
     assert_eq!(query["last_source"], "manual");
     assert_eq!(query["automatic_attempts"], initial_attempts);
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
 
     let batch_query_at = parse_datetime(&query["last_query_at"]).unwrap();
     harness.set_now(batch_query_at + Duration::minutes(59));
@@ -2488,7 +2549,7 @@ async fn manual_runtime_batch_refreshes_cooldown_without_automatic_budget() {
         blocked["next_query_at"],
         datetime(batch_query_at + Duration::hours(1))
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
 
     harness.set_now(batch_query_at + Duration::hours(1));
     let available = harness
@@ -2502,7 +2563,7 @@ async fn manual_runtime_batch_refreshes_cooldown_without_automatic_budget() {
         )
         .await;
     assert_eq!(available["success"], true);
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -2628,7 +2689,7 @@ async fn daily_runtime_reuses_fresh_passive_quota_tests_once_and_queues_failure_
         .find(|call| call.method == "POST" && call.path.ends_with("/test"))
         .unwrap();
     assert_eq!(model_call.body["model_id"], "gpt-5.6-luna");
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert!(
         harness.runtime.monitor.shared_state().unwrap()["pending_events"]
@@ -2671,7 +2732,7 @@ async fn daily_runtime_reuses_fresh_passive_quota_tests_once_and_queues_failure_
     assert!(!serialized.contains("fixture-secret-do-not-log"));
     harness.runtime.monitor.deliver().await.unwrap();
     assert_eq!(harness.mock.count("POST", "/push"), 0);
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 2);
     let paused = harness
         .runtime
@@ -2684,7 +2745,7 @@ async fn daily_runtime_reuses_fresh_passive_quota_tests_once_and_queues_failure_
         )
         .await;
     assert_eq!(paused["error_code"], "auth_paused");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     harness.close().await;
 }
 
@@ -2731,7 +2792,7 @@ async fn daily_model_402_pauses_later_automatic_queries_without_retrying_or_bark
         )
         .await;
     assert_eq!(blocked["error_code"], "auth_paused");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -2753,7 +2814,7 @@ async fn monitor_tick_auth_usage_failures_create_events_without_model_or_recover
         harness.set_now(due);
         harness.mock.set_usage(status, None);
         harness.runtime.monitor.tick().await.unwrap();
-        harness.mock.wait_for("GET", "/usage", 1).await;
+        harness.mock.wait_for("GET", "/quota", 1).await;
 
         tokio::time::timeout(StdDuration::from_secs(8), async {
             loop {
@@ -2784,7 +2845,7 @@ async fn monitor_tick_auth_usage_failures_create_events_without_model_or_recover
                 .unwrap()["status"],
             "auth_failed"
         );
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         assert_eq!(harness.mock.count("POST", "/test"), 0);
         assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
         assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -2808,7 +2869,7 @@ async fn monitor_tick_self_heals_a_released_block_without_recovery_request() {
     harness.mock.clear_block_on_test(id);
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     harness.mock.wait_for("POST", "/test", 1).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
@@ -2824,7 +2885,7 @@ async fn monitor_tick_self_heals_a_released_block_without_recovery_request() {
     .await
     .expect("a successful model test and cleared block must persist recovery once");
 
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(
@@ -2862,7 +2923,7 @@ async fn recovery_model_failure_is_persisted_once_and_auth_failure_does_not_retr
         ));
 
         harness.runtime.monitor.tick().await.unwrap();
-        harness.mock.wait_for("GET", "/usage", 1).await;
+        harness.mock.wait_for("GET", "/quota", 1).await;
         harness.mock.wait_for("POST", "/test", 1).await;
         tokio::time::timeout(StdDuration::from_secs(8), async {
             loop {
@@ -2939,7 +3000,7 @@ async fn recovery_model_failure_is_persisted_once_and_auth_failure_does_not_retr
         harness.runtime.monitor.deliver().await.unwrap();
         harness.set_now(due + Duration::seconds(1));
         harness.runtime.monitor.tick().await.unwrap();
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         assert_eq!(harness.mock.count("POST", "/test"), 1);
         assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
         assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -3036,7 +3097,7 @@ async fn account_read_failure_marks_retry_without_model_or_recovery_and_recovers
     let events_empty = state_after_failure["pending_events"]
         .as_object()
         .is_some_and(|events| events.is_empty());
-    let first_usage_calls = harness.mock.count("GET", "/usage");
+    let first_usage_calls = harness.mock.count("GET", "/quota");
     let first_test_calls = harness.mock.count("POST", "/test");
     let first_recovery_calls = harness.mock.count("POST", "/recover-state");
 
@@ -3139,7 +3200,7 @@ async fn monitor_recovery_write_failures_use_ordinary_retry_without_replaying_qu
         *harness.mock.recovery_effect.lock().unwrap() = effect.into();
 
         harness.runtime.monitor.tick().await.unwrap();
-        harness.mock.wait_for("GET", "/usage", 1).await;
+        harness.mock.wait_for("GET", "/quota", 1).await;
         harness.mock.wait_for("POST", "/test", 1).await;
         harness.mock.wait_for("POST", "/recover-state", 1).await;
         let expected_status = if recovery_status == 200 && effect.is_empty() {
@@ -3164,7 +3225,7 @@ async fn monitor_recovery_write_failures_use_ordinary_retry_without_replaying_qu
         let state = harness.runtime.monitor.shared_state().unwrap();
         let intent = &state["scheduler"][id.to_string()]["recovery_intent"];
         assert_eq!(intent["status"], expected_status);
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         assert_eq!(harness.mock.count("POST", "/test"), 1);
         assert_eq!(harness.mock.count("POST", "/recover-state"), 1);
         assert_eq!(harness.mock.count("POST", "/clear-rate-limit"), 0);
@@ -3240,7 +3301,7 @@ async fn monitor_recovery_write_failures_use_ordinary_retry_without_replaying_qu
             );
             assert!(restarted_intent["successful_test"].is_null());
             assert!(harness.runtime.monitor.row(id).await.unwrap()["rate_limited_at"].is_null());
-            assert_eq!(harness.mock.count("GET", "/usage"), 1);
+            assert_eq!(harness.mock.count("GET", "/quota"), 1);
             assert_eq!(
                 harness.mock.count("POST", "/test"),
                 if effect == "read_failure" { 1 } else { 2 }
@@ -3289,7 +3350,7 @@ async fn monitor_recovery_accepts_refreshed_limits_and_unrelated_parameters_duri
     *harness.mock.test_gate.lock().unwrap() = Some(gate.clone());
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     let test_entered =
         tokio::time::timeout(StdDuration::from_secs(5), gate.entered.notified()).await;
     if test_entered.is_err() {
@@ -3304,7 +3365,7 @@ async fn monitor_recovery_accepts_refreshed_limits_and_unrelated_parameters_duri
                 "next_retry_at":account["recovery_intent"]["next_retry_at"],
                 "usage_success":usage["success"],
                 "usage_error":usage["error_code"],
-                "get_usage":harness.mock.count("GET", "/usage"),
+                "get_usage":harness.mock.count("GET", "/quota"),
                 "post_test":harness.mock.count("POST", "/test"),
                 "post_recover_state":harness.mock.count("POST", "/recover-state")
             })
@@ -3341,7 +3402,7 @@ async fn monitor_recovery_accepts_refreshed_limits_and_unrelated_parameters_duri
     let current = harness.runtime.monitor.row(id).await.unwrap();
     assert_eq!(current["concurrency"], 3);
     assert!(sub2ops_server::recovery_rules::confirmed(&current));
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 1);
     assert_eq!(harness.mock.count("POST", "/clear-rate-limit"), 0);
@@ -3385,7 +3446,7 @@ async fn daily_active_refresh_obeys_budget_and_known_reset_without_model_or_bark
         state["daily_test"]["batches"]["2026-10-01"]["accounts"][id.to_string()]["error_code"],
         "query_budget"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 6);
+    assert_eq!(harness.mock.count("GET", "/quota"), 6);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     harness.runtime.monitor.deliver().await.unwrap();
     assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -3420,7 +3481,7 @@ async fn daily_active_refresh_obeys_budget_and_known_reset_without_model_or_bark
             ["error_code"],
         "waiting_reset"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 6);
+    assert_eq!(harness.mock.count("GET", "/quota"), 6);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     harness.runtime.monitor.deliver().await.unwrap();
     assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -3472,7 +3533,7 @@ async fn runtime_tick_runs_a_due_daily_batch_once_without_catching_up() {
             ["status"],
         "completed"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/push"), 0);
     assert!(integer(&row["id"]).unwrap() > 0);
@@ -3542,7 +3603,7 @@ async fn daily_cycle_lock_stays_queued_and_runs_after_due_minute() {
         "queued",
         "a due batch must be registered even while another whole monitor cycle owns the lock"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
 
@@ -3564,7 +3625,7 @@ async fn daily_cycle_lock_stays_queued_and_runs_after_due_minute() {
     .expect("the queued daily account must run once after the active cycle releases its lock");
     harness.set_now(due + Duration::minutes(3));
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(harness.mock.count("POST", "/push"), 0);
@@ -3606,7 +3667,7 @@ async fn daily_tick_reuses_only_same_cycle_recovery_test_for_a_still_eligible_ac
         tokio::time::timeout(StdDuration::from_secs(8), gate.entered.notified())
             .await
             .expect("same-cycle recovery verification reached the loopback model test");
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         assert_eq!(harness.mock.count("POST", "/test"), 1);
         gate.release.notify_one();
 
@@ -3644,7 +3705,7 @@ async fn daily_tick_reuses_only_same_cycle_recovery_test_for_a_still_eligible_ac
             );
         }
         assert_eq!(record["model_id"], "gpt-5.6-luna");
-        assert_eq!(harness.mock.count("GET", "/usage"), 1);
+        assert_eq!(harness.mock.count("GET", "/quota"), 1);
         assert_eq!(harness.mock.count("POST", "/test"), 1);
         assert_eq!(harness.mock.count("POST", "/push"), 0);
         assert!(harness.mock.unexpected().is_empty());
@@ -3673,7 +3734,7 @@ async fn monitor_tick_reuses_passive_state_and_dispatches_one_bootstrap_query() 
     let bootstrap_id = integer(&bootstrap["id"]).unwrap();
     harness.runtime.monitor.startup().await.unwrap();
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     for _ in 0..100 {
         if harness.runtime.monitor.shared_state().unwrap()["oauth_results"]
             [bootstrap_id.to_string()]["success"]
@@ -3688,14 +3749,12 @@ async fn monitor_tick_reuses_passive_state_and_dispatches_one_bootstrap_query() 
     let calls = harness.mock.calls();
     let usage_calls = calls
         .iter()
-        .filter(|call| {
-            call.method == "GET" && call.path.ends_with("/usage?source=active&force=true")
-        })
+        .filter(|call| call.method == "GET" && call.path.ends_with("/quota"))
         .collect::<Vec<_>>();
     assert_eq!(usage_calls.len(), 1);
     assert!(usage_calls[0]
         .path
-        .contains(&format!("/accounts/{bootstrap_id}/usage")));
+        .contains(&format!("/accounts/{bootstrap_id}/quota")));
     assert_eq!(usage_calls[0].api_key.as_deref(), Some(ADMIN_KEY));
     assert!(usage_calls[0].authorization.is_none());
     assert!(
@@ -3736,7 +3795,7 @@ async fn monitor_bootstrap_queue_is_bounded_and_advances_between_ticks() {
     harness.runtime.monitor.startup().await.unwrap();
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 2).await;
+    harness.mock.wait_for("GET", "/quota", 2).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -3751,11 +3810,11 @@ async fn monitor_bootstrap_queue_is_bounded_and_advances_between_ticks() {
     })
     .await
     .expect("the bounded first wave must commit both loopback results");
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
 
     harness.set_now(harness.now() + Duration::seconds(1));
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 3).await;
+    harness.mock.wait_for("GET", "/quota", 3).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             if harness.runtime.monitor.shared_state().unwrap()["oauth_results"][ids[2].to_string()]
@@ -3773,9 +3832,7 @@ async fn monitor_bootstrap_queue_is_bounded_and_advances_between_ticks() {
         .mock
         .calls()
         .into_iter()
-        .filter(|call| {
-            call.method == "GET" && call.path.ends_with("/usage?source=active&force=true")
-        })
+        .filter(|call| call.method == "GET" && call.path.ends_with("/quota"))
         .filter_map(|call| {
             call.path
                 .split("/accounts/")
@@ -3790,7 +3847,7 @@ async fn monitor_bootstrap_queue_is_bounded_and_advances_between_ticks() {
         BTreeSet::from_iter(&ids[..2])
     );
     assert_eq!(usage_ids[2], ids[2]);
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 3);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
@@ -3814,7 +3871,7 @@ async fn fresh_seven_day_exhaustion_blocks_model_verification_until_reset() {
     harness.mock.set_usage(200, Some(depleted));
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -3833,7 +3890,7 @@ async fn fresh_seven_day_exhaustion_blocks_model_verification_until_reset() {
         "pending",
         "a fresh future seven-day reset may leave an intent pending"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert!(
@@ -3890,7 +3947,7 @@ async fn cached_seven_day_exhaustion_does_not_probe_before_future_reset() {
     tokio::time::sleep(StdDuration::from_millis(150)).await;
 
     let state = harness.runtime.monitor.shared_state().unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(state["oauth_results"][id.to_string()], prior);
@@ -3952,7 +4009,7 @@ async fn threshold_block_still_above_threshold_waits_one_hour() {
     harness.set_now(due);
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -3968,12 +4025,12 @@ async fn threshold_block_still_above_threshold_waits_one_hour() {
     harness.set_now(due + Duration::seconds(3599));
     harness.runtime.monitor.tick().await.unwrap();
     tokio::time::sleep(StdDuration::from_millis(100)).await;
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
 
     harness.set_now(due + Duration::seconds(3600));
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 2).await;
+    harness.mock.wait_for("GET", "/quota", 2).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -3988,7 +4045,7 @@ async fn threshold_block_still_above_threshold_waits_one_hour() {
     })
     .await
     .expect("second threshold refresh must preserve the one-hour retry boundary");
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][id.to_string()]
@@ -4027,7 +4084,7 @@ async fn due_quota_still_depleted_waits_one_hour() {
     harness.set_now(due);
 
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -4050,12 +4107,12 @@ async fn due_quota_still_depleted_waits_one_hour() {
     harness.set_now(due + Duration::seconds(3599));
     harness.runtime.monitor.tick().await.unwrap();
     tokio::time::sleep(StdDuration::from_millis(100)).await;
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
 
     harness.set_now(due + Duration::seconds(3600));
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for("GET", "/usage", 2).await;
+    harness.mock.wait_for("GET", "/quota", 2).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             let state = harness.runtime.monitor.shared_state().unwrap();
@@ -4070,7 +4127,7 @@ async fn due_quota_still_depleted_waits_one_hour() {
     })
     .await
     .expect("still depleted retry must move forward by one hour without a model test");
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][id.to_string()]
@@ -4123,7 +4180,7 @@ async fn recovery_disabled_tick_refreshes_inventory_without_upstream_requests() 
     })
     .await
     .expect("recovery-disabled tick must read the live OAuth inventory");
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     blocker.commit().await.unwrap();
@@ -4132,7 +4189,7 @@ async fn recovery_disabled_tick_refreshes_inventory_without_upstream_requests() 
     assert!(inventory
         .iter()
         .any(|account| integer(&account["id"]) == Some(id)));
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert!(harness.mock.unexpected().is_empty());
@@ -4185,7 +4242,7 @@ async fn idle_monitor_ticks_do_not_repeat_upstream_requests() {
     harness.set_now(reference_time() + Duration::hours(2));
     harness.runtime.monitor.tick().await.unwrap();
 
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert!(integer(&row["id"]).unwrap() > 0);
@@ -4239,7 +4296,7 @@ async fn live_monitor_reserves_request_time_after_blocked_inventory_read() {
     harness.set_now(requested);
     blocker.commit().await.unwrap();
     tick.await.unwrap().unwrap();
-    harness.mock.wait_for("GET", "/usage", 1).await;
+    harness.mock.wait_for("GET", "/quota", 1).await;
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
             if harness.runtime.monitor.shared_state().unwrap()["oauth_results"][id.to_string()]
@@ -4262,7 +4319,7 @@ async fn live_monitor_reserves_request_time_after_blocked_inventory_read() {
         state["oauth_results"][id.to_string()]["queried_at"],
         datetime(requested)
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
@@ -4303,7 +4360,7 @@ async fn cached_inventory_rechecks_live_eligibility_before_any_scheduler_request
         harness.set_now(due);
         harness.runtime.monitor.tick().await.unwrap();
         tokio::time::sleep(StdDuration::from_millis(150)).await;
-        assert_eq!(harness.mock.count("GET", "/usage"), 0, "{change}");
+        assert_eq!(harness.mock.count("GET", "/quota"), 0, "{change}");
         assert_eq!(harness.mock.count("POST", "/test"), 0, "{change}");
         assert_eq!(harness.mock.count("POST", "/recover-state"), 0, "{change}");
         assert!(harness.mock.unexpected().is_empty(), "{change}");
@@ -4370,7 +4427,7 @@ async fn interrupted_daily_test_with_unknown_response_is_marked_and_not_replayed
         .unwrap()
         .is_none());
     assert_eq!(harness.mock.count("POST", "/test"), 1);
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     harness.close().await;
 }
 
@@ -4510,7 +4567,7 @@ async fn five_due_accounts_with_expired_reasons_recover_once_across_capacity_and
             1
         );
     }
-    assert_eq!(harness.mock.count("GET", "/usage"), 5);
+    assert_eq!(harness.mock.count("GET", "/quota"), 5);
     let state = harness.runtime.monitor.shared_state().unwrap();
     let history = state["recovery_history"].as_object().unwrap();
     assert_eq!(
@@ -4679,7 +4736,7 @@ async fn late_passive_quota_before_reset_sends_no_recovery_test_or_notice() {
     let intent = &state["scheduler"][id.to_string()]["recovery_intent"];
     assert_eq!(intent["due_at"], original["due_at"]);
     assert_eq!(intent["status"], "pending");
-    assert_eq!(h.mock.count("GET", "/usage"), 0);
+    assert_eq!(h.mock.count("GET", "/quota"), 0);
     assert_eq!(h.mock.count("POST", "/test"), 0);
     assert_eq!(h.mock.count("POST", "/recover-state"), 0);
     assert_eq!(h.mock.count("POST", "/push"), 0);
@@ -4765,7 +4822,7 @@ async fn early_quota_reset_retires_old_waits_and_recovers_only_remaining_blocks(
         assert_eq!(intent["status"], expected_status, "{report}");
         assert_eq!(intent["waiting_until"], "");
         assert_eq!(intent["next_retry_at"], "");
-        assert_eq!(h.mock.count("GET", "/usage"), 1);
+        assert_eq!(h.mock.count("GET", "/quota"), 1);
         assert_eq!(
             h.mock.count("POST", "/test"),
             usize::from(!already_unblocked)
@@ -4932,7 +4989,7 @@ async fn recovery_connection_retry_policy_is_frozen_bounded_and_restart_safe() {
             }
         }
         assert_eq!(h.mock.count("POST", "/test"), (retries + 1) as usize);
-        assert_eq!(h.mock.count("GET", "/usage"), 1);
+        assert_eq!(h.mock.count("GET", "/quota"), 1);
         h.set_now(due + Duration::minutes(5));
         h.runtime.monitor.tick().await.unwrap();
         assert_eq!(h.mock.count("POST", "/test"), (retries + 1) as usize);
@@ -5303,11 +5360,11 @@ async fn early_reset_observes_one_per_plan_and_recovers_each_account_without_que
         .unwrap();
     early_config(&h, 60).await;
     early_baseline(&h, &[a, pro], 80).await;
-    assert_eq!(h.mock.count("GET", "/usage"), 2);
+    assert_eq!(h.mock.count("GET", "/quota"), 2);
     let before = h.runtime.monitor.shared_state().unwrap();
     h.set_now(h.now() + Duration::seconds(59));
     h.runtime.monitor.tick().await.unwrap();
-    assert_eq!(h.mock.count("GET", "/usage"), 2);
+    assert_eq!(h.mock.count("GET", "/quota"), 2);
     h.set_now(h.now() + Duration::seconds(1));
     // Both plans recover independently with the same observed reset.
     h.mock.set_usage(200, Some(default_usage(h.now())));
@@ -5332,7 +5389,7 @@ async fn early_reset_observes_one_per_plan_and_recovers_each_account_without_que
             .all(|id| s["scheduler"][id.to_string()]["recovery_intent"]["status"] == "recovered")
     })
     .await;
-    assert_eq!(h.mock.count("GET", "/usage"), 5);
+    assert_eq!(h.mock.count("GET", "/quota"), 5);
     assert_eq!(h.mock.count("POST", "/test"), 3);
     for id in [a, b, pro] {
         let mut actual = state["scheduler"][id.to_string()]["quota_query"].clone();
@@ -5396,7 +5453,7 @@ async fn early_reset_fixed_representative_reselects_after_disable_and_interval_c
         s["oauth_results"][a.to_string()]["queried_at"] == datetime(h.now())
     })
     .await;
-    assert_eq!(h.mock.count("GET", &format!("/{b}/usage")), 0);
+    assert_eq!(h.mock.count("GET", &format!("/{b}/quota")), 0);
     sqlx::query("UPDATE accounts SET schedulable=false WHERE id=$1")
         .bind(a)
         .execute(&h.runtime.db.pool)
@@ -5417,10 +5474,10 @@ async fn early_reset_fixed_representative_reselects_after_disable_and_interval_c
             Ok(())
         })
         .unwrap();
-    let count = h.mock.count("GET", "/usage");
+    let count = h.mock.count("GET", "/quota");
     h.set_now(h.now() + Duration::seconds(120));
     h.runtime.monitor.tick().await.unwrap();
-    assert_eq!(h.mock.count("GET", "/usage"), count);
+    assert_eq!(h.mock.count("GET", "/quota"), count);
     h.close().await;
 }
 #[tokio::test]
@@ -5458,7 +5515,7 @@ async fn early_reset_keeps_manual_pause_and_failed_verification_blocked() {
     .await;
     assert_eq!(h.mock.count("POST", "/test"), 1);
     assert_eq!(h.mock.count("POST", "/recover-state"), 0);
-    assert_eq!(h.mock.count("GET", &format!("/{paused}/usage")), 0);
+    assert_eq!(h.mock.count("GET", &format!("/{paused}/quota")), 0);
     assert_ne!(
         h.runtime.monitor.row(a).await.unwrap()["rate_limit_reset_at"],
         Value::Null
@@ -5469,6 +5526,440 @@ async fn early_reset_keeps_manual_pause_and_failed_verification_blocked() {
     );
     h.close().await;
 }
+async fn enable_bark(h: &Harness) {
+    let snapshot = h.runtime.config.snapshot(Some("bark")).unwrap();
+    h.runtime
+        .config
+        .save(
+            "bark",
+            &json!({"enabled":true}),
+            "fixture-client",
+            snapshot["bark"]["revision"].as_str(),
+        )
+        .await
+        .unwrap();
+}
+fn pushes(h: &Harness) -> Vec<(String, String)> {
+    h.mock
+        .calls()
+        .into_iter()
+        .filter(|call| call.path == "/push")
+        .map(|call| {
+            (
+                call.body["title"].as_str().unwrap().to_owned(),
+                call.body["body"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+#[tokio::test]
+async fn early_reset_tests_and_notifies_when_sub2api_saves_a_newer_snapshot() {
+    let h = Harness::new().await;
+    let row = h
+        .seed_account("plus", "fixture-early-snapshot", json!({}))
+        .await;
+    let id = integer(&row["id"]).unwrap();
+    enable_bark(&h).await;
+    early_config(&h, 60).await;
+    early_baseline(&h, &[id], 95).await;
+    *h.mock.usage_writeback.lock().unwrap() = true;
+    h.set_now(h.now() + Duration::seconds(60));
+    h.mock.set_usage(200, Some(default_usage(h.now())));
+    early_wait(&h, |s| {
+        s["scheduler"][id.to_string()]["recovery_intent"]["status"] == "recovered"
+    })
+    .await;
+    assert_eq!(h.mock.count("POST", "/test"), 1);
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].0.contains("检测到提前重置"), "{sent:?}");
+    assert!(sent[1].0.contains("测活通过"), "{sent:?}");
+    h.close().await;
+}
+
+async fn early_reset_fixture(h: &Harness, token: &str) -> i64 {
+    let row = h.seed_account("plus", token, json!({})).await;
+    let id = integer(&row["id"]).unwrap();
+    enable_bark(h).await;
+    early_config(h, 60).await;
+    early_baseline(h, &[id], 95).await;
+    h.set_now(h.now() + Duration::seconds(60));
+    h.mock.set_usage(200, Some(default_usage(h.now())));
+    id
+}
+fn early_intent(state: &Value, id: i64) -> &Value {
+    &state["scheduler"][id.to_string()]["recovery_intent"]
+}
+
+#[tokio::test]
+async fn early_reset_announcement_survives_a_failed_push_and_a_restart_once() {
+    let mut h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-announce").await;
+    // A busy account leaves nothing but the announcement to send.
+    h.runtime
+        .monitor
+        .store
+        .transaction(|state| {
+            state["scheduler"][id.to_string()]["recovery_intent"] =
+                json!({"status":"testing","fingerprint":"fixture-running"});
+            Ok(())
+        })
+        .unwrap();
+    *h.mock.push_status.lock().unwrap() = 500;
+    early_wait(&h, |s| !s["pending_events"].as_object().unwrap().is_empty()).await;
+    h.runtime.monitor.deliver().await.unwrap();
+    assert_eq!(pushes(&h).len(), 1);
+    *h.mock.push_status.lock().unwrap() = 200;
+    h.restart_runtime().await;
+    h.runtime.monitor.deliver().await.unwrap();
+    h.restart_runtime().await;
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 2, "one failure, one delivery: {sent:?}");
+    assert_eq!(sent[1].0, "检测到提前重置 · Plus");
+    for expected in ["5h：95% → 15%", "7d：25% → 25%", "没有需要测活的 Plus 账号"] {
+        assert!(sent[1].1.contains(expected), "{expected}: {}", sent[1].1);
+    }
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_retries_queries_within_its_deadline_then_reports_and_probes_again() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-deadline").await;
+    let peer = h
+        .seed_account("plus", "fixture-early-deadline-peer", json!({}))
+        .await;
+    let peer = integer(&peer["id"]).unwrap();
+    h.mock.set_account_usage(peer, 502, json!({}));
+    h.runtime.monitor.inventory(true).await.unwrap();
+    early_wait(&h, |s| {
+        early_intent(s, id)["status"] == "recovered"
+            && early_intent(s, peer)["last_error_code"] == "http_502"
+    })
+    .await;
+    let detected = h.now();
+    let first = h.mock.count("GET", &format!("/{peer}/quota"));
+    h.runtime.monitor.tick().await.unwrap();
+    assert_eq!(h.mock.count("GET", &format!("/{peer}/quota")), first);
+    h.set_now(detected + Duration::seconds(30));
+    early_wait(&h, |s| early_intent(s, peer)["wait_failures"] == 2).await;
+    assert_eq!(h.mock.count("GET", &format!("/{peer}/quota")), first + 1);
+    let probes = h.mock.count("GET", &format!("/{id}/quota"));
+    h.set_now(detected + Duration::minutes(30));
+    early_wait(&h, |s| early_intent(s, peer)["status"] == "blocked").await;
+    // The plan is watched again as soon as the detection is settled.
+    early_wait(&h, |_| {
+        h.mock.count("GET", &format!("/{id}/quota")) == probes + 1
+    })
+    .await;
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let failed = sent.iter().find(|push| push.0.contains("未完成")).unwrap();
+    assert_eq!(failed.0, "提前重置后测活未完成 · Plus");
+    assert!(
+        failed.1.contains("上游额度服务暂时不可用") && failed.1.contains("30 分钟内未能完成"),
+        "{failed:?}"
+    );
+    assert_eq!(h.mock.count("POST", &format!("/{peer}/test")), 0);
+    assert!(sub2ops_server::recovery_events::project(&json!({
+        "recovery_intent":early_intent(&h.runtime.monitor.shared_state().unwrap(), peer)
+    }))
+    .is_null());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_asks_again_when_the_account_is_limited_after_the_query() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-relimited").await;
+    let gate = Gate::new();
+    *h.mock.usage_gate.lock().unwrap() = Some(gate.clone());
+    // The worker of the baseline may take another tick to be collected.
+    tokio::time::timeout(StdDuration::from_secs(8), async {
+        while tokio::time::timeout(StdDuration::from_millis(10), gate.entered.notified())
+            .await
+            .is_err()
+        {
+            h.runtime.monitor.tick().await.unwrap();
+        }
+    })
+    .await
+    .expect("early reset probe did not start");
+    let limited = h.now() + Duration::seconds(1);
+    let until = h.now() + Duration::hours(5);
+    sqlx::query("UPDATE accounts SET rate_limited_at=$1,rate_limit_reset_at=$2 WHERE id=$3")
+        .bind(limited)
+        .bind(until)
+        .bind(id)
+        .execute(&h.runtime.db.pool)
+        .await
+        .unwrap();
+    let mut depleted = default_usage(h.now());
+    depleted["five_hour"]["utilization"] = 100.into();
+    *h.mock.usage_gate.lock().unwrap() = None;
+    h.mock
+        .calls
+        .lock()
+        .unwrap()
+        .retain(|call| call.path != "/push");
+    gate.release.notify_one();
+    h.set_now(h.now() + Duration::seconds(2));
+    early_wait(&h, |s| early_intent(s, id)["kind"] == "early_reset").await;
+    h.mock.set_usage(200, Some(depleted));
+    early_wait(&h, |s| early_intent(s, id)["status"] == "blocked").await;
+    assert_eq!(h.mock.count("POST", "/test"), 0);
+    assert_eq!(h.mock.count("POST", "/recover-state"), 0);
+    assert_eq!(
+        parse_datetime(&h.runtime.monitor.row(id).await.unwrap()["rate_limit_reset_at"]),
+        Some(until)
+    );
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().any(|push| push.1.contains("额度尚未释放")));
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_reports_a_test_that_passes_on_its_second_try_once() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-second-try").await;
+    h.runtime
+        .config
+        .oauth
+        .transaction(|config| {
+            config["connection_test_max_retries"] = 2.into();
+            Ok(())
+        })
+        .unwrap();
+    h.mock.set_account_test(
+        id,
+        "data: {\"type\":\"error\",\"error\":\"fixture failure\"}\n\n",
+    );
+    let state = early_wait(&h, |s| {
+        early_intent(s, id)["connection_attempt_count"] == 1
+            && early_intent(s, id)["status"] == "retry"
+    })
+    .await;
+    h.runtime.monitor.deliver().await.unwrap();
+    assert_eq!(pushes(&h).len(), 1, "a retry is not an outcome");
+    h.mock.test_by_account.lock().unwrap().clear();
+    h.set_now(parse_datetime(&early_intent(&state, id)["next_retry_at"]).unwrap());
+    early_wait(&h, |s| early_intent(s, id)["status"] == "recovered").await;
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1].0, "提前重置后测活通过 · Plus");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_gives_up_on_a_model_test_that_cannot_run_and_watches_the_plan_again() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-model").await;
+    // This upstream lists no models, so the model test never starts.
+    h.runtime
+        .config
+        .oauth
+        .transaction(|config| {
+            config["oauth_recovery_model_account_ids"] = json!([id]);
+            Ok(())
+        })
+        .unwrap();
+    let detected = h.now();
+    early_wait(&h, |s| early_intent(s, id)["status"] == "retry").await;
+    let probes = h.mock.count("GET", "/quota");
+    h.set_now(detected + Duration::minutes(29));
+    early_wait(&h, |s| early_intent(s, id)["attempt_count"] == 2).await;
+    assert_eq!(h.mock.count("GET", "/quota"), probes);
+    h.set_now(detected + Duration::minutes(30));
+    early_wait(&h, |s| early_intent(s, id)["status"] == "blocked").await;
+    early_wait(&h, |_| h.mock.count("GET", "/quota") == probes + 1).await;
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[1].0.contains("未完成"), "{sent:?}");
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_stays_silent_when_someone_steps_in() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-manual").await;
+    h.runtime
+        .config
+        .oauth
+        .transaction(|config| {
+            config["connection_test_max_retries"] = 2.into();
+            Ok(())
+        })
+        .unwrap();
+    h.mock.set_account_test(
+        id,
+        "data: {\"type\":\"error\",\"error\":\"fixture failure\"}\n\n",
+    );
+    let state = early_wait(&h, |s| early_intent(s, id)["status"] == "retry").await;
+    let row = h.runtime.monitor.row(id).await.unwrap();
+    h.runtime
+        .monitor
+        .store
+        .manual_control(&row, false, h.now(), "manual")
+        .unwrap();
+    h.set_now(parse_datetime(&early_intent(&state, id)["next_retry_at"]).unwrap());
+    for _ in 0..5 {
+        h.runtime.monitor.tick().await.unwrap();
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+    }
+    h.runtime.monitor.deliver().await.unwrap();
+    let sent = pushes(&h);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].0.contains("检测到提前重置"));
+    assert_eq!(h.mock.count("POST", "/test"), 1);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_pauses_a_rate_limited_plan_for_five_minutes() {
+    let h = Harness::new().await;
+    let row = h.seed_account("plus", "fixture-early-429", json!({})).await;
+    let id = integer(&row["id"]).unwrap();
+    early_config(&h, 60).await;
+    h.mock.set_account_usage(id, 429, json!({}));
+    let start = h.now();
+    early_wait(&h, |_| h.mock.count("GET", "/quota") == 1).await;
+    tokio::time::sleep(StdDuration::from_millis(30)).await;
+    h.set_now(start + Duration::seconds(299));
+    for _ in 0..3 {
+        h.runtime.monitor.tick().await.unwrap();
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+    }
+    assert_eq!(h.mock.count("GET", "/quota"), 1);
+    h.set_now(start + Duration::seconds(301));
+    early_wait(&h, |_| h.mock.count("GET", "/quota") == 2).await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn active_quota_reads_free_windows_and_tells_the_admin_key_from_the_account() {
+    let h = Harness::new().await;
+    let row = h
+        .seed_account("free", "fixture-free-window", json!({}))
+        .await;
+    let id = integer(&row["id"]).unwrap();
+    let query = |at| {
+        h.runtime
+            .monitor
+            .queries
+            .query(id, ADMIN_KEY, query_options(Source::Manual, at))
+    };
+    let reset = h.now() + Duration::days(20);
+    h.mock.set_usage_raw(
+        200,
+        serde_json::to_vec(&json!({"code":0,"message":"success","data":{
+            "user_id":"fixture-user","account_id":"fixture-account",
+            "email":"fixture@example.invalid","plan_type":"free",
+            "rate_limit":{"allowed":false,"limit_reached":true,"primary_window":{
+                "used_percent":100,"limit_window_seconds":2_592_000,
+                "reset_after_seconds":1_728_000,"reset_at":reset.timestamp()}},
+            "credits":{"has_credits":false,"unlimited":false,"balance":null},
+            "fetched_at":h.now().timestamp()
+        }}))
+        .unwrap(),
+    );
+    let result = query(h.now()).await;
+    assert_eq!(result["success"], true);
+    assert!(!result.to_string().contains("fixture@example.invalid"));
+    assert!(!result.to_string().contains("fixture-user"));
+    let windows = quota::usage_windows(&row, h.now(), &result);
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0]["label"], "30d");
+    assert_eq!(windows[0]["used_percent"], 100.0);
+    assert_eq!(parse_datetime(&windows[0]["reset_at"]), Some(reset));
+
+    for (status, code, expected) in [
+        (401, json!("INVALID_ADMIN_KEY"), "admin_unauthorized"),
+        (403, json!("FORBIDDEN"), "admin_unauthorized"),
+        (403, json!(403), "http_403"),
+        (429, json!(429), "http_429"),
+        (502, json!(502), "http_502"),
+        (401, json!(401), "http_401"),
+    ] {
+        *h.mock.usage_error.lock().unwrap() =
+            json!({"code":code,"message":"fixture-upstream-detail"});
+        h.mock.set_usage(status, None);
+        let failed = query(h.now()).await;
+        assert_eq!(failed["error_code"], expected);
+        assert!(!failed.to_string().contains("fixture-upstream-detail"));
+        let paused = &h.runtime.monitor.shared_state().unwrap()["scheduler"][id.to_string()]
+            ["quota_query"]["auth_fingerprint"];
+        assert_eq!(paused.is_string(), expected == "http_401", "{expected}");
+    }
+
+    // A shadow account keeps the other endpoint, which answers a failed refresh
+    // with its old numbers.
+    let shadow = h
+        .seed_account("plus", "fixture-shadow", json!({"parent_account_id":id}))
+        .await;
+    let shadow = integer(&shadow["id"]).unwrap();
+    let mut kept = default_usage(h.now());
+    h.mock.set_usage(200, Some(kept.clone()));
+    let ask = || {
+        h.runtime
+            .monitor
+            .queries
+            .query(shadow, ADMIN_KEY, query_options(Source::Manual, h.now()))
+    };
+    assert_eq!(ask().await["success"], true);
+    kept["error_code"] = "quota_refresh_failed".into();
+    h.mock.set_usage(200, Some(kept));
+    let failed = ask().await;
+    assert_eq!(failed["success"], false);
+    assert_eq!(failed["error_code"], "quota_refresh_failed");
+    assert_eq!(h.mock.count("GET", &format!("/accounts/{shadow}/usage")), 2);
+    assert_eq!(h.mock.count("GET", &format!("/{shadow}/quota")), 0);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn failed_manual_query_explains_itself_and_keeps_the_last_numbers() {
+    let h = Harness::new().await;
+    let row = h
+        .seed_account("plus", "fixture-kept-numbers", json!({}))
+        .await;
+    let id = integer(&row["id"]).unwrap();
+    let runtime = h.runtime.0.as_ref().unwrap().clone();
+    let payload = manual_usage_payload(&runtime, id).await;
+    let shown = runtime
+        .usage_action(id, &payload, ADMIN_KEY, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        shown["account"]["usage"]["windows"][0]["used_percent"],
+        15.0
+    );
+    h.set_now(h.now() + Duration::minutes(5));
+    h.mock.set_usage(429, None);
+    let error = runtime
+        .usage_action(id, &payload, ADMIN_KEY, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.detail["code"], "http_429");
+    assert_eq!(
+        error.detail["message"],
+        "查询过于频繁，上游已限流，请稍后重试"
+    );
+    let kept = h.runtime.account_usage(id, ADMIN_KEY, false).await.unwrap();
+    for (index, used) in [(0, 15.0), (1, 25.0)] {
+        assert_eq!(kept["windows"][index]["used_percent"], used);
+        assert_eq!(kept["windows"][index]["status"], "error");
+    }
+    drop(runtime);
+    h.close().await;
+}
+
 #[tokio::test]
 async fn early_reset_config_is_independent_and_rejects_invalid_values() {
     let h = Harness::new().await;
@@ -5570,7 +6061,7 @@ async fn early_reset_isolates_plans_and_confirms_quota_and_verification_per_acco
     assert_eq!(h.mock.count("POST", "/recover-state"), 1);
     assert_eq!(h.mock.count("POST", &format!("/{}/test", ids[1])), 0);
     assert_eq!(h.mock.count("POST", &format!("/{pro}/test")), 0);
-    assert_eq!(h.mock.count("GET", &format!("/{unknown}/usage")), 0);
+    assert_eq!(h.mock.count("GET", &format!("/{unknown}/quota")), 0);
     assert!(state["scheduler"][pro.to_string()]["recovery_intent"].is_null());
     assert!(!h.runtime.monitor.row(ids[0]).await.unwrap()["rate_limit_reset_at"].is_string());
     assert_eq!(
@@ -5606,7 +6097,7 @@ async fn early_reset_disable_finishes_dispatched_verification_without_starting_a
         h.runtime.monitor.tick().await.unwrap();
     }
     assert_eq!(
-        h.mock.count("GET", "/usage"),
+        h.mock.count("GET", "/quota"),
         2,
         "one batch in flight per plan"
     );
@@ -5625,7 +6116,7 @@ async fn early_reset_disable_finishes_dispatched_verification_without_starting_a
         s["scheduler"][id.to_string()]["recovery_intent"]["status"] == "recovered"
     })
     .await;
-    assert_eq!(h.mock.count("GET", "/usage"), 2);
+    assert_eq!(h.mock.count("GET", "/quota"), 2);
     assert_eq!(h.mock.count("POST", "/test"), 1);
     h.close().await;
 }
@@ -5650,7 +6141,7 @@ async fn early_reset_replaces_auth_invalid_observer_and_retries_transient_failur
     tokio::time::sleep(StdDuration::from_millis(25)).await;
     h.set_now(h.now() + Duration::seconds(59));
     h.runtime.monitor.tick().await.unwrap();
-    assert_eq!(h.mock.count("GET", "/usage"), 1);
+    assert_eq!(h.mock.count("GET", "/quota"), 1);
     h.mock.set_account_usage(a, 401, json!({}));
     h.set_now(h.now() + Duration::seconds(1));
     early_wait(&h, |s| {
@@ -5658,8 +6149,8 @@ async fn early_reset_replaces_auth_invalid_observer_and_retries_transient_failur
     })
     .await;
     early_baseline(&h, &[b], 15).await;
-    assert_eq!(h.mock.count("GET", &format!("/{a}/usage")), 2);
-    assert_eq!(h.mock.count("GET", &format!("/{b}/usage")), 1);
+    assert_eq!(h.mock.count("GET", &format!("/{a}/quota")), 2);
+    assert_eq!(h.mock.count("GET", &format!("/{b}/quota")), 1);
     assert_eq!(h.mock.count("POST", "/test"), 0);
     h.close().await;
 }
@@ -5687,12 +6178,12 @@ async fn early_reset_prefers_depleted_representative_and_defers_a_busy_account()
     let lease = h.runtime.monitor.lease(&b).unwrap();
     h.runtime.monitor.tick().await.unwrap();
     tokio::time::sleep(StdDuration::from_millis(30)).await;
-    assert_eq!(h.mock.count("GET", "/usage"), 0);
+    assert_eq!(h.mock.count("GET", "/quota"), 0);
     drop(lease);
     h.set_now(h.now() + Duration::seconds(2));
     early_baseline(&h, &[b_id], 100).await;
-    assert_eq!(h.mock.count("GET", &format!("/{a_id}/usage")), 0);
-    assert_eq!(h.mock.count("GET", &format!("/{b_id}/usage")), 1);
+    assert_eq!(h.mock.count("GET", &format!("/{a_id}/quota")), 0);
+    assert_eq!(h.mock.count("GET", &format!("/{b_id}/quota")), 1);
     sqlx::query("UPDATE accounts SET credentials=jsonb_set(credentials,'{plan_type}','\"pro\"') WHERE id=$1")
         .bind(b_id).execute(&h.runtime.db.pool).await.unwrap();
     h.runtime.monitor.inventory(true).await.unwrap();
@@ -5712,7 +6203,7 @@ async fn early_reset_prefers_depleted_representative_and_defers_a_busy_account()
     h.runtime.monitor.inventory(true).await.unwrap();
     h.set_now(h.now() + Duration::seconds(2));
     early_baseline(&h, &[a_id], 15).await;
-    assert_eq!(h.mock.count("GET", &format!("/{b_id}/usage")), 2);
+    assert_eq!(h.mock.count("GET", &format!("/{b_id}/quota")), 2);
     h.close().await;
 }
 
@@ -5930,7 +6421,7 @@ async fn quota_refresh_recomputes_parent_lock_when_parent_switches_from_a_to_bus
         }
     }
     assert_eq!(
-        harness.mock.count("GET", "/usage"),
+        harness.mock.count("GET", "/quota"),
         1,
         "child C must not query upstream while new parent B is still locked"
     );
@@ -5943,6 +6434,12 @@ async fn quota_refresh_recomputes_parent_lock_when_parent_switches_from_a_to_bus
         .unwrap()
         .iter()
         .all(|item| item["status"] == "success"));
-    assert_eq!(harness.mock.count("GET", "/usage"), 3);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
+    assert_eq!(
+        harness
+            .mock
+            .count("GET", &format!("/accounts/{id_c}/usage")),
+        1
+    );
     harness.close().await;
 }

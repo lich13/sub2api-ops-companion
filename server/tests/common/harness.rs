@@ -212,6 +212,41 @@ pub fn account_path_id(path: &str, suffix: &str) -> Option<i64> {
     path_id_between(path, "/api/v1/admin/accounts/", suffix)
 }
 
+/// The account of a read-only quota query.
+pub fn quota_path_id(path: &str) -> Option<i64> {
+    path_id_between(path, "/api/v1/admin/openai/accounts/", "/quota")
+}
+
+/// Sends usage windows the way Sub2API's read-only quota endpoint does.
+pub fn openai_quota(usage: &Value) -> Value {
+    let window = |key: &str, seconds: i64| {
+        let window = &usage[key];
+        window.is_object().then(|| {
+            json!({
+                "used_percent":window["utilization"], "limit_window_seconds":seconds,
+                "reset_after_seconds":window["remaining_seconds"],
+                "reset_at":sub2ops_server::compat::parse_datetime(&window["resets_at"])
+                    .map_or(0, |at| at.timestamp()),
+            })
+        })
+    };
+    let windows = [window("five_hour", 18_000), window("seven_day", 604_800)];
+    let mut windows = windows.into_iter().flatten();
+    let mut limits = json!({"allowed":true,"limit_reached":false});
+    for key in ["primary_window", "secondary_window"] {
+        if let Some(window) = windows.next() {
+            limits[key] = window;
+        }
+    }
+    json!({
+        "user_id":"fixture-user", "account_id":"fixture-chatgpt-account",
+        "email":"fixture@example.invalid", "plan_type":"plus", "rate_limit":limits,
+        "rate_limit_reset_credits":{"available_count":0},
+        "credits":{"has_credits":false,"unlimited":false,"balance":"0"},
+        "fetched_at":Utc::now().timestamp(),
+    })
+}
+
 pub fn default_account_credentials(kind: &str, base_url: &str, token: &str) -> Value {
     if kind == "apikey" {
         json!({

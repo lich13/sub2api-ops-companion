@@ -166,7 +166,7 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         }));
     }
 
-    if method == Method::GET && path.ends_with("/usage") {
+    if method == Method::GET && path.ends_with("/quota") {
         let gate = state.usage_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.entered.notify_one();
@@ -189,7 +189,7 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         });
         let cards = state.usage_cards.lock().unwrap().clone();
         if let Some(cards) = cards {
-            let id = path_id(&path, "/usage").unwrap();
+            let id = test_harness::quota_path_id(&path).unwrap();
             sqlx::query("UPDATE accounts SET extra=jsonb_set(coalesce(extra,'{}'::jsonb),'{codex_reset_credit_snapshot}',$1) WHERE id=$2")
                 .bind(SqlJson(cards.clone())).bind(id)
                 .execute(&state.pool).await.unwrap();
@@ -197,9 +197,15 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
             data["fetched_at"] = datetime(now).into();
             data["cache_persisted"] = true.into();
         }
+        let mut quota = test_harness::openai_quota(&data);
+        for key in ["rate_limit_reset_credits", "fetched_at", "cache_persisted"] {
+            if let Some(value) = data.get(key) {
+                quota[key] = value.clone();
+            }
+        }
         return json_response(json!({
             "code": 0,
-            "data": data
+            "data": quota
         }));
     }
 
@@ -547,7 +553,7 @@ async fn manual_query_preserves_budget_without_an_unused_card_observation() {
     let metadata = &state["scheduler"][id.to_string()];
     assert!(metadata["reset_credit_observation"].is_null());
     assert_eq!(metadata["quota_query"]["automatic_attempts"], attempts);
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/reset-quota"), 0);
     assert!(harness.mock.unexpected().is_empty());
@@ -654,7 +660,7 @@ async fn daily_worker_runs_once_in_window_and_persists_missed_work_without_repla
         completed["batches"][date]["accounts"][id.to_string()]["status"],
         "success"
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.count("POST", "/test"), 1);
 
     let late_at = parse_datetime(&reference["daily_test"]["late_tick_at"]).unwrap();
@@ -678,7 +684,7 @@ async fn daily_worker_runs_once_in_window_and_persists_missed_work_without_repla
         .unwrap()
         .is_none());
     assert_eq!(
-        harness.mock.count("GET", "/usage"),
+        harness.mock.count("GET", "/quota"),
         1,
         "late work must not requery upstream"
     );

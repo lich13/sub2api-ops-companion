@@ -111,6 +111,41 @@ async fn command(args: &[&str], seconds: u64) -> Result<Vec<u8>> {
     }
     Ok(out.stdout)
 }
+fn environ(root: &Path) -> Result<BTreeMap<String, String>> {
+    Ok(std::fs::read(root.join("environ"))?
+        .split(|b| *b == 0)
+        .filter_map(|p| {
+            std::str::from_utf8(p)
+                .ok()?
+                .split_once('=')
+                .map(|(k, v)| (k.into(), v.into()))
+        })
+        .collect())
+}
+/// The process that answers requests. After Sub2API updates itself in place the
+/// container keeps its old main process, which hands over to a worker child.
+fn serving_process(proc: &Path, main: u64) -> u64 {
+    let tasks = std::fs::read_dir(proc.join(main.to_string()).join("task"));
+    tasks
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .flat_map(|children| {
+            children
+                .split_whitespace()
+                .filter_map(|pid| pid.parse::<u64>().ok())
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|pid| {
+            let env = environ(&proc.join(pid.to_string())).ok()?;
+            (env.get("SUB2API_WORKER")? == "1").then_some(())?;
+            let generation: u64 = env.get("SUB2API_WORKER_GENERATION")?.parse().ok()?;
+            Some((generation, pid))
+        })
+        .max()
+        .map_or(main, |(_, pid)| pid)
+}
 impl Driver for Docker {
     fn observe(&self) -> BoxFuture<'_, Result<Observed>> {
         Box::pin(async move {
@@ -120,21 +155,13 @@ impl Driver for Docker {
             if d["State"]["Running"] != true {
                 return Err(Error::new(503, "Sub2API 尚未运行"));
             }
-            let pid = d["State"]["Pid"]
+            let main = d["State"]["Pid"]
                 .as_u64()
                 .filter(|v| *v > 0)
                 .ok_or_else(Error::internal)?;
+            let pid = serving_process(Path::new("/proc"), main);
             let root = PathBuf::from(format!("/proc/{pid}"));
-            let bytes = std::fs::read(root.join("environ"))?;
-            let env: BTreeMap<String, String> = bytes
-                .split(|b| *b == 0)
-                .filter_map(|p| {
-                    std::str::from_utf8(p)
-                        .ok()?
-                        .split_once('=')
-                        .map(|(k, v)| (k.into(), v.into()))
-                })
-                .collect();
+            let env = environ(&root)?;
             let cwd = std::fs::read_link(root.join("cwd"))?;
             let resolve = |p: PathBuf| if p.is_absolute() { p } else { cwd.join(p) };
             let container_path =

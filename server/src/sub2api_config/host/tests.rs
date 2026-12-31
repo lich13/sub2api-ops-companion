@@ -261,3 +261,23 @@ async fn stalled_ipc_readers_time_out_and_never_block_dispatch_or_permits() {
     );
     drop(stalled_reader);
 }
+#[test]
+fn an_in_place_update_is_read_from_the_newest_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let process = |pid: u64, env: &str, children: &str| {
+        let root = dir.path().join(pid.to_string());
+        let task = root.join("task").join(pid.to_string());
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::write(root.join("environ"), env).unwrap();
+        std::fs::write(task.join("children"), children).unwrap();
+    };
+    process(10, "DATA_DIR=/app/data\0", "");
+    assert_eq!(serving_process(dir.path(), 10), 10);
+    process(10, "DATA_DIR=/app/data\0", "11 12 13 14 ");
+    process(11, "DATA_DIR=/app/data\0", "");
+    assert_eq!(serving_process(dir.path(), 10), 10);
+    process(12, "SUB2API_WORKER=1\0SUB2API_WORKER_GENERATION=10\0", "");
+    process(13, "SUB2API_WORKER=1\0SUB2API_WORKER_GENERATION=9\0", "");
+    // 14 has already exited.
+    assert_eq!(serving_process(dir.path(), 10), 12);
+}

@@ -713,7 +713,7 @@ impl OAuthState {
             }
             // Do not materialize an absent optional control record as null.
             if meta["auto_reset_credit"].is_null() { meta.as_object_mut().unwrap().shift_remove("auto_reset_credit"); }
-            state["pending_events"].as_object_mut().unwrap().retain(|_,v|integer(&v["account_id"]) != Some(id) || v["stage"] == "active_usage" || v["kind"] == "connection_test");
+            state["pending_events"].as_object_mut().unwrap().retain(|_,v|integer(&v["account_id"]) != Some(id) || v["stage"] == "active_usage" || matches!(string(&v["kind"]), "connection_test" | "early_reset"));
             Ok(generation)
         })
     }

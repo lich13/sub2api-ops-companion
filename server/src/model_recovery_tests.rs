@@ -143,7 +143,6 @@ struct MockUpstream {
     model_gate: Arc<StdMutex<Option<Gate>>>,
     recovery_gate: Arc<StdMutex<Option<Gate>>>,
     usage_gate: Arc<StdMutex<Option<Gate>>>,
-    usage_cards: Arc<StdMutex<Option<Value>>>,
     model_status: Arc<StdMutex<u16>>,
     model_output: Arc<StdMutex<String>>,
     /// Answers given before the standing status and output apply.
@@ -174,7 +173,6 @@ impl MockUpstream {
             model_gate: Arc::new(StdMutex::new(None)),
             recovery_gate: Arc::new(StdMutex::new(None)),
             usage_gate: Arc::new(StdMutex::new(None)),
-            usage_cards: Arc::new(StdMutex::new(None)),
             model_status: Arc::new(StdMutex::new(200)),
             model_output: Arc::new(StdMutex::new(sample())),
             model_answers: Default::default(),
@@ -346,41 +344,13 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         }));
     }
 
-    if method == Method::GET && path.ends_with("/usage") {
+    if method == Method::GET && path.ends_with("/quota") {
         let gate = state.usage_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.entered.notify_one();
             gate.release.notified().await;
         }
-        let now = state.now();
-        let mut data = json!({
-            "five_hour": {
-                "utilization": 15,
-                "resets_at": datetime(now + Duration::hours(5)),
-                "remaining_seconds": 18000,
-                "window_minutes": 300
-            },
-            "seven_day": {
-                "utilization": 25,
-                "resets_at": datetime(now + Duration::days(7)),
-                "remaining_seconds": 604800,
-                "window_minutes": 10080
-            }
-        });
-        let cards = state.usage_cards.lock().unwrap().clone();
-        if let Some(cards) = cards {
-            let id = path_id(&path, "/usage").unwrap();
-            sqlx::query("UPDATE accounts SET extra=jsonb_set(coalesce(extra,'{}'::jsonb),'{codex_reset_credit_snapshot}',$1) WHERE id=$2")
-                .bind(SqlJson(cards.clone())).bind(id)
-                .execute(&state.pool).await.unwrap();
-            data["rate_limit_reset_credits"] = cards;
-            data["fetched_at"] = datetime(now).into();
-            data["cache_persisted"] = true.into();
-        }
-        return json_response(json!({
-            "code": 0,
-            "data": data
-        }));
+        return json_response(json!({"code":0,"data":native_quota(state.now(),20)}));
     }
 
     if method == Method::POST && path.ends_with("/schedulable") {
@@ -2201,7 +2171,7 @@ async fn credit_model_consumes_only_with_slot_and_recovers_once_without_hourly_q
         assert_eq!(h.mock.count("POST", "/v1/responses"), 1);
         assert_eq!(h.mock.count("POST", "/recover-state"), 1);
         assert_eq!(h.mock.count("POST", "/schedulable"), 2);
-        assert_eq!(h.mock.count("GET", "/usage"), 0);
+        assert_eq!(h.mock.count("GET", "/quota"), 0);
         assert_eq!(
             state["scheduler"][id.to_string()]["quota_query"]["automatic_attempts"]
                 .as_array()
@@ -2470,7 +2440,7 @@ async fn credit_model_unknown_consumption_survives_full_runtime_restart_without_
     assert_eq!(h.mock.count("POST", "/reset-quota"), 1);
     assert_eq!(h.mock.count("POST", "/recover-state"), 0);
     assert_eq!(h.mock.count("POST", "/v1/responses"), 0);
-    assert_eq!(h.mock.count("GET", "/usage"), 0);
+    assert_eq!(h.mock.count("GET", "/quota"), 0);
     assert_eq!(h.mock.count("POST", "/schedulable"), 1);
     assert_eq!(
         h.runtime.monitor.row(id).await.unwrap()["schedulable"],

@@ -180,6 +180,9 @@ pub fn oauth_message(event: &Value) -> (String, String) {
         }
         return (format!("预约测试{status}"), body);
     }
+    if matches!(string(&event["kind"]), "early_reset" | "early_reset_result") {
+        return early_reset_message(event);
+    }
     let status = string(&event["status"]);
     let credit = &event["reset_credit"];
     if status == "recovered"
@@ -253,6 +256,87 @@ pub fn oauth_message(event: &Value) -> (String, String) {
         lines.push(format!("时间：{}", beijing_time(&event["checked_at"])));
     }
     (title.into(), lines.join("\n"))
+}
+fn early_reset_message(event: &Value) -> (String, String) {
+    let plan = safe(&event["plan_type"], 80);
+    let mut name = plan.chars();
+    let plan = name
+        .next()
+        .map(|first| first.to_uppercase().chain(name).collect::<String>())
+        .unwrap_or_default();
+    let account = format!(
+        "账号：{} #{}",
+        safe(&event["account_name"], 120),
+        integer(&event["account_id"]).unwrap_or(0)
+    );
+    if event["kind"] == "early_reset" {
+        let mut lines = vec![account];
+        for window in event["windows"].as_array().into_iter().flatten() {
+            let used = |key: &str| {
+                crate::quota::percent(&window[key])
+                    .map(|v| format!("{}%", (v * 10.0).round() / 10.0))
+                    .unwrap_or_else(|| "-".into())
+            };
+            lines.push(format!(
+                "{}：{} → {}",
+                safe(&window["label"], 20),
+                used("old_used_percent"),
+                used("new_used_percent")
+            ));
+            lines.push(format!(
+                "　原定 {} 重置，现为 {}",
+                beijing_time(&window["old_reset_at"]),
+                if truthy(&window["new_reset_at"]) {
+                    beijing_time(&window["new_reset_at"])
+                } else {
+                    "尚未开始计时".into()
+                }
+            ));
+        }
+        lines.push(match integer(&event["queued_accounts"]).unwrap_or(0) {
+            0 => format!("没有需要测活的 {plan} 账号"),
+            count => format!("接下来测活 {count} 个 {plan} 账号"),
+        });
+        return (format!("检测到提前重置 · {plan}"), lines.join("\n"));
+    }
+    let passed = event["status"] == "recovered";
+    let mut lines = vec![account];
+    if truthy(&event["model_id"]) {
+        lines.push(format!(
+            "验证方式：{}（{}）",
+            if event["recovery_method"] == "model" {
+                "模型测试"
+            } else {
+                "测试连接"
+            },
+            safe(&event["model_id"], 120)
+        ));
+    }
+    if passed {
+        if let Some(ms) = event["duration_ms"].as_u64() {
+            lines.push(format!("耗时：{ms} ms"));
+        }
+    } else {
+        lines.push(format!(
+            "原因：{}",
+            if truthy(&event["error"]) {
+                safe(&event["error"], 400)
+            } else {
+                crate::oauth_early_reset::reason(string(&event["error_code"])).into()
+            }
+        ));
+        if let Some(attempts) = integer(&event["attempt_count"]).filter(|count| *count > 0) {
+            lines.push(format!("尝试次数：{attempts}"));
+        }
+    }
+    lines.push(format!("时间：{}", beijing_time(&event["checked_at"])));
+    (
+        format!(
+            "提前重置后测活{} · {plan}",
+            if passed { "通过" } else { "未完成" }
+        ),
+        lines.join("\n"),
+    )
 }
 pub fn credit_message(event: &Value) -> (String, String) {
     let outcome = string(&event["outcome"]);

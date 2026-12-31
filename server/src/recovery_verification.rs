@@ -44,11 +44,22 @@ impl Monitor {
                 &state["scheduler"][id.to_string()]["recovery_intent"],
             ) == Some(method))
     }
-    fn save_intent(
+    pub(crate) fn save_intent(
         &self,
         id: i64,
         previous: &Value,
         intent: &Value,
+        generation: i64,
+        method_generation: i64,
+    ) -> Result<bool> {
+        self.save_intent_with(id, previous, intent, None, generation, method_generation)
+    }
+    pub(crate) fn save_intent_with(
+        &self,
+        id: i64,
+        previous: &Value,
+        intent: &Value,
+        event: Option<Value>,
         generation: i64,
         method_generation: i64,
     ) -> Result<bool> {
@@ -65,6 +76,12 @@ impl Monitor {
                 return Ok(false);
             }
             state["scheduler"][id.to_string()]["recovery_intent"] = intent.clone();
+            if let Some(event) = event {
+                let key = string(&event["dedupe_key"]).to_owned();
+                if !recovery_events::known(&key, id, state) {
+                    state["pending_events"][key] = event;
+                }
+            }
             Ok(true)
         })
     }
@@ -76,6 +93,16 @@ impl Monitor {
         generation: i64,
         method_generation: i64,
     ) -> Result<Value> {
+        if intent["kind"] == "early_reset" {
+            return self.finish_early(
+                id,
+                intent,
+                code,
+                crate::oauth_early_reset::reason(code),
+                generation,
+                method_generation,
+            );
+        }
         let mut next = intent.clone();
         next["status"] = "blocked".into();
         next["last_error_code"] = code.into();
@@ -151,8 +178,12 @@ impl Monitor {
                 method_generation,
             );
         }
-        let saved = quota::latest_result(&row, usage, self.now());
         let early = intent["kind"] == "early_reset";
+        let saved = if early {
+            usage.clone()
+        } else {
+            quota::latest_result(&row, usage, self.now())
+        };
         if !early && recovery_rules::obsolete_healthy_intent(&row, &saved, meta, self.now()) {
             self.save_intent(
                 id,
@@ -175,6 +206,15 @@ impl Monitor {
             return Ok(json!({"success":false,"skipped":true,"error_code":"already_serving"}));
         }
         if !recovery_rules::quota_ready(&row, &saved, meta, self.now()) {
+            if early {
+                return self.postpone_early(
+                    id,
+                    &intent,
+                    "quota_recheck",
+                    generation,
+                    method_generation,
+                );
+            }
             self.waiting(id, "reset_boundary", None, generation)?;
             return Ok(json!({"success":false,"deferred":true,"error_code":"quota_not_released"}));
         }
@@ -500,7 +540,7 @@ impl Monitor {
             )
         }
     }
-    fn recovery_event(
+    pub(crate) fn recovery_event(
         &self,
         id: i64,
         row: &Value,
@@ -537,6 +577,10 @@ impl Monitor {
             if let Some(value) = intent.get(key) {
                 event[key] = value.clone();
             }
+        }
+        if intent["kind"] == "early_reset" {
+            event["kind"] = "early_reset_result".into();
+            event["recovery_method"] = test["recovery_method"].clone();
         }
         event
     }
@@ -591,6 +635,8 @@ impl Monitor {
         next["test_completed_at"] = test["completed_at"].clone();
         next["waiting_reason"] = "".into();
         next["waiting_until"] = "".into();
+        // An early reset reports each account once, when its task is over.
+        let report = intent["kind"] != "early_reset" || next["status"] != "retry";
         let mut update = Update::default();
         let mut meta = json!({"recovery_intent":next});
         if !auth.is_empty() {
@@ -620,7 +666,7 @@ impl Monitor {
             if auth.is_empty() { code } else { auth },
         );
         let key = string(&event["dedupe_key"]).to_owned();
-        if !recovery_events::known(&key, id, self.shared_state()?.as_ref()) {
+        if report && !recovery_events::known(&key, id, self.shared_state()?.as_ref()) {
             update.pending.insert(key, event);
         }
         update.generations = Some(BTreeMap::from([(id, generation)]));

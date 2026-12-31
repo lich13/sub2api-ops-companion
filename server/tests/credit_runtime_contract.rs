@@ -273,13 +273,16 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         return json_response(200, json!({"code":0}));
     }
 
-    if method == Method::GET && path.ends_with("/usage") {
+    if method == Method::GET && path.ends_with("/quota") {
         let gate = { state.usage_gate.lock().unwrap().clone() };
         if let Some(gate) = gate {
             gate.notified().await;
         }
         let at = state.now();
-        return json_response(200, json!({"code": 0, "data": usage_data(at, 20.0)}));
+        return json_response(
+            200,
+            json!({"code": 0, "data": test_harness::openai_quota(&usage_data(at, 20.0))}),
+        );
     }
 
     if method == Method::POST && path.ends_with("/schedulable") {
@@ -698,7 +701,7 @@ async fn concurrent_usage_queries_share_one_dispatch_and_persist_the_budget() {
             .query(id, ADMIN_KEY, first_options)
             .await
     });
-    harness.mock.wait_for(Method::GET, "/usage", 1).await;
+    harness.mock.wait_for(Method::GET, "/quota", 1).await;
 
     let second_controller = harness.controller.clone();
     let second = tokio::spawn(async move {
@@ -712,7 +715,7 @@ async fn concurrent_usage_queries_share_one_dispatch_and_persist_the_budget() {
     let first_result = first.await.expect("first query task");
     let second_result = second.await.expect("coalesced query task");
 
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 1);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 1);
     assert!(first_result["success"] == true, "{first_result}");
     assert!(second_result["coalesced"] == true, "{second_result}");
     let saved = harness.controller.store.shared_snapshot().unwrap();
@@ -761,7 +764,7 @@ async fn a_quota_budget_lock_save_failure_never_dispatches_upstream() {
         .await;
 
     assert_eq!(result["error_code"], "query_state_unavailable");
-    assert_eq!(harness.mock.count(Method::GET, "/usage"), 0);
+    assert_eq!(harness.mock.count(Method::GET, "/quota"), 0);
     assert_eq!(harness.mock.count(Method::POST, "/reset-quota"), 0);
 }
 

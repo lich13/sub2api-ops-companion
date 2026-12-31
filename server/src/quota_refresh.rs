@@ -12,6 +12,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Tells new numbers from kept ones and from none at all.
+fn outcome(usage: &Value, native: bool) -> (&'static str, Value) {
+    let quota = &usage["key_quota"];
+    let failed = matches!(
+        string(&usage["status"]),
+        "error" | "authorization_required" | "unavailable"
+    );
+    if native && failed {
+        return ("partial", usage["message"].clone());
+    }
+    match string(&quota["state"]) {
+        "error" if native => ("partial", quota["error"].clone()),
+        "error" if quota["stale"] == true => (
+            "partial",
+            format!("{}，仍显示上次的数字", string(&quota["error"])).into(),
+        ),
+        "error" => ("failed", quota["error"].clone()),
+        "unsupported" if !native => ("unsupported", quota["error"].clone()),
+        "ok" if truthy(&quota["error"]) => ("partial", quota["error"].clone()),
+        _ => ("success", Value::Null),
+    }
+}
+
 impl Runtime {
     pub fn quota_progress(&self) -> Value {
         self.quota_batch
@@ -43,7 +66,7 @@ impl Runtime {
                         "NULL::bigint"
                     };
                     std::borrow::Cow::Owned(format!(
-                        "SELECT id,name,platform,type,extra,{parent_col} AS parent_account_id FROM accounts WHERE deleted_at IS NULL AND type='oauth' ORDER BY id"
+                        "SELECT id,name,platform,type,extra,{parent_col} AS parent_account_id FROM accounts WHERE deleted_at IS NULL AND type IN ('oauth','setup-token','apikey') ORDER BY id"
                     ))
                 },
                 &[],
@@ -51,9 +74,10 @@ impl Runtime {
             .await?
             .into_iter()
             .filter(|row| {
-                row["type"] == "oauth"
-                    && (matches!(string(&row["platform"]), "openai" | "grok")
-                        || !crate::account_usage::provider(row).is_empty())
+                row["type"] == "apikey"
+                    || row["type"] == "oauth"
+                        && matches!(string(&row["platform"]), "openai" | "grok")
+                    || !crate::account_usage::provider(row).is_empty()
             })
             .collect::<Vec<_>>();
         let batch = json!({"id":uuid::Uuid::new_v4().simple().to_string(),"status":"running","started_at":datetime(self.monitor.now()),"completed_at":null,
@@ -141,22 +165,20 @@ impl Runtime {
         requested: Instant,
     ) -> Result<Value> {
         let id = integer(&original["id"]).ok_or_else(Error::invalid)?;
-        if !crate::account_usage::provider(original).is_empty() {
+        if original["type"] != "oauth" || !crate::account_usage::provider(original).is_empty() {
             let _control = self.actions.locks.control(id).await;
             let live = self.usage_row(id, false).await?;
             if live["platform"] != original["platform"] || live["type"] != original["type"] {
                 return Err(Error::new(409, "账号类型已变化"));
             }
             self.quota_item(index, json!({"status":"running"}), false);
+            let native = !crate::account_usage::provider(&live).is_empty();
             let (_, usage) = self
                 .account_usage_from_row_opts(live, key, true, false, false)
                 .await?;
-            let partial = matches!(
-                string(&usage["status"]),
-                "error" | "authorization_required" | "unavailable"
-            );
+            let (status, error) = outcome(&usage, native);
             return Ok(
-                json!({"status":if partial {"partial"}else {"success"},"queried_at":datetime(self.monitor.now()),"error":usage["message"],"usage":usage}),
+                json!({"status":status,"queried_at":datetime(self.monitor.now()),"error":error,"usage":usage}),
             );
         }
         let mut lock_set = crate::account_locks::lock_ids(original);
@@ -253,5 +275,61 @@ impl Runtime {
             result["error_code"] = "partial_billing".into();
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_items_tell_new_numbers_from_kept_ones_and_from_none() {
+        for (usage, native, status, error) in [
+            (
+                json!({"key_quota":{"state":"ok"}}),
+                false,
+                "success",
+                json!(null),
+            ),
+            (
+                json!({"key_quota":{"state":"ok","error":"余额已更新，单位查询失败"}}),
+                false,
+                "partial",
+                json!("余额已更新，单位查询失败"),
+            ),
+            (
+                json!({"key_quota":{"state":"error","stale":true,"error":"请求超时"}}),
+                false,
+                "partial",
+                json!("请求超时，仍显示上次的数字"),
+            ),
+            (
+                json!({"key_quota":{"state":"error","stale":false,"error":"请求超时"}}),
+                false,
+                "failed",
+                json!("请求超时"),
+            ),
+            (
+                json!({"key_quota":{"state":"unsupported","error":"不可查询"}}),
+                false,
+                "unsupported",
+                json!("不可查询"),
+            ),
+            // The site's own usage answer is enough where one exists.
+            (
+                json!({"status":"ok","key_quota":{"state":"unsupported","error":"不可查询"}}),
+                true,
+                "success",
+                json!(null),
+            ),
+            (
+                json!({"status":"authorization_required","message":"请更新授权"}),
+                true,
+                "partial",
+                json!("请更新授权"),
+            ),
+        ] {
+            assert_eq!(outcome(&usage, native), (status, error), "{usage}");
+        }
     }
 }

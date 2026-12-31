@@ -89,6 +89,11 @@ pub fn reason(row: &Value, now: DateTime<Utc>, result: &Value) -> &'static str {
         parse_datetime(&row["last_success_at"]),
         parse_datetime(&extra["codex_usage_updated_at"]),
         parse_datetime(&extra["codex_credits_snapshot"]["fetched_at"]),
+        // Active queries leave no trace on the account itself.
+        parse_datetime(&result["queried_at"]).filter(|_| {
+            result["success"] == true
+                && crate::recovery_rules::all_available(&quota::summary_from_result(row, result))
+        }),
     ];
     let mut rejections = vec![(&row["last_error_code"], &row["last_error_at"])];
     if result["success"] == false {
@@ -123,5 +128,30 @@ pub fn reason(row: &Value, now: DateTime<Utc>, result: &Value) -> &'static str {
         "已确认额度耗尽"
     } else {
         ""
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compat::datetime;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    #[test]
+    fn a_newer_active_query_with_quota_left_settles_an_old_rejection() {
+        let now = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+        let row = json!({"id":1,"platform":"openai","type":"oauth","credentials":{"plan_type":"plus"},
+            "extra":{},"last_error_code":"insufficient_quota",
+            "last_error_at":datetime(now - Duration::minutes(10))});
+        let query = |minutes, used| {
+            json!({"account_id":1,"success":true,
+            "queried_at":datetime(now - Duration::minutes(minutes)),
+            "data":{"five_hour":{"utilization":used},"seven_day":{"utilization":20}}})
+        };
+        assert_eq!(reason(&row, now, &json!({})), "上游已拒绝额度请求");
+        assert_eq!(reason(&row, now, &query(5, 15)), "");
+        assert_eq!(reason(&row, now, &query(15, 15)), "上游已拒绝额度请求");
+        assert_eq!(reason(&row, now, &query(5, 100)), "上游已拒绝额度请求");
     }
 }

@@ -199,6 +199,7 @@ pub fn discover(
             recovery_rules::threshold_descriptor(row, &summary, at)
         };
         if old["status"] == "retry_exhausted"
+            && old["kind"] != "early_reset"
             && !truthy(&descriptor)
             && parse_datetime(&row["rate_limited_at"]).is_none_or(|limited| {
                 parse_datetime(&old["test_completed_at"])
@@ -597,6 +598,13 @@ impl OAuthState {
 pub fn project(meta: &Value) -> Value {
     let intent = &meta["recovery_intent"];
     if !truthy(intent) || matches!(string(&intent["status"]), "cancelled" | "recovered") {
+        return Value::Null;
+    }
+    // An early reset that did not work out has been reported, and the account is
+    // back with the regular recovery.
+    if intent["kind"] == "early_reset"
+        && matches!(string(&intent["status"]), "blocked" | "retry_exhausted")
+    {
         return Value::Null;
     }
     let reason = if truthy(&intent["waiting_reason"]) {

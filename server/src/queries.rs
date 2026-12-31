@@ -325,6 +325,18 @@ pub fn latest_completed_result(result: &Value, meta: &Value) -> Value {
     }
 }
 
+/// What an account shows: a failed query marks the last known numbers instead
+/// of hiding them.
+pub fn displayed_result(result: &Value, meta: &Value) -> Value {
+    let latest = latest_completed_result(result, meta);
+    if latest["success"] != false || result["success"] != true {
+        return latest;
+    }
+    let mut kept = result.clone();
+    kept["failed_at"] = latest["queried_at"].clone();
+    kept
+}
+
 #[derive(Clone)]
 pub struct Queries {
     pub db: Database,

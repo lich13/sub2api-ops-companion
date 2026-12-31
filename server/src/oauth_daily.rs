@@ -419,7 +419,7 @@ impl Monitor {
                         reason: "daily_test".into(),
                         at: self.now(),
                         requested_at: Some(Instant::now()),
-                        timeout: 10,
+                        timeout: crate::oauth_queries::AUTOMATIC_TIMEOUT,
                         generation: Some(generation),
                     },
                 )

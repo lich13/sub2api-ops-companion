@@ -508,11 +508,11 @@ async fn mock_model_upstream(State(state): State<Arc<MockState>>, request: Reque
         return axum::Json(json!({"code":0,"data":[]})).into_response();
     }
     if method == Method::GET
-        && path.starts_with("/api/v1/admin/accounts/")
-        && path.ends_with("/usage")
+        && path.starts_with("/api/v1/admin/openai/accounts/")
+        && path.ends_with("/quota")
     {
-        let id = path.split('/').nth(5).unwrap().parse::<i64>().unwrap();
-        return axum::Json(json!({"code":0,"data":state.quotas.lock().unwrap().get(&id).cloned().unwrap_or(Value::Null)})).into_response();
+        let id = path.split('/').nth(6).unwrap().parse::<i64>().unwrap();
+        return axum::Json(json!({"code":0,"data":state.quotas.lock().unwrap().get(&id).map(test_harness::openai_quota)})).into_response();
     }
     if method == Method::POST
         && path.starts_with("/api/v1/admin/accounts/")

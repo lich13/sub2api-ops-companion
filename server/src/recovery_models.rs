@@ -117,7 +117,12 @@ impl Detection {
             }
         } else {
             let intent = &meta["recovery_intent"];
-            let result = quota::latest_result(row, &state["oauth_results"][id.to_string()], now);
+            let saved = &state["oauth_results"][id.to_string()];
+            let result = if early {
+                saved.clone()
+            } else {
+                quota::latest_result(row, saved, now)
+            };
             if intent["fingerprint"] != context["fingerprint"] {
                 return Ok("恢复事件已变化".into());
             }

@@ -45,6 +45,8 @@ pub struct QueryOptions {
     pub timeout: u64,
     pub generation: Option<i64>,
 }
+/// Sub2API gives ChatGPT 20 seconds to answer.
+pub const AUTOMATIC_TIMEOUT: u64 = 25;
 impl Default for QueryOptions {
     fn default() -> Self {
         Self {
@@ -52,7 +54,7 @@ impl Default for QueryOptions {
             reason: String::new(),
             at: Utc::now(),
             requested_at: None,
-            timeout: 10,
+            timeout: AUTOMATIC_TIMEOUT,
             generation: None,
         }
     }
@@ -467,18 +469,23 @@ impl Coordinator {
     }
     pub async fn execute(&self, row: &Value, key: &str, seconds: u64, at: DateTime<Utc>) -> Value {
         let id = integer(&row["id"]).unwrap_or(0);
-        let failure = |code: &str, message: &str| json!({"account_id":id,"success":false,"data":{},"error":message,"queried_at":datetime(at),"unit":"%","oauth_quota":quota::quota_windows(row,None),"source":"sub2api_admin_usage","error_code":code});
+        let failure = |code: &str| json!({"account_id":id,"success":false,"data":{},"error":quota::query_error(code),"queried_at":datetime(at),"unit":"%","oauth_quota":quota::quota_windows(row,None),"source":"sub2api_admin_usage","error_code":code});
         if key.trim().is_empty() || self.actions.upstream.active_url().is_empty() {
-            return failure(
-                "missing_sub2api_admin_credentials",
-                "缺少 Sub2API 地址或 Admin API Key",
-            );
+            return failure("missing_sub2api_admin_credentials");
         }
+        // The read-only query answers for the parent of a Spark shadow account,
+        // so shadows keep the endpoint that reports their own windows.
+        let shadow = crate::compat::effective_parent_id(row).is_some();
+        let path = if shadow {
+            format!("accounts/{id}/usage?source=active&force=true")
+        } else {
+            format!("openai/accounts/{id}/quota")
+        };
         let response = match self
             .actions
             .request(
                 reqwest::Method::GET,
-                &format!("accounts/{id}/usage?source=active&force=true"),
+                &path,
                 key,
                 None,
                 Duration::from_secs(seconds.clamp(2, 60)),
@@ -488,49 +495,55 @@ impl Coordinator {
         {
             Ok(v) => v,
             Err(e) => {
-                return failure(
-                    if e.status.as_u16() == 504 {
-                        "timeout"
-                    } else {
-                        "network_error"
-                    },
-                    if e.status.as_u16() == 504 {
-                        "请求超时"
-                    } else {
-                        "额度请求失败"
-                    },
-                )
+                return failure(if e.status.as_u16() == 504 {
+                    "timeout"
+                } else {
+                    "network_error"
+                })
             }
         };
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            return failure(&format!("http_{status}"), &format!("HTTP {status}"));
-        }
-        let body = match read_limited(response, 8 * 1024 * 1024)
+        let status = response.status();
+        let body = read_limited(response, 8 * 1024 * 1024)
             .await
-            .and_then(|v| serde_json::from_slice::<Value>(&v).map_err(|_| Error::internal()))
-        {
-            Ok(v) => v,
-            Err(_) => return failure("usage_query_error", "响应不是有效 JSON"),
-        };
-        if !body.is_object() {
-            return failure("usage_query_error", "Sub2API usage 响应必须是对象");
+            .and_then(|v| serde_json::from_slice::<Value>(&v).map_err(|_| Error::internal()));
+        if !status.is_success() {
+            // Sub2API names its own refusals; the account's arrive with a number.
+            let refused = matches!(status.as_u16(), 401 | 403)
+                && body.is_ok_and(|body| body["code"].is_string());
+            return failure(&if refused {
+                "admin_unauthorized".to_owned()
+            } else {
+                format!("http_{}", status.as_u16())
+            });
         }
+        let Some(body) = body.ok().filter(Value::is_object) else {
+            return failure("usage_query_error");
+        };
         let data = if body.get("data").is_none() {
             body
         } else {
             if body["success"] == false
                 || !body["code"].is_null() && body["code"] != 0 && body["code"] != "0"
             {
-                return failure("usage_query_error", "Sub2API usage 查询失败");
+                return failure("usage_query_error");
             }
             if !body["data"].is_object() {
-                return failure("usage_query_error", "Sub2API usage 响应缺少 data 对象");
+                return failure("usage_query_error");
             }
             body["data"].clone()
         };
+        // A failed refresh still answers 200, with the numbers from before.
+        if truthy(&data["error_code"]) {
+            return failure(string(&data["error_code"]));
+        }
+        let upstream_plan = data["plan_type"].as_str().map(str::to_lowercase);
+        let data = if shadow {
+            data
+        } else {
+            quota::usage_from_rate_limit(&data["rate_limit"])
+        };
         let summary = quota::from_usage_data(&data, row, at);
-        json!({"account_id":id,"success":true,"data":data,"error":"","queried_at":datetime(at),"unit":"%","plan_name":summary["plan_type"],"oauth_quota":summary,"source":"sub2api_admin_usage"})
+        json!({"account_id":id,"success":true,"data":data,"error":"","queried_at":datetime(at),"unit":"%","plan_name":summary["plan_type"],"upstream_plan_type":upstream_plan,"oauth_quota":summary,"source":"sub2api_admin_usage"})
     }
     fn audit(&self, id: i64, options: &QueryOptions, admitted: bool, result: &Value) {
         self.actions.audit("oauth_usage_query",

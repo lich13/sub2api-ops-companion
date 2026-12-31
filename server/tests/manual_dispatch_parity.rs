@@ -208,9 +208,9 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
         }));
     }
 
-    if method == Method::GET && path.ends_with("/usage") {
+    if method == Method::GET && path.ends_with("/quota") {
         enter(&state.active_usage, &state.max_active_usage);
-        if let Some(id) = path_id(&path, "/usage") {
+        if let Some(id) = test_harness::quota_path_id(&path) {
             let gate = state.usage_gates.lock().unwrap().get(&id).cloned();
             if let Some(gate) = gate {
                 gate.entered.notify_one();
@@ -233,7 +233,7 @@ async fn mock_upstream(State(state): State<MockUpstream>, request: Request) -> R
             }
         });
         state.active_usage.fetch_sub(1, Ordering::AcqRel);
-        return json_response(json!({"code":0,"data":data}));
+        return json_response(json!({"code":0,"data":test_harness::openai_quota(&data)}));
     }
 
     if method == Method::POST && path.ends_with("/test") {
@@ -772,7 +772,7 @@ async fn manual_control_preempts_an_inflight_monitor_request_and_busy_runtime_lo
         assert_eq!(control["generation"], 1);
         assert_eq!(control["enabled"], false);
     }
-    assert_eq!(locked.mock.count("GET", "/usage"), 0);
+    assert_eq!(locked.mock.count("GET", "/quota"), 0);
     assert_eq!(locked.mock.count("POST", "/test"), 0);
     assert_eq!(locked.mock.count("POST", "/recover-state"), 0);
     assert_eq!(locked.mock.count("POST", "/schedulable"), 2);
@@ -853,7 +853,7 @@ async fn manual_control_preempts_an_inflight_monitor_request_and_busy_runtime_lo
         report["completed"].as_u64(),
         Some(expected_inventory_count as u64)
     );
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 0);
     assert!(harness.mock.unexpected().is_empty());
@@ -893,7 +893,7 @@ async fn manual_open_does_not_revive_old_recovery_after_restart_but_new_evidence
     harness.restart_runtime().await;
     harness.runtime.monitor.startup().await.unwrap();
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count("GET", "/usage"), 0);
+    assert_eq!(harness.mock.count("GET", "/quota"), 0);
     assert_eq!(harness.mock.count("POST", "/test"), 0);
     assert_eq!(harness.mock.count("POST", "/recover-state"), 0);
     assert_eq!(
@@ -921,7 +921,7 @@ async fn manual_open_does_not_revive_old_recovery_after_restart_but_new_evidence
         state["scheduler"][id.to_string()]["manual_control"]["generation"],
         1
     );
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 1);
     assert!(harness.mock.unexpected().is_empty());
@@ -1141,7 +1141,7 @@ async fn dispatcher_waits_for_live_reset_deadline_and_uses_advanced_account_stat
     harness.runtime.monitor.startup().await.unwrap();
 
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
 
     harness.set_now(now + Duration::minutes(10));
@@ -1154,7 +1154,7 @@ async fn dispatcher_waits_for_live_reset_deadline_and_uses_advanced_account_stat
     .await;
     refresh_inventory(&harness).await;
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     let waiting_intent = harness.runtime.monitor.shared_state().unwrap()["scheduler"]
         [id.to_string()]["recovery_intent"]
@@ -1170,9 +1170,9 @@ async fn dispatcher_waits_for_live_reset_deadline_and_uses_advanced_account_stat
     .await;
     refresh_inventory(&harness).await;
     harness.runtime.monitor.tick().await.unwrap();
-    harness.mock.wait_for_account(id, "GET", "/usage", 1).await;
+    harness.mock.wait_for_account(id, "GET", "/quota", 1).await;
     harness.runtime.monitor.drain(8).await;
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -1214,12 +1214,12 @@ async fn pre_reset_manual_query_does_not_delay_recovery_until_cooldown_or_old_42
     let state = harness.runtime.monitor.shared_state().unwrap();
     let projected = recovery_events::project(&state["scheduler"][id.to_string()]);
     assert_eq!(projected["next_at"], datetime(reset));
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
 
     harness.set_now(reset);
     harness.runtime.monitor.tick().await.unwrap();
     let state = wait_for_recovered(&harness, id).await;
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(
         state["scheduler"][id.to_string()]["quota_query"]["automatic_attempts"],
@@ -1228,7 +1228,7 @@ async fn pre_reset_manual_query_does_not_delay_recovery_until_cooldown_or_old_42
     harness.restart_runtime().await;
     harness.runtime.monitor.startup().await.unwrap();
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
@@ -1263,7 +1263,7 @@ async fn manual_refresh_recovers_before_old_quota_and_fractional_rate_deadlines(
     .await;
     harness.runtime.monitor.startup().await.unwrap();
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     let refreshed = harness
         .runtime
         .monitor
@@ -1284,7 +1284,7 @@ async fn manual_refresh_recovers_before_old_quota_and_fractional_rate_deadlines(
     assert_eq!(refreshed["success"], true);
     harness.runtime.monitor.tick().await.unwrap();
     wait_for_recovered(&harness, id).await;
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 1);
     assert!(harness.now() < reset);
@@ -1331,7 +1331,7 @@ async fn recovery_worker_queue_keeps_stable_waits_and_dispatches_after_slots_cle
         .await;
     harness
         .mock
-        .wait_for_account(ids[1], "GET", "/usage", 1)
+        .wait_for_account(ids[1], "GET", "/quota", 1)
         .await;
     let queued =
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][ids[2].to_string()].clone();
@@ -1343,7 +1343,7 @@ async fn recovery_worker_queue_keeps_stable_waits_and_dispatches_after_slots_cle
         harness.runtime.monitor.shared_state().unwrap()["scheduler"][ids[2].to_string()],
         queued
     );
-    assert_eq!(harness.mock.count_for(ids[2], "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(ids[2], "GET", "/quota"), 0);
     for gate in gates {
         gate.release.notify_one();
     }
@@ -1361,7 +1361,7 @@ async fn recovery_worker_queue_keeps_stable_waits_and_dispatches_after_slots_cle
     })
     .await
     .expect("the existing scheduler must dispatch the queued account after slots clear");
-    assert_eq!(harness.mock.count_for(ids[2], "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(ids[2], "GET", "/quota"), 1);
     harness.close().await;
 }
 
@@ -1398,7 +1398,7 @@ async fn passive_available_quota_dispatches_at_its_deadline_without_a_query_dela
 
     harness.set_now(now - Duration::seconds(1));
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
 
     let started = std::time::Instant::now();
@@ -1407,7 +1407,7 @@ async fn passive_available_quota_dispatches_at_its_deadline_without_a_query_dela
     harness.mock.wait_for_account(id, "POST", "/test", 1).await;
     wait_for_recovered(&harness, id).await;
     assert!(started.elapsed() < StdDuration::from_secs(2));
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 1);
     assert!(harness.mock.unexpected().is_empty());
@@ -1446,21 +1446,21 @@ async fn slow_quota_worker_does_not_block_cached_dispatch_or_duplicate_requests(
         .mock
         .wait_for_account(fast_id, "POST", "/test", 1)
         .await;
-    assert_eq!(harness.mock.count_for(slow_id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(slow_id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(fast_id, "POST", "/test"), 1);
 
     harness.set_now(now + Duration::seconds(1));
     harness.runtime.monitor.tick().await.unwrap();
     harness.set_now(now + Duration::seconds(2));
     harness.runtime.monitor.tick().await.unwrap();
-    assert_eq!(harness.mock.count_for(slow_id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(slow_id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(fast_id, "POST", "/test"), 1);
 
     gate.release.notify_one();
     wait_for_recovered(&harness, slow_id).await;
     wait_for_recovered(&harness, fast_id).await;
     harness.runtime.monitor.drain(8).await;
-    assert_eq!(harness.mock.count_for(slow_id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(slow_id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(slow_id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(fast_id, "POST", "/test"), 1);
     assert!(harness.mock.unexpected().is_empty());
@@ -1502,7 +1502,7 @@ async fn query_http_capacity_is_global_and_rejected_workers_consume_no_query_bud
     harness.runtime.monitor.tick().await.unwrap();
     tokio::time::timeout(StdDuration::from_secs(8), async {
         loop {
-            if harness.mock.count("GET", "/usage") == 1 {
+            if harness.mock.count("GET", "/quota") == 1 {
                 break;
             }
             tokio::task::yield_now().await;
@@ -1510,7 +1510,7 @@ async fn query_http_capacity_is_global_and_rejected_workers_consume_no_query_bud
     })
     .await
     .expect("one query must occupy the global Runtime quota slot");
-    let first_active = if harness.mock.count_for(first_id, "GET", "/usage") == 1 {
+    let first_active = if harness.mock.count_for(first_id, "GET", "/quota") == 1 {
         first_id
     } else {
         second_id
@@ -1528,7 +1528,7 @@ async fn query_http_capacity_is_global_and_rejected_workers_consume_no_query_bud
     tokio::time::timeout(StdDuration::from_secs(8), gate.entered.notified())
         .await
         .expect("the sole active query must reach its loopback gate");
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.max_active_usage.load(Ordering::Acquire), 1);
 
     harness.set_now(now + Duration::seconds(1));
@@ -1547,7 +1547,7 @@ async fn query_http_capacity_is_global_and_rejected_workers_consume_no_query_bud
         after_budget["automatic_attempts"],
         before_budget["automatic_attempts"]
     );
-    assert_eq!(harness.mock.count("GET", "/usage"), 1);
+    assert_eq!(harness.mock.count("GET", "/quota"), 1);
     assert_eq!(harness.mock.max_active_usage.load(Ordering::Acquire), 1);
 
     gate.release.notify_one();
@@ -1561,12 +1561,12 @@ async fn query_http_capacity_is_global_and_rejected_workers_consume_no_query_bud
     tokio::time::timeout(StdDuration::from_secs(8), waiting_gate.entered.notified())
         .await
         .expect("the account rejected only for slot capacity must retry after capacity frees");
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     assert_eq!(harness.mock.max_active_usage.load(Ordering::Acquire), 1);
     waiting_gate.release.notify_one();
     wait_for_recovered(&harness, second_waiting).await;
     harness.runtime.monitor.drain(8).await;
-    assert_eq!(harness.mock.count("GET", "/usage"), 2);
+    assert_eq!(harness.mock.count("GET", "/quota"), 2);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
 }
@@ -1629,7 +1629,7 @@ async fn connection_test_http_capacity_is_global_across_recovery_workers() {
     tokio::time::sleep(StdDuration::from_millis(20)).await;
     assert_eq!(harness.mock.count("POST", "/test"), 1);
     assert_eq!(harness.mock.max_active_tests.load(Ordering::Acquire), 1);
-    assert_eq!(harness.mock.count_for(waiting_id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(waiting_id, "GET", "/quota"), 0);
 
     gate.release.notify_one();
     wait_for_recovered(&harness, active_id).await;
@@ -1822,7 +1822,7 @@ async fn busy_account_does_not_overwrite_cancelled_method_selection() {
         1
     );
 
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 0);
     assert_eq!(
@@ -1969,7 +1969,7 @@ async fn new_rate_limit_after_recovered_intent_retests_from_passive_quota() {
     harness.runtime.monitor.tick().await.unwrap();
     wait_for_recovered(&harness, id).await;
 
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 1);
     let state = harness.runtime.monitor.shared_state().unwrap();
@@ -2010,7 +2010,7 @@ async fn failed_test_retries_after_ten_seconds_without_quota_cooldown_or_budget(
         parse_datetime(&failed_intent["next_retry_at"]),
         Some(now + Duration::seconds(10))
     );
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 0);
 
@@ -2038,7 +2038,7 @@ async fn failed_test_retries_after_ten_seconds_without_quota_cooldown_or_budget(
     let query = &recovered["scheduler"][id.to_string()]["quota_query"];
     assert_eq!(query["last_query_at"], datetime(now));
     assert_eq!(query["automatic_attempts"], json!(attempts));
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 2);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 1);
     assert_eq!(
@@ -2072,7 +2072,7 @@ async fn passive_quota_crossing_reset_point_remains_reusable() {
     });
     assert_eq!(result["source"], "passive");
     assert!(recovery_rules::quota_ready(&row, &result, &metadata, now));
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     assert_eq!(harness.mock.count_for(id, "POST", "/recover-state"), 0);
     assert!(harness.mock.unexpected().is_empty());
@@ -2140,7 +2140,7 @@ async fn unknown_or_zero_reset_credit_skips_dispatcher_http_before_any_worker_re
             expected_reason,
             "{name}"
         );
-        assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 0, "{name}");
+        assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 0, "{name}");
         assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0, "{name}");
         assert_eq!(
             harness.mock.count_for(id, "POST", "/recover-state"),
@@ -2176,7 +2176,7 @@ async fn continuous_appointment_uses_real_runtime_quota_refresh_and_stops_indepe
         parse_datetime(&job["scheduled_at"]).unwrap(),
         harness.now() + Duration::hours(4) + Duration::seconds(3)
     );
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     let at = harness.now() + Duration::seconds(1);
     harness.set_now(at);
@@ -2204,7 +2204,7 @@ async fn continuous_appointment_uses_real_runtime_quota_refresh_and_stops_indepe
         .unwrap();
     assert_eq!(stopped["repeat_state"], "stopped");
     assert_eq!(stopped["status"], "cancelled");
-    assert_eq!(harness.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(id, "POST", "/test"), 0);
     assert_eq!(
         harness.runtime.config.current().unwrap()["oauth_auto_reset_credit_enabled"],
@@ -2252,7 +2252,7 @@ async fn continuous_appointment_uses_real_runtime_quota_refresh_and_stops_indepe
         .as_str()
         .unwrap()
         .contains("授权失效"));
-    assert_eq!(harness.mock.count_for(second_id, "GET", "/usage"), 1);
+    assert_eq!(harness.mock.count_for(second_id, "GET", "/quota"), 1);
     assert_eq!(harness.mock.count_for(second_id, "POST", "/test"), 0);
     assert!(harness.mock.unexpected().is_empty());
     harness.close().await;
@@ -2298,7 +2298,7 @@ async fn continuous_appointment_after_authorization_update_keeps_plan_windows_an
             h.now() + wait + Duration::seconds(3),
             "{plan}"
         );
-        assert_eq!(h.mock.count_for(id, "GET", "/usage"), 1, "{plan}");
+        assert_eq!(h.mock.count_for(id, "GET", "/quota"), 1, "{plan}");
         assert!(
             h.runtime.monitor.store.shared_snapshot().unwrap()["scheduler"][id.to_string()]
                 ["quota_query"]["auth_fingerprint"]
@@ -2347,7 +2347,7 @@ async fn continuous_appointment_and_client_query_share_the_execution_result() {
     gate.release.notify_one();
     let response = query.await.unwrap().unwrap();
     let job = appointment.await.unwrap().unwrap();
-    assert_eq!(h.mock.count_for(id, "GET", "/usage"), 1);
+    assert_eq!(h.mock.count_for(id, "GET", "/quota"), 1);
     assert_eq!(response["message"], "用量查询完成");
     assert_eq!(response["account"]["id"], id);
     assert!(response["account"]["credentials"].is_null());

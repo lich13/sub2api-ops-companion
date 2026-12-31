@@ -353,6 +353,59 @@ pub fn latest_result(row: &Value, result: &Value, at: DateTime<Utc>) -> Value {
     json!({"success":true,"queried_at":datetime(observed),"oauth_quota":summary,"source":"passive"})
 }
 
+/// Reads the windows of ChatGPT's own usage answer into the usage endpoint's shape.
+pub fn usage_from_rate_limit(limits: &Value) -> Value {
+    let mut usage = json!({});
+    for window in [&limits["primary_window"], &limits["secondary_window"]] {
+        let Some(seconds) = window["limit_window_seconds"].as_f64() else {
+            continue;
+        };
+        let key = if seconds == 18000.0 {
+            "five_hour"
+        } else if seconds > 18000.0 {
+            "seven_day"
+        } else {
+            continue;
+        };
+        // Sub2API sends a missing reset time as zero.
+        let known = |field: &str| Some(&window[field]).filter(|v| number(v) != Some(0.0));
+        usage[key] = json!({"utilization":window["used_percent"],"resets_at":known("reset_at"),"remaining_seconds":known("reset_after_seconds"),"window_minutes":seconds/60.0});
+    }
+    usage
+}
+
+/// Why a quota query failed, for people.
+pub fn query_error(code: &str) -> &'static str {
+    match code.strip_prefix("http_").unwrap_or(code) {
+        "400" => "账号信息不完整，请重新授权",
+        "401" => "账号授权已失效，请重新授权",
+        "402" => "账号订阅不可用，请检查付款状态",
+        "403" => "上游拒绝查询该账号的额度",
+        "404" => "Sub2API 找不到该账号",
+        "429" => "查询过于频繁，上游已限流，请稍后重试",
+        "admin_unauthorized" => "Sub2API 管理密钥无效或没有权限",
+        "missing_sub2api_admin_credentials" => "缺少 Sub2API 地址或 Admin API Key",
+        "timeout" => "额度查询超时，请稍后重试",
+        "network_error" => "无法连接 Sub2API",
+        "incomplete_quota" => "额度响应缺少必要窗口",
+        "usage_query_error" => "Sub2API 返回了无法识别的额度响应",
+        "query_slots" => "额度查询名额已满，请稍后重试",
+        "query_state_unavailable" => "额度查询状态无法安全保存",
+        code if code.len() == 3 && code.starts_with('5') => "上游额度服务暂时不可用，请稍后重试",
+        _ => "额度查询失败，请稍后重试",
+    }
+}
+
+/// Names a window by its real length, as Free accounts have a 30-day one.
+pub fn window_label(key: &str, minutes: &Value) -> String {
+    match number(minutes).filter(|v| (1.0..=5_256_000.0).contains(v) && v.fract() == 0.0) {
+        Some(v) if v % 1440.0 == 0.0 => format!("{}d", v / 1440.0),
+        Some(v) if v % 60.0 == 0.0 => format!("{}h", v / 60.0),
+        Some(v) => format!("{v}m"),
+        None => if key == "codex_5h" { "5h" } else { "7d" }.into(),
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The window projection preserves each independent legacy API field"
@@ -390,6 +443,10 @@ pub fn usage_windows(row: &Value, at: DateTime<Utc>, result: &Value) -> Vec<Valu
         let latest = latest_result(row, result, at);
         let summary = summary_from_result(row, &latest);
         let windows = windows_by_key(&summary["ui_windows"]);
+        let failed = truthy(&latest)
+            && (!truthy(&latest["success"])
+                || parse_datetime(&result["failed_at"])
+                    .is_some_and(|failed| Some(failed) > parse_datetime(&latest["queried_at"])));
         let observed = if truthy(&summary["updated_at"]) {
             &summary["updated_at"]
         } else {
@@ -402,12 +459,7 @@ pub fn usage_windows(row: &Value, at: DateTime<Utc>, result: &Value) -> Vec<Valu
                 let minutes = number(&value["window_minutes"])
                     .filter(|v| (1.0..=5_256_000.0).contains(v) && v.fract() == 0.0)
                     .map(|v| v as i64);
-                let label = match minutes {
-                    Some(v) if v % 1440 == 0 => format!("{}d", v / 1440),
-                    Some(v) if v % 60 == 0 => format!("{}h", v / 60),
-                    Some(v) => format!("{v}m"),
-                    None => if *key == "codex_5h" { "5h" } else { "7d" }.into(),
-                };
+                let label = window_label(key, &value["window_minutes"]);
                 let mut item = window(
                     key,
                     &label,
@@ -416,7 +468,7 @@ pub fn usage_windows(row: &Value, at: DateTime<Utc>, result: &Value) -> Vec<Valu
                     observed,
                     at,
                     "passive",
-                    truthy(&latest) && !truthy(&latest["success"]),
+                    failed,
                 );
                 if let Some(minutes) = minutes {
                     item["window_minutes"] = minutes.into();
@@ -471,4 +523,26 @@ pub fn usage_windows(row: &Value, at: DateTime<Utc>, result: &Value) -> Vec<Valu
             .collect();
     }
     vec![]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chatgpt_windows_keep_their_length_and_unused_ones_have_no_reset_time() {
+        let usage = usage_from_rate_limit(&json!({
+            "primary_window":{"used_percent":0,"limit_window_seconds":18000,"reset_after_seconds":0,"reset_at":0},
+            "secondary_window":{"used_percent":62,"limit_window_seconds":604800,"reset_after_seconds":497092,"reset_at":1799200256}
+        }));
+        assert_eq!(
+            usage["five_hour"],
+            json!({"utilization":0,"resets_at":null,"remaining_seconds":null,"window_minutes":300.0})
+        );
+        assert_eq!(usage["seven_day"]["resets_at"], 1799200256);
+        assert_eq!(usage["seven_day"]["window_minutes"], 10080.0);
+        assert_eq!(usage_from_rate_limit(&Value::Null), json!({}));
+        assert_eq!(window_label("codex_7d", &json!(43200)), "30d");
+        assert_eq!(window_label("codex_5h", &Value::Null), "5h");
+    }
 }

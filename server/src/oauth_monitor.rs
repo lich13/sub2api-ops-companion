@@ -733,7 +733,7 @@ impl Monitor {
                         reason: string(&item["reason"]).into(),
                         at: self.now(),
                         requested_at: Some(started),
-                        timeout: 10,
+                        timeout: crate::oauth_queries::AUTOMATIC_TIMEOUT,
                         generation: Some(generation),
                     },
                 )

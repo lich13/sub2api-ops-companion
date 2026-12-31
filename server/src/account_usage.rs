@@ -475,7 +475,7 @@ impl Runtime {
     pub(crate) async fn local_account_usage(&self, row: &Value) -> Result<Value> {
         let id = integer(&row["id"]).ok_or_else(Error::invalid)?;
         let state = self.actions.queries.oauth.shared_snapshot()?;
-        let result = crate::queries::latest_completed_result(
+        let result = crate::queries::displayed_result(
             &state["oauth_results"][id.to_string()],
             &state["scheduler"][id.to_string()],
         );
