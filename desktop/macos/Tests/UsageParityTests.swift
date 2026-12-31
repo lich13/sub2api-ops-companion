@@ -1284,7 +1284,7 @@ struct UsageParityTests {
         #expect(MiniUsageView.label(stale, now: now) == "42%*")
         #expect(MiniUsageView.label(window(nil, reset: nil, status: "unknown"), now: now) == "未知")
 
-        let ages = [
+        let ages: [(String?, String)] = [
             (nil, "历史"), ("2026-12-01T12:00:30Z", "1 分钟前"), ("2026-12-01T11:00:01Z", "59 分钟前"),
             ("2026-12-01T11:00:00Z", "1 小时前"), ("2026-11-30T12:00:01Z", "23 小时前"), ("2026-11-30T12:00:00Z", "1 天前"),
             ("2026-11-28T00:00:00Z", "3 天前"),
