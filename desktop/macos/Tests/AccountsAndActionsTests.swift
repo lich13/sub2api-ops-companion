@@ -953,6 +953,22 @@ struct AccountsAndActionsTests {
             )
         )
 
+        // What the query of the Key returns: a native window and balance, and no Key quota.
+        let queriedKey = String(decoding: try JSONEncoder().encode(Account(
+            id: 301,
+            name: "Relay-Key",
+            platform: "openai",
+            type: "apikey",
+            version: "v1",
+            operation_versions: ["usage": "u1"],
+            usage: UsageSummary(
+                branch: "apikey",
+                windows: [UsageWindow(key: "kimi_5h", label: "5h", used_percent: 35, reset_at: nil)],
+                actions: ["query_usage"],
+                balances: [UsageBalanceRecord(currency: "CNY", balance: 7, observed_at: nil, status: "known")],
+                native_read: true
+            )
+        )), as: UTF8.self)
         let keyQuota404 = OSAllocatedUnfairLock(initialState: false)
         let usageGetIds = OSAllocatedUnfairLock<[Int]>(initialState: [])
         let keyQuotaGetIds = OSAllocatedUnfairLock<[Int]>(initialState: [])
@@ -972,8 +988,9 @@ struct AccountsAndActionsTests {
             let method = req["method"]?.stringValue ?? "GET"
             if method == "POST" && path.hasSuffix("/operations") {
                 let accId = path.contains("/301/") ? 301 : 302
+                let account = accId == 301 ? ",\"account\":\(queriedKey)" : ""
                 return """
-                {"id":"op-\(accId)","account_id":\(accId),"account_name":"Acc","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok"}}
+                {"id":"op-\(accId)","account_id":\(accId),"account_name":"Acc","action":"usage","status":"completed","requested":{},"result":{"verified":true,"message":"ok"\(account)}}
                 """
             }
             if method == "GET" && path == "/accounts/301/key-quota" {
@@ -1005,12 +1022,23 @@ struct AccountsAndActionsTests {
         let reader = NativeUsageReader()
         reader.bindConnection(store.connectionKey)
 
+        reader.acceptSummary(account: apiKeyAcc, summary: UsageSummary(
+            branch: "apikey",
+            windows: [UsageWindow(key: "kimi_5h", label: "5h", used_percent: 90, reset_at: nil)],
+            actions: ["query_usage"],
+            balances: [UsageBalanceRecord(currency: "CNY", balance: 12, observed_at: nil, status: "known")],
+            native_read: true
+        ))
+
         // 2a. Fast read hits `/accounts/301/key-quota` and does NOT hit `/accounts/301/usage`
         try await UsageCellView.runManualQueryUsage(account: apiKeyAcc, store: store, nativeUsage: reader)
         try await Task.sleep(for: .milliseconds(20))
         #expect(keyQuotaGetIds.withLock { $0 } == [301])
         #expect(usageGetIds.withLock { $0 }.isEmpty)
         #expect(reader.resolvedUsage(for: apiKeyAcc)?.key_quota?.plans.first?.remaining == 88.5)
+        // The Key quota goes on top of what the query found, not of the earlier reading.
+        #expect(reader.resolvedUsage(for: apiKeyAcc)?.windows.map(\.used_percent) == [35])
+        #expect(reader.resolvedUsage(for: apiKeyAcc)?.balances?.map(\.balance) == [7])
         #expect(refreshCalls.withLock { $0 } == 1)
 
         // 2b. HTTP 404 on `/accounts/301/key-quota` falls back cleanly to `/accounts/301/usage`

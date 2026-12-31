@@ -46,7 +46,7 @@ public struct QuickPanelRootView: View {
                             ConnectionOnboardingView(store: store, compactQuick: true)
                                 .padding(.vertical, 8)
                         } else if store.quickTab == .groups {
-                            groupsBody
+                            groupsBody.minuteClock()
                         } else {
                             errorsBody
                         }

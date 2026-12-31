@@ -141,5 +141,52 @@ struct AccountRowTests {
         #expect(try Self.pixels(of: read) != before.0)
         #expect(try Self.pixels(of: other) == before.1)
     }
+
+    @Observable
+    final class Minute {
+        var date: Date
+        init(_ date: Date) { self.date = date }
+    }
+
+    private struct Clocked<Content: View>: View {
+        let minute: Minute
+        let content: Content
+        var body: some View { content.environment(\.currentMinute, minute.date) }
+    }
+
+    @Test("A window reaching its reset time redraws its row on the page's clock, with nothing read or passed in")
+    @MainActor
+    func rowFollowsTheClock() async throws {
+        let store = AppStore()
+        defer { store.stop() }
+        let reader = NativeUsageReader()
+        func account(reset: String) -> Account {
+            Account(
+                id: 1, name: "Codex", platform: "openai", type: "oauth", operation_versions: ["usage": "u1"],
+                usage: UsageSummary(
+                    branch: "openai_oauth",
+                    windows: [UsageWindow(key: "codex_5h", label: "5h", used_percent: 95, reset_at: reset, observed_at: "2026-12-01T11:30:00Z")]
+                )
+            )
+        }
+        let size = CGSize(width: 1_200, height: 120)
+        let minute = Minute(try #require(BeijingTime.parseISO("2026-12-01T12:00:00Z")))
+        func host(reset: String) -> NSWindow {
+            SyntheticClick.host(Clocked(minute: minute, content: Self.row(account(reset: reset), store: store, reader: reader).equatable()), size: size)
+        }
+        let due = host(reset: "2026-12-01T12:00:30Z")
+        let later = host(reset: "2026-12-01T13:00:00Z")
+        defer {
+            SyntheticClick.teardown(due)
+            SyntheticClick.teardown(later)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let before = (try Self.pixels(of: due), try Self.pixels(of: later))
+
+        minute.date.addTimeInterval(60)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(try Self.pixels(of: due) != before.0)
+        #expect(try Self.pixels(of: later) == before.1)
+    }
 }
 }
