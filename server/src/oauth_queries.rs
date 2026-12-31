@@ -386,6 +386,14 @@ impl Coordinator {
                 .map(Value::Object)
                 .unwrap_or(json!({}));
             let code = string(&result["error_code"]);
+            if truthy(&result["success"])
+                && meta["recovery_intent"]["kind"] == "early_reset"
+                && meta["recovery_intent"]["status"] == "auth_failed"
+            {
+                // Its outcome is out already; the regular recovery goes on from here.
+                meta["recovery_intent"]["status"] = "blocked".into();
+                meta["recovery_intent"]["block_signature"] = "".into();
+            }
             if options.source == Source::EarlyReset {
                 if AUTH_ERRORS.contains(&code) {
                     query["auth_fingerprint"] = credential_fingerprint(row).into();

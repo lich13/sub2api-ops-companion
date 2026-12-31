@@ -367,25 +367,33 @@ it("honors retry time for manual and automatic refresh and accepts a batch resul
   expect(readCalls()).toHaveLength(1);
   await advance(1000);
   expect(readCalls()).toHaveLength(2);
-  await act(async () =>
-    document.dispatchEvent(
-      new CustomEvent(usageRefreshEvent, {
-        detail: {
-          connectionKey: "fixture",
-          batch: {
-            items: [
-              {
-                account_id: 1,
-                usage: usage(quota({ plans: [plan({ remaining: 9 })] })),
-              },
-            ],
+  const batch = (remaining: number, checked_at: number) =>
+    act(async () =>
+      document.dispatchEvent(
+        new CustomEvent(usageRefreshEvent, {
+          detail: {
+            connectionKey: "fixture",
+            batch: {
+              items: [
+                {
+                  account_id: 1,
+                  usage: usage(
+                    quota({ plans: [plan({ remaining })], checked_at }),
+                  ),
+                },
+              ],
+            },
           },
-        },
-      }),
-    ),
-  );
+        }),
+      ),
+    );
+  const now = Date.now() / 1000;
+  await batch(9, now);
   expect(container.textContent).toContain("剩余 9 USD");
   expect(button("刷新余额").disabled).toBe(false);
+  // The batch read this Key before someone queried it again.
+  await batch(4, now - 5);
+  expect(container.textContent).toContain("剩余 9 USD");
 });
 it("discards an old credential response and balance after the account identity changes", async () => {
   let resolve!: (v: UsageSummary) => void;

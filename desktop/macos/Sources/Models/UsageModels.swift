@@ -657,6 +657,9 @@ public final class NativeUsageReader {
                   let summary = entry.usage,
                   let account = lookup[id]
             else { continue }
+            // Someone may have queried this Key again after the batch was through with it.
+            let shown = resolvedUsage(for: account, accountById: lookup)?.key_quota?.checked_at ?? 0
+            if let checked = summary.key_quota?.checked_at, checked < shown { continue }
             acceptSummary(account: account, accountById: lookup, summary: summary)
         }
     }

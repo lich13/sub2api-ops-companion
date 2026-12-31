@@ -314,6 +314,10 @@ export default function UsageCell({
     () =>
       subscribeUsageRefresh(account.id, (scope, value) => {
         if (scope !== connectionKey) return;
+        // Someone may have queried this Key again after the batch was through
+        // with it.
+        const shown = latestUsage.current?.key_quota?.checked_at ?? 0;
+        if ((value.key_quota?.checked_at ?? shown) < shown) return;
         request.current = request.current + 1;
         lastRead.current = { identity, at: Date.now() };
         applyObservedUsage(value);
@@ -675,7 +679,13 @@ export default function UsageCell({
                 disabled={
                   !online ||
                   busy !== null ||
-                  (action === "reset_quota" && !usage.reset_credits?.available)
+                  // The reset is sent with the version of the snapshot, so that
+                  // has to know about the credit too.
+                  (action === "reset_quota" &&
+                    !(
+                      usage.reset_credits?.available &&
+                      account.usage?.reset_credits?.available
+                    ))
                 }
                 onClick={() => void run(action)}
               >

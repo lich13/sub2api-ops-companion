@@ -444,13 +444,19 @@ pub fn quota_release(row: &Value, result: &Value, meta: &Value, at: DateTime<Utc
         let Some(old_reset) = crate::compat::parse_datetime_text(old_reset) else {
             return false;
         };
-        let Some(new_reset) = windows
-            .get(key)
-            .and_then(|win| parse_datetime(&win["reset_at"]))
-        else {
+        let Some(window) = windows.get(key) else {
             return false;
         };
-        changed |= observed < old_reset && new_reset != old_reset;
+        // An active query shows a window nobody has used since its reset at 0%,
+        // without a reset time.
+        let new_reset = parse_datetime(&window["reset_at"]);
+        if new_reset.is_none()
+            && (result["source"] == "passive"
+                || quota::percent(&window["used_percent"]) != Some(0.0))
+        {
+            return false;
+        }
+        changed |= observed < old_reset && new_reset != Some(old_reset);
         old_boundaries.push(old_reset);
     }
     let Some(last) = old_boundaries.into_iter().max() else {

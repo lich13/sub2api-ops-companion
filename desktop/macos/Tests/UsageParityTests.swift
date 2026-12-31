@@ -663,6 +663,35 @@ struct UsageParityTests {
 
     // MARK: Refresh batches
 
+    @Test("A batch does not replace a Key reading that is newer than its own")
+    @MainActor
+    func quotaBatchKeepsNewerKeyReading() throws {
+        let account = Account(
+            id: 702, name: "Key-702", type: "apikey", operation_versions: ["usage": "u1"],
+            usage: UsageSummary(branch: "apikey", native_read: true)
+        )
+        func usage(_ remaining: Int, checked: Int) throws -> UsageSummary {
+            try Self.decode(#"{"branch":"apikey","native_read":true,"actions":["query_usage"],"windows":[],"key_quota":{"state":"ok","stale":false,"checked_at":\#(checked),"plans":[{"name":"额度","remaining":\#(remaining),"unit":"USD","unlimited":false}],"subscriptions":[]}}"#)
+        }
+        let reader = NativeUsageReader()
+        reader.bindConnection("https://fixture.example.invalid:true:1")
+        reader.acceptSummary(account: account, summary: try usage(9, checked: 100))
+        for (remaining, checked, expected) in [(4, 95, 9.0), (3, 101, 3.0)] {
+            let item = QuotaRefreshEntry(
+                account_id: 702, account_name: "Key-702", platform: "openai", status: "success", error: nil,
+                usage: try usage(remaining, checked: checked)
+            )
+            reader.applyQuotaBatch(
+                QuotaRefreshHeader(
+                    id: "qr-\(checked)", status: "completed", total: 1, completed: 1,
+                    started_at: nil, completed_at: nil, items: [item]
+                ),
+                accounts: [account]
+            )
+            #expect(reader.resolvedUsage(for: account)?.key_quota?.plans.first?.remaining == expected)
+        }
+    }
+
     private static func batchJSON(id: String, status: String, percent: Int, failedItem: Bool = false) -> String {
         let done = status == "running" ? "null" : #""2026-12-01T00:01:00Z""#
         var items = [

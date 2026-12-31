@@ -425,6 +425,11 @@ public struct UsageCellView: View {
             .clipShape(RoundedRectangle(cornerRadius: DS.badgeRadius))
     }
 
+    /// The reset is sent with the version of the snapshot, so that has to know about the credit too.
+    private var canUseResetCredit: Bool {
+        [summary, account.usage].allSatisfy { ($0?.reset_credits?.available ?? 0) > 0 }
+    }
+
     private var actionBar: some View {
         HStack(spacing: 12) {
             if actions.contains("query_usage") {
@@ -457,7 +462,7 @@ public struct UsageCellView: View {
                         .buttonStyle(.linearPlain)
                     }
                 } else {
-                    inlineActionButton(title: "重置", icon: "arrow.counterclockwise", color: DS.usageActionOrange, key: "reset_quota", extraDisabled: (summary?.reset_credits?.available ?? 0) <= 0) {
+                    inlineActionButton(title: "重置", icon: "arrow.counterclockwise", color: DS.usageActionOrange, key: "reset_quota", extraDisabled: !canUseResetCredit) {
                         confirmReset = true
                     }
                 }

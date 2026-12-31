@@ -5724,6 +5724,99 @@ async fn early_reset_asks_again_when_the_account_is_limited_after_the_query() {
 }
 
 #[tokio::test]
+async fn early_reset_keeps_a_limit_that_appears_during_its_test() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-limited-in-test").await;
+    let gate = Gate::new();
+    *h.mock.test_gate.lock().unwrap() = Some(gate.clone());
+    early_wait(&h, |s| early_intent(s, id)["status"] == "testing").await;
+    tokio::time::timeout(StdDuration::from_secs(5), gate.entered.notified())
+        .await
+        .unwrap();
+    let until = h.now() + Duration::hours(5);
+    sqlx::query("UPDATE accounts SET rate_limited_at=$1,rate_limit_reset_at=$2 WHERE id=$3")
+        .bind(h.now() + Duration::seconds(1))
+        .bind(until)
+        .bind(id)
+        .execute(&h.runtime.db.pool)
+        .await
+        .unwrap();
+    let mut depleted = default_usage(h.now());
+    depleted["five_hour"]["utilization"] = 100.into();
+    h.mock.set_usage(200, Some(depleted));
+    h.set_now(h.now() + Duration::seconds(2));
+    *h.mock.test_gate.lock().unwrap() = None;
+    gate.release.notify_one();
+    let state = early_wait(&h, |s| early_intent(s, id)["status"] == "retry").await;
+    assert_eq!(early_intent(&state, id)["last_error_code"], "quota_recheck");
+    h.set_now(parse_datetime(&early_intent(&state, id)["next_retry_at"]).unwrap());
+    early_wait(&h, |s| early_intent(s, id)["status"] == "blocked").await;
+    assert_eq!(h.mock.count("POST", "/test"), 1);
+    assert_eq!(h.mock.count("POST", "/recover-state"), 0);
+    assert_eq!(
+        parse_datetime(&h.runtime.monitor.row(id).await.unwrap()["rate_limit_reset_at"]),
+        Some(until)
+    );
+    h.close().await;
+}
+
+#[tokio::test]
+async fn early_reset_limits_the_queries_that_follow_a_model_test() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-model-wait").await;
+    let now = h.now();
+    h.runtime
+        .monitor
+        .store
+        .transaction(|state| {
+            state["scheduler"][id.to_string()]["recovery_intent"] = json!({
+                "kind":"early_reset","status":"retry","waiting_reason":"model_verification_pending",
+                "plan_type":"plus","fingerprint":"early_reset:plus:fixture","manual_generation":0,
+                "window_keys":["codex_5h","codex_7d"],"attempt_count":0,"model_attempt_count":0,
+                "detected_at":datetime(now),"observed_at":datetime(now),"next_retry_at":""
+            });
+            Ok(())
+        })
+        .unwrap();
+    h.mock.set_account_usage(id, 502, json!({}));
+    let state = early_wait(&h, |s| early_intent(s, id)["last_error_code"] == "http_502").await;
+    assert_eq!(early_intent(&state, id)["waiting_reason"], "");
+    h.set_now(now + Duration::minutes(30));
+    early_wait(&h, |s| early_intent(s, id)["status"] == "blocked").await;
+    h.close().await;
+}
+
+#[tokio::test]
+async fn a_renewed_authorization_does_not_reopen_an_early_reset_that_was_reported() {
+    let h = Harness::new().await;
+    let id = early_reset_fixture(&h, "fixture-early-renewed").await;
+    let now = h.now();
+    h.runtime
+        .monitor
+        .store
+        .transaction(|state| {
+            state["scheduler"][id.to_string()]["recovery_intent"] = json!({
+                "kind":"early_reset","status":"auth_failed","plan_type":"plus",
+                "fingerprint":"early_reset:plus:fixture","block_signature":"fixture",
+                "detected_at":datetime(now - Duration::hours(3))
+            });
+            Ok(())
+        })
+        .unwrap();
+    let result = h
+        .runtime
+        .monitor
+        .queries
+        .query(id, ADMIN_KEY, query_options(Source::Manual, now))
+        .await;
+    assert_eq!(result["success"], true);
+    let state = h.runtime.monitor.shared_state().unwrap();
+    assert_eq!(early_intent(&state, id)["status"], "blocked");
+    assert_eq!(early_intent(&state, id)["block_signature"], "");
+    h.close().await;
+}
+
+#[tokio::test]
 async fn early_reset_reports_a_test_that_passes_on_its_second_try_once() {
     let h = Harness::new().await;
     let id = early_reset_fixture(&h, "fixture-early-second-try").await;

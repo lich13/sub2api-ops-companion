@@ -12,8 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tells new numbers from kept ones and from none at all.
-fn outcome(usage: &Value, native: bool) -> (&'static str, Value) {
+/// Tells new numbers from kept ones and from none at all. `asked` is when the
+/// refresh began, in Unix seconds.
+fn outcome(usage: &Value, native: bool, asked: i64) -> (&'static str, Value) {
     let quota = &usage["key_quota"];
     let failed = matches!(
         string(&usage["status"]),
@@ -31,6 +32,16 @@ fn outcome(usage: &Value, native: bool) -> (&'static str, Value) {
         "error" => ("failed", quota["error"].clone()),
         "unsupported" if !native => ("unsupported", quota["error"].clone()),
         "ok" if truthy(&quota["error"]) => ("partial", quota["error"].clone()),
+        // The site had no request left for this key.
+        "ok" if integer(&quota["key_success_at"])
+            .or_else(|| integer(&quota["success_at"]))
+            .is_some_and(|read| read < asked) =>
+        {
+            (
+                "partial",
+                "该站点的查询次数暂已用完，仍显示上次的 Key 额度".into(),
+            )
+        }
         _ => ("success", Value::Null),
     }
 }
@@ -86,6 +97,7 @@ impl Runtime {
         let runtime = self.clone();
         let key = key.to_owned();
         let requested = Instant::now();
+        let asked = chrono::Utc::now().timestamp();
         let handle = self.actions.supervisor.spawn("quota_refresh", async move {
             let openai = Arc::new(tokio::sync::Semaphore::new(limit));
             let grok = Arc::new(tokio::sync::Semaphore::new(limit));
@@ -102,7 +114,7 @@ impl Runtime {
                 async move {
                     let _platform = capacity.acquire_owned().await;
                     let result = runtime
-                        .refresh_quota_item(index, &row, &key, requested)
+                        .refresh_quota_item(index, &row, &key, requested, asked)
                         .await;
                     runtime.quota_item(
                         index,
@@ -163,6 +175,7 @@ impl Runtime {
         original: &Value,
         key: &str,
         requested: Instant,
+        asked: i64,
     ) -> Result<Value> {
         let id = integer(&original["id"]).ok_or_else(Error::invalid)?;
         if original["type"] != "oauth" || !crate::account_usage::provider(original).is_empty() {
@@ -176,7 +189,7 @@ impl Runtime {
             let (_, usage) = self
                 .account_usage_from_row_opts(live, key, true, false, false)
                 .await?;
-            let (status, error) = outcome(&usage, native);
+            let (status, error) = outcome(&usage, native, asked);
             return Ok(
                 json!({"status":status,"queried_at":datetime(self.monitor.now()),"error":error,"usage":usage}),
             );
@@ -315,6 +328,19 @@ mod tests {
                 "unsupported",
                 json!("不可查询"),
             ),
+            (
+                json!({"key_quota":{"state":"ok","success_at":100,"key_success_at":100}}),
+                false,
+                "success",
+                json!(null),
+            ),
+            // The balance is new, the quota of the key is not.
+            (
+                json!({"key_quota":{"state":"ok","success_at":100,"key_success_at":99}}),
+                false,
+                "partial",
+                json!("该站点的查询次数暂已用完，仍显示上次的 Key 额度"),
+            ),
             // The site's own usage answer is enough where one exists.
             (
                 json!({"status":"ok","key_quota":{"state":"unsupported","error":"不可查询"}}),
@@ -329,7 +355,7 @@ mod tests {
                 json!("请更新授权"),
             ),
         ] {
-            assert_eq!(outcome(&usage, native), (status, error), "{usage}");
+            assert_eq!(outcome(&usage, native, 100), (status, error), "{usage}");
         }
     }
 }

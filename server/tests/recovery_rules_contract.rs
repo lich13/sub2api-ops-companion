@@ -1287,6 +1287,28 @@ fn late_passive_quota_does_not_release_an_unexpired_exhaustion() {
         active["source"] = "sub2api_admin_usage".into();
         assert!(recovery_rules::quota_release(&row, &active, &meta, at));
         assert!(recovery_rules::quota_ready(&row, &active, &meta, at));
+        // Nobody has used the window since it was reset.
+        for (source, used, released) in [
+            ("sub2api_admin_usage", 0, true),
+            ("sub2api_admin_usage", 1, false),
+            ("passive", 0, false),
+        ] {
+            let mut unused = active.clone();
+            unused["source"] = source.into();
+            let window = unused["oauth_quota"]["ui_windows"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|window| window["key"] == "codex_5h")
+                .unwrap();
+            window["used_percent"] = used.into();
+            window["reset_at"] = Value::Null;
+            assert_eq!(
+                recovery_rules::quota_release(&row, &unused, &meta, at),
+                released,
+                "{source} {used}"
+            );
+        }
     }
 }
 

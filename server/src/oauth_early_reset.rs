@@ -168,7 +168,7 @@ fn released(row: &Value, result: &Value, at: DateTime<Utc>) -> bool {
 }
 
 /// Traffic after the query may already have used the quota up again.
-fn exhausted_since(row: &Value, queried: DateTime<Utc>, at: DateTime<Utc>) -> bool {
+pub(crate) fn exhausted_since(row: &Value, queried: DateTime<Utc>, at: DateTime<Utc>) -> bool {
     let passive = quota::quota_windows(row, None);
     parse_datetime(&row["rate_limited_at"]).is_some_and(|limited| limited > queried)
         || parse_datetime(&passive["updated_at"]).is_some_and(|seen| seen > queried)
@@ -562,6 +562,11 @@ impl Monitor {
         };
         if delay.is_some() {
             next["wait_failures"] = (failures + 1).into();
+            // Waiting for something else than a check now, so the time limit applies.
+            next["waiting_reason"] = "".into();
+        }
+        if next["status"] == "testing" {
+            next["status"] = "retry".into();
         }
         next["next_retry_at"] = delay
             .map(|seconds| datetime(self.now() + Duration::seconds(seconds)))

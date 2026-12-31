@@ -469,6 +469,21 @@ impl Monitor {
                 method_generation,
             );
         }
+        if early {
+            // A limit from after the query is not covered by its answer.
+            let saved = &self.shared_state()?["oauth_results"][id.to_string()];
+            if crate::compat::parse_datetime(&saved["queried_at"]).is_some_and(|queried| {
+                crate::oauth_early_reset::exhausted_since(&after, queried, self.now())
+            }) {
+                return self.postpone_early(
+                    id,
+                    &intent,
+                    "quota_recheck",
+                    generation,
+                    method_generation,
+                );
+            }
+        }
         if recovery_rules::confirmed(&after) {
             return self.recovery_complete(
                 id,
@@ -635,6 +650,10 @@ impl Monitor {
         next["test_completed_at"] = test["completed_at"].clone();
         next["waiting_reason"] = "".into();
         next["waiting_until"] = "".into();
+        if intent["kind"] == "early_reset" && next["status"] == "blocked" {
+            // The regular recovery may take the same block from here.
+            next["block_signature"] = "".into();
+        }
         // An early reset reports each account once, when its task is over.
         let report = intent["kind"] != "early_reset" || next["status"] != "retry";
         let mut update = Update::default();
