@@ -9,10 +9,15 @@ fn payload(path: &str, value: serde_json::Value) -> serde_json::Value {
 }
 #[test]
 fn catalogue_matches_reviewed_version_and_fields_have_explanations() {
+    assert_eq!(CATALOG["version"], "0.2.34");
+    assert_eq!(
+        CATALOG["revision"],
+        "73c6954c498473e98a166d2143d5653dae8458d3"
+    );
     let fields = CATALOG["fields"].as_array().unwrap();
-    assert_eq!(fields.len(), 554);
+    assert_eq!(fields.len(), 570);
     assert_eq!(fields.iter().filter(|f| f["internal"] == true).count(), 16);
-    assert_eq!(CATALOG["groups"].as_array().unwrap().len(), 42);
+    assert_eq!(CATALOG["groups"].as_array().unwrap().len(), 43);
     assert!(fields
         .iter()
         .all(|f| !f["description"].as_str().unwrap().is_empty()
@@ -250,12 +255,7 @@ fn gemini_same_account_retry_bounds_default_and_environment_override() {
 }
 
 #[test]
-fn ping_interval_zero_and_adaptive_memory_budget_match_upstream_0_2_25() {
-    assert_eq!(CATALOG["version"], "0.2.25");
-    assert_eq!(
-        CATALOG["revision"],
-        "348997267d756eab5729bb6b78a275a15d18796a"
-    );
+fn ping_interval_zero_and_adaptive_memory_budget_match_upstream() {
     let ping = "concurrency.ping_interval";
     for bad in [-1, 1, 4, 31] {
         assert!(
@@ -279,4 +279,144 @@ fn ping_interval_zero_and_adaptive_memory_budget_match_upstream_0_2_25() {
         let (_, cfg) = prepare(&bytes(), &BTreeMap::new(), &payload(budget, json!(ok))).unwrap();
         assert_eq!(cfg["gateway"]["request_body_memory_budget_bytes"], ok);
     }
+}
+
+fn rejects(changes: &[(&str, serde_json::Value)], path: &str) -> bool {
+    let mut request = payload(changes[0].0, changes[0].1.clone());
+    request["changes"] = changes
+        .iter()
+        .map(|(path, value)| json!({"path":path,"remove":false,"value":value}))
+        .collect();
+    match prepare(&bytes(), &BTreeMap::new(), &request) {
+        Ok(_) => false,
+        Err(error) => {
+            let errors = error.detail["errors"].as_array().unwrap();
+            assert!(errors.iter().all(|e| e["path"] == path), "{errors:?}");
+            true
+        }
+    }
+}
+
+#[test]
+fn numeric_bounds_of_reviewed_gateway_and_shutdown_fields_match_upstream() {
+    for (path, default, accepted, rejected) in [
+        ("server.shutdown_drain_seconds", 0, vec![0, 30], vec![-1]),
+        ("server.shutdown_timeout_seconds", 5, vec![1, 60], vec![0]),
+        (
+            "server.graceful_reload_timeout_seconds",
+            600,
+            vec![1, 3600],
+            vec![0],
+        ),
+        (
+            "gateway.openai_first_output_timeout_max_switches",
+            1,
+            vec![1, 3],
+            vec![0, 4],
+        ),
+        (
+            "gateway.non_stream_client_disconnect_timeout",
+            1800,
+            vec![0, 30, 3600],
+            vec![-1, 1, 29, 3601],
+        ),
+        (
+            "gateway.openai_ws.http_bridge_threshold_bytes",
+            0,
+            vec![0, 1],
+            vec![-1],
+        ),
+        // Upstream replaces non-positive values with the default instead of failing.
+        ("gateway.retry_after_max_seconds", 300, vec![-1, 0], vec![]),
+        ("image_task_result_ttl_seconds", 86400, vec![-1, 0], vec![]),
+    ] {
+        assert_eq!(field(path).unwrap()["default_value"], default, "{path}");
+        for value in accepted {
+            assert!(!rejects(&[(path, json!(value))], path), "{path}={value}");
+        }
+        for value in rejected {
+            assert!(rejects(&[(path, json!(value))], path), "{path}={value}");
+        }
+    }
+}
+
+#[test]
+fn alpha_search_wait_timeout_is_required_only_while_the_limit_is_enabled() {
+    let (limit, wait) = (
+        "gateway.alpha_search.max_concurrent_per_user",
+        "gateway.alpha_search.wait_timeout_seconds",
+    );
+    assert_eq!(field(limit).unwrap()["default_value"], 3);
+    assert_eq!(field(wait).unwrap()["default_value"], 15);
+    assert!(rejects(&[(limit, json!(-1))], limit));
+    assert!(rejects(&[(wait, json!(0))], wait));
+    assert!(!rejects(&[(wait, json!(1))], wait));
+    assert!(!rejects(&[(limit, json!(0)), (wait, json!(0))], wait));
+}
+
+#[test]
+fn frontend_url_allowlist_accepts_only_base_urls() {
+    let path = "server.frontend_url_allowlist";
+    for value in [
+        json!([]),
+        json!([
+            " https://app.example.invalid/ ",
+            "http://127.0.0.1:8080/portal"
+        ]),
+        json!(["https://[::1]:8443", "https://[::1]"]),
+    ] {
+        assert!(!rejects(&[(path, value.clone())], path), "{value}");
+    }
+    for value in [
+        "",
+        "app.example.invalid",
+        "/portal",
+        "ftp://app.example.invalid",
+        "https:app.example.invalid",
+        "https:///app.example.invalid",
+        "https://*.example.invalid",
+        "https://user@app.example.invalid",
+        "https://app.example.invalid?",
+        "https://app.example.invalid/#top",
+        "https://app.example.invalid:",
+        "https://app.example.invalid:0",
+        "https://app.example.invalid:0443",
+        "https://app.example.invalid:65536",
+    ] {
+        assert!(rejects(&[(path, json!([value]))], path), "{value}");
+    }
+}
+
+#[test]
+fn host_list_environment_overrides_follow_each_upstream_loader() {
+    let value = |path: &str, raw: &str| {
+        let key = path.replace('.', "_").to_uppercase();
+        override_value(
+            field(path).unwrap(),
+            &BTreeMap::from([(key, raw.to_owned())]),
+        )
+        .map(|(_, value)| value)
+    };
+    // These loaders use LookupEnv: blanks are dropped and an empty value clears YAML.
+    for path in [
+        "server.frontend_url_allowlist",
+        "gateway.upstream_gzip_request_hosts",
+    ] {
+        assert_eq!(value(path, " a.example.invalid, ,b.example.invalid "), {
+            Some(json!(["a.example.invalid", "b.example.invalid"]))
+        });
+        assert_eq!(value(path, ""), Some(json!([])));
+    }
+    // Plain AutomaticEnv lists ignore an empty variable.
+    let filtered = "gateway.openai_request_filtered_hosts";
+    assert_eq!(value(filtered, ""), None);
+    assert_eq!(
+        value(filtered, "a.example.invalid,b.example.invalid"),
+        Some(json!(["a.example.invalid", "b.example.invalid"]))
+    );
+    assert_eq!(value("simple_mode.group_isolation", ""), None);
+    assert_eq!(
+        value("simple_mode.group_isolation", "true"),
+        Some(json!(true))
+    );
 }

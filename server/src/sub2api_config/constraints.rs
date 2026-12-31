@@ -26,6 +26,26 @@ fn frontend_url(value: &str) -> bool {
         && !value.contains(['\r', '\n'])
         && (value.starts_with('/') && !value.starts_with("//") || absolute_url(value))
 }
+/// Mirrors upstream `ValidateFrontendBaseURL`. The authority is checked as written
+/// because the URL parser would otherwise normalize hosts and ports that Go rejects.
+fn frontend_base_url(value: &str) -> bool {
+    let value = value.trim();
+    let Some((_, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let port = authority
+        .rsplit_once(':')
+        .filter(|(host, _)| !host.contains('[') || host.ends_with(']'))
+        .map(|(_, port)| port);
+    http_url(value)
+        && !value.contains(|c: char| matches!(c, '?' | '#') || c.is_control())
+        && !authority.is_empty()
+        && authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!$&'()+,-.:;=[]_~".contains(&b))
+        && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0 && n.to_string() == p))
+}
 
 pub(super) fn check(values: &Value) -> Vec<Value> {
     let mut errors = vec![];
@@ -50,6 +70,26 @@ pub(super) fn check(values: &Value) -> Vec<Value> {
         add(
             "server.frontend_url",
             "需要不含查询参数、片段及认证信息的 HTTP(S) URL",
+        );
+    }
+    if let Some(items) = get(values, "server.frontend_url_allowlist").and_then(Value::as_array) {
+        if !items
+            .iter()
+            .all(|v| v.as_str().is_some_and(frontend_base_url))
+        {
+            add(
+                "server.frontend_url_allowlist",
+                "每项需要绝对 HTTP(S) URL，不能含查询参数、片段、认证信息或通配符",
+            );
+        }
+    }
+    let integer = |path: &str| get(values, path).and_then(Value::as_i64);
+    if integer("gateway.alpha_search.max_concurrent_per_user").is_some_and(|n| n > 0)
+        && integer("gateway.alpha_search.wait_timeout_seconds").is_some_and(|n| n <= 0)
+    {
+        add(
+            "gateway.alpha_search.wait_timeout_seconds",
+            "每用户并发上限大于 0 时必须大于 0",
         );
     }
     if enabled(values, "security.csp.enabled") && text(values, "security.csp.policy").is_empty() {

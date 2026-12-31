@@ -119,11 +119,14 @@ pub fn override_value(f: &Value, env: &BTreeMap<String, String>) -> Option<(Stri
         .filter_map(Value::as_str)
     {
         let Some(raw) = env.get(key) else { continue };
-        // Viper ignores empty AutomaticEnv values. These two loaders explicitly
-        // use LookupEnv, so even an empty string overrides YAML with an empty list.
+        // Viper ignores empty AutomaticEnv values. These loaders explicitly use
+        // LookupEnv, so even an empty string overrides YAML with an empty list.
         let explicit_list = matches!(
             key,
-            "SERVER_TRUSTED_PROXIES" | "SECURITY_FORWARDED_CLIENT_IP_HEADERS"
+            "SERVER_TRUSTED_PROXIES"
+                | "SERVER_FRONTEND_URL_ALLOWLIST"
+                | "SECURITY_FORWARDED_CLIENT_IP_HEADERS"
+                | "GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS"
         );
         if raw.is_empty() && !explicit_list || key == "TZ" && raw.trim().is_empty() {
             continue;
