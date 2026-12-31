@@ -13,6 +13,7 @@ import {
   KeyQuotaSettingsDialog,
 } from "./KeyQuotaSettings";
 import { readNativeUsage } from "./nativeUsage";
+import { useEveryMinute } from "./useDocumentVisible";
 import {
   fullTime,
   type Account,
@@ -20,6 +21,7 @@ import {
   type UsageAction,
   type UsageStats,
   type UsageSummary,
+  type UsageWindow,
   type QuotaBatch,
 } from "./types";
 
@@ -94,6 +96,111 @@ const usageReads = new Map<number, UsageRead>();
 export function expireUsageReads() {
   for (const read of usageReads.values()) read.at = 0;
 }
+/** Drops the reads of other connections and of accounts that are gone. */
+export function pruneUsageReads(
+  connectionKey: string,
+  accounts: ReadonlyMap<number, Account>,
+) {
+  for (const [id, read] of usageReads)
+    if (!accounts.has(id) || !read.identity.startsWith(`${connectionKey}:`))
+      usageReads.delete(id);
+}
+const usageIdentity = (
+  connectionKey: string,
+  account: Account,
+  parent?: Account,
+) =>
+  `${connectionKey}:${account.id}:${account.operation_versions.usage}:${parent?.operation_versions.usage ?? ""}`;
+/**
+ * What a query of an OpenAI or Grok account found is in every later snapshot
+ * too, so its receipt only stands in until a snapshot has readings as recent.
+ * The server stamps both; native readings are not compared.
+ */
+export function snapshotCaughtUp(
+  snapshot: UsageSummary | undefined,
+  receipt: UsageSummary,
+): boolean {
+  const newest = (usage?: UsageSummary) =>
+    Math.max(
+      0,
+      ...[
+        ...(usage?.windows ?? []).map((w) => w.observed_at),
+        usage?.reset_credits?.observed_at,
+      ].map((at) => Date.parse(at ?? "") || 0),
+    );
+  return newest(snapshot) >= newest(receipt);
+}
+function shownUsage(
+  account: Account,
+  identity: string,
+  read: Omit<UsageRead, "at"> | null | undefined,
+): UsageSummary | undefined {
+  if (
+    read?.identity !== identity ||
+    (!read.value.native_read && snapshotCaughtUp(account.usage, read.value))
+  )
+    return account.usage;
+  return {
+    ...read.value,
+    today:
+      account.usage?.stats_status === "error"
+        ? null
+        : (account.usage?.today ?? read.value.today),
+    stats_status:
+      read.value.stats_status === "error"
+        ? "error"
+        : (account.usage?.stats_status ?? read.value.stats_status),
+  };
+}
+/** The usage shown outside the cell of an account without a parent. */
+export const latestUsageOf = (account: Account, connectionKey: string) =>
+  shownUsage(
+    account,
+    usageIdentity(connectionKey, account),
+    usageReads.get(account.id),
+  );
+
+/** Past its reset time, so what was read before says nothing about the period now running. */
+export const hasReset = (w: UsageWindow, now: number) =>
+  !!w.reset_at && Date.parse(w.reset_at) <= now;
+/** Shown instead of 历史 for a reading the server calls stale. */
+export function readingAge(
+  observedAt: string | null | undefined,
+  now: number,
+): string {
+  const observed = Date.parse(observedAt ?? "");
+  if (!Number.isFinite(observed)) return "历史";
+  const minutes = Math.max(1, Math.floor((now - observed) / 60_000));
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return `${Math.floor(minutes / 1440)} 天前`;
+}
+function windowStatus(w: UsageWindow, now: number): string {
+  if (w.status === "error") return "异常";
+  if (hasReset(w, now)) return "";
+  return {
+    known: "",
+    unknown: "未知",
+    stale: readingAge(w.observed_at, now),
+  }[w.status];
+}
+const percentText = (percent: number) =>
+  percent > 999 ? ">999%" : `${Math.round(percent)}%`;
+export function windowTitle(w: UsageWindow, now: number): string {
+  const reset = hasReset(w, now);
+  return [
+    reset && "已重置",
+    windowStatus(w, now),
+    `采集 ${fullTime(w.observed_at)}`,
+    reset && w.used_percent != null && `原用量 ${percentText(w.used_percent)}`,
+    w.reset_at && `重置 ${fullTime(w.reset_at)}`,
+    w.key === "grok_24h" &&
+      w.limit &&
+      `24h Token 上限 ${compactNumber(w.limit)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 function compactNumber(value: number): string {
   if (value >= 1e9) return `${(value / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
@@ -146,6 +253,8 @@ export default function UsageCell({
   connectionKey?: string;
   keyQuotaFastRead?: boolean;
 }) {
+  useEveryMinute();
+  const now = Date.now();
   const quotaSettings = useKeyQuotaSettings();
   const [quotaDialog, setQuotaDialog] = useState(false),
     [quotaBusy, setQuotaBusy] = useState(false);
@@ -162,21 +271,8 @@ export default function UsageCell({
     account.type === "apikey" && account.parent_account_id
       ? parentAccount
       : undefined;
-  const identity = `${connectionKey}:${account.id}:${account.operation_versions.usage}:${parent?.operation_versions.usage ?? ""}`;
-  const usage =
-    native?.identity === identity
-      ? {
-          ...native.value,
-          today:
-            account.usage?.stats_status === "error"
-              ? null
-              : (account.usage?.today ?? native.value.today),
-          stats_status:
-            native.value.stats_status === "error"
-              ? "error"
-              : (account.usage?.stats_status ?? native.value.stats_status),
-        }
-      : account.usage;
+  const identity = usageIdentity(connectionKey, account, parent);
+  const usage = shownUsage(account, identity, native);
   const latestUsage = useRef(usage);
   latestUsage.current = usage;
   const acceptNative = (value: UsageSummary, read = true) =>
@@ -405,7 +501,8 @@ export default function UsageCell({
               `/accounts/${account.id}/key-quota`,
             );
             if (request.current !== token) return;
-            const base = latestUsage.current ?? account.usage;
+            const base =
+              result.account?.usage ?? latestUsage.current ?? account.usage;
             if (base) {
               acceptNative({
                 ...base,
@@ -428,8 +525,7 @@ export default function UsageCell({
           if (request.current !== token) return;
           acceptNative(value);
         }
-      } else if (result.account?.usage?.native_read)
-        acceptNative(result.account.usage);
+      } else if (result.account?.usage) acceptNative(result.account.usage);
       report(result.message);
     } catch (error) {
       report(error);
@@ -477,28 +573,14 @@ export default function UsageCell({
           <span className="usage-unknown">今日统计未知</span>
         ))}
       {windows.map((w) => {
-        const percent = w.used_percent;
-        const status = {
-          known: "",
-          unknown: "未知",
-          stale: "历史",
-          error: "异常",
-        }[w.status];
-        const tooltip = [
-          status,
-          `采集 ${fullTime(w.observed_at)}`,
-          w.reset_at ? `重置 ${fullTime(w.reset_at)}` : "",
-          w.key === "grok_24h" && w.limit
-            ? `24h Token 上限 ${compactNumber(w.limit)}`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
+        const reset = hasReset(w, now);
+        const percent = reset ? null : w.used_percent;
+        const status = windowStatus(w, now);
         return (
           <div
             className={`usage-window ${w.status}`}
             key={w.key}
-            title={tooltip}
+            title={windowTitle(w, now)}
           >
             {w.stats && (w.stats.requests > 0 || w.stats.tokens > 0) && (
               <Stats stats={w.stats} estimated={w.estimated_total_cost} />
@@ -528,11 +610,11 @@ export default function UsageCell({
               <span
                 className={`usage-percent ${percent != null && percent >= 90 ? "red" : ""}`}
               >
-                {percent == null
-                  ? "—"
-                  : percent > 999
-                    ? ">999%"
-                    : `${Math.round(percent)}%`}
+                {reset
+                  ? "已重置"
+                  : percent == null
+                    ? "—"
+                    : percentText(percent)}
               </span>
               {w.reset_at && <time>{fullTime(w.reset_at)}</time>}
               {status && <span className="usage-state">{status}</span>}
@@ -563,7 +645,7 @@ export default function UsageCell({
           余额 {entry.currency || "币种未提供"} {entry.balance.toFixed(2)}
           {entry.status &&
             entry.status !== "known" &&
-            ` · ${{ stale: "历史", error: "异常", unknown: "采集时间未知" }[entry.status]}`}
+            ` · ${{ stale: readingAge(entry.observed_at, now), error: "异常", unknown: "采集时间未知" }[entry.status]}`}
         </span>
       ))}
       {usage?.message && (

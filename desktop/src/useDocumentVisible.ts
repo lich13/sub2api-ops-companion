@@ -20,6 +20,36 @@ export function useDocumentVisible(): boolean {
   );
 }
 
+const minuteListeners = new Set<() => void>();
+let minuteTimer: ReturnType<typeof setInterval> | undefined;
+let minutes = 0;
+function tickMinute() {
+  minutes += 1;
+  minuteListeners.forEach((listener) => listener());
+}
+function subscribeMinute(onChange: () => void) {
+  if (!minuteListeners.size) {
+    minuteTimer = setInterval(tickMinute, 60_000);
+    document.addEventListener("visibilitychange", tickMinute);
+  }
+  minuteListeners.add(onChange);
+  return () => {
+    minuteListeners.delete(onChange);
+    if (minuteListeners.size) return;
+    clearInterval(minuteTimer);
+    document.removeEventListener("visibilitychange", tickMinute);
+  };
+}
+
+/** Draws the caller again every minute and on coming back to the page, all from one timer. */
+export function useEveryMinute() {
+  useSyncExternalStore(
+    subscribeMinute,
+    () => minutes,
+    () => minutes,
+  );
+}
+
 type CountdownListener = () => void;
 const countdownListeners = new Set<CountdownListener>();
 const activeTargets = new Map<symbol, number>();

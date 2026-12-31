@@ -2,12 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { QuotaRefresh } from "./AccountControls";
-import UsageCell, { usageRefreshEvent } from "./UsageCell";
+import { MiniUsage, QuotaRefresh } from "./AccountControls";
+import UsageCell, { pruneUsageReads, usageRefreshEvent } from "./UsageCell";
 import { api } from "./bridge";
 import { BridgeError } from "./bridgeError";
 import type { Account, UsageSummary } from "./types";
-vi.mock("./bridge", () => ({ api: vi.fn() }));
+vi.mock("./bridge", () => ({ api: vi.fn(), command: vi.fn() }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const summary = (): UsageSummary => ({
   branch: "apikey",
@@ -252,4 +252,112 @@ it("reads again after a cancelled or failed read, and after a refresh of all acc
   await remount();
   expect(api).toHaveBeenCalledTimes(6);
   expect(api).toHaveBeenLastCalledWith("GET", "/accounts/1/usage");
+});
+
+const codex = (
+  used_percent: number,
+  observed_at: string,
+  reset_at: string | null = null,
+) =>
+  account({
+    platform: "openai",
+    type: "oauth",
+    usage: {
+      branch: "openai_oauth",
+      today: null,
+      actions: ["query_usage"],
+      reset_credits: null,
+      windows: [
+        {
+          key: "codex_5h",
+          label: "5h",
+          used_percent,
+          reset_at,
+          observed_at,
+          status: "known",
+          source: "passive",
+        },
+      ],
+    },
+  });
+const show = (row: Account, connectionKey = "fixture-a") =>
+  act(async () =>
+    root.render(
+      <>
+        <UsageCell
+          account={row}
+          online
+          connectionKey={connectionKey}
+          report={vi.fn()}
+          refresh={async () => {}}
+        />
+        <MiniUsage account={row} connectionKey={connectionKey} />
+      </>,
+    ),
+  );
+const shown = () => [
+  container.querySelector(".usage-percent")?.textContent,
+  container.querySelector(".mini-usage em")?.textContent,
+];
+it("shows a query receipt at once until a snapshot has readings as recent", async () => {
+  const old = codex(20, "2026-12-01T05:00:00Z");
+  vi.mocked(api).mockResolvedValue({
+    id: "op-1",
+    account_id: 1,
+    status: "completed",
+    result: { message: "ok", account: codex(70, "2026-12-01T08:00:00Z") },
+  });
+  await show(old);
+  expect(shown()).toEqual(["20%", "20%"]);
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>(".query_usage")!.click(),
+  );
+  expect(api).toHaveBeenCalledTimes(1);
+  await show(old);
+  expect(shown()).toEqual(["70%", "70%"]);
+  await show(codex(30, "2026-12-01T07:59:59Z"));
+  expect(shown()).toEqual(["70%", "70%"]);
+  await show(codex(71, "2026-12-01T08:00:00Z"));
+  expect(shown()).toEqual(["71%", "71%"]);
+
+  await show(old, "fixture-b");
+  expect(shown()).toEqual(["20%", "20%"]);
+
+  // Still known to the group rows on coming back, until the account is gone.
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await show(old);
+  expect(shown()).toEqual(["70%", "70%"]);
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  pruneUsageReads("fixture-a", new Map([[2, old]]));
+  await show(old);
+  expect(shown()).toEqual(["20%", "20%"]);
+});
+it("turns a window over by itself within a minute of its reset time, and at once on coming back", async () => {
+  vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+  await show(codex(95, "2026-12-01T11:30:00Z", "2026-12-01T12:00:30Z"));
+  expect(shown()).toEqual(["95%", "95%"]);
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(shown()).toEqual(["已重置", "已重置"]);
+  expect(container.querySelector(".usage-track i, .mini-track i")).toBeNull();
+  expect(api).not.toHaveBeenCalled();
+
+  await show(codex(95, "2026-12-01T12:01:00Z", "2026-12-01T12:10:00Z"));
+  expect(shown()).toEqual(["95%", "95%"]);
+  vi.setSystemTime(new Date("2026-12-01T12:10:00Z"));
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(shown()).toEqual(["已重置", "已重置"]);
+});
+it("marks a stale reading in the group rows and leaves its age to the tooltip", async () => {
+  vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
+  const row = codex(42, "2026-12-01T09:00:00Z", "2026-12-01T13:00:00Z");
+  row.usage!.windows[0].status = "stale";
+  await show(row);
+  expect(shown()).toEqual(["42%", "42%*"]);
+  expect(container.querySelector(".usage-state")?.textContent).toBe("3 小时前");
+  expect(
+    container.querySelector(".mini-usage > span")?.getAttribute("title"),
+  ).toBe("3 小时前 · 采集 12-01 17:00:00 · 重置 12-01 21:00:00");
 });

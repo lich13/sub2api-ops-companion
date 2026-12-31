@@ -690,7 +690,13 @@ it("uses fast /key-quota read after manual refresh when key_quota_fast_read is n
     }
     throw new Error(`unexpected ${path}`);
   });
-  vi.mocked(accountOperation).mockResolvedValue({} as never);
+  const native = (balance: number): UsageSummary => ({
+    ...usage(),
+    balances: [{ currency: "CNY", balance }],
+  });
+  vi.mocked(accountOperation).mockResolvedValue({
+    account: { usage: native(7) },
+  } as never);
   try {
     await act(async () =>
       root.render(
@@ -708,12 +714,19 @@ it("uses fast /key-quota read after manual refresh when key_quota_fast_read is n
     // Background auto-read is in-flight, yet manual query button stays clickable!
     expect(queryBtn.disabled).toBe(false);
     await act(async () => {
-      resolveAuto(usage(quota({ plans: [plan({ remaining: 5 })] })));
+      resolveAuto({
+        ...native(3),
+        key_quota: quota({ plans: [plan({ remaining: 5 })] }),
+      });
     });
     expect(container.textContent).toContain("剩余 5 USD");
+    expect(container.textContent).toContain("CNY 3.00");
     await click("刷新余额");
     expect(api).toHaveBeenCalledWith("GET", "/accounts/1/key-quota");
     expect(container.textContent).toContain("剩余 12 USD");
+    // On top of what the query found, not of the earlier reading.
+    expect(container.textContent).toContain("CNY 7.00");
+    expect(container.textContent).not.toContain("CNY 3.00");
   } finally {
     bindServerCapabilities("");
   }
